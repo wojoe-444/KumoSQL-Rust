@@ -571,9 +571,10 @@ impl Qualifier<'_> {
                     }
                 }
             }
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                self.factor(table, 0, None)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => self.factor(table, 0, None),
             TableFactor::Table { system_time, .. } => {
                 if let Some(e) = system_time {
                     self.visit(e, None, None, false);

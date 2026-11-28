@@ -25,6 +25,8 @@ uuid.workspace = true
 reqwest = { workspace = true, optional = true }
 url.workspace = true
 indexmap.workspace = true
+rsa.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

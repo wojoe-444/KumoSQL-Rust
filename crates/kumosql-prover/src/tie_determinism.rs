@@ -319,15 +319,16 @@ impl Analyzer {
                         .unwrap_or_default(),
                     keys: Vec::new(),
                 }),
-            TableFactor::Pivot { alias, .. } | TableFactor::Unpivot { alias, .. } => {
-                out.push(Source {
-                    alias: alias
-                        .as_ref()
-                        .map(|x| x.value.to_lowercase())
-                        .unwrap_or_default(),
-                    keys: Vec::new(),
-                })
-            }
+            TableFactor::Pivot { alias, .. }
+            | TableFactor::Unpivot { alias, .. }
+            | TableFactor::MatchRecognize { alias, .. }
+            | TableFactor::Align { alias, .. } => out.push(Source {
+                alias: alias
+                    .as_ref()
+                    .map(|x| x.value.to_lowercase())
+                    .unwrap_or_default(),
+                keys: Vec::new(),
+            }),
         }
     }
 

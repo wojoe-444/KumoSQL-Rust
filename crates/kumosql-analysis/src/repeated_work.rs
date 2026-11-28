@@ -155,9 +155,10 @@ fn direct_tables<'a>(site: &SelectSite<'a>) -> Vec<(String, Option<&'a Query>)> 
                     walk(&j.relation, site, out);
                 }
             }
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                walk(table, site, out)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => walk(table, site, out),
             _ => {}
         }
     }

@@ -47,7 +47,11 @@ impl NodeIdentity {
     /// Dataset-qualified key (`dataset.name` or `name`).
     pub fn short_key(&self) -> String {
         match &self.dataset {
-            Some(d) => format!("{}.{}", d.to_ascii_lowercase(), self.name.to_ascii_lowercase()),
+            Some(d) => format!(
+                "{}.{}",
+                d.to_ascii_lowercase(),
+                self.name.to_ascii_lowercase()
+            ),
             None => self.name.to_ascii_lowercase(),
         }
     }

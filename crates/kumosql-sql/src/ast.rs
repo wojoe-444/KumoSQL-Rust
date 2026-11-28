@@ -1018,6 +1018,18 @@ pub enum TableFactor {
         columns: Vec<UnpivotColumns>,
         alias: Option<Ident>,
     },
+    /// `table MATCH_RECOGNIZE (...)`
+    MatchRecognize {
+        table: Box<TableFactor>,
+        spec: Box<MatchRecognize>,
+        alias: Option<Ident>,
+    },
+    /// `table ALIGN (...)`
+    Align {
+        table: Box<TableFactor>,
+        spec: Box<Align>,
+        alias: Option<Ident>,
+    },
 }
 
 impl TableFactor {
@@ -1038,7 +1050,9 @@ impl TableFactor {
             | TableFactor::TableFunction { alias, .. }
             | TableFactor::NestedJoin { alias, .. }
             | TableFactor::Pivot { alias, .. }
-            | TableFactor::Unpivot { alias, .. } => alias.as_ref(),
+            | TableFactor::Unpivot { alias, .. }
+            | TableFactor::MatchRecognize { alias, .. }
+            | TableFactor::Align { alias, .. } => alias.as_ref(),
         }
     }
 
@@ -1050,7 +1064,9 @@ impl TableFactor {
             | TableFactor::TableFunction { alias, .. }
             | TableFactor::NestedJoin { alias, .. }
             | TableFactor::Pivot { alias, .. }
-            | TableFactor::Unpivot { alias, .. } => *alias = new,
+            | TableFactor::Unpivot { alias, .. }
+            | TableFactor::MatchRecognize { alias, .. }
+            | TableFactor::Align { alias, .. } => *alias = new,
         }
     }
 }
@@ -1120,6 +1136,188 @@ pub enum PipeOperator {
         condition: Expr,
         payload: Vec<Expr>,
     },
+    /// `|> MATCH_RECOGNIZE (...) [AS alias]`
+    MatchRecognize {
+        spec: Box<MatchRecognize>,
+        alias: Option<Ident>,
+    },
+    /// `|> ALIGN (...) [AS alias]`
+    Align {
+        spec: Box<Align>,
+        alias: Option<Ident>,
+    },
+}
+
+// ------------------------------------------------------------------------ MATCH_RECOGNIZE and ALIGN
+
+/// `MATCH_RECOGNIZE (...)`: row pattern recognition over an ordered input. BigQuery returns one row per match:
+/// the `PARTITION BY` columns, then the `MEASURES`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MatchRecognize {
+    pub partition_by: Vec<Expr>,
+    pub order_by: Vec<OrderByExpr>,
+    /// `MEASURES expr AS name, ...`: every measure is named.
+    pub measures: Vec<(Expr, Ident)>,
+    pub after_match: Option<AfterMatchSkip>,
+    pub pattern: RowPattern,
+    /// `DEFINE symbol AS condition, ...`; a symbol the pattern uses without a definition matches every row.
+    pub define: Vec<(Ident, Expr)>,
+    pub options: Vec<SqlOption>,
+}
+
+impl MatchRecognize {
+    /// The pattern variables: those of `PATTERN` in order of first use, then any only `DEFINE` names.
+    pub fn variables(&self) -> Vec<Ident> {
+        let mut out: Vec<Ident> = Vec::new();
+        let mut push = |i: &Ident| {
+            if !out.iter().any(|o| o.value.eq_ignore_ascii_case(&i.value)) {
+                out.push(i.clone());
+            }
+        };
+        self.pattern.symbols().into_iter().for_each(&mut push);
+        self.define.iter().for_each(|(i, _)| push(i));
+        out
+    }
+
+    /// Every expression of the clause, in source order.
+    pub fn exprs(&self) -> Vec<&Expr> {
+        let mut out: Vec<&Expr> = self.partition_by.iter().collect();
+        out.extend(self.order_by.iter().map(|o| &o.expr));
+        out.extend(self.measures.iter().map(|(e, _)| e));
+        out.extend(self.define.iter().map(|(_, e)| e));
+        out.extend(self.options.iter().map(|o| &o.value));
+        out
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out: Vec<&mut Expr> = self.partition_by.iter_mut().collect();
+        out.extend(self.order_by.iter_mut().map(|o| &mut o.expr));
+        out.extend(self.measures.iter_mut().map(|(e, _)| e));
+        out.extend(self.define.iter_mut().map(|(_, e)| e));
+        out.extend(self.options.iter_mut().map(|o| &mut o.value));
+        out
+    }
+}
+
+/// `AFTER MATCH SKIP ...`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AfterMatchSkip {
+    /// `PAST LAST ROW` (the default)
+    PastLastRow,
+    /// `TO NEXT ROW`
+    ToNextRow,
+}
+
+/// A `PATTERN` of `MATCH_RECOGNIZE`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RowPattern {
+    /// `()`
+    Empty,
+    Symbol(Ident),
+    /// `^`: the start of the partition.
+    Start,
+    Concat(Vec<RowPattern>),
+    Alternation(Vec<RowPattern>),
+    Group(Box<RowPattern>),
+    Quantified {
+        pattern: Box<RowPattern>,
+        quantifier: PatternQuantifier,
+        /// A trailing `?`: as few repetitions as possible.
+        reluctant: bool,
+    },
+}
+
+impl RowPattern {
+    /// The symbols in order of first appearance (each once, compared case-insensitively).
+    pub fn symbols(&self) -> Vec<&Ident> {
+        fn walk<'a>(p: &'a RowPattern, out: &mut Vec<&'a Ident>) {
+            match p {
+                RowPattern::Empty | RowPattern::Start => {}
+                RowPattern::Symbol(i) => {
+                    if !out.iter().any(|o| o.value.eq_ignore_ascii_case(&i.value)) {
+                        out.push(i);
+                    }
+                }
+                RowPattern::Concat(items) | RowPattern::Alternation(items) => {
+                    items.iter().for_each(|i| walk(i, out))
+                }
+                RowPattern::Group(inner) => walk(inner, out),
+                RowPattern::Quantified { pattern, .. } => walk(pattern, out),
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+}
+
+/// A row pattern quantifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PatternQuantifier {
+    /// `*`
+    ZeroOrMore,
+    /// `+`
+    OneOrMore,
+    /// `?`
+    ZeroOrOne,
+    /// `{n}`
+    Exactly(u64),
+    /// `{n,}`, `{,m}` or `{n,m}`
+    Range { min: Option<u64>, max: Option<u64> },
+}
+
+/// `ALIGN (...)`: time-series alignment of an input to a regular grid of periods. The output is the `PARTITION BY`
+/// columns, then the `METRICS`, then the aligned timestamp column.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Align {
+    /// `TIMESTAMP column`: the input column to align (`timestamp` when not given).
+    pub timestamp: Option<Ident>,
+    /// `TIMESTAMP column AS name`
+    pub timestamp_alias: Option<Ident>,
+    /// `PERIOD interval`
+    pub period: Expr,
+    /// `ORIGIN EPOCH` or `ORIGIN timestamp`
+    pub origin: Option<Expr>,
+    /// `OUTPUT ...`, kept as written.
+    pub output: Option<String>,
+    pub partition_by: Vec<ExprWithAlias>,
+    pub metrics: Vec<AlignMetric>,
+}
+
+impl Align {
+    /// The name of the aligned timestamp column of the output.
+    pub fn output_timestamp_name(&self) -> String {
+        self.timestamp_alias
+            .as_ref()
+            .or(self.timestamp.as_ref())
+            .map(|i| i.value.clone())
+            .unwrap_or_else(|| "timestamp".to_string())
+    }
+
+    pub fn exprs(&self) -> Vec<&Expr> {
+        let mut out = vec![&self.period];
+        out.extend(self.origin.iter());
+        out.extend(self.partition_by.iter().map(|p| &p.expr));
+        out.extend(self.metrics.iter().map(|m| &m.expr));
+        out
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = vec![&mut self.period];
+        out.extend(self.origin.iter_mut());
+        out.extend(self.partition_by.iter_mut().map(|p| &mut p.expr));
+        out.extend(self.metrics.iter_mut().map(|m| &mut m.expr));
+        out
+    }
+}
+
+/// One `METRICS` item of `ALIGN`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AlignMetric {
+    pub expr: Expr,
+    /// `WITHIN (...)` after the metric's aggregate, kept as written without its parentheses.
+    pub within: Option<String>,
+    pub alias: Option<Ident>,
 }
 
 // ------------------------------------------------------------------------ expressions
@@ -2057,6 +2255,16 @@ fn walk_pipe<V: Visitor>(pipe: &PipeOperator, v: &mut V) {
                 walk_expr(e, v);
             }
         }
+        PipeOperator::MatchRecognize { spec, .. } => {
+            for e in spec.exprs() {
+                walk_expr(e, v);
+            }
+        }
+        PipeOperator::Align { spec, .. } => {
+            for e in spec.exprs() {
+                walk_expr(e, v);
+            }
+        }
         PipeOperator::Drop(_)
         | PipeOperator::Rename(_)
         | PipeOperator::As(_)
@@ -2205,6 +2413,18 @@ pub fn walk_table_factor<V: Visitor>(factor: &TableFactor, v: &mut V) {
             walk_expr(value_column, v);
         }
         TableFactor::Unpivot { table, .. } => walk_table_factor(table, v),
+        TableFactor::MatchRecognize { table, spec, .. } => {
+            walk_table_factor(table, v);
+            for e in spec.exprs() {
+                walk_expr(e, v);
+            }
+        }
+        TableFactor::Align { table, spec, .. } => {
+            walk_table_factor(table, v);
+            for e in spec.exprs() {
+                walk_expr(e, v);
+            }
+        }
     }
 }
 
@@ -2733,9 +2953,10 @@ fn visit_factor_tables_mut(
             f(factor, false);
         }
         TableFactor::NestedJoin { table, .. } => visit_twj_tables_mut(table, scopes, f),
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            visit_factor_tables_mut(table, scopes, f)
-        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => visit_factor_tables_mut(table, scopes, f),
     }
 }
 
@@ -3094,6 +3315,18 @@ fn walk_factor_exprs_mut(factor: &mut TableFactor, f: &mut dyn FnMut(&mut Expr))
             walk_expr_mut(value_column, true, f);
         }
         TableFactor::Unpivot { table, .. } => walk_factor_exprs_mut(table, f),
+        TableFactor::MatchRecognize { table, spec, .. } => {
+            walk_factor_exprs_mut(table, f);
+            for e in spec.exprs_mut() {
+                walk_expr_mut(e, true, f);
+            }
+        }
+        TableFactor::Align { table, spec, .. } => {
+            walk_factor_exprs_mut(table, f);
+            for e in spec.exprs_mut() {
+                walk_expr_mut(e, true, f);
+            }
+        }
     }
 }
 
@@ -3238,6 +3471,16 @@ pub fn walk_query_exprs_mut(query: &mut Query, f: &mut dyn FnMut(&mut Expr)) {
             }
             PipeOperator::Call { function, .. } => walk_function_mut(function, true, f),
             PipeOperator::Assert { condition, .. } => walk_expr_mut(condition, true, f),
+            PipeOperator::MatchRecognize { spec, .. } => {
+                for e in spec.exprs_mut() {
+                    walk_expr_mut(e, true, f);
+                }
+            }
+            PipeOperator::Align { spec, .. } => {
+                for e in spec.exprs_mut() {
+                    walk_expr_mut(e, true, f);
+                }
+            }
             _ => {}
         }
     }

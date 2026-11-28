@@ -538,6 +538,9 @@ fn range_offset(
         if key_type.is_some_and(|t| t.is_temporal()) {
             return Err(unsup("RANGE offset over a date or time ORDER BY key"));
         }
+        if key_type.is_some_and(|t| *t == EvalType::BigNumeric) {
+            return Err(unsup("RANGE offset over a BIGNUMERIC ORDER BY key"));
+        }
         return Err(anal(
             "A RANGE window frame with an offset needs a numeric ORDER BY key",
         ));

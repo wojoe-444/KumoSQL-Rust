@@ -3,16 +3,17 @@
 //! A [`Value`] carries its own tag, but every column and expression also has a static [`EvalType`] fixed at analysis
 //! time (as in BigQuery), so a value never has to guess its type: `NULL` is [`Value::Null`] for every type.
 //!
-//! `NUMERIC` values are [`rust_decimal::Decimal`]s already rounded to 9 fractional digits. Arithmetic on them is exact:
-//! it runs on integers scaled by 10^9 (an `i128` holds every NUMERIC), and a result whose digits do not fit a
-//! `Decimal` (more than 28 significant digits) is declined rather than rounded.
+//! `NUMERIC` values are [`Numeric`]s (an `i128` scaled by 10^9, all 38 digits) and `BIGNUMERIC` values
+//! [`BigNumeric`]s (scaled by 10^38, the full signed 256-bit range). Arithmetic on both is exact, rounding half away
+//! from zero to the type's fractional digits.
 
 use std::cmp::Ordering;
 use std::fmt;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+
+use crate::numeric::{self as nm, BigNumeric, Numeric};
 
 use crate::datetime::{self as dt, Zone};
 use crate::error::{anal, rt, unsup, EvalFailure};
@@ -59,7 +60,8 @@ pub enum Value {
     Bool(bool),
     Int64(i64),
     Float64(f64),
-    Numeric(Decimal),
+    Numeric(Numeric),
+    BigNumeric(BigNumeric),
     String(String),
     Bytes(Vec<u8>),
     Date(NaiveDate),
@@ -87,7 +89,11 @@ impl Value {
     }
 
     pub fn numeric(text: &str) -> Value {
-        Value::Numeric(text.parse().expect("valid decimal"))
+        Value::Numeric(text.parse().expect("valid NUMERIC"))
+    }
+
+    pub fn bignumeric(text: &str) -> Value {
+        Value::BigNumeric(text.parse().expect("valid BIGNUMERIC"))
     }
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -218,38 +224,15 @@ pub(crate) fn div_round_half_away(n: i128, d: i128) -> i128 {
     }
 }
 
-/// The scaled value of a decimal (rounded half away from zero to 9 digits).
-pub(crate) fn dec_to_scaled(d: &Decimal) -> R<i128> {
-    let m = d.mantissa();
-    let s = d.scale();
-    if s <= NUM_SCALE {
-        m.checked_mul(pow10(NUM_SCALE - s))
-            .ok_or_else(num_overflow)
-            .and_then(num_check)
-    } else {
-        num_check(div_round_half_away(m, pow10(s - NUM_SCALE)))
-    }
-}
-
-/// A scaled value as a `Decimal` (declined when it needs more digits than a `Decimal` holds).
-pub(crate) fn scaled_to_dec(v: i128) -> R<Decimal> {
-    let mut m = v;
-    let mut s = NUM_SCALE;
-    while s > 0 && m % 10 == 0 {
-        m /= 10;
-        s -= 1;
-    }
-    Decimal::try_from_i128_with_scale(m, s)
-        .map_err(|_| unsup("NUMERIC value beyond the 28 significant digits this evaluator stores"))
-}
-
 pub(crate) fn num_value(v: i128) -> R<Value> {
-    Ok(Value::Numeric(scaled_to_dec(num_check(v)?)?))
+    Numeric::from_scaled(num_check(v)?)
+        .map(Value::Numeric)
+        .ok_or_else(num_overflow)
 }
 
 pub(crate) fn num_of(v: &Value) -> R<i128> {
     match v {
-        Value::Numeric(d) => dec_to_scaled(d),
+        Value::Numeric(d) => Ok(d.scaled()),
         Value::Int64(i) => num_check(*i as i128 * NUM_ONE),
         other => Err(unsup(format!("NUMERIC operation on {other:?}"))),
     }
@@ -676,7 +659,8 @@ pub(crate) fn sql_equal(a: &Value, b: &Value) -> R<Option<bool>> {
         (Value::Array(_), _) => Err(unsup("array equality")),
         (Value::Interval(x), Value::Interval(y)) => Ok(Some(x.total() == y.total())),
         (Value::Float64(x), Value::Float64(y)) => Ok(Some(x == y)),
-        (Value::Numeric(x), Value::Numeric(y)) => Ok(Some(dec_to_scaled(x)? == dec_to_scaled(y)?)),
+        (Value::Numeric(x), Value::Numeric(y)) => Ok(Some(x == y)),
+        (Value::BigNumeric(x), Value::BigNumeric(y)) => Ok(Some(x == y)),
         (Value::Json(_), _) => Err(anal("Equality is not defined for JSON")),
         (x, y) => Ok(Some(compare(x, y)? == Ordering::Equal)),
     }
@@ -693,7 +677,8 @@ pub(crate) fn compare(a: &Value, b: &Value) -> R<Ordering> {
             (false, true) => Ordering::Greater,
             _ => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         },
-        (Value::Numeric(x), Value::Numeric(y)) => dec_to_scaled(x)?.cmp(&dec_to_scaled(y)?),
+        (Value::Numeric(x), Value::Numeric(y)) => x.cmp(y),
+        (Value::BigNumeric(x), Value::BigNumeric(y)) => x.cmp(y),
         (Value::String(x), Value::String(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
         (Value::Date(x), Value::Date(y)) => x.cmp(y),
@@ -716,6 +701,7 @@ pub enum Key {
     Int(i64),
     Float(u64),
     Numeric(i128),
+    BigNumeric(num_bigint::BigInt),
     Str(String),
     Bytes(Vec<u8>),
     Date(i32),
@@ -744,10 +730,8 @@ pub fn group_key(v: &Value) -> Key {
         Value::Bool(b) => Key::Bool(*b),
         Value::Int64(i) => Key::Int(*i),
         Value::Float64(f) => Key::Float(float_key(*f)),
-        Value::Numeric(d) => match dec_to_scaled(d) {
-            Ok(s) => Key::Numeric(s),
-            Err(_) => Key::Str(d.normalize().to_string()),
-        },
+        Value::Numeric(d) => Key::Numeric(d.scaled()),
+        Value::BigNumeric(d) => Key::BigNumeric(d.scaled().clone()),
         Value::String(s) => Key::Str(s.clone()),
         Value::Bytes(b) => Key::Bytes(b.clone()),
         Value::Date(d) => Key::Date(d.num_days_from_ce()),
@@ -844,7 +828,7 @@ pub(crate) fn format_timestamp(micros: i64, zone: Zone) -> R<String> {
     Ok(format!(
         "{}{}",
         format_datetime(&civil),
-        format_offset(zone.minutes)
+        format_offset(zone.offset_at(micros)?)
     ))
 }
 
@@ -877,7 +861,8 @@ pub(crate) fn to_text(v: &Value, zone: Zone) -> R<String> {
     Ok(match v {
         Value::String(s) => s.clone(),
         Value::Int64(i) => i.to_string(),
-        Value::Numeric(d) => format_scaled(dec_to_scaled(d)?),
+        Value::Numeric(d) => d.to_string(),
+        Value::BigNumeric(d) => d.to_string(),
         Value::Float64(f) => format_double(*f),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Bytes(b) => utf8(b)?,
@@ -977,6 +962,14 @@ pub(crate) fn parse_numeric_text(text: &str) -> R<i128> {
     num_check(v).map_err(|_| bad())
 }
 
+pub(crate) fn parse_bignumeric_text(text: &str) -> R<BigNumeric> {
+    let bad = || rt(format!("Invalid BIGNUMERIC value: {text}"));
+    match nm::parse_decimal(text, BigNumeric::SCALE) {
+        nm::Parsed::Value(v) => BigNumeric::from_scaled(v).ok_or_else(bad),
+        _ => Err(bad()),
+    }
+}
+
 pub(crate) fn parse_bool(text: &str) -> R<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
         "true" => Ok(true),
@@ -1001,14 +994,15 @@ pub(crate) fn castable(source: &EvalType, target: &EvalType) -> bool {
         (Struct(a), Struct(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|((_, s), (_, t))| castable(s, t))
         }
-        (Int64, Numeric | Float64 | Bool | String)
-        | (Numeric, Int64 | Float64 | String)
-        | (Float64, Int64 | Numeric | String)
+        (Int64, Numeric | BigNumeric | Float64 | Bool | String)
+        | (Numeric, Int64 | BigNumeric | Float64 | String)
+        | (BigNumeric, Int64 | Numeric | Float64 | String)
+        | (Float64, Int64 | Numeric | BigNumeric | String)
         | (Bool, Int64 | String)
         | (
             String,
-            Int64 | Numeric | Float64 | Bool | Bytes | Date | Datetime | Time | Timestamp
-            | Interval,
+            Int64 | Numeric | BigNumeric | Float64 | Bool | Bytes | Date | Datetime | Time
+            | Timestamp | Interval,
         )
         | (Bytes, String)
         | (Date, String | Datetime | Timestamp)
@@ -1062,20 +1056,29 @@ pub(crate) fn cast(v: &Value, target: &EvalType, zone: Zone) -> R<Value> {
         }
         (Value::Int64(i), T::Int64) => Value::Int64(*i),
         (Value::Int64(i), T::Numeric) => num_value(*i as i128 * NUM_ONE)?,
+        (Value::Int64(i), T::BigNumeric) => Value::BigNumeric(BigNumeric::from_i64(*i)),
         (Value::Int64(i), T::Float64) => Value::Float64(*i as f64),
         (Value::Int64(i), T::Bool) => Value::Bool(*i != 0),
         (Value::Int64(i), T::String) => Value::String(i.to_string()),
         (Value::Numeric(d), T::Numeric) => Value::Numeric(*d),
+        (Value::Numeric(d), T::BigNumeric) => Value::BigNumeric(BigNumeric::from_numeric(*d)),
         (Value::Numeric(d), T::Int64) => {
-            let s = dec_to_scaled(d)?;
+            let s = d.scaled();
             let r = div_round_half_away(s, NUM_ONE);
             if r < i64::MIN as i128 || r > i64::MAX as i128 {
                 return Err(rt(format!("int64 out of range: {}", format_scaled(s))));
             }
             Value::Int64(r as i64)
         }
-        (Value::Numeric(d), T::Float64) => Value::Float64(scaled_to_f64(dec_to_scaled(d)?)),
-        (Value::Numeric(d), T::String) => Value::String(format_scaled(dec_to_scaled(d)?)),
+        (Value::Numeric(d), T::Float64) => Value::Float64(scaled_to_f64(d.scaled())),
+        (Value::Numeric(d), T::String) => Value::String(d.to_string()),
+        (Value::BigNumeric(d), T::BigNumeric) => Value::BigNumeric(d.clone()),
+        (Value::BigNumeric(d), T::Numeric) => Value::Numeric(nm::big_to_numeric(d)?),
+        (Value::BigNumeric(d), T::Int64) => Value::Int64(nm::big_to_i64(d)?),
+        (Value::BigNumeric(d), T::Float64) => Value::Float64(d.to_f64()),
+        (Value::BigNumeric(d), T::String) => Value::String(d.to_string()),
+        (Value::Float64(f), T::BigNumeric) => Value::BigNumeric(nm::big_from_f64(*f)?),
+        (Value::String(s), T::BigNumeric) => Value::BigNumeric(parse_bignumeric_text(s)?),
         (Value::Float64(f), T::Float64) => Value::Float64(*f),
         (Value::Float64(f), T::Int64) => Value::Int64(float_to_int(*f)?),
         (Value::Float64(f), T::Numeric) => {
@@ -1113,13 +1116,13 @@ pub(crate) fn cast(v: &Value, target: &EvalType, zone: Zone) -> R<Value> {
         (Value::Date(d), T::Timestamp) => Value::Timestamp(dt::check_timestamp(dt::from_civil(
             &d.and_hms_opt(0, 0, 0).unwrap(),
             zone,
-        ))?),
+        )?)?),
         (Value::Datetime(d), T::Datetime) => Value::Datetime(*d),
         (Value::Datetime(d), T::String) => Value::String(format_datetime(d)),
         (Value::Datetime(d), T::Date) => Value::Date(d.date()),
         (Value::Datetime(d), T::Time) => Value::Time(d.time()),
         (Value::Datetime(d), T::Timestamp) => {
-            Value::Timestamp(dt::check_timestamp(dt::from_civil(d, zone))?)
+            Value::Timestamp(dt::check_timestamp(dt::from_civil(d, zone)?)?)
         }
         (Value::Time(t), T::Time) => Value::Time(*t),
         (Value::Time(t), T::String) => Value::String(format_time(t)),
@@ -1148,6 +1151,7 @@ pub(crate) fn type_name_of(v: &Value) -> &'static str {
         Value::Int64(_) => "INT64",
         Value::Float64(_) => "FLOAT64",
         Value::Numeric(_) => "NUMERIC",
+        Value::BigNumeric(_) => "BIGNUMERIC",
         Value::String(_) => "STRING",
         Value::Bytes(_) => "BYTES",
         Value::Date(_) => "DATE",
@@ -1170,6 +1174,7 @@ pub fn value_matches_type(v: &Value, t: &EvalType) -> bool {
         | (Value::Int64(_), EvalType::Int64)
         | (Value::Float64(_), EvalType::Float64)
         | (Value::Numeric(_), EvalType::Numeric)
+        | (Value::BigNumeric(_), EvalType::BigNumeric)
         | (Value::String(_), EvalType::String)
         | (Value::Bytes(_), EvalType::Bytes)
         | (Value::Date(_), EvalType::Date)

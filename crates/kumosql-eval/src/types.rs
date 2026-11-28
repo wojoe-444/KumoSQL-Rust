@@ -1,8 +1,8 @@
 //! GoogleSQL types as the evaluator sees them, and the coercion rules between them.
 //!
-//! Every expression gets one static type when the query is analysed, as in BigQuery. `BIGNUMERIC`, `GEOGRAPHY`,
-//! `RANGE` and the GoogleSQL-only types (`INT32`, `UINT64`, `FLOAT`...) are [`EvalType::Other`]: tables may hold
-//! them, but any expression reading one is unsupported.
+//! Every expression gets one static type when the query is analysed, as in BigQuery. `GEOGRAPHY`, `RANGE` and the
+//! GoogleSQL-only types (`INT32`, `UINT64`, `FLOAT`...) are [`EvalType::Other`]: tables may hold them, but any
+//! expression reading one is unsupported. Numbers widen along INT64, NUMERIC, BIGNUMERIC, FLOAT64.
 
 use std::fmt;
 
@@ -18,6 +18,7 @@ type R<T> = Result<T, EvalFailure>;
 pub enum EvalType {
     Int64,
     Numeric,
+    BigNumeric,
     Float64,
     Bool,
     String,
@@ -30,7 +31,7 @@ pub enum EvalType {
     Json,
     Array(Box<EvalType>),
     Struct(Vec<(Option<String>, EvalType)>),
-    /// A type the evaluator does not compute with (`BIGNUMERIC`, `GEOGRAPHY`, `RANGE<...>`, `INT32`...).
+    /// A type the evaluator does not compute with (`GEOGRAPHY`, `RANGE<...>`, `INT32`...).
     Other(String),
 }
 
@@ -39,6 +40,7 @@ impl fmt::Display for EvalType {
         match self {
             EvalType::Int64 => f.write_str("INT64"),
             EvalType::Numeric => f.write_str("NUMERIC"),
+            EvalType::BigNumeric => f.write_str("BIGNUMERIC"),
             EvalType::Float64 => f.write_str("FLOAT64"),
             EvalType::Bool => f.write_str("BOOL"),
             EvalType::String => f.write_str("STRING"),
@@ -77,11 +79,28 @@ impl EvalType {
         EvalType::Struct(fields)
     }
 
+    /// INT64, NUMERIC or FLOAT64: the number types every numeric function here computes with. BIGNUMERIC is a number
+    /// too ([`EvalType::is_number`]) but only the operations that implement it accept it.
     pub fn is_numeric(&self) -> bool {
         matches!(
             self,
             EvalType::Int64 | EvalType::Numeric | EvalType::Float64
         )
+    }
+
+    /// Any number type, BIGNUMERIC included.
+    pub fn is_number(&self) -> bool {
+        self.is_numeric() || *self == EvalType::BigNumeric
+    }
+
+    /// The type or one inside it is BIGNUMERIC.
+    pub fn has_bignumeric(&self) -> bool {
+        match self {
+            EvalType::BigNumeric => true,
+            EvalType::Array(e) => e.has_bignumeric(),
+            EvalType::Struct(f) => f.iter().any(|(_, t)| t.has_bignumeric()),
+            _ => false,
+        }
     }
 
     pub fn is_array(&self) -> bool {
@@ -178,6 +197,7 @@ impl EvalType {
         match self {
             EvalType::Int64 => 0,
             EvalType::Numeric => 1,
+            EvalType::BigNumeric => 2,
             EvalType::Float64 => 3,
             _ => -1,
         }
@@ -191,11 +211,8 @@ impl EvalType {
             DataType::Float64 => EvalType::Float64,
             DataType::Numeric(None) => EvalType::Numeric,
             DataType::Numeric(Some(_)) => return Err(unsup("parameterized NUMERIC type")),
-            DataType::BigNumeric(_) => {
-                return Err(unsup(
-                    "BIGNUMERIC (beyond this evaluator's decimal precision)",
-                ))
-            }
+            DataType::BigNumeric(None) => EvalType::BigNumeric,
+            DataType::BigNumeric(Some(_)) => return Err(unsup("parameterized BIGNUMERIC type")),
             DataType::Bool => EvalType::Bool,
             DataType::String(None) => EvalType::String,
             DataType::String(Some(_)) => return Err(unsup("parameterized STRING type")),
@@ -317,6 +334,7 @@ impl TypeText<'_> {
             }
             "FLOAT64" | "DOUBLE" => EvalType::Float64,
             "NUMERIC" | "DECIMAL" => EvalType::Numeric,
+            "BIGNUMERIC" | "BIGDECIMAL" => EvalType::BigNumeric,
             "BOOL" | "BOOLEAN" => EvalType::Bool,
             "STRING" => EvalType::String,
             "BYTES" => EvalType::Bytes,
@@ -347,7 +365,7 @@ pub(crate) fn implicitly_coercible(source: &EvalType, target: &EvalType) -> bool
     if source == target {
         return true;
     }
-    if source.is_numeric() && target.is_numeric() {
+    if source.is_number() && target.is_number() {
         return source.numeric_rank() <= target.numeric_rank();
     }
     if *source == EvalType::Date && *target == EvalType::Datetime {
@@ -400,14 +418,15 @@ pub(crate) fn supertype(types: &[(EvalType, Info)]) -> R<EvalType> {
         .filter(|(_, k)| *k != Info::Literal)
         .map(|(t, _)| t)
         .collect();
-    if candidates.iter().all(|t| t.is_numeric()) {
+    if candidates.iter().all(|t| t.is_number()) {
         if let Some(best) = non_literal.iter().max_by_key(|t| t.numeric_rank()) {
             let best = (*best).clone();
             let ok = typed.iter().all(|(t, k)| {
                 *k != Info::Literal
                     || *t == EvalType::Int64
                     || t.numeric_rank() <= best.numeric_rank()
-                    || (*t == EvalType::Float64 && best == EvalType::Numeric)
+                    || (*t == EvalType::Float64
+                        && matches!(best, EvalType::Numeric | EvalType::BigNumeric))
             });
             if ok {
                 return Ok(best);

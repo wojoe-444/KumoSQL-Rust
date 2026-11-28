@@ -1,7 +1,7 @@
 //! Conditionals (IF, IFNULL, NULLIF, COALESCE, ZEROIFNULL), errors (ERROR, IFERROR, ISERROR, NULLIFERROR),
 //! nondeterministic functions, JSON (TO_JSON_STRING, JSON_VALUE, JSON_QUERY and the legacy JSON_EXTRACT pair) and
-//! digests (MD5, SHA1, SHA256, SHA512). FARM_FINGERPRINT and TYPEOF are declined: this evaluator cannot be sure of
-//! an exact answer (FarmHash) or that BigQuery has the function (TYPEOF).
+//! digests (MD5, SHA1, SHA256, SHA512, and FARM_FINGERPRINT through an exact port of FarmHash `Fingerprint64`).
+//! TYPEOF is declined: this evaluator cannot be sure that BigQuery has the function.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::Digest;
@@ -210,9 +210,23 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
             })
         }
         "FARM_FINGERPRINT" => {
-            return Err(unsup(
-                "FARM_FINGERPRINT (FarmHash is not implemented exactly here)",
-            ))
+            call.arity(1, 1)?;
+            let mut a = call.arg(c, 0, cx)?;
+            if a.lit == Lit::Null {
+                a = c.coerce(&a, &EvalType::String, "")?;
+            }
+            if !matches!(a.ty, EvalType::String | EvalType::Bytes) {
+                return Err(bad_signature(name, &[a]));
+            }
+            lift1(&a, EvalType::Int64, |x, _| {
+                Ok(match x {
+                    Value::String(s) => {
+                        Value::Int64(crate::farmhash::farm_fingerprint(s.as_bytes()))
+                    }
+                    Value::Bytes(b) => Value::Int64(crate::farmhash::farm_fingerprint(&b)),
+                    _ => Value::Null,
+                })
+            })
         }
         "TYPEOF" => {
             return Err(unsup(

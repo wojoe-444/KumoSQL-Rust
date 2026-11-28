@@ -34,7 +34,9 @@ pub mod datetime;
 mod engine;
 pub mod error;
 mod expr;
+pub mod farmhash;
 mod functions;
+pub mod numeric;
 mod runtime;
 pub mod types;
 pub mod value;
@@ -45,6 +47,7 @@ use kumosql_sql::{Query, Statement};
 
 pub use database::{results_bag_equal, results_equal, Database, EvalOptions, EvalResult, Table};
 pub use error::EvalFailure;
+pub use numeric::{BigNumeric, Numeric};
 pub use types::EvalType;
 pub use value::{format_double, group_key, Interval, Key, Value};
 

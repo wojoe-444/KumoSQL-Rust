@@ -797,6 +797,8 @@ impl<'a> Profiler<'a> {
                         TableFactor::NestedJoin { .. } => "join",
                         TableFactor::Pivot { .. } => "pivot",
                         TableFactor::Unpivot { .. } => "unpivot",
+                        TableFactor::MatchRecognize { .. } => "match_recognize",
+                        TableFactor::Align { .. } => "align",
                         _ => "source",
                     }
                     .to_string()

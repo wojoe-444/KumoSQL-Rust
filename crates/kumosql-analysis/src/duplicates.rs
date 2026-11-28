@@ -717,9 +717,10 @@ fn layer_factor(f: &mut TableFactor) {
                 }
             }
         }
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            layer_factor(table)
-        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => layer_factor(table),
         TableFactor::Unnest { array, .. } => layer_expr(array),
         _ => {}
     }
@@ -915,9 +916,10 @@ fn layer_tables(unit: &Unit) -> BTreeSet<String> {
                     walk(&j.relation, out);
                 }
             }
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                walk(table, out)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => walk(table, out),
             _ => {}
         }
     }

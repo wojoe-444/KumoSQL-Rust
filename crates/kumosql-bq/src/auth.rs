@@ -12,9 +12,12 @@
 //!
 //! A credentials file holds either an `authorized_user` (its refresh token is exchanged at
 //! Google's token endpoint through the injectable [`BqTransport`]) or a `service_account` key.
-//! A service account needs an RS256 signature, which this crate leaves to a [`JwtSigner`]
-//! supplied by the caller. Without a signer the call fails with a message naming the
-//! alternatives, rather than quietly using some other account's gcloud login.
+//! A service account's JWT assertion is signed with RS256 by the built-in, pure-Rust
+//! [`crate::rs256::RsaJwtSigner`] (PKCS#8 or PKCS#1 PEM keys), so a service-account JSON key in
+//! `GOOGLE_APPLICATION_CREDENTIALS` works with no extra setup. [`Authenticator::with_signer`]
+//! replaces the signer (an HSM, a KMS), and [`Authenticator::without_signer`] refuses
+//! service-account keys altogether with a message naming the alternatives, rather than quietly
+//! using some other account's gcloud login.
 //!
 //! [`ExecutionContext`] hashes the project, the configured location and the principal (a service
 //! account's e-mail, or the `account` of a user credential) into a cache namespace. Tokens and
@@ -49,9 +52,9 @@ pub const ENV_CREDENTIALS_JSON: &str = "GOOGLE_APPLICATION_CREDENTIALS_JSON";
 pub const ENV_CREDENTIALS_FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
 pub const ADC_FILE_NAME: &str = "application_default_credentials.json";
 
-const SERVICE_ACCOUNT_NEEDS_SIGNER: &str = "service account keys need an RS256 signer, which this \
-build of KumoSQL does not include; set BQ_ACCESS_TOKEN (for example from 'gcloud auth \
-print-access-token') or run 'gcloud auth application-default login'";
+const SERVICE_ACCOUNT_NEEDS_SIGNER: &str = "service account keys are turned off for this \
+authenticator (it was built without an RS256 signer); set BQ_ACCESS_TOKEN (for example from \
+'gcloud auth print-access-token') or run 'gcloud auth application-default login'";
 
 // ------------------------------------------------------------------------------ secrets
 
@@ -179,10 +182,12 @@ impl<T: TokenProvider + ?Sized> TokenProvider for Arc<T> {
 
 // ------------------------------------------------------------------- injectable pieces
 
-/// Signs a service-account JWT. Supply one (for example backed by the `rsa` or `ring` crate) to
-/// use service-account keys; the key never leaves the call.
+/// Signs a service-account JWT. [`crate::rs256::RsaJwtSigner`] (pure Rust) is the default; supply
+/// another one (a hardware or cloud key service) with [`Authenticator::with_signer`]. The key
+/// never leaves the call, and an error message must not contain any part of it.
 pub trait JwtSigner: Send + Sync {
-    /// RS256-sign `message` with the PEM (PKCS#8) `private_key`; return the raw signature.
+    /// RS256-sign `message` with the PEM (PKCS#8 or PKCS#1) `private_key`; return the raw
+    /// signature.
     fn sign_rs256(&self, private_key: &str, message: &[u8]) -> Result<Vec<u8>, String>;
 }
 
@@ -344,7 +349,7 @@ impl Authenticator {
             env: Arc::new(ProcessEnv),
             transport,
             commands: Arc::new(SystemCommandRunner),
-            signer: None,
+            signer: Some(Arc::new(crate::rs256::RsaJwtSigner)),
             explicit: None,
             scope: BIGQUERY_READONLY_SCOPE.to_string(),
             clock: system_clock(),
@@ -377,9 +382,16 @@ impl Authenticator {
         self.with_commands(Arc::new(NoCommands))
     }
 
-    /// Sign service-account JWTs with `signer`.
+    /// Sign service-account JWTs with `signer` instead of the built-in RS256 signer.
     pub fn with_signer(mut self, signer: Arc<dyn JwtSigner>) -> Self {
         self.signer = Some(signer);
+        self
+    }
+
+    /// Refuse service-account keys: no JWT is signed, and a service-account credential fails
+    /// with [`AuthError::Unsupported`] naming the alternatives.
+    pub fn without_signer(mut self) -> Self {
+        self.signer = None;
         self
     }
 
@@ -535,9 +547,9 @@ impl Authenticator {
         );
         let signature = signer
             .sign_rs256(private_key, signing_input.as_bytes())
-            .map_err(|_| AuthError::Invalid {
+            .map_err(|why| AuthError::Invalid {
                 origin: source,
-                reason: "the private key could not sign the token request".to_string(),
+                reason: sign_failure(&why),
             })?;
         let assertion = format!("{signing_input}.{}", base64url(&signature));
         let form = [
@@ -676,6 +688,20 @@ fn token_uri(info: &Value, source: CredentialSource) -> Result<String, AuthError
 }
 
 /// Base64url without padding (JWT encoding).
+/// Why signing failed, with the signer's own words only when they cannot be key material.
+fn sign_failure(why: &str) -> String {
+    let base = "the private key could not sign the token request";
+    let safe = !why.is_empty()
+        && why.len() <= 160
+        && !why.contains("-----")
+        && why.split_whitespace().all(|word| word.len() <= 24);
+    if safe {
+        format!("{base}: {why}")
+    } else {
+        base.to_string()
+    }
+}
+
 fn base64url(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -1137,7 +1163,8 @@ mod tests {
             empty_env(&dir).with(ENV_CREDENTIALS_JSON, key.to_string()),
             Arc::new(MockTransport::new()),
         )
-        .with_commands(gcloud.clone());
+        .with_commands(gcloud.clone())
+        .without_signer();
         let error = auth.resolve().unwrap_err();
         assert!(matches!(error, AuthError::Unsupported(_)));
         assert!(error.to_string().contains("BQ_ACCESS_TOKEN"));

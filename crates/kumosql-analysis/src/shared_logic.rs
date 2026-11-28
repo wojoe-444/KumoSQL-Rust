@@ -452,9 +452,10 @@ impl ReplaceWalker {
             TableFactor::Derived { subquery, .. } => self.query(subquery),
             TableFactor::NestedJoin { table, .. } => self.twj(table),
             TableFactor::Unnest { array, .. } => self.expr(array),
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                self.factor(table)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => self.factor(table),
             TableFactor::TableFunction { function, .. } => {
                 for a in &mut function.args {
                     if let FunctionArg::Expr(e) = a {

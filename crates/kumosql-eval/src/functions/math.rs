@@ -98,6 +98,22 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                         s.signum() * v::NUM_ONE
                     })
                 }),
+                EvalType::BigNumeric => lift1(&a, EvalType::BigNumeric, move |x, _| {
+                    let Value::BigNumeric(b) = x else {
+                        return Ok(Value::Null);
+                    };
+                    Ok(Value::BigNumeric(if abs {
+                        if b.is_negative() {
+                            crate::numeric::big_neg(&b)?
+                        } else {
+                            b
+                        }
+                    } else if b.is_zero() {
+                        b
+                    } else {
+                        crate::numeric::BigNumeric::from_i64(if b.is_negative() { -1 } else { 1 })
+                    }))
+                }),
                 EvalType::Float64 => lift1(&a, EvalType::Float64, move |x, _| {
                     let y = f(&x);
                     Ok(Value::Float64(if abs {
@@ -129,6 +145,20 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                             RoundMode::Floor
                         },
                     )?)
+                }),
+                EvalType::BigNumeric => lift1(&a, EvalType::BigNumeric, move |x, _| match x {
+                    Value::BigNumeric(b) => {
+                        Ok(Value::BigNumeric(crate::numeric::big_round_digits(
+                            &b,
+                            0,
+                            if ceil {
+                                RoundMode::Ceil
+                            } else {
+                                RoundMode::Floor
+                            },
+                        )?))
+                    }
+                    other => Ok(other),
                 }),
                 EvalType::Int64 | EvalType::Float64 => {
                     let a = coerce_to(c, name, &a, &EvalType::Float64)?;
@@ -684,17 +714,17 @@ fn round_or_trunc(c: &Compiler, call: &Call, cx: &Cx, is_round: bool) -> R<CExpr
     if value.lit == Lit::Null {
         value = c.coerce(&value, &EvalType::Float64, "")?;
     }
-    if !value.ty.is_numeric() {
+    if !value.ty.is_number() {
         return Err(bad_signature(&name, &[value]));
     }
     let digits = match digits {
         Some(d) => Some(coerce_to(c, &name, &d, &EvalType::Int64)?),
         None => None,
     };
-    let out_type = if value.ty == EvalType::Numeric {
-        EvalType::Numeric
-    } else {
-        EvalType::Float64
+    let out_type = match value.ty {
+        EvalType::Numeric => EvalType::Numeric,
+        EvalType::BigNumeric => EvalType::BigNumeric,
+        _ => EvalType::Float64,
     };
     if mode_null {
         return Ok(CExpr::typed_null(out_type));
@@ -718,6 +748,23 @@ fn round_or_trunc(c: &Compiler, call: &Call, cx: &Cx, is_round: bool) -> R<CExpr
         });
     }
     let mode = if is_round { mode } else { RoundMode::Trunc };
+    if out_type == EvalType::BigNumeric {
+        let big =
+            move |x: Value, d: i64| -> R<Value> {
+                match x {
+                    Value::BigNumeric(b) => Ok(Value::BigNumeric(
+                        crate::numeric::big_round_digits(&b, d.max(-120), mode)?,
+                    )),
+                    other => Ok(other),
+                }
+            };
+        return Ok(match digits {
+            None => lift1(&value, EvalType::BigNumeric, move |x, _| big(x, 0)),
+            Some(d) => lift2(&value, &d, EvalType::BigNumeric, move |x, d, _| {
+                big(x, d.as_i64().unwrap())
+            }),
+        });
+    }
     Ok(match digits {
         None => lift1(&value, EvalType::Numeric, move |x, _| {
             v::num_value(v::num_round_digits(v::num_of(&x)?, 0, mode)?)
