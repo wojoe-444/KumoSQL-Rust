@@ -1,0 +1,888 @@
+//! The loaded pipeline and every question asked of it.
+//!
+//! A [`Pipeline`] is a set of models and declared sources. The first question asked runs the
+//! analysis once (see [`crate::analysis`]): every model is read in dependency order so each model
+//! sees the output columns of the models it reads. From that come the dependency graph, column
+//! lineage with filters, consumption (every column a model reads anywhere) and dead columns.
+//!
+//! Everything is offline and read-only. What the analysis cannot see (an unparseable model, a
+//! `SELECT *` over a table with no known columns) is a diagnostic, and results that depend on it
+//! are withheld or marked unknown rather than guessed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::analysis::Analysis;
+use crate::lineage::LineageLimits;
+use crate::lineage_filters::ModelFilters;
+use crate::types::*;
+
+/// A declared column fact that cannot be read without running code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadDoc {
+    pub column: String,
+    pub attribute: String,
+    pub reason: String,
+    pub file: String,
+}
+
+/// A loaded Dataform project or folder of SQL.
+///
+/// The fields are public so a pipeline can be built by hand (tests, other loaders). The analysis
+/// is computed on first use and kept; call [`Pipeline::invalidate`] after changing a field.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Pipeline {
+    /// Models by key (`database.schema.name` without empty parts).
+    pub models: BTreeMap<String, Model>,
+    /// Declared sources by key.
+    pub sources: BTreeMap<String, Target>,
+    /// Declared columns of tables the project reads.
+    pub source_schema: SourceSchema,
+    /// What the loader could not read.
+    pub diagnostics: Vec<PipelineDiagnostic>,
+    pub default_project: String,
+    pub default_dataset: String,
+    pub default_assertion_dataset: String,
+    pub default_location: String,
+    /// The project's `vars` that are plain strings.
+    pub vars: BTreeMap<String, String>,
+    /// Declared column descriptions and attributes: table key -> column -> attribute -> text.
+    pub column_docs: BTreeMap<String, ColumnDocs>,
+    /// Where a declared fact came from when not a `.sqlx` config: table -> column -> attribute -> label.
+    pub column_doc_sources: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
+    /// Column facts written but not readable without running code.
+    pub column_doc_unread: BTreeMap<String, Vec<UnreadDoc>>,
+    /// Unique keys declarations state for sources.
+    pub source_unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+    /// Time limits for column tracing.
+    pub limits: LineageLimits,
+    #[serde(skip)]
+    pub(crate) analysis: OnceLock<Arc<Analysis>>,
+    #[serde(skip)]
+    pub(crate) resolver: OnceLock<Arc<TargetResolver>>,
+}
+
+impl Clone for Pipeline {
+    fn clone(&self) -> Self {
+        Pipeline {
+            models: self.models.clone(),
+            sources: self.sources.clone(),
+            source_schema: self.source_schema.clone(),
+            diagnostics: self.diagnostics.clone(),
+            default_project: self.default_project.clone(),
+            default_dataset: self.default_dataset.clone(),
+            default_assertion_dataset: self.default_assertion_dataset.clone(),
+            default_location: self.default_location.clone(),
+            vars: self.vars.clone(),
+            column_docs: self.column_docs.clone(),
+            column_doc_sources: self.column_doc_sources.clone(),
+            column_doc_unread: self.column_doc_unread.clone(),
+            source_unique_keys: self.source_unique_keys.clone(),
+            limits: self.limits,
+            analysis: self.analysis.clone(),
+            resolver: self.resolver.clone(),
+        }
+    }
+}
+
+/// A draft query traced against the project (see [`Pipeline::trace_sql`]).
+#[derive(Debug, Clone)]
+pub struct DraftTrace {
+    /// The parsed query. Boxed so the probe addresses stay valid while it is held.
+    pub query: Box<kumosql_sql::ast::Query>,
+    pub traced: crate::lineage::TracedQuery,
+    pub probes: HashMap<usize, crate::lineage::Probe>,
+}
+
+impl DraftTrace {
+    /// How a column reference node of [`DraftTrace::query`] resolved.
+    pub fn probe(&self, expr: &kumosql_sql::ast::Expr) -> Option<&crate::lineage::Probe> {
+        self.probes.get(&crate::lineage::expr_address(expr))
+    }
+}
+
+/// Options of [`Pipeline::report`].
+#[derive(Debug, Clone, Default)]
+pub struct ReportOptions {
+    /// Job-history reads that add observed edges.
+    pub observed_reads: Vec<crate::graph::ObservedRead>,
+    /// Reviewer verdicts for sampled accuracy (see [`crate::coverage::score_verdicts`]).
+    pub verdicts: BTreeMap<String, crate::coverage::Verdict>,
+    /// A release gate.
+    pub thresholds: Option<crate::coverage::Thresholds>,
+}
+
+impl Pipeline {
+    /// A pipeline of models and sources with no defaults.
+    pub fn new(
+        models: impl IntoIterator<Item = Model>,
+        sources: impl IntoIterator<Item = Target>,
+        source_schema: SourceSchema,
+    ) -> Self {
+        Pipeline {
+            models: models.into_iter().map(|m| (m.key(), m)).collect(),
+            sources: sources.into_iter().map(|t| (t.key(), t)).collect(),
+            source_schema,
+            limits: LineageLimits::from_env(),
+            ..Pipeline::default()
+        }
+    }
+
+    /// Forget the analysis (after changing models, sources or schema).
+    pub fn invalidate(&mut self) {
+        self.analysis = OnceLock::new();
+        self.resolver = OnceLock::new();
+    }
+
+    pub(crate) fn analysis(&self) -> &Analysis {
+        self.analysis
+            .get_or_init(|| Arc::new(crate::analysis::run(self)))
+    }
+
+    /// Whether the analysis has run.
+    pub fn is_analysed(&self) -> bool {
+        self.analysis.get().is_some()
+    }
+
+    fn resolver(&self) -> &TargetResolver {
+        self.resolver.get_or_init(|| {
+            Arc::new(TargetResolver::new(
+                self.models.keys().chain(self.sources.keys()).cloned(),
+            ))
+        })
+    }
+
+    // ---------------------------------------------------------------- names
+
+    /// The model or declared source a table reference names: the exact key, the key with the
+    /// project defaults, or a unique match on trailing parts. `None` when it names none or several.
+    pub fn resolve(&self, reference: &str) -> Option<String> {
+        let parts = split_reference(reference);
+        if parts.is_empty() {
+            return None;
+        }
+        let resolver = self.resolver();
+        let full = parts.join(".");
+        if let Some(key) = resolver.exact(&full) {
+            return Some(key);
+        }
+        let with_defaults: Option<String> = match parts.len() {
+            1 if !self.default_dataset.is_empty() => Some(if self.default_project.is_empty() {
+                format!("{}.{}", self.default_dataset, parts[0])
+            } else {
+                format!(
+                    "{}.{}.{}",
+                    self.default_project, self.default_dataset, parts[0]
+                )
+            }),
+            2 if !self.default_project.is_empty() => {
+                Some(format!("{}.{full}", self.default_project))
+            }
+            _ => None,
+        };
+        if let Some(key) = with_defaults.and_then(|k| resolver.exact(&k)) {
+            return Some(key);
+        }
+        resolver.resolve(&parts)
+    }
+
+    /// Exact resolution for observed (job history) references: no defaults and no suffix match,
+    /// except that a key without a project matches the default project.
+    pub fn resolve_observed(&self, reference: &str) -> Option<String> {
+        let parts = split_reference(reference);
+        if parts.is_empty() {
+            return None;
+        }
+        let resolver = self.resolver();
+        if let Some(key) = resolver.exact(&parts.join(".")) {
+            return Some(key);
+        }
+        if parts.len() == 3 && parts[0].eq_ignore_ascii_case(&self.default_project) {
+            return resolver.exact(&parts[1..].join("."));
+        }
+        None
+    }
+
+    /// Whether a reference matches several known tables.
+    pub fn is_ambiguous(&self, reference: &str) -> bool {
+        let parts = split_reference(reference);
+        self.resolver().is_ambiguous(&parts)
+    }
+
+    /// Keys of known tables a wildcard reference (`d.events_*`) matches.
+    pub fn wildcard_members(&self, reference: &str) -> Vec<String> {
+        let parts = split_reference(reference);
+        let Some(last) = parts.last() else {
+            return Vec::new();
+        };
+        if !last.contains('*') || parts[..parts.len() - 1].iter().any(|p| p.contains('*')) {
+            return Vec::new();
+        }
+        let prefix = last.split('*').next().unwrap_or("").to_lowercase();
+        let qualifiers: Vec<String> = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| p.to_lowercase())
+            .collect();
+        let mut out: Vec<String> = self
+            .models
+            .keys()
+            .chain(self.sources.keys())
+            .filter(|key| {
+                let kp: Vec<String> = key.to_lowercase().split('.').map(str::to_string).collect();
+                let (kq, kn) = kp.split_at(kp.len() - 1);
+                let (short, long) = if qualifiers.len() <= kq.len() {
+                    (&qualifiers[..], kq)
+                } else {
+                    (kq, &qualifiers[..])
+                };
+                long.ends_with(short)
+                    && kn[0].starts_with(&prefix)
+                    && glob_match(&last.to_lowercase(), &kn[0])
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    // ---------------------------------------------------------------- graph
+
+    /// Each model's parents (models and sources it reads or declares).
+    pub fn upstream(&self) -> &BTreeMap<String, BTreeSet<String>> {
+        &self.analysis().upstream
+    }
+
+    /// Each node's readers.
+    pub fn downstream(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = self
+            .models
+            .keys()
+            .map(|k| (k.clone(), BTreeSet::new()))
+            .collect();
+        for (key, parents) in self.upstream() {
+            for parent in parents {
+                out.entry(parent.clone()).or_default().insert(key.clone());
+            }
+        }
+        out
+    }
+
+    /// Models in dependency order; models on a cycle come last, by name (see [`Self::cyclic_models`]).
+    pub fn topological_order(&self) -> &[String] {
+        &self.analysis().order
+    }
+
+    /// Models on a dependency cycle.
+    pub fn cyclic_models(&self) -> Vec<String> {
+        let found: BTreeSet<String> = self
+            .analysis()
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "cycle")
+            .map(|d| d.model.clone())
+            .collect();
+        found.into_iter().collect()
+    }
+
+    /// Every table each model's statements read, including explicit reads of its own target.
+    pub fn table_reads(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let a = self.analysis();
+        let mut reads: BTreeMap<String, BTreeSet<String>> = a
+            .upstream
+            .iter()
+            .filter(|(k, parents)| a.parsed.contains(*k) || !parents.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, tables) in a.external_reads.iter().chain(a.statement_reads.iter()) {
+            reads
+                .entry(key.clone())
+                .or_default()
+                .extend(tables.iter().cloned());
+        }
+        reads
+    }
+
+    /// Explicit table targets of SQL statements (operations, pre/post operations, scripts).
+    pub fn table_writes(&self) -> BTreeMap<String, BTreeSet<String>> {
+        self.analysis().statement_writes.clone()
+    }
+
+    // ---------------------------------------------------------------- columns
+
+    /// A model's output column names (`*` last when some are unknown).
+    pub fn output_columns(&self, model: &str) -> Vec<String> {
+        self.analysis()
+            .outputs
+            .get(model)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Direct lineage: each model output column to the columns it is built from.
+    pub fn column_lineage(&self) -> &BTreeMap<ColumnRef, BTreeSet<ColumnRef>> {
+        &self.analysis().lineage
+    }
+
+    /// One-hop lineage of every output column, unknown ones included with their reason.
+    pub fn explain_lineage(&self) -> &BTreeMap<ColumnRef, ColumnLineage> {
+        &self.analysis().records
+    }
+
+    /// The filters of a model's query (`None`: could not be worked out or not traced).
+    pub fn model_filters(&self, model: &str) -> Option<&ModelFilters> {
+        self.analysis().filters.get(model).and_then(Option::as_ref)
+    }
+
+    /// Every column each model reads anywhere (select, filters, joins, grouping).
+    pub fn consumed_columns(&self) -> &BTreeMap<String, BTreeSet<ColumnRef>> {
+        &self.analysis().consumed
+    }
+
+    /// Trace a column back to source columns, reporting what is unknown on the way.
+    pub fn trace_column(&self, column: &ColumnRef) -> ColumnTrace {
+        let a = self.analysis();
+        let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        let mut unknown: BTreeMap<ColumnRef, String> = BTreeMap::new();
+        let mut filters: Vec<(String, ColumnFilter)> = Vec::new();
+        let mut filters_unknown = BTreeSet::new();
+        let mut pending: VecDeque<ColumnRef> = VecDeque::from([column.clone()]);
+        while let Some(item) = pending.pop_front() {
+            if !seen.insert(item.clone()) {
+                continue;
+            }
+            let (record, hop) = one_hop(&a.records, &item);
+            let Some(record) = record else {
+                match a.untraced_reason(&item, &self.models) {
+                    Some(reason) => {
+                        unknown.insert(item, reason);
+                    }
+                    None => {
+                        sources.insert(item);
+                    }
+                }
+                continue;
+            };
+            if record.status == LineageStatus::Unknown {
+                unknown.insert(
+                    item.clone(),
+                    record.reason.clone().unwrap_or_else(|| "unknown".into()),
+                );
+            }
+            match &record.filters {
+                None => {
+                    filters_unknown.insert(item.table.clone());
+                }
+                Some(found) => {
+                    for f in found {
+                        let entry = (item.table.clone(), f.clone());
+                        if !filters.contains(&entry) {
+                            filters.push(entry);
+                        }
+                    }
+                }
+            }
+            pending.extend(hop);
+        }
+        seen.remove(column);
+        sources.remove(column);
+        ColumnTrace {
+            column: column.clone(),
+            upstream: seen,
+            sources,
+            unknown: unknown.into_iter().collect(),
+            filters,
+            filters_unknown: filters_unknown.into_iter().collect(),
+        }
+    }
+
+    /// JSON-ready lineage rows.
+    pub fn lineage_report(&self) -> Vec<Value> {
+        let a = self.analysis();
+        a.records
+            .iter()
+            .map(|(r, record)| {
+                let mut row = json!({
+                    "node": r.table,
+                    "column": r.column,
+                    "sources": record.sources.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
+                    "transform": record.transform,
+                    "status": record.status,
+                    "complete": self.trace_column(r).complete(),
+                });
+                if let Some(reason) = &record.reason {
+                    row["reason"] = json!(reason);
+                }
+                match &record.filters {
+                    None => row["filters_unknown"] = json!(true),
+                    Some(found) => {
+                        row["filters"] =
+                            Value::Array(found.iter().map(ColumnFilter::to_json).collect())
+                    }
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// Every column, across models and sources, that feeds `column`.
+    pub fn upstream_columns(&self, column: &ColumnRef) -> BTreeSet<ColumnRef> {
+        let a = self.analysis();
+        let mut seen = BTreeSet::new();
+        let mut pending: VecDeque<ColumnRef> = one_hop(&a.records, column).1.into_iter().collect();
+        while let Some(item) = pending.pop_front() {
+            if seen.insert(item.clone()) {
+                pending.extend(one_hop(&a.records, &item).1);
+            }
+        }
+        seen
+    }
+
+    /// Every model column whose value is computed from `column` (value lineage only).
+    pub fn downstream_columns(&self, column: &ColumnRef) -> BTreeSet<ColumnRef> {
+        let a = self.analysis();
+        let index = reverse_index(&a.reverse);
+        let mut seen = BTreeSet::new();
+        let mut pending: VecDeque<ColumnRef> = reverse_hops(column, &a.reverse, &index, &a.records)
+            .into_iter()
+            .collect();
+        while let Some(item) = pending.pop_front() {
+            if seen.insert(item.clone()) {
+                pending.extend(reverse_hops(&item, &a.reverse, &index, &a.records));
+            }
+        }
+        seen
+    }
+
+    /// Output columns of intermediate models that no downstream model reads.
+    ///
+    /// Terminal models and assertions are never reported. A model is skipped when any reader could
+    /// not be analysed, sits on a cycle, or when its config reads columns it cannot read. Columns its
+    /// own config names (built-in assertions, partitioning, clustering, keys) count as used.
+    pub fn dead_columns(&self) -> BTreeMap<String, Vec<String>> {
+        let a = self.analysis();
+        let downstream = self.downstream();
+        let cyclic: BTreeSet<String> = self.cyclic_models().into_iter().collect();
+        let mut result = BTreeMap::new();
+        if a.blind {
+            return result;
+        }
+        for key in &a.order {
+            let readers = downstream.get(key).cloned().unwrap_or_default();
+            if readers.is_empty() || a.opaque_readers_of.contains(key) {
+                continue;
+            }
+            let model = self.models.get(key);
+            if model.is_some_and(|m| m.kind == ModelKind::Assertion) {
+                continue;
+            }
+            if readers
+                .iter()
+                .any(|r| !a.consumed.contains_key(r) || cyclic.contains(r))
+            {
+                continue;
+            }
+            let Some(outputs) = a.outputs.get(key) else {
+                continue;
+            };
+            if outputs.is_empty() || outputs.iter().any(|o| o == "*") {
+                continue;
+            }
+            if model.is_some_and(|m| !m.config_reads_unread.is_empty()) {
+                continue;
+            }
+            let mut used: BTreeSet<String> = readers
+                .iter()
+                .flat_map(|r| a.consumed.get(r).into_iter().flatten())
+                .filter(|c| &c.table == key)
+                .map(|c| c.column.to_lowercase())
+                .collect();
+            if let Some(m) = model {
+                used.extend(m.config_reads.iter().map(|w| w.to_lowercase()));
+            }
+            let dead: Vec<String> = outputs
+                .iter()
+                .filter(|c| !used.contains(&c.to_lowercase()))
+                .cloned()
+                .collect();
+            if !dead.is_empty() {
+                result.insert(key.clone(), dead);
+            }
+        }
+        result
+    }
+
+    // ---------------------------------------------------------------- diagnostics
+
+    /// Trace a draft query (one statement) against the project's known columns: every model's
+    /// outputs and the declared sources. Nothing is stored in the pipeline.
+    pub fn trace_sql(&self, sql: &str) -> crate::error::Result<DraftTrace> {
+        let query = Box::new(kumosql_sql::parse_query(sql).map_err(|e| {
+            crate::error::PipelineError::Invalid(format!("the query does not parse: {e}"))
+        })?);
+        let schema = crate::analysis::known_schema(self);
+        let catalog = crate::analysis::SchemaCatalog {
+            pipeline: self,
+            schema: &schema,
+        };
+        let deadline = LineageLimits::duration(self.limits.per_model_secs)
+            .map(|d| std::time::Instant::now() + d);
+        let (traced, probes) = crate::lineage::trace_query_with_probes(&query, &catalog, deadline)
+            .map_err(|_| {
+                crate::error::PipelineError::Invalid(
+                    "tracing the query took longer than the time limit".into(),
+                )
+            })?;
+        Ok(DraftTrace {
+            query,
+            traced,
+            probes,
+        })
+    }
+
+    /// Loader diagnostics followed by analysis diagnostics.
+    pub fn all_diagnostics(&self) -> Vec<PipelineDiagnostic> {
+        let mut out = self.diagnostics.clone();
+        out.extend(self.analysis().diagnostics.iter().cloned());
+        out
+    }
+
+    /// What the analysis could not see and which views that affects.
+    pub fn completeness(&self) -> CompletenessReport {
+        let entries: Vec<DiagnosticEntry> = self
+            .all_diagnostics()
+            .iter()
+            .map(diagnostic_entry)
+            .collect();
+        build_completeness(&entries, &[])
+    }
+
+    /// Statements seen in query models, and how many were analysed.
+    pub fn statement_counts(&self) -> (usize, usize) {
+        let a = self.analysis();
+        (a.statements_total, a.statements_matched)
+    }
+
+    /// The same per model.
+    pub fn statement_counts_by_model(&self) -> &BTreeMap<String, (usize, usize)> {
+        &self.analysis().statements_by_model
+    }
+
+    /// A JSON-serialisable summary of the whole analysis: order, cycles, reads, writes, dead
+    /// columns, lineage, diagnostics, the graph, completeness and coverage.
+    pub fn report(&self, options: &ReportOptions) -> Value {
+        let diagnostics: Vec<DiagnosticEntry> = self
+            .all_diagnostics()
+            .iter()
+            .map(diagnostic_entry)
+            .collect();
+        let graph =
+            crate::graph::build_query_graph(self, &options.observed_reads, &Default::default());
+        let observed_gaps = graph.observed_gaps();
+        let completeness = build_completeness(&diagnostics, &observed_gaps);
+        let lineage_rows = self.lineage_report();
+        let cyclic = self.cyclic_models();
+        let graph_json = graph.to_json();
+        let mut report = json!({
+            "models": self.models.len(),
+            "sources": self.sources.keys().collect::<Vec<_>>(),
+            "order": self.topological_order(),
+            "order_complete": cyclic.is_empty(),
+            "cyclic_models": cyclic,
+            "upstream": self.upstream(),
+            "table_reads": self.table_reads(),
+            "table_writes": self.table_writes(),
+            "dead_columns": self.dead_columns(),
+            "column_lineage": lineage_rows,
+            "diagnostics": diagnostics,
+            "diagnostic_summary": summarize(&diagnostics),
+            "graph": graph_json,
+            "completeness": completeness,
+        });
+        let coverage = crate::coverage::build_coverage(
+            &report,
+            self.statement_counts(),
+            &options.verdicts,
+            None,
+            options.thresholds.as_ref(),
+            false,
+        );
+        report["coverage"] = serde_json::to_value(coverage).unwrap_or(Value::Null);
+        report
+    }
+}
+
+// ------------------------------------------------------------------------ resolver
+
+/// Resolve full, dataset-qualified or bare names to known keys, case-insensitively.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TargetResolver {
+    exact: HashMap<String, Vec<String>>,
+    by_suffix: HashMap<String, BTreeSet<String>>,
+}
+
+impl TargetResolver {
+    pub(crate) fn new(keys: impl Iterator<Item = String>) -> Self {
+        let mut resolver = TargetResolver::default();
+        for key in keys {
+            let lower = key.to_lowercase();
+            let parts: Vec<&str> = lower.split('.').collect();
+            resolver
+                .exact
+                .entry(lower.clone())
+                .or_default()
+                .push(key.clone());
+            for start in 0..parts.len() {
+                resolver
+                    .by_suffix
+                    .entry(parts[start..].join("."))
+                    .or_default()
+                    .insert(key.clone());
+            }
+        }
+        resolver
+    }
+
+    pub(crate) fn exact(&self, name: &str) -> Option<String> {
+        match self.exact.get(&name.to_lowercase()) {
+            Some(keys) if keys.len() == 1 => Some(keys[0].clone()),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, parts: &[String], start: usize) -> Vec<&String> {
+        let suffix = parts[start..].join(".").to_lowercase();
+        let Some(found) = self.by_suffix.get(&suffix) else {
+            return Vec::new();
+        };
+        found
+            .iter()
+            .filter(|key| start == 0 || key.split('.').count() <= parts.len() - start)
+            .collect()
+    }
+
+    /// Most specific spelling first, then dropping leading qualifiers. A dropped qualifier only
+    /// matches a key with no more qualifiers than are left: `raw.orders` is not `p.staging.orders`.
+    pub(crate) fn resolve(&self, parts: &[String]) -> Option<String> {
+        for start in 0..parts.len() {
+            let found = self.matches(parts, start);
+            if found.len() == 1 {
+                return Some(found[0].clone());
+            }
+            if !found.is_empty() {
+                return None;
+            }
+        }
+        None
+    }
+
+    pub(crate) fn is_ambiguous(&self, parts: &[String]) -> bool {
+        for start in 0..parts.len() {
+            let found = self.matches(parts, start);
+            if !found.is_empty() {
+                return found.len() > 1;
+            }
+        }
+        false
+    }
+}
+
+/// A table reference split into its parts: backticks removed, `project:dataset.table` read, a
+/// partition or snapshot decorator (`$20260101`, `@123`) dropped.
+pub fn split_reference(reference: &str) -> Vec<String> {
+    let text = reference.trim().replace('`', "");
+    let text = text.replacen(':', ".", 1);
+    let mut parts: Vec<String> = text
+        .split('.')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if let Some(last) = parts.last_mut() {
+        if let Some(cut) = last.find(['$', '@']) {
+            if cut > 0 {
+                last.truncate(cut);
+            }
+        }
+    }
+    parts
+}
+
+/// The decorator of a reference (`$20260101`), if any.
+pub fn reference_decorator(reference: &str) -> Option<String> {
+    let text = reference.trim().replace('`', "");
+    let last = text.rsplit('.').next()?;
+    let cut = last.find(['$', '@'])?;
+    (cut > 0).then(|| last[cut..].to_string())
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let regex = format!(
+        "^{}$",
+        regex::escape(pattern)
+            .replace("\\*", ".*")
+            .replace("\\?", ".")
+    );
+    regex::Regex::new(&regex).is_ok_and(|r| r.is_match(text))
+}
+
+// ------------------------------------------------------------------------ hops
+
+/// A column that is exactly one source column, unchanged: a field of it is the same field of the source.
+pub(crate) fn narrows(record: Option<&ColumnLineage>) -> bool {
+    record.is_some_and(|r| {
+        r.status == LineageStatus::Traced
+            && matches!(r.transform, Transform::Passthrough | Transform::Rename)
+            && r.sources.len() == 1
+            && r.sources.iter().next().is_some_and(|s| s.path.is_empty())
+    })
+}
+
+/// The record of `r` and the columns it is built from, one hop back. A struct field of a model
+/// column takes its root column's record, narrowed when that column is a plain copy.
+pub(crate) fn one_hop<'a>(
+    records: &'a BTreeMap<ColumnRef, ColumnLineage>,
+    r: &ColumnRef,
+) -> (Option<&'a ColumnLineage>, BTreeSet<ColumnRef>) {
+    if let Some(record) = records.get(r) {
+        return (Some(record), record.sources.clone());
+    }
+    if r.path.is_empty() {
+        return (None, BTreeSet::new());
+    }
+    let Some(record) = records.get(&r.root()) else {
+        return (None, BTreeSet::new());
+    };
+    if narrows(Some(record)) {
+        let source = record.sources.iter().next().expect("one source");
+        let narrowed =
+            ColumnRef::with_path(source.table.clone(), source.column.clone(), r.path.clone());
+        return (Some(record), [narrowed].into_iter().collect());
+    }
+    (Some(record), record.sources.clone())
+}
+
+pub(crate) type ReverseIndex = HashMap<(String, String), Vec<ColumnRef>>;
+
+/// Keys of a reverse lineage map by table and lower-cased root column.
+pub(crate) fn reverse_index(edges: &BTreeMap<ColumnRef, BTreeSet<ColumnRef>>) -> ReverseIndex {
+    let mut index: ReverseIndex = HashMap::new();
+    for r in edges.keys() {
+        index
+            .entry((r.table.clone(), r.column.to_lowercase()))
+            .or_default()
+            .push(r.clone());
+    }
+    index
+}
+
+/// The model columns built from `r`, one hop on: those whose source is the same field, one
+/// inside it or around it. A plain copy keeps the field path of `r`.
+pub(crate) fn reverse_hops(
+    r: &ColumnRef,
+    edges: &BTreeMap<ColumnRef, BTreeSet<ColumnRef>>,
+    index: &ReverseIndex,
+    records: &BTreeMap<ColumnRef, ColumnLineage>,
+) -> BTreeSet<ColumnRef> {
+    let mut out = BTreeSet::new();
+    for key in index
+        .get(&(r.table.clone(), r.column.to_lowercase()))
+        .into_iter()
+        .flatten()
+    {
+        if !key.overlaps(r) {
+            continue;
+        }
+        for dest in &edges[key] {
+            let copy = key.path.is_empty() && !r.path.is_empty() && narrows(records.get(dest));
+            if copy {
+                out.insert(ColumnRef::with_path(
+                    dest.table.clone(),
+                    dest.column.clone(),
+                    r.path.clone(),
+                ));
+            } else {
+                out.insert(dest.clone());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_references() {
+        assert_eq!(split_reference("`p.d.t`"), ["p", "d", "t"]);
+        assert_eq!(split_reference("p:d.t$20260101"), ["p", "d", "t"]);
+        assert_eq!(
+            reference_decorator("p.d.t$20260101").as_deref(),
+            Some("$20260101")
+        );
+        assert_eq!(reference_decorator("p.d.t"), None);
+    }
+
+    #[test]
+    fn resolver_prefers_specific_and_refuses_ambiguity() {
+        let r = TargetResolver::new(
+            ["p.staging.orders", "p.raw.orders", "p.raw.users"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        let parts = |s: &str| split_reference(s);
+        assert_eq!(
+            r.resolve(&parts("raw.orders")).as_deref(),
+            Some("p.raw.orders")
+        );
+        assert_eq!(r.resolve(&parts("users")).as_deref(), Some("p.raw.users"));
+        assert_eq!(r.resolve(&parts("orders")), None);
+        assert!(r.is_ambiguous(&parts("orders")));
+        assert_eq!(
+            r.resolve(&parts("other.p.raw.orders")).as_deref(),
+            Some("p.raw.orders")
+        );
+        let short = TargetResolver::new(["ds.orders"].iter().map(|s| s.to_string()));
+        assert_eq!(
+            short.resolve(&parts("proj.ds.orders")).as_deref(),
+            Some("ds.orders")
+        );
+        assert_eq!(short.resolve(&parts("x.y.orders")), None);
+    }
+
+    #[test]
+    fn pipeline_resolution_uses_defaults_and_wildcards() {
+        let mut p = Pipeline::new(
+            [Model::new(
+                Target::new("p", "d", "events_2026"),
+                ModelKind::Table,
+                "SELECT 1 AS x",
+            )],
+            [
+                Target::new("p", "d", "events_2025"),
+                Target::new("p", "e", "other"),
+            ],
+            SourceSchema::new(),
+        );
+        p.default_project = "p".into();
+        p.default_dataset = "d".into();
+        assert_eq!(p.resolve("events_2025").as_deref(), Some("p.d.events_2025"));
+        assert_eq!(
+            p.resolve("`d.events_2026`").as_deref(),
+            Some("p.d.events_2026")
+        );
+        assert_eq!(
+            p.wildcard_members("d.events_*"),
+            ["p.d.events_2025", "p.d.events_2026"]
+        );
+        assert_eq!(
+            p.resolve_observed("p.d.events_2025").as_deref(),
+            Some("p.d.events_2025")
+        );
+        assert_eq!(p.resolve_observed("events_2025"), None);
+    }
+}

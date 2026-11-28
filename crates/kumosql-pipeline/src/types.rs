@@ -1,0 +1,918 @@
+//! Value types shared by the pipeline modules, and the completeness rules that keep failures local.
+//!
+//! Mirrors `kumosql.pipeline_types` and `kumosql.resilience`: one unreadable asset becomes a
+//! [`PipelineDiagnostic`], never a lost report, and [`build_completeness`] says which views
+//! (graph, lineage, impact, dead columns) such a gap makes unreliable.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+/// Declared columns of tables the project reads but does not build: table key -> column -> type.
+///
+/// Column order is kept (a `SELECT *` over the table expands in this order).
+pub type SourceSchema = BTreeMap<String, IndexMap<String, String>>;
+
+/// Declared column facts: column -> attribute (`description`, `timezone`, `unit`, `scale`) -> text.
+pub type ColumnDocs = IndexMap<String, IndexMap<String, String>>;
+
+// ------------------------------------------------------------------------ targets
+
+/// A BigQuery table identity; empty parts are unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Target {
+    /// The project (`database` in Dataform).
+    pub database: String,
+    /// The dataset (`schema` in Dataform).
+    pub schema: String,
+    pub name: String,
+}
+
+impl Target {
+    pub fn new(
+        database: impl Into<String>,
+        schema: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Target {
+            database: database.into(),
+            schema: schema.into(),
+            name: name.into(),
+        }
+    }
+
+    /// `database.schema.name` without the empty parts, spelled as written.
+    pub fn key(&self) -> String {
+        [&self.database, &self.schema, &self.name]
+            .iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// The lower-cased key, which tables are compared by.
+    pub fn canonical_key(&self) -> String {
+        self.key().to_lowercase()
+    }
+
+    /// The table as SQL: `` `database.schema.name` ``.
+    pub fn sql(&self) -> String {
+        format!("`{}`", self.key())
+    }
+
+    /// The project.
+    pub fn project(&self) -> &str {
+        &self.database
+    }
+
+    /// The dataset.
+    pub fn dataset(&self) -> &str {
+        &self.schema
+    }
+
+    /// From a dotted key (`p.d.t`, `d.t` or `t`).
+    pub fn from_key(key: &str) -> Self {
+        let parts: Vec<&str> = key.split('.').collect();
+        match parts.as_slice() {
+            [name] => Target::new("", "", *name),
+            [schema, name] => Target::new("", *schema, *name),
+            [rest @ .., schema, name] => Target::new(rest.join("."), *schema, *name),
+            [] => Target::default(),
+        }
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.key())
+    }
+}
+
+// ------------------------------------------------------------------------ models
+
+/// What kind of action a model is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    Table,
+    View,
+    Incremental,
+    Assertion,
+    Operations,
+    Declaration,
+    MaterializedView,
+    /// A Dataform unit test (`type: "test"`).
+    Test,
+    /// A plain `.sql` file of a folder of BigQuery SQL.
+    Sql,
+    /// The config's `type` is computed: the node could be an incremental table.
+    Unknown,
+}
+
+impl ModelKind {
+    /// From a Dataform config `type` (or a compiled graph's table `type`).
+    pub fn parse(text: &str) -> Option<ModelKind> {
+        Some(match text.trim().to_ascii_lowercase().as_str() {
+            "table" => ModelKind::Table,
+            "view" => ModelKind::View,
+            "incremental" => ModelKind::Incremental,
+            "assertion" => ModelKind::Assertion,
+            "operations" | "operation" => ModelKind::Operations,
+            "declaration" => ModelKind::Declaration,
+            "materialized_view" | "materialized" => ModelKind::MaterializedView,
+            "test" => ModelKind::Test,
+            "sql" => ModelKind::Sql,
+            "unknown" => ModelKind::Unknown,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelKind::Table => "table",
+            ModelKind::View => "view",
+            ModelKind::Incremental => "incremental",
+            ModelKind::Assertion => "assertion",
+            ModelKind::Operations => "operations",
+            ModelKind::Declaration => "declaration",
+            ModelKind::MaterializedView => "materialized_view",
+            ModelKind::Test => "test",
+            ModelKind::Sql => "sql",
+            ModelKind::Unknown => "unknown",
+        }
+    }
+
+    /// Whether the model's SQL is one query whose result is the table.
+    pub fn is_query(self) -> bool {
+        !matches!(self, ModelKind::Operations | ModelKind::Declaration)
+    }
+}
+
+impl fmt::Display for ModelKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One pipeline node: a table, view, incremental table, assertion or operation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    /// The action's name (the file stem or the config's `name`).
+    pub name: String,
+    pub target: Target,
+    pub kind: ModelKind,
+    /// The query (refs resolved, other interpolations masked). For an incremental table this is the
+    /// full-refresh query; [`Model::incremental_sql`] holds the incremental one.
+    pub sql: String,
+    /// The file text as read (the whole `.sqlx`, or the compiled query).
+    pub raw_text: String,
+    /// The project-relative file, forward slashes on every platform.
+    pub path: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    /// `disabled: true`: Dataform compiles the action but does not run it.
+    pub disabled: bool,
+    /// An operations action that `hasOutput`.
+    pub has_output: bool,
+    /// Dependencies the config or compilation declares (`dependencies`, `dependencyTargets`, refs).
+    pub dependencies: Vec<Target>,
+    /// `pre_operations` statements, refs resolved.
+    pub pre_operations: Vec<String>,
+    /// `post_operations` statements, refs resolved.
+    pub post_operations: Vec<String>,
+    /// The query an incremental table runs after its first run (and its pre/post operations).
+    pub incremental_sql: Vec<String>,
+    /// The SQL of `${when(incremental(), ...)}` branches, as resolved.
+    pub incremental_conditions: Vec<String>,
+    /// The query as an incremental run renders it (only when it differs from `sql`).
+    pub incremental_query: Option<String>,
+    /// Dataform expressions left masked in `sql`, as written (`${...}`).
+    pub masked_expressions: Vec<String>,
+    /// The sentinel standing for each masked expression (`__sqlx_token_000__`), same order.
+    pub masked_tokens: Vec<String>,
+    pub partition_by: Option<String>,
+    pub cluster_by: Vec<String>,
+    /// `assertions: {nonNull}`.
+    pub non_null: Vec<String>,
+    /// `uniqueKey`, `assertions: {uniqueKey, uniqueKeys}`.
+    pub unique_keys: Vec<Vec<String>>,
+    /// Declared column docs from the config's `columns` block.
+    pub columns_doc: ColumnDocs,
+    /// Lower-case words of config values that read the table's own columns (assertions,
+    /// partitioning, clustering, `uniqueKey`, `updatePartitionFilter`).
+    pub config_reads: Vec<String>,
+    /// Config keys that read columns but are computed.
+    pub config_reads_unread: Vec<String>,
+}
+
+impl Model {
+    /// A model with everything but its target, kind and SQL empty.
+    pub fn new(target: Target, kind: ModelKind, sql: impl Into<String>) -> Self {
+        let sql = sql.into();
+        Model {
+            name: target.name.clone(),
+            target,
+            kind,
+            raw_text: sql.clone(),
+            sql,
+            path: None,
+            description: None,
+            tags: Vec::new(),
+            disabled: false,
+            has_output: false,
+            dependencies: Vec::new(),
+            pre_operations: Vec::new(),
+            post_operations: Vec::new(),
+            incremental_sql: Vec::new(),
+            incremental_conditions: Vec::new(),
+            incremental_query: None,
+            masked_expressions: Vec::new(),
+            masked_tokens: Vec::new(),
+            partition_by: None,
+            cluster_by: Vec::new(),
+            non_null: Vec::new(),
+            unique_keys: Vec::new(),
+            columns_doc: ColumnDocs::new(),
+            config_reads: Vec::new(),
+            config_reads_unread: Vec::new(),
+        }
+    }
+
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into().replace('\\', "/"));
+        self
+    }
+
+    pub fn key(&self) -> String {
+        self.target.key()
+    }
+
+    pub fn is_query(&self) -> bool {
+        self.kind.is_query()
+    }
+
+    /// Every statement besides `sql` that reads tables: pre/post operations and the incremental branch.
+    pub fn scripts(&self) -> impl Iterator<Item = &String> {
+        self.pre_operations
+            .iter()
+            .chain(self.post_operations.iter())
+            .chain(self.incremental_sql.iter())
+    }
+
+    /// `(sentinel, original)` for every masked expression.
+    pub fn masked_tokens_pairs(&self) -> Vec<(String, String)> {
+        self.masked_tokens
+            .iter()
+            .cloned()
+            .zip(self.masked_expressions.iter().cloned())
+            .collect()
+    }
+
+    /// Whether the model builds a table other actions can read.
+    pub fn builds_a_table(&self) -> bool {
+        self.kind != ModelKind::Assertion
+            && !(self.kind == ModelKind::Operations && !self.has_output)
+    }
+}
+
+// ------------------------------------------------------------------------ columns
+
+/// A column of a table or model, optionally narrowed to a field inside a STRUCT column.
+///
+/// `column` is the root column the table stores; `path` names the struct fields read below it,
+/// outermost first: `widget.asset.id` is `ColumnRef(t, "widget", ["asset", "id"])`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ColumnRef {
+    pub table: String,
+    pub column: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+}
+
+impl ColumnRef {
+    pub fn new(table: impl Into<String>, column: impl Into<String>) -> Self {
+        ColumnRef {
+            table: table.into(),
+            column: column.into(),
+            path: Vec::new(),
+        }
+    }
+
+    pub fn with_path(
+        table: impl Into<String>,
+        column: impl Into<String>,
+        path: Vec<String>,
+    ) -> Self {
+        ColumnRef {
+            table: table.into(),
+            column: column.into(),
+            path,
+        }
+    }
+
+    /// The whole root column, with no field path.
+    pub fn root(&self) -> ColumnRef {
+        ColumnRef::new(self.table.clone(), self.column.clone())
+    }
+
+    /// The column with its field path, `widget.asset.id`.
+    pub fn dotted(&self) -> String {
+        std::iter::once(self.column.as_str())
+            .chain(self.path.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// Whether the two read the same stored value: same column, and one path is a prefix of the other.
+    pub fn overlaps(&self, other: &ColumnRef) -> bool {
+        self.table == other.table
+            && self.column.eq_ignore_ascii_case(&other.column)
+            && path_overlap(&self.path, &other.path)
+    }
+
+    /// JSON row `{node, column[, field]}`.
+    pub fn to_row(&self) -> serde_json::Value {
+        let mut row = serde_json::json!({"node": self.table, "column": self.column});
+        if !self.path.is_empty() {
+            row["field"] = serde_json::Value::String(self.path.join("."));
+        }
+        row
+    }
+}
+
+impl fmt::Display for ColumnRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.table, self.dotted())
+    }
+}
+
+/// Whether one struct field path is a prefix of the other (an empty path is the whole column).
+pub fn path_overlap(left: &[String], right: &[String]) -> bool {
+    left.iter()
+        .zip(right.iter())
+        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// How a column was resolved one hop back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageStatus {
+    /// Built from its sources.
+    Traced,
+    /// Reads no column at all (a literal, `COUNT(*)`).
+    Constant,
+    /// Could not be traced; the reason says why.
+    Unknown,
+}
+
+/// The strongest step a column's value goes through inside one model.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Transform {
+    /// The same column under the same name.
+    #[default]
+    Passthrough,
+    /// The same column under another name.
+    Rename,
+    /// An expression of its sources.
+    Computed,
+    /// An aggregate (`SUM`, `COUNT(x)`, ...).
+    Aggregated,
+    /// A window function.
+    Windowed,
+    /// A literal or something that reads no column.
+    Literal,
+    /// The column of a set operation (`UNION`, `INTERSECT`, `EXCEPT`).
+    Union,
+    Unknown,
+}
+
+impl Transform {
+    /// Order of strength for the per-model maximum (literal, union and unknown are not ranked).
+    pub fn rank(self) -> u8 {
+        match self {
+            Transform::Passthrough => 0,
+            Transform::Rename => 1,
+            Transform::Computed => 2,
+            Transform::Aggregated => 3,
+            Transform::Windowed => 4,
+            Transform::Literal | Transform::Union | Transform::Unknown => 0,
+        }
+    }
+
+    /// The stronger of two ranked transforms.
+    pub fn max(self, other: Transform) -> Transform {
+        if other.rank() > self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Transform::Passthrough => "passthrough",
+            Transform::Rename => "rename",
+            Transform::Computed => "computed",
+            Transform::Aggregated => "aggregated",
+            Transform::Windowed => "windowed",
+            Transform::Literal => "literal",
+            Transform::Union => "union",
+            Transform::Unknown => "unknown",
+        }
+    }
+}
+
+/// How one model output column is built, one hop back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnLineage {
+    pub column: ColumnRef,
+    pub sources: BTreeSet<ColumnRef>,
+    pub status: LineageStatus,
+    pub transform: Transform,
+    /// Why the column is unknown (`unexpanded_star`, `unknown_column`, `lineage_skipped`, ...).
+    pub reason: Option<String>,
+    /// The conditions that limit which rows reach this column (`None`: could not be worked out).
+    pub filters: Option<Vec<ColumnFilter>>,
+}
+
+impl ColumnLineage {
+    /// Whether this hop is fully known.
+    pub fn complete(&self) -> bool {
+        self.status != LineageStatus::Unknown
+    }
+}
+
+/// Which clause a filter was written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterKind {
+    Where,
+    /// An `ON` or `USING` of a join.
+    Join,
+    Having,
+    Qualify,
+    /// An `EXISTS (subquery)` condition.
+    Exists,
+    /// An `x IN (subquery)` condition.
+    InSubquery,
+}
+
+/// How a filter acts on the output rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterEffect {
+    /// Rows that fail it do not reach the output.
+    LimitsRows,
+    /// It decides which rows pair up in an outer join; rows without a match stay.
+    MatchesOnly,
+    /// Inside the right side of `EXCEPT`: it decides which rows are removed.
+    ExcludesRows,
+    /// Inside a scalar subquery one column is computed with.
+    FeedsValue,
+}
+
+impl FilterEffect {
+    fn order(self) -> u8 {
+        match self {
+            FilterEffect::LimitsRows => 0,
+            FilterEffect::ExcludesRows => 1,
+            FilterEffect::MatchesOnly => 2,
+            FilterEffect::FeedsValue => 3,
+        }
+    }
+
+    /// Whether the filter can drop rows of the output.
+    pub fn drops_rows(self) -> bool {
+        matches!(self, FilterEffect::LimitsRows | FilterEffect::ExcludesRows)
+    }
+
+    /// The more row-limiting of two effects.
+    pub fn strongest(self, other: FilterEffect) -> FilterEffect {
+        if other.order() < self.order() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// What a filter reads, relative to the column it is attached to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterTouch {
+    /// It reads one of the column's own sources.
+    TracedColumn,
+    /// It reads a column of a table the column's value does not come from (a joined input).
+    JoinedColumn,
+    /// It reads other columns of the tables the column comes from.
+    OtherColumn,
+    /// It reads no column (`WHERE TRUE`, `WHERE 1 = 0`).
+    Constant,
+    /// Not yet attached to a column.
+    Unattributed,
+}
+
+/// One condition that limits which rows reach an output column.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ColumnFilter {
+    pub kind: FilterKind,
+    /// The condition as SQL (masked Dataform expressions put back).
+    pub condition: String,
+    /// The query it was written in: `main`, a CTE name, `subquery <alias>`, with `branch N`.
+    pub scope: String,
+    /// The source columns it reads.
+    pub columns: Vec<ColumnRef>,
+    pub effect: FilterEffect,
+    /// False when some column of the condition could not be attributed.
+    pub columns_complete: bool,
+    /// Written inside `${when(incremental(), ...)}`: only the incremental run applies it.
+    pub incremental_only: bool,
+    /// What it reads relative to the column it is attached to.
+    pub touches: FilterTouch,
+}
+
+impl ColumnFilter {
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut row = serde_json::json!({
+            "kind": self.kind,
+            "condition": self.condition,
+            "scope": self.scope,
+            "effect": self.effect,
+            "columns": self.columns.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
+            "touches": self.touches,
+        });
+        if !self.columns_complete {
+            row["columns_complete"] = serde_json::Value::Bool(false);
+        }
+        if self.incremental_only {
+            row["incremental_only"] = serde_json::Value::Bool(true);
+        }
+        row
+    }
+}
+
+/// Everything upstream of one column, with untraceable parts kept apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnTrace {
+    pub column: ColumnRef,
+    pub upstream: BTreeSet<ColumnRef>,
+    /// Columns the trace ended on that no pipeline model produces.
+    pub sources: BTreeSet<ColumnRef>,
+    /// Columns on the way whose own inputs could not be traced, with the reason.
+    pub unknown: Vec<(ColumnRef, String)>,
+    /// The filters on the way, each with the model it was written in.
+    pub filters: Vec<(String, ColumnFilter)>,
+    /// Models whose conditions could not be worked out.
+    pub filters_unknown: Vec<String>,
+}
+
+impl ColumnTrace {
+    pub fn complete(&self) -> bool {
+        self.unknown.is_empty()
+    }
+}
+
+/// One thing the analysis could not see or wants to say about an asset.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PipelineDiagnostic {
+    /// The model key or asset path it is about (empty: the whole project).
+    pub model: String,
+    pub code: String,
+    pub message: String,
+}
+
+impl PipelineDiagnostic {
+    pub fn new(
+        model: impl Into<String>,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        PipelineDiagnostic {
+            model: model.into(),
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+// ------------------------------------------------------------------------ completeness
+
+/// Diagnostic codes meaning "this asset was not (fully) analyzed".
+pub const ASSET_FAILURE_CODES: &[&str] = &[
+    "read_error",
+    "unreadable_directory",
+    "settings_unreadable",
+    "invalid_entry",
+    "duplicate_model",
+    "sqlx_parse_error",
+    "unsupported_ref",
+    "dynamic_config",
+    "parse_error",
+    "no_query",
+    "qualify_error",
+    "lineage_error",
+    "lineage_skipped",
+    "unexpanded_star",
+    "section_failed",
+    "cycle",
+    "unknown_reads",
+    "unresolved_template",
+    "skipped_statements",
+    "unparsed_operation",
+    "ambiguous_reference",
+    "insert_target_columns",
+    "template_columns",
+    "linked_path",
+    "path_rejected",
+];
+
+/// Views a gap can make unreliable.
+pub const VIEWS: &[&str] = &["graph", "lineage", "impact", "dead_columns"];
+
+fn effects_of(code: &str) -> Vec<String> {
+    let views: &[&str] = match code {
+        "cycle" => &["graph", "impact"],
+        "external_tables" => &["lineage"],
+        "lineage_skipped" | "insert_target_columns" => &["lineage", "impact", "dead_columns"],
+        "template_columns" => &["impact", "dead_columns"],
+        "dynamic_config" => &[],
+        _ => VIEWS,
+    };
+    views.iter().map(|v| v.to_string()).collect()
+}
+
+fn gap_kind(code: &str) -> &str {
+    match code {
+        "read_error"
+        | "unreadable_directory"
+        | "settings_unreadable"
+        | "invalid_entry"
+        | "linked_path"
+        | "path_rejected" => "inaccessible",
+        "parse_error" | "no_query" | "sqlx_parse_error" | "unsupported_ref" | "qualify_error"
+        | "lineage_error" => "parse_error",
+        "dynamic_config" | "ambiguous_reference" | "external_tables" | "unresolved_template" => {
+            "unmatched_reference"
+        }
+        "lineage_skipped" => "lineage_skipped",
+        "unknown_reads" => "unattributed_reads",
+        other => other,
+    }
+}
+
+/// Whether a diagnostic code means the asset was not fully analyzed.
+pub fn is_asset_failure(code: &str) -> bool {
+    ASSET_FAILURE_CODES.contains(&code)
+}
+
+/// The JSON shape of a diagnostic for reports and the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticEntry {
+    pub asset: String,
+    pub model: String,
+    pub code: String,
+    pub message: String,
+    pub analysis_incomplete: bool,
+    /// `error` for an asset failure, `info` otherwise.
+    pub severity: String,
+    /// The views the diagnostic makes unreliable.
+    pub effect: Vec<String>,
+}
+
+/// [`DiagnosticEntry`] of a diagnostic.
+pub fn diagnostic_entry(diagnostic: &PipelineDiagnostic) -> DiagnosticEntry {
+    let failure = is_asset_failure(&diagnostic.code);
+    DiagnosticEntry {
+        asset: diagnostic.model.clone(),
+        model: diagnostic.model.clone(),
+        code: diagnostic.code.clone(),
+        message: diagnostic.message.clone(),
+        analysis_incomplete: failure,
+        severity: if failure { "error" } else { "info" }.to_string(),
+        effect: effects_of(&diagnostic.code),
+    }
+}
+
+/// Counts of a list of diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSummary {
+    pub count: usize,
+    pub assets_not_analyzed: usize,
+    pub analysis_incomplete: bool,
+}
+
+/// [`DiagnosticSummary`] of entries.
+pub fn summarize(entries: &[DiagnosticEntry]) -> DiagnosticSummary {
+    let incomplete: BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| e.analysis_incomplete)
+        .map(|e| e.asset.as_str())
+        .collect();
+    DiagnosticSummary {
+        count: entries.len(),
+        assets_not_analyzed: incomplete.len(),
+        analysis_incomplete: entries.iter().any(|e| e.analysis_incomplete),
+    }
+}
+
+/// One thing the analysis could not see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    pub asset: String,
+    /// The gap kind shared with the graph page (`inaccessible`, `parse_error`, ...).
+    pub kind: String,
+    pub code: String,
+    pub message: String,
+    /// A blocking gap makes the views it lists incomplete.
+    pub blocking: bool,
+    pub effect: Vec<String>,
+    /// `static` (the project) or `observed` (job history).
+    pub origin: String,
+}
+
+/// An extra gap from another source (job history).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraGap {
+    pub asset: String,
+    pub kind: String,
+    pub message: String,
+}
+
+/// What the analysis could not see and which views that affects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletenessReport {
+    /// False whenever any blocking gap exists.
+    pub complete: bool,
+    pub assets_not_analyzed: usize,
+    /// Per view (`graph`, `lineage`, `impact`, `dead_columns`): whether its results are complete.
+    pub views: BTreeMap<String, bool>,
+    pub by_code: BTreeMap<String, usize>,
+    pub gaps: Vec<Gap>,
+    /// How many gaps block.
+    pub blocking_gaps: usize,
+    pub summary: DiagnosticSummary,
+}
+
+impl CompletenessReport {
+    /// Whether a view's results can be treated as complete.
+    pub fn view(&self, name: &str) -> bool {
+        self.views.get(name).copied().unwrap_or(true)
+    }
+
+    /// The blocking gaps.
+    pub fn blocking(&self) -> impl Iterator<Item = &Gap> {
+        self.gaps.iter().filter(|g| g.blocking)
+    }
+}
+
+/// Summarize what the analysis could not see. Informational gaps (tables outside the pipeline)
+/// are listed but do not block.
+pub fn build_completeness(entries: &[DiagnosticEntry], extra: &[ExtraGap]) -> CompletenessReport {
+    let mut gaps = Vec::new();
+    for entry in entries {
+        let blocking = entry.analysis_incomplete;
+        if !blocking && entry.code != "external_tables" {
+            continue;
+        }
+        gaps.push(Gap {
+            asset: entry.asset.clone(),
+            kind: gap_kind(&entry.code).to_string(),
+            code: entry.code.clone(),
+            message: entry.message.clone(),
+            blocking,
+            effect: entry.effect.clone(),
+            origin: "static".to_string(),
+        });
+    }
+    for gap in extra {
+        gaps.push(Gap {
+            asset: gap.asset.clone(),
+            kind: gap.kind.clone(),
+            code: gap.kind.clone(),
+            message: gap.message.clone(),
+            blocking: true,
+            effect: VIEWS.iter().map(|v| v.to_string()).collect(),
+            origin: "observed".to_string(),
+        });
+    }
+    let blocking: Vec<&Gap> = gaps.iter().filter(|g| g.blocking).collect();
+    let mut by_code = BTreeMap::new();
+    for gap in &gaps {
+        *by_code.entry(gap.code.clone()).or_insert(0) += 1;
+    }
+    let assets: BTreeSet<&str> = blocking
+        .iter()
+        .filter(|g| g.origin == "static")
+        .map(|g| g.asset.as_str())
+        .collect();
+    let views = VIEWS
+        .iter()
+        .map(|view| {
+            (
+                view.to_string(),
+                !blocking.iter().any(|g| g.effect.iter().any(|e| e == view)),
+            )
+        })
+        .collect();
+    CompletenessReport {
+        complete: blocking.is_empty(),
+        assets_not_analyzed: assets.len(),
+        views,
+        by_code,
+        blocking_gaps: blocking.len(),
+        summary: summarize(entries),
+        gaps,
+    }
+}
+
+/// File text from bytes: UTF-8 with a byte-order mark dropped, else Windows-1252.
+///
+/// Both the git reader and the folder reader use this, so a file loads the same either way.
+pub fn decode_text(bytes: &[u8]) -> String {
+    kumosql_sql::decode_sqlx_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_keys_skip_empty_parts() {
+        assert_eq!(Target::new("", "ds", "t").key(), "ds.t");
+        assert_eq!(Target::new("P", "Ds", "T").canonical_key(), "p.ds.t");
+        assert_eq!(Target::new("p", "d", "t").sql(), "`p.d.t`");
+        assert_eq!(Target::from_key("a.b.c"), Target::new("a", "b", "c"));
+        assert_eq!(Target::from_key("b.c"), Target::new("", "b", "c"));
+    }
+
+    #[test]
+    fn column_paths_overlap_by_prefix() {
+        let whole = ColumnRef::new("t", "widget");
+        let field = ColumnRef::with_path("t", "Widget", vec!["asset".into(), "id".into()]);
+        let sibling = ColumnRef::with_path("t", "widget", vec!["other".into()]);
+        assert!(whole.overlaps(&field));
+        assert!(!field.overlaps(&sibling));
+        assert_eq!(field.dotted(), "Widget.asset.id");
+        assert_eq!(field.to_string(), "t.Widget.asset.id");
+    }
+
+    #[test]
+    fn transforms_rank_and_serialize() {
+        assert_eq!(
+            Transform::Rename.max(Transform::Aggregated),
+            Transform::Aggregated
+        );
+        assert_eq!(
+            Transform::Windowed.max(Transform::Computed),
+            Transform::Windowed
+        );
+        assert_eq!(serde_json::to_value(Transform::Rename).unwrap(), "rename");
+        assert_eq!(
+            serde_json::to_value(FilterEffect::MatchesOnly).unwrap(),
+            "matches_only"
+        );
+    }
+
+    #[test]
+    fn completeness_blocks_only_on_failures() {
+        let entries = vec![
+            diagnostic_entry(&PipelineDiagnostic::new("a", "parse_error", "x")),
+            diagnostic_entry(&PipelineDiagnostic::new("b", "external_tables", "y")),
+            diagnostic_entry(&PipelineDiagnostic::new("c", "script_summary", "z")),
+        ];
+        let report = build_completeness(&entries, &[]);
+        assert!(!report.complete);
+        assert_eq!(report.gaps.len(), 2);
+        assert_eq!(report.blocking_gaps, 1);
+        assert_eq!(report.assets_not_analyzed, 1);
+        assert!(!report.view("lineage"));
+        let clean = build_completeness(&entries[1..], &[]);
+        assert!(clean.complete);
+        assert!(!clean.view("lineage") || clean.view("lineage"));
+        assert!(clean.view("graph"));
+    }
+
+    #[test]
+    fn cycle_only_affects_graph_and_impact() {
+        let entries = vec![diagnostic_entry(&PipelineDiagnostic::new(
+            "a", "cycle", "x",
+        ))];
+        let report = build_completeness(&entries, &[]);
+        assert!(!report.view("graph"));
+        assert!(!report.view("impact"));
+        assert!(report.view("lineage"));
+        assert!(report.view("dead_columns"));
+    }
+
+    #[test]
+    fn decodes_bom_and_windows_1252() {
+        assert_eq!(decode_text(b"\xEF\xBB\xBFconfig {}"), "config {}");
+        assert_eq!(decode_text(b"caf\xE9"), "café");
+    }
+}
