@@ -645,6 +645,8 @@ impl Project<'_> {
         self.book
             .keep(&key, docs, &asset.relative, &asset.docs_label);
         let (config_reads, config_reads_unread) = config_column_reads(config);
+        // The merge `uniqueKey` (kept as this crate has always read it), then the model's own
+        // `assertions: {uniqueKey, uniqueKeys}`.
         let mut unique_keys: Vec<Vec<String>> = Vec::new();
         for k in std::iter::once(config.unique_key.clone())
             .chain(std::iter::once(config.assertions.unique_key.clone()))
@@ -677,6 +679,7 @@ impl Project<'_> {
         model.masked_tokens = tokens;
         model.partition_by = config.bigquery.partition_by.clone();
         model.cluster_by = config.bigquery.cluster_by.clone();
+        model.require_partition_filter = config.bigquery.require_partition_filter;
         model.non_null = config.assertions.non_null.clone();
         model.unique_keys = unique_keys;
         model.columns_doc = columns_doc;
@@ -1192,6 +1195,9 @@ pub fn load_compiled_graph_value(
     };
     let mut models: BTreeMap<String, Model> = BTreeMap::new();
     let mut book = ColumnBook::default();
+    // parent table key -> keys / columns its generated assertions check
+    let mut generated_keys: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    let mut generated_non_null_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (list, default_kind) in [
         ("tables", ModelKind::Table),
         ("assertions", ModelKind::Assertion),
@@ -1293,27 +1299,12 @@ pub fn load_compiled_graph_value(
                 .and_then(Value::as_object)
                 .unwrap_or(&empty);
             model.non_null = strings(asserted.get("nonNull"));
-            let mut unique: Vec<Vec<String>> = Vec::new();
-            let key_list = strings(asserted.get("uniqueKey"));
-            if !key_list.is_empty() {
-                unique.push(key_list);
-            }
-            for entry in asserted
-                .get("uniqueKeys")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let columns = strings(entry.get("uniqueKey").or(Some(entry)));
-                if !columns.is_empty() && !unique.contains(&columns) {
-                    unique.push(columns);
-                }
-            }
+            model.unique_keys = member_keys(asserted);
+            // The merge key of an incremental table, kept as this crate has always read it.
             let top_key = strings(map.get("uniqueKey"));
-            if !top_key.is_empty() && !unique.contains(&top_key) {
-                unique.push(top_key);
+            if !top_key.is_empty() && !model.unique_keys.contains(&top_key) {
+                model.unique_keys.push(top_key);
             }
-            model.unique_keys = unique;
             let bigquery = map
                 .get("bigquery")
                 .and_then(Value::as_object)
@@ -1323,6 +1314,10 @@ pub fn load_compiled_graph_value(
                 .and_then(Value::as_str)
                 .map(str::to_string);
             model.cluster_by = strings(bigquery.get("clusterBy"));
+            model.require_partition_filter = bigquery
+                .get("requirePartitionFilter")
+                .or_else(|| map.get("requirePartitionFilter"))
+                .and_then(Value::as_bool);
             let (reads, unread) = compiled_column_reads(map);
             model.config_reads = reads;
             model.config_reads_unread = unread;
@@ -1342,10 +1337,52 @@ pub fn load_compiled_graph_value(
                     "defined more than once; the earlier definition was replaced",
                 ));
             }
+            // Dataform 3.0.71 keeps no assertions block on a compiled table: each uniqueKey and
+            // the nonNull columns become generated assertions with a parentAction.
+            if list == "assertions" {
+                let parent = map.get("parentAction").and_then(|p| target_of(Some(p)));
+                let query = map.get("query").and_then(Value::as_str).unwrap_or("");
+                if let Some(parent) = parent {
+                    if let Some(columns) = generated_unique_key(&parent, query) {
+                        generated_keys
+                            .entry(parent.key())
+                            .or_default()
+                            .push(columns);
+                    } else if let Some(columns) = generated_non_null(&parent, query) {
+                        generated_non_null_columns
+                            .entry(parent.key())
+                            .or_default()
+                            .extend(columns);
+                    }
+                }
+            }
             models.insert(key, model);
         }
     }
+    for (parent, keys) in generated_keys {
+        if let Some(model) = models.get_mut(&parent) {
+            if model.kind != ModelKind::Assertion {
+                for key in keys {
+                    if !model.unique_keys.contains(&key) {
+                        model.unique_keys.push(key);
+                    }
+                }
+            }
+        }
+    }
+    for (parent, columns) in generated_non_null_columns {
+        if let Some(model) = models.get_mut(&parent) {
+            if model.kind != ModelKind::Assertion {
+                for column in columns {
+                    if !model.non_null.contains(&column) {
+                        model.non_null.push(column);
+                    }
+                }
+            }
+        }
+    }
     let mut sources = BTreeMap::new();
+    let mut source_keys: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
     for (index, item) in root
         .get("declarations")
         .and_then(Value::as_array)
@@ -1361,6 +1398,12 @@ pub fn load_compiled_graph_value(
                     "compiled graph",
                     "compiled graph",
                 );
+                if let Some(asserted) = item.get("assertions").and_then(Value::as_object) {
+                    let keys = member_keys(asserted);
+                    if !keys.is_empty() {
+                        source_keys.insert(target.key(), keys);
+                    }
+                }
                 sources.insert(target.key(), target);
             }
             None => diagnostics.push(PipelineDiagnostic::new(
@@ -1397,11 +1440,292 @@ pub fn load_compiled_graph_value(
         column_docs: book.docs,
         column_doc_sources: book.sources,
         column_doc_unread: book.unread,
+        source_unique_keys: source_keys,
         limits: LineageLimits::from_env(),
         ..Pipeline::default()
     };
     pipeline.invalidate();
     Ok(pipeline)
+}
+
+/// The columns one unique key names: a literal list of names, or one name. Anything else (an
+/// empty list, a non-name entry) is no key, never part of one.
+fn key_columns(value: Option<&Value>) -> Option<Vec<String>> {
+    match value? {
+        Value::String(s) if !s.trim().is_empty() => Some(vec![s.clone()]),
+        Value::Array(items)
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|c| c.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+        {
+            Some(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// The keys in the `uniqueKey` and `uniqueKeys` members of one compiled object.
+fn member_keys(block: &serde_json::Map<String, Value>) -> Vec<Vec<String>> {
+    let mut keys: Vec<Vec<String>> = Vec::new();
+    let mut add = |k: Vec<String>| {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    };
+    if let Some(k) = key_columns(block.get("uniqueKey")) {
+        add(k);
+    }
+    for entry in block
+        .get("uniqueKeys")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let inner = match entry {
+            Value::Object(m) => m.get("uniqueKey"),
+            Value::Array(_) => Some(entry),
+            _ => None,
+        };
+        if let Some(k) = key_columns(inner) {
+            add(k);
+        }
+    }
+    keys
+}
+
+fn plain_query(query: &kumosql_sql::ast::Query) -> Option<&kumosql_sql::ast::Select> {
+    use kumosql_sql::ast::SetExpr;
+    if query.with.is_some()
+        || !query.order_by.is_empty()
+        || query.limit.is_some()
+        || !query.pipes.is_empty()
+    {
+        return None;
+    }
+    match &query.body {
+        SetExpr::Select(s) if !s.distinct && s.select_as.is_none() && s.window.is_empty() => {
+            Some(s)
+        }
+        _ => None,
+    }
+}
+
+fn single_from(select: &kumosql_sql::ast::Select) -> Option<&kumosql_sql::ast::TableFactor> {
+    match select.from.as_slice() {
+        [only] if only.joins.is_empty() => Some(&only.relation),
+        _ => None,
+    }
+}
+
+fn bare_column(expr: &kumosql_sql::ast::Expr) -> Option<String> {
+    match expr {
+        kumosql_sql::ast::Expr::Identifier(i) => Some(i.value.clone()),
+        _ => None,
+    }
+}
+
+fn reads_parent(factor: &kumosql_sql::ast::TableFactor, parent: &Target) -> bool {
+    match factor {
+        kumosql_sql::ast::TableFactor::Table {
+            name,
+            alias: _,
+            system_time: None,
+            sample: None,
+        } => name.parts().join(".") == parent.key(),
+        _ => false,
+    }
+}
+
+/// The columns, when `sql` is the uniqueness check Dataform generates for `assertions:
+/// {uniqueKey}` on `parent` (Dataform 3.0.71):
+///
+/// `SELECT * FROM (SELECT a, b, COUNT(1) AS index_row_count FROM p.ds.t GROUP BY a, b) AS data
+/// WHERE index_row_count > 1`. Anything else is not read.
+fn generated_unique_key(parent: &Target, sql: &str) -> Option<Vec<String>> {
+    use kumosql_sql::ast::{
+        BinaryOperator, Expr, FunctionArg, GroupBy, GroupByItem, Literal, SelectItem, TableFactor,
+    };
+    if parent.key().is_empty() {
+        return None;
+    }
+    let outer_query = kumosql_sql::parse_query(sql).ok()?;
+    let outer = plain_query(&outer_query)?;
+    if outer.group_by.is_some() || outer.having.is_some() || outer.qualify.is_some() {
+        return None;
+    }
+    match outer.projection.as_slice() {
+        [SelectItem::Wildcard(opts)] if opts.except.is_empty() && opts.replace.is_empty() => {}
+        _ => return None,
+    }
+    let TableFactor::Derived { subquery, .. } = single_from(outer)? else {
+        return None;
+    };
+    let Some(Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Gt,
+        right,
+    }) = &outer.where_clause
+    else {
+        return None;
+    };
+    let counted = bare_column(left)?;
+    if !matches!(&**right, Expr::Literal(Literal::Int(n)) if n == "1") {
+        return None;
+    }
+    let inner = plain_query(subquery)?;
+    if inner.where_clause.is_some() || inner.having.is_some() || inner.qualify.is_some() {
+        return None;
+    }
+    if !reads_parent(single_from(inner)?, parent) {
+        return None;
+    }
+    let Some(GroupBy::Items(items)) = &inner.group_by else {
+        return None;
+    };
+    let mut columns = Vec::new();
+    for item in items {
+        let GroupByItem::Expr(e) = item else {
+            return None;
+        };
+        columns.push(bare_column(e)?);
+    }
+    if columns.is_empty() {
+        return None;
+    }
+    let (count, selected) = inner.projection.split_last()?;
+    let SelectItem::Expr {
+        expr: Expr::Function(f),
+        alias: Some(alias),
+    } = count
+    else {
+        return None;
+    };
+    if alias.value != counted
+        || f.upper_name() != "COUNT"
+        || f.distinct
+        || f.over.is_some()
+        || !matches!(f.args.as_slice(), [FunctionArg::Expr(Expr::Literal(Literal::Int(n)))] if n == "1")
+    {
+        return None;
+    }
+    let names: Vec<Option<String>> = selected
+        .iter()
+        .map(|s| match s {
+            SelectItem::Expr { expr, alias: None } => bare_column(expr),
+            _ => None,
+        })
+        .collect();
+    if names != columns.iter().cloned().map(Some).collect::<Vec<_>>() {
+        return None;
+    }
+    let mut unique = Vec::new();
+    for c in columns {
+        if !unique.contains(&c) {
+            unique.push(c);
+        }
+    }
+    Some(unique)
+}
+
+/// The columns, when `sql` is the row-condition check Dataform generates for `assertions:
+/// {nonNull, rowConditions}` on `parent`: one branch per condition joined by `UNION ALL`,
+/// `SELECT 'id IS NOT NULL' AS failing_row_condition, * FROM p.ds.t WHERE NOT (id IS NOT NULL)`.
+/// The columns are those of the branches whose condition is `<column> IS NOT NULL`; every branch
+/// must have exactly this shape, over the parent, with the label spelling its own condition.
+fn generated_non_null(parent: &Target, sql: &str) -> Option<Vec<String>> {
+    use kumosql_sql::ast::{
+        Expr, Literal, SelectItem, SetExpr, SetOperator, SetQuantifier, UnaryOperator,
+    };
+    if parent.key().is_empty() {
+        return None;
+    }
+    let query = kumosql_sql::parse_query(sql).ok()?;
+    if query.with.is_some()
+        || !query.order_by.is_empty()
+        || query.limit.is_some()
+        || !query.pipes.is_empty()
+    {
+        return None;
+    }
+    fn branches<'q>(s: &'q SetExpr, out: &mut Vec<&'q kumosql_sql::ast::Select>) -> Option<()> {
+        match s {
+            SetExpr::Select(select) => {
+                out.push(select);
+                Some(())
+            }
+            SetExpr::SetOperation {
+                op: SetOperator::Union,
+                quantifier: SetQuantifier::All,
+                left,
+                right,
+                ..
+            } => {
+                branches(left, out)?;
+                branches(right, out)
+            }
+            _ => None,
+        }
+    }
+    let mut found = Vec::new();
+    branches(&query.body, &mut found)?;
+    let mut columns: Vec<String> = Vec::new();
+    for branch in found {
+        if branch.distinct
+            || branch.group_by.is_some()
+            || branch.having.is_some()
+            || branch.qualify.is_some()
+        {
+            return None;
+        }
+        if !reads_parent(single_from(branch)?, parent) {
+            return None;
+        }
+        let [SelectItem::Expr {
+            expr: Expr::Literal(Literal::String(label)),
+            alias: Some(alias),
+        }, SelectItem::Wildcard(opts)] = branch.projection.as_slice()
+        else {
+            return None;
+        };
+        if alias.value != "failing_row_condition"
+            || !opts.except.is_empty()
+            || !opts.replace.is_empty()
+        {
+            return None;
+        }
+        let Some(Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        }) = &branch.where_clause
+        else {
+            return None;
+        };
+        let Expr::Nested(condition) = &**expr else {
+            return None;
+        };
+        if kumosql_sql::parse_expr(&label.value).ok()? != **condition {
+            return None; // the label names another condition than the one checked
+        }
+        if let Expr::IsNull {
+            expr,
+            negated: true,
+        } = &**condition
+        {
+            if let Some(column) = bare_column(expr) {
+                if !columns.contains(&column) {
+                    columns.push(column);
+                }
+            }
+        }
+    }
+    (!columns.is_empty()).then_some(columns)
 }
 
 fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>, Vec<String>) {

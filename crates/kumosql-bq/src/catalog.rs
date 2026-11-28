@@ -174,7 +174,112 @@ pub struct TableMetadata {
     pub schema: Vec<Value>,
     #[serde(default)]
     pub constraints: Option<Value>,
+    /// A view's or materialized view's definition SQL (`None` when BigQuery gave none, or for a
+    /// table). See [`TableMetadata::view_legacy_sql`] to tell "asked, none given" apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_query: Option<String>,
+    /// For a view or materialized view: whether its definition is legacy SQL. Present for every
+    /// view read with the definition asked for, so an entry saved before then reads `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_legacy_sql: Option<bool>,
+    /// How the table is partitioned (`None`: not partitioned, or not asked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitioning: Option<TablePartitioning>,
 }
+
+impl TableMetadata {
+    /// Whether BigQuery calls this a view (`VIEW` or `MATERIALIZED_VIEW`).
+    pub fn is_view(&self) -> bool {
+        matches!(self.table_type.as_str(), "VIEW" | "MATERIALIZED_VIEW")
+    }
+}
+
+/// A table's partitioning, from `tables.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TablePartitioning {
+    /// The partitioning column; `_PARTITIONTIME` for ingestion-time partitioning.
+    pub column: String,
+    /// `DATE`, `TIMESTAMP`, `DATETIME` or `INT64`, or `None` when the schema does not say.
+    pub column_type: Option<String>,
+    /// The table's `requirePartitionFilter`, or `None` when the answer did not say.
+    pub require_filter: Option<bool>,
+}
+
+/// The partitioning of a `tables.get` answer, or `None` when the table is not partitioned.
+///
+/// Ingestion-time partitioning (`timePartitioning` without a field) is the `_PARTITIONTIME`
+/// pseudo-column, a `TIMESTAMP`.
+pub fn partitioning_of(payload: &Value) -> Option<TablePartitioning> {
+    let object = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_object)
+            .filter(|map| !map.is_empty())
+    };
+    let time = object("timePartitioning");
+    let range = object("rangePartitioning");
+    if time.is_none() && range.is_none() {
+        return None;
+    }
+    let types: std::collections::BTreeMap<String, String> = payload
+        .pointer("/schema/fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| {
+            let name = field.get("name").and_then(Value::as_str).unwrap_or("");
+            let kind = field
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let kind = if kind == "INTEGER" {
+                "INT64".to_string()
+            } else {
+                kind
+            };
+            field.is_object().then(|| (name.to_lowercase(), kind))
+        })
+        .collect();
+    let field_of = |map: Option<&serde_json::Map<String, Value>>| {
+        map.and_then(|m| m.get("field"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let (column, kind) = if range.is_some() {
+        (field_of(range)?, Some("INT64".to_string()))
+    } else {
+        match field_of(time) {
+            Some(field) => {
+                let kind = types.get(&field.to_lowercase()).cloned();
+                (field, kind)
+            }
+            None => ("_PARTITIONTIME".to_string(), Some("TIMESTAMP".to_string())),
+        }
+    };
+    let require = payload
+        .get("requirePartitionFilter")
+        .or_else(|| time.and_then(|t| t.get("requirePartitionFilter")))
+        .and_then(|v| match v {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) => match s.to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        });
+    Some(TablePartitioning {
+        column,
+        column_type: kind
+            .filter(|k| matches!(k.as_str(), "DATE" | "TIMESTAMP" | "DATETIME" | "INT64")),
+        require_filter: require,
+    })
+}
+
+/// The fields `tables.get` asks for: metadata only, with view definitions and partitioning.
+pub const TABLE_FIELDS: &str = "tableReference,type,numRows,schema,tableConstraints,view,materializedView,timePartitioning,rangePartitioning,requirePartitionFilter";
 
 /// The BigQuery settings shown in Settings.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -955,14 +1060,36 @@ impl Catalog {
             quote_segment(dataset),
             quote_segment(table)
         );
-        let payload = self.get(
-            &path,
-            &params(&[(
-                "fields",
-                "tableReference,type,numRows,schema,tableConstraints",
-            )]),
-        )?;
-        Ok(TableMetadata {
+        let payload = self.get(&path, &params(&[("fields", TABLE_FIELDS)]))?;
+        Ok(table_metadata_from(&payload, table))
+    }
+
+    /// `(project, dataset, items)` for every saved dataset listing (each item has `id` and
+    /// `type`); calls nothing.
+    pub fn saved_listings(&self) -> Vec<(String, String, Vec<Value>)> {
+        let cache = self.cache();
+        cache
+            .memory
+            .iter()
+            .filter_map(|(key, entry)| {
+                let parts: Vec<&str> = key.split(SEPARATOR).collect();
+                match (parts.as_slice(), entry.data.as_array()) {
+                    (["tables", project, dataset], Some(items)) => Some((
+                        project.to_string(),
+                        dataset.to_string(),
+                        items.iter().filter(|i| i.is_object()).cloned().collect(),
+                    )),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Read a `tables.get` answer (`table` is the id asked for, used when the answer has none).
+pub fn table_metadata_from(payload: &Value, table: &str) -> TableMetadata {
+    let mut found = {
+        TableMetadata {
             id: payload
                 .pointer("/tableReference/tableId")
                 .and_then(Value::as_str)
@@ -980,9 +1107,32 @@ impl Catalog {
                 .cloned()
                 .unwrap_or_default(),
             constraints: payload.get("tableConstraints").cloned(),
-        })
+            view_query: None,
+            view_legacy_sql: None,
+            partitioning: partitioning_of(payload),
+        }
+    };
+    if found.is_view() {
+        let definition = payload
+            .get("view")
+            .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+            .or_else(|| payload.get("materializedView"));
+        let definition = definition.and_then(Value::as_object);
+        found.view_query = definition
+            .and_then(|d| d.get("query"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        found.view_legacy_sql = Some(
+            definition
+                .and_then(|d| d.get("useLegacySql"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        );
     }
+    found
+}
 
+impl Catalog {
     // ------------------------------------------------------------------ cached views
 
     /// [`Catalog::list_datasets`] through the cache.
@@ -1113,6 +1263,77 @@ mod tests {
         value: Value,
     ) -> impl FnOnce() -> Result<Value, CatalogError> + Send + 'static {
         move || Ok(value)
+    }
+
+    #[test]
+    fn tables_get_reads_view_definitions_and_partitioning() {
+        let view = table_metadata_from(
+            &json!({"tableReference": {"tableId": "v"}, "type": "VIEW",
+                    "view": {"query": "SELECT 1 AS x", "useLegacySql": false}}),
+            "v",
+        );
+        assert!(view.is_view());
+        assert_eq!(view.view_query.as_deref(), Some("SELECT 1 AS x"));
+        assert_eq!(view.view_legacy_sql, Some(false));
+        let materialized = table_metadata_from(
+            &json!({"type": "MATERIALIZED_VIEW", "materializedView": {"query": "SELECT 2"}}),
+            "mv",
+        );
+        assert_eq!(materialized.id, "mv");
+        assert_eq!(materialized.view_query.as_deref(), Some("SELECT 2"));
+        let legacy = table_metadata_from(
+            &json!({"type": "VIEW", "view": {"useLegacySql": true}}),
+            "l",
+        );
+        assert_eq!(
+            (legacy.view_query, legacy.view_legacy_sql),
+            (None, Some(true))
+        );
+        let table = table_metadata_from(&json!({"type": "TABLE"}), "t");
+        assert_eq!((table.view_query, table.view_legacy_sql), (None, None));
+        assert!(table.partitioning.is_none());
+        // an old saved entry without the new fields still reads
+        let old: TableMetadata =
+            serde_json::from_value(json!({"id": "t", "type": "TABLE", "schema": []})).unwrap();
+        assert!(old.partitioning.is_none() && old.view_legacy_sql.is_none());
+
+        let by_day = partitioning_of(&json!({
+            "schema": {"fields": [{"name": "Day", "type": "DATE"}]},
+            "timePartitioning": {"type": "DAY", "field": "Day"},
+            "requirePartitionFilter": true,
+        }))
+        .unwrap();
+        assert_eq!(by_day.column, "Day");
+        assert_eq!(by_day.column_type.as_deref(), Some("DATE"));
+        assert_eq!(by_day.require_filter, Some(true));
+        let ingestion = partitioning_of(
+            &json!({"timePartitioning": {"type": "DAY", "requirePartitionFilter": false}}),
+        )
+        .unwrap();
+        assert_eq!(ingestion.column, "_PARTITIONTIME");
+        assert_eq!(ingestion.column_type.as_deref(), Some("TIMESTAMP"));
+        assert_eq!(ingestion.require_filter, Some(false));
+        let range = partitioning_of(&json!({
+            "schema": {"fields": [{"name": "n", "type": "INTEGER"}]},
+            "rangePartitioning": {"field": "n", "range": {"start": "0", "end": "10", "interval": "1"}},
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                range.column.as_str(),
+                range.column_type.as_deref(),
+                range.require_filter
+            ),
+            ("n", Some("INT64"), None)
+        );
+        let odd = partitioning_of(
+            &json!({"schema": {"fields": [{"name": "s", "type": "STRING"}]},
+                                          "timePartitioning": {"field": "s"}}),
+        )
+        .unwrap();
+        assert_eq!(odd.column_type, None);
+        assert!(partitioning_of(&json!({"timePartitioning": {}})).is_none());
+        assert!(partitioning_of(&json!({"rangePartitioning": {"range": {}}})).is_none());
     }
 
     #[test]
@@ -1455,7 +1676,7 @@ mod tests {
             fx.mock.requests_to("/tables/ok")[0]
                 .query_param("fields")
                 .as_deref(),
-            Some("tableReference,type,numRows,schema,tableConstraints")
+            Some(TABLE_FIELDS)
         );
         let described = catalog.describe_table("p", "d", "ok", false).unwrap();
         assert_eq!(described.data["id"], "ok");

@@ -1834,6 +1834,152 @@ impl Expr {
         }
         expr
     }
+
+    /// The direct sub-expressions of this expression at the same query level: nothing inside a
+    /// subquery (`(SELECT ...)`, `EXISTS`, `IN (SELECT ...)`, `ARRAY(SELECT ...)`). A function's
+    /// arguments come first, then its `HAVING`, `ORDER BY`, `LIMIT` and the `PARTITION BY` /
+    /// `ORDER BY` of its `OVER (...)`.
+    pub fn children(&self) -> Vec<&Expr> {
+        let mut out: Vec<&Expr> = Vec::new();
+        match self {
+            Expr::Identifier(_)
+            | Expr::CompoundIdentifier(_)
+            | Expr::Parameter(_)
+            | Expr::Default
+            | Expr::Subquery(_)
+            | Expr::Exists(_)
+            | Expr::ArraySubquery(_) => {}
+            Expr::Literal(Literal::Interval(i)) => out.push(&i.value),
+            Expr::Literal(_) => {}
+            Expr::UnaryOp { expr, .. }
+            | Expr::IsNull { expr, .. }
+            | Expr::IsBool { expr, .. }
+            | Expr::Nested(expr)
+            | Expr::FieldAccess { expr, .. }
+            | Expr::InSubquery { expr, .. } => out.push(expr),
+            Expr::NamedArg { value, .. } => out.push(value),
+            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
+                out.push(left);
+                out.push(right);
+            }
+            Expr::InList { expr, list, .. } => {
+                out.push(expr);
+                out.extend(list.iter());
+            }
+            Expr::InUnnest { expr, array, .. } => {
+                out.push(expr);
+                out.push(array);
+            }
+            Expr::Between {
+                expr, low, high, ..
+            } => {
+                out.push(expr);
+                out.push(low);
+                out.push(high);
+            }
+            Expr::Like { expr, pattern, .. } => {
+                out.push(expr);
+                out.push(pattern);
+            }
+            Expr::LikeQuantified { expr, patterns, .. } => {
+                out.push(expr);
+                match patterns {
+                    LikePatterns::List(list) => out.extend(list.iter()),
+                    LikePatterns::Unnest(e) => out.push(e),
+                    LikePatterns::Subquery(_) => {}
+                }
+            }
+            Expr::Case {
+                operand,
+                branches,
+                else_result,
+            } => {
+                if let Some(e) = operand {
+                    out.push(e);
+                }
+                for b in branches {
+                    out.push(&b.condition);
+                    out.push(&b.result);
+                }
+                if let Some(e) = else_result {
+                    out.push(e);
+                }
+            }
+            Expr::Cast {
+                expr,
+                format,
+                time_zone,
+                ..
+            } => {
+                out.push(expr);
+                out.extend(format.iter().map(|b| &**b));
+                out.extend(time_zone.iter().map(|b| &**b));
+            }
+            Expr::Extract {
+                part,
+                expr,
+                time_zone,
+            } => {
+                out.push(part);
+                out.push(expr);
+                out.extend(time_zone.iter().map(|b| &**b));
+            }
+            Expr::Struct { fields, .. } => out.extend(fields.iter().map(|f| &f.expr)),
+            Expr::Tuple(items)
+            | Expr::Array {
+                elements: items, ..
+            } => out.extend(items.iter()),
+            Expr::Subscript { expr, index, .. } => {
+                out.push(expr);
+                out.push(index);
+            }
+            Expr::Function(f) => {
+                for arg in &f.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        out.push(e);
+                    }
+                }
+                if let Some(h) = &f.having {
+                    out.push(&h.expr);
+                }
+                out.extend(f.order_by.iter().map(|o| &o.expr));
+                if let Some(l) = &f.limit {
+                    out.push(l);
+                }
+                if let Some(WindowType::Spec(spec)) = &f.over {
+                    out.extend(spec.partition_by.iter());
+                    out.extend(spec.order_by.iter().map(|o| &o.expr));
+                }
+            }
+            Expr::ScalarWith { bindings, body } => {
+                out.extend(bindings.iter().map(|(_, e)| e));
+                out.push(body);
+            }
+            Expr::Lambda { body, .. } => out.push(body),
+        }
+        out
+    }
+
+    /// Visit this expression and, while `f` returns `true` for a node, its children at the same
+    /// query level (see [`Expr::children`]), depth first.
+    pub fn walk_shallow<'e>(&'e self, f: &mut dyn FnMut(&'e Expr) -> bool) {
+        if f(self) {
+            for child in self.children() {
+                child.walk_shallow(f);
+            }
+        }
+    }
+
+    /// The column path of an identifier or a dotted identifier (`a`, `t.a`, `t.s.f`).
+    pub fn column_parts(&self) -> Option<Vec<&str>> {
+        match self {
+            Expr::Identifier(ident) => Some(vec![ident.value.as_str()]),
+            Expr::CompoundIdentifier(parts) => {
+                Some(parts.iter().map(|p| p.value.as_str()).collect())
+            }
+            _ => None,
+        }
+    }
 }
 
 // ------------------------------------------------------------------------ data types

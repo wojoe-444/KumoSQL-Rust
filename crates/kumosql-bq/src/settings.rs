@@ -89,14 +89,15 @@ impl StateStore {
         }
     }
 
-    /// Replace the named section, keeping every other section.
+    /// Replace the named section, keeping every other section. A file that is there but cannot
+    /// be read is an error (after a short retry), never an empty state to overwrite.
     pub fn set_section(&self, name: &str, value: Value) -> Result<(), BqError> {
         match &*self.backend {
             Backend::File { path, guard } => {
                 let _held = lock(guard);
-                let mut state = kumosql_core::state::load_state_at(path);
-                state.insert(name.to_string(), value);
-                kumosql_core::state::save_state_at(path, &state)
+                // Never drops a section it could not read, and refuses the user's real data
+                // folder outside KumoSQL's own programs (kumosql_core::state::writes_allowed).
+                kumosql_core::state::set_section_at(path, name, value)
                     .map_err(|error| BqError::State(error.to_string()))
             }
             Backend::Memory(map) => {
@@ -166,6 +167,27 @@ mod tests {
         assert_eq!(execution_location(&store), "EU");
         let reopened = StateStore::at(dir.path().join("state.json"));
         assert_eq!(execution_location(&reopened), "EU");
+    }
+
+    #[test]
+    fn unreadable_file_is_kept_aside_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, "garbage").unwrap();
+        let store = StateStore::at(&path);
+        store
+            .set_section("bigquery", json!({"location": "EU"}))
+            .unwrap();
+        assert_eq!(execution_location(&store), "EU");
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("state.json.unreadable-")
+            });
+        assert!(kept);
     }
 
     #[test]

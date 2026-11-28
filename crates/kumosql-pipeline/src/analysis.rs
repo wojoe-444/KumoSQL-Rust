@@ -389,15 +389,27 @@ fn merge_records(before: &ColumnLineage, after: ColumnLineage) -> ColumnLineage 
         }
         _ => None,
     };
+    // The logic stands when both writers compute the column the same way; otherwise neither
+    // expression is the column's.
+    let same = before.same_logic(&after);
+    let with_logic = |mut record: ColumnLineage| {
+        if same {
+            record.expression = after.expression.clone();
+            record.aggregation_keys = after.aggregation_keys.clone();
+            record.partition_keys = after.partition_keys.clone();
+            record.steps = after.steps.clone();
+        }
+        record
+    };
     if before.status == LineageStatus::Unknown || after.status == LineageStatus::Unknown {
-        return ColumnLineage {
-            column: after.column,
+        return with_logic(ColumnLineage::new(
+            after.column.clone(),
             sources,
-            status: LineageStatus::Unknown,
-            transform: Transform::Unknown,
-            reason: after.reason.or_else(|| before.reason.clone()),
+            LineageStatus::Unknown,
+            Transform::Unknown,
+            after.reason.clone().or_else(|| before.reason.clone()),
             filters,
-        };
+        ));
     }
     let status = if before.status == LineageStatus::Traced || after.status == LineageStatus::Traced
     {
@@ -410,14 +422,14 @@ fn merge_records(before: &ColumnLineage, after: ColumnLineage) -> ColumnLineage 
     } else {
         Transform::Union
     };
-    ColumnLineage {
-        column: after.column,
+    with_logic(ColumnLineage::new(
+        after.column.clone(),
         sources,
         status,
         transform,
-        reason: None,
+        None,
         filters,
-    }
+    ))
 }
 
 /// Run the analysis of `pipeline`.
@@ -873,14 +885,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         let r = ColumnRef::new(key.clone(), name.clone());
                         a.records.insert(
                             r.clone(),
-                            ColumnLineage {
-                                column: r.clone(),
-                                sources: sources.clone(),
-                                status: LineageStatus::Unknown,
-                                transform: Transform::Unknown,
-                                reason: Some("lineage_skipped".into()),
-                                filters: None,
-                            },
+                            ColumnLineage::new(
+                                r.clone(),
+                                sources.clone(),
+                                LineageStatus::Unknown,
+                                Transform::Unknown,
+                                Some("lineage_skipped".into()),
+                                None,
+                            ),
                         );
                         a.lineage.insert(r, sources.clone());
                     }
@@ -1019,14 +1031,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 let star = ColumnRef::new(key.clone(), "*");
                 a.records.insert(
                     star.clone(),
-                    ColumnLineage {
-                        column: star.clone(),
-                        sources: used.clone(),
-                        status: LineageStatus::Unknown,
-                        transform: Transform::Unknown,
-                        reason: Some("insert_target_columns".into()),
-                        filters: None,
-                    },
+                    ColumnLineage::new(
+                        star.clone(),
+                        used.clone(),
+                        LineageStatus::Unknown,
+                        Transform::Unknown,
+                        Some("insert_target_columns".into()),
+                        None,
+                    ),
                 );
                 a.lineage.insert(star, used);
                 if unit.writer == key {
@@ -1034,6 +1046,35 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
                 continue;
             }
+            // How each column is computed and at what grain (crate::lineage_logic), by the
+            // query's own output names, then under the names the statement gives them.
+            let logic = {
+                let query_names = unit.prepared.query.output_names().unwrap_or_default();
+                let owner = |t: &TableName| catalog.resolve(t).unwrap_or_else(|| t.dotted());
+                let columns = |t: &TableName| {
+                    catalog
+                        .resolve(t)
+                        .and_then(|key| catalog.columns(&key))
+                        .or_else(|| catalog.columns(&t.dotted()))
+                };
+                let mut found = crate::lineage_logic::model_logic(
+                    &unit.prepared.query,
+                    &query_names,
+                    &owner,
+                    &columns,
+                    &masked,
+                );
+                if let Some(pairs) = &renamed {
+                    let mut moved = BTreeMap::new();
+                    for (from, to) in pairs {
+                        if let Some(l) = found.get(from) {
+                            moved.insert(to.clone(), l.clone());
+                        }
+                    }
+                    found = moved;
+                }
+                found
+            };
             if unit.writer == key && !traced.unresolved.is_empty() {
                 a.unresolved.insert(key.clone(), traced.unresolved.clone());
             }
@@ -1077,16 +1118,22 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         }
                     }
                 };
-                let record = ColumnLineage {
-                    column: r.clone(),
-                    sources: sources.clone(),
+                let mut record = ColumnLineage::new(
+                    r.clone(),
+                    sources.clone(),
                     status,
                     transform,
                     reason,
-                    filters: filters
+                    filters
                         .as_ref()
                         .map(|f| f.for_column(&column.name, &sources)),
-                };
+                );
+                if let Some(found) = logic.get(&column.name) {
+                    record.expression = found.expression.clone();
+                    record.aggregation_keys = found.aggregation_keys.clone();
+                    record.partition_keys = found.partition_keys.clone();
+                    record.steps = found.steps.clone();
+                }
                 let record = match (unit_index > 0, a.records.get(&r)) {
                     (true, Some(before)) => merge_records(before, record),
                     _ => record,
@@ -1102,14 +1149,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 let star = ColumnRef::new(key.clone(), "*");
                 a.records.insert(
                     star.clone(),
-                    ColumnLineage {
-                        column: star,
-                        sources: BTreeSet::new(),
-                        status: LineageStatus::Unknown,
-                        transform: Transform::Unknown,
-                        reason: Some("unexpanded_star".into()),
-                        filters: None,
-                    },
+                    ColumnLineage::new(
+                        star,
+                        BTreeSet::new(),
+                        LineageStatus::Unknown,
+                        Transform::Unknown,
+                        Some("unexpanded_star".into()),
+                        None,
+                    ),
                 );
             }
             if !hidden.is_empty() {

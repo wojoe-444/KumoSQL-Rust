@@ -44,10 +44,13 @@ pub use auth::{
     execution_context, AccessToken, AuthError, Authenticator, CredentialSource, ExecutionContext,
     JwtSigner, SecretString, TokenProvider,
 };
-pub use catalog::{Catalog, CatalogError, CatalogOptions, TableMetadata};
+pub use catalog::{
+    partitioning_of, table_metadata_from, Catalog, CatalogError, CatalogOptions, TableMetadata,
+    TablePartitioning,
+};
 pub use dryrun::{
-    check_rewrite, dry_run, fetch_table_schemas, run_bounded_query, BoundedQueryOptions,
-    DryRunResult, Field, QueryRun, RewriteCheck, RewriteOutcome,
+    bytes_accuracy_label, check_rewrite, dry_run, fetch_table_schemas, run_bounded_query,
+    BoundedQueryOptions, DryRunResult, Field, QueryRun, RewriteCheck, RewriteOutcome,
 };
 pub use env::{EnvSource, MapEnv, ProcessEnv};
 pub use error::BqError;

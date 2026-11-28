@@ -31,8 +31,8 @@ pub const MAX_FILE: u64 = 1_000_000;
 /// Files read at most.
 pub const MAX_FILES: usize = 500;
 
-const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore"];
-const BLOCK_KEYWORDS: &[&str] = &[
+pub(crate) const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore"];
+pub(crate) const BLOCK_KEYWORDS: &[&str] = &[
     "primary_key",
     "dimension",
     "measure",
@@ -49,7 +49,7 @@ const BLOCK_KEYWORDS: &[&str] = &[
     "query",
     "index",
 ];
-const WORDS: &[&str] = &[
+pub(crate) const WORDS: &[&str] = &[
     "is",
     "extend",
     "include",
@@ -135,6 +135,24 @@ pub struct MalloySource {
     /// What could not be read about this source.
     pub unknown: Vec<String>,
     pub defines: Vec<String>,
+    /// Each `dimension:` and `measure:` definition, a source's own replacing an inherited one of
+    /// the same name.
+    #[serde(default)]
+    pub fields: Vec<MalloyField>,
+    /// The source's `where:` conditions as written, inherited ones first.
+    #[serde(default)]
+    pub filters: Vec<String>,
+}
+
+/// One `dimension:` or `measure:` definition of a source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MalloyField {
+    /// `dimension` or `measure`.
+    pub kind: String,
+    pub name: String,
+    /// The expression as written, on one line, comments removed.
+    pub expression: String,
+    pub line: usize,
 }
 
 /// The sources of a file and what could not be read.
@@ -147,26 +165,29 @@ pub struct MalloySources {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    kind: &'static str,
-    text: String,
-    line: usize,
+pub(crate) struct Token {
+    pub(crate) kind: &'static str,
+    pub(crate) text: String,
+    pub(crate) line: usize,
+    /// Where the token sits in the file's text, so a definition can be quoted as written.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 impl Token {
-    fn is(&self, text: &str) -> bool {
+    pub(crate) fn is(&self, text: &str) -> bool {
         (self.kind == "punct" || self.kind == "word") && self.text == text
     }
 }
 
-fn token_re() -> Regex {
+pub(crate) fn token_re() -> Regex {
     Regex::new(
         r#"(?P<ws>\s+)|(?P<comment>//[^\n]*|--[^\n]*|\#[^\n]*|/\*(?s:.*?)\*/)|(?P<tstring>'''(?s:.*?)'''|"""(?s:.*?)""")|(?P<string>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?P<quoted>`[^`\n]*`)|(?P<word>[A-Za-z_][A-Za-z0-9_]*)|(?P<number>\d+(?:\.\d+)?)|(?P<punct>(?s:.))"#,
     )
     .expect("valid regex")
 }
 
-fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Token> {
+pub(crate) fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Token> {
     let re = token_re();
     let mut found = Vec::new();
     let mut pos = 0;
@@ -206,21 +227,29 @@ fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Token> {
                 kind: "string",
                 text: chunk[3..chunk.len() - 3].to_string(),
                 line,
+                start: whole.start(),
+                end: whole.end(),
             }),
             "string" => found.push(Token {
                 kind: "string",
                 text: chunk[1..chunk.len() - 1].to_string(),
                 line,
+                start: whole.start(),
+                end: whole.end(),
             }),
             "quoted" => found.push(Token {
                 kind: "word",
                 text: chunk[1..chunk.len() - 1].to_string(),
                 line,
+                start: whole.start(),
+                end: whole.end(),
             }),
             other => found.push(Token {
                 kind: if other == "word" { "word" } else { "punct" },
                 text: chunk.to_string(),
                 line,
+                start: whole.start(),
+                end: whole.end(),
             }),
         }
         line += chunk.matches('\n').count();
@@ -229,7 +258,7 @@ fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Token> {
     found
 }
 
-fn depths(tokens: &[Token]) -> Option<Vec<i32>> {
+pub(crate) fn depths(tokens: &[Token]) -> Option<Vec<i32>> {
     let mut depth = 0;
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
@@ -257,6 +286,8 @@ struct Raw {
     defined: BTreeSet<String>,
     self_read: BTreeSet<String>,
     unknown: Vec<String>,
+    fields: Vec<MalloyField>,
+    filters: Vec<String>,
 }
 
 /// The sources of one Malloy text. `known` holds sources of other files this one may extend.
@@ -300,6 +331,7 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
                 &mut raw,
                 &mut order,
                 &mut result,
+                text,
             );
         } else if statement
             .windows(2)
@@ -326,7 +358,7 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
     result
 }
 
-fn base(head: &[Token]) -> (&'static str, String) {
+pub(crate) fn base(head: &[Token]) -> (&'static str, String) {
     for (i, t) in head.iter().enumerate() {
         if t.is("table") && head.get(i + 1).is_some_and(|n| n.is("(")) {
             if let Some(path) = head.get(i + 2).filter(|p| p.kind == "string") {
@@ -369,6 +401,7 @@ fn read_source(
     raw: &mut BTreeMap<String, Raw>,
     order: &mut Vec<String>,
     result: &mut MalloySources,
+    source: &str,
 ) {
     if tokens.len() < 3 || tokens[0].kind != "word" || !tokens[1].is("is") {
         result.unknown.push((
@@ -398,7 +431,7 @@ fn read_source(
         }
     }
     if let Some(b) = brace {
-        read_block(&mut entry, &tokens[b..]);
+        read_block(&mut entry, &tokens[b..], source);
     }
     if raw.contains_key(&name) {
         result.unknown.push((
@@ -411,7 +444,7 @@ fn read_source(
     raw.insert(name, entry);
 }
 
-fn starts_line(tokens: &[Token], i: usize) -> bool {
+pub(crate) fn starts_line(tokens: &[Token], i: usize) -> bool {
     if i == 0 {
         return true;
     }
@@ -424,7 +457,7 @@ fn starts_line(tokens: &[Token], i: usize) -> bool {
             && ["on", "with", "and", "or", "not", "is"].contains(&prev.text.as_str()))
 }
 
-fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
+pub(crate) fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
     let depth = depths(body).unwrap_or_else(|| vec![0; body.len()]);
     let mut marks: Vec<usize> = (0..body.len())
         .filter(|&i| {
@@ -469,7 +502,7 @@ fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
         .collect()
 }
 
-fn references(tokens: &[Token]) -> Vec<String> {
+pub(crate) fn references(tokens: &[Token]) -> Vec<String> {
     let mut found = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
         if t.kind != "word" || WORDS.contains(&t.text.to_lowercase().as_str()) {
@@ -541,7 +574,73 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
     join
 }
 
-fn read_block(entry: &mut Raw, block: &[Token]) {
+/// The text between two offsets on one line: comments gone, runs of white space one space, a
+/// trailing separator dropped.
+fn written(source: &str, start: usize, stop: usize) -> String {
+    let piece = source.get(start..stop.min(source.len())).unwrap_or("");
+    let re = token_re();
+    let mut out = String::new();
+    let mut pos = 0;
+    while pos < piece.len() {
+        let Some(caps) = re.captures_at(piece, pos) else {
+            break;
+        };
+        let whole = caps.get(0).expect("match");
+        if whole.start() != pos {
+            break;
+        }
+        if caps.name("ws").is_some() || caps.name("comment").is_some() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push_str(whole.as_str());
+        }
+        pos = whole.end();
+    }
+    out.trim().trim_end_matches([',', ';']).trim().to_string()
+}
+
+/// Each `dimension:` and `measure:` definition and each `where:` filter of a block, as written.
+fn record_texts(
+    entry: &mut Raw,
+    keyword: &str,
+    colon: &Token,
+    body: &[Token],
+    stop: usize,
+    source: &str,
+) {
+    if keyword == "where" {
+        let text = written(source, colon.end, stop);
+        if !text.is_empty() {
+            entry.filters.push(text);
+        }
+        return;
+    }
+    if keyword != "dimension" && keyword != "measure" {
+        return;
+    }
+    let depth = depths(body).unwrap_or_else(|| vec![0; body.len()]);
+    let marks: Vec<usize> = (0..body.len())
+        .filter(|&i| {
+            depth[i] == 0
+                && body[i].kind == "word"
+                && body.get(i + 1).is_some_and(|n| n.is("is"))
+                && !(i > 0 && body[i - 1].is("."))
+        })
+        .collect();
+    for (k, &m) in marks.iter().enumerate() {
+        let end = marks.get(k + 1).map(|&n| body[n].start).unwrap_or(stop);
+        entry.fields.push(MalloyField {
+            kind: keyword.to_string(),
+            name: body[m].text.clone(),
+            expression: written(source, body[m + 1].end, end),
+            line: body[m].line,
+        });
+    }
+}
+
+fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
     let inner: &[Token] = if block.last().is_some_and(|t| t.is("}")) {
         &block[1..block.len() - 1]
     } else {
@@ -556,6 +655,21 @@ fn read_block(entry: &mut Raw, block: &[Token]) {
                 && inner.get(i + 1).is_some_and(|n| n.is(":"))
         })
         .collect();
+    if !source.is_empty() {
+        let block_end = match block.last() {
+            Some(t) if t.is("}") => t.start,
+            _ => source.len(),
+        };
+        for (n, &s) in starts.iter().enumerate() {
+            let next = starts.get(n + 1).copied();
+            let stop = next.map(|i| inner[i].start).unwrap_or(block_end);
+            let body_end = next.unwrap_or(inner.len());
+            let keyword = inner[s].text.clone();
+            let colon = inner[s + 1].clone();
+            let body: Vec<Token> = inner[(s + 2).min(body_end)..body_end].to_vec();
+            record_texts(entry, &keyword, &colon, &body, stop, source);
+        }
+    }
     let mut definitions: Vec<(String, Option<String>, Vec<Token>)> = Vec::new();
     for (n, &s) in starts.iter().enumerate() {
         let end = starts.get(n + 1).copied().unwrap_or(inner.len());
@@ -627,6 +741,8 @@ fn resolve(
     let mut table = entry.table.clone();
     let mut primary = entry.primary_key.clone();
     let mut reasons = entry.unknown.clone();
+    let mut fields = entry.fields.clone();
+    let mut filters = entry.filters.clone();
     if let Some(parent_name) = &entry.extends {
         let mut next_trail = trail.clone();
         next_trail.insert(name.to_string());
@@ -661,6 +777,18 @@ fn resolve(
                 let mut all = parent.joins.clone();
                 all.extend(joins);
                 joins = all;
+                let own: BTreeSet<String> = fields.iter().map(|f| f.name.clone()).collect();
+                let mut inherited_fields: Vec<MalloyField> = parent
+                    .fields
+                    .iter()
+                    .filter(|f| !own.contains(&f.name))
+                    .cloned()
+                    .collect();
+                inherited_fields.extend(fields);
+                fields = inherited_fields;
+                let mut inherited_filters = parent.filters.clone();
+                inherited_filters.extend(filters);
+                filters = inherited_filters;
                 if parent.table.is_none() {
                     reasons.push(format!("the table of {parent_name} is unknown"));
                 }
@@ -676,6 +804,11 @@ fn resolve(
                 let other = resolve(&target, raw, known, done, unknown, &next_trail);
                 if join.table.is_none() {
                     join.table = other.table.clone();
+                }
+            } else if raw.contains_key(&target) && trail.contains(&target) {
+                // sources that join each other: the table it names itself
+                if join.table.is_none() {
+                    join.table = raw[&target].table.clone();
                 }
             } else if let Some(other) = known.get(&target) {
                 if join.table.is_none() {
@@ -703,6 +836,8 @@ fn resolve(
         joins: out_joins,
         unknown: reasons,
         defines: defines.into_iter().collect(),
+        fields,
+        filters,
     };
     done.insert(name.to_string(), source.clone());
     source

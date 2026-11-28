@@ -292,10 +292,16 @@ pub fn is_single_query(sql: &str) -> bool {
     lex(sql).is_some_and(|tokens| single_query(&tokens).is_some())
 }
 
-/// Require one read-only SELECT, optionally with CTEs, subqueries or set operations.
+/// Require one read-only SELECT, optionally with CTEs, subqueries or set operations, of at most
+/// [`MAX_QUERY_CHARS`] characters (the bound features that store queries keep).
 pub fn validate_readonly_query(sql: &str) -> Result<(), BqError> {
+    validate_readonly_query_with_max(sql, MAX_QUERY_CHARS)
+}
+
+/// [`validate_readonly_query`] with another bound on the text: `max_chars` characters.
+pub fn validate_readonly_query_with_max(sql: &str, max_chars: usize) -> Result<(), BqError> {
     let refuse = || BqError::InvalidInput(READONLY_MESSAGE.to_string());
-    if sql.trim().is_empty() || sql.chars().count() > MAX_QUERY_CHARS {
+    if sql.trim().is_empty() || sql.chars().count() > max_chars {
         return Err(refuse());
     }
     let tokens = lex(sql).ok_or_else(refuse)?;
@@ -408,6 +414,17 @@ pub fn is_plain_select_star(sql: &str, table: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_chars_bounds_the_text() {
+        let long = format!("SELECT {}1", " ".repeat(MAX_QUERY_CHARS));
+        assert!(validate_readonly_query(&long).is_err());
+        assert!(validate_readonly_query_with_max(&long, MAX_QUERY_CHARS * 2).is_ok());
+        assert!(validate_readonly_query_with_max("SELECT 1", 7).is_err());
+        assert!(validate_readonly_query_with_max("SELECT 1", 8).is_ok());
+        // the bound does not loosen the read-only check
+        assert!(validate_readonly_query_with_max("DELETE d.t WHERE TRUE", 1_000_000).is_err());
+    }
 
     #[test]
     fn accepts_read_only_queries() {

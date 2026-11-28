@@ -224,3 +224,37 @@ fn converts_to_a_type_catalog() {
     let r = infer_query("SELECT order_id FROM orders", &catalog);
     assert!(r.columns.unwrap()[0].ty.is_none());
 }
+
+#[test]
+fn reads_the_require_partition_filter_option() {
+    let csv = "table_schema,table_name,column_name,data_type,is_partitioning_column,require_partition_filter\n\
+               sales,events,day,DATE,YES,true\n\
+               sales,events,user_id,INT64,NO,true\n\
+               sales,plain,id,INT64,NO,\n";
+    let s = parse_schema_snapshot(csv, None, "test", None).unwrap();
+    let events = s.columns_of("sales.events").unwrap();
+    assert!(events
+        .iter()
+        .all(|c| c.require_partition_filter == Some(true)));
+    assert_eq!(events[0].is_partitioning, Some(true));
+    let plain = s.columns_of("sales.plain").unwrap();
+    assert_eq!(plain[0].require_partition_filter, None);
+    let rows: Vec<(String, String, Option<bool>, Option<bool>)> = events
+        .iter()
+        .map(|c| {
+            (
+                c.column.clone(),
+                c.data_type.clone(),
+                c.is_partitioning,
+                c.require_partition_filter,
+            )
+        })
+        .collect();
+    let (found, says) = kumosql_types::partition_pruning::snapshot_partitioning(&rows);
+    assert!(says);
+    let found = found.unwrap();
+    assert_eq!(
+        (found.column.as_str(), found.require_filter),
+        ("day", Some(true))
+    );
+}

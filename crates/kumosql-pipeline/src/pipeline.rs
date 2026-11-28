@@ -59,6 +59,11 @@ pub struct Pipeline {
     pub source_unique_keys: BTreeMap<String, Vec<Vec<String>>>,
     /// Time limits for column tracing.
     pub limits: LineageLimits,
+    /// BigQuery table types known for tables the project reads (`VIEW`, `MATERIALIZED_VIEW`,
+    /// `TABLE`, ...), by table key; a view with no model is where a trace stops as `opaque_view`
+    /// (see [`crate::view_definitions`]).
+    #[serde(default)]
+    pub table_types: BTreeMap<String, String>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -82,6 +87,7 @@ impl Clone for Pipeline {
             column_doc_unread: self.column_doc_unread.clone(),
             source_unique_keys: self.source_unique_keys.clone(),
             limits: self.limits,
+            table_types: self.table_types.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -360,6 +366,11 @@ impl Pipeline {
     }
 
     /// Trace a column back to source columns, reporting what is unknown on the way.
+    ///
+    /// `unknown` lists every column on the path whose inputs could not be determined (a failed or
+    /// unparsed model, an unexpanded `SELECT *`, an ambiguous reference, a view whose definition is
+    /// not loaded: `opaque_view`), so a result with unknowns is a lower bound. `hops` says how each
+    /// model column on the way is computed and at what grain.
     pub fn trace_column(&self, column: &ColumnRef) -> ColumnTrace {
         let a = self.analysis();
         let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
@@ -367,15 +378,29 @@ impl Pipeline {
         let mut unknown: BTreeMap<ColumnRef, String> = BTreeMap::new();
         let mut filters: Vec<(String, ColumnFilter)> = Vec::new();
         let mut filters_unknown = BTreeSet::new();
+        let mut hops: Vec<TraceHop> = Vec::new();
         let mut pending: VecDeque<ColumnRef> = VecDeque::from([column.clone()]);
         while let Some(item) = pending.pop_front() {
             if !seen.insert(item.clone()) {
                 continue;
             }
             let (record, hop) = one_hop(&a.records, &item);
+            let model = self.models.get(&item.table);
             let Some(record) = record else {
-                match a.untraced_reason(&item, &self.models) {
+                let mut reason = a.untraced_reason(&item, &self.models);
+                if reason.is_none()
+                    && model.is_none()
+                    && crate::view_definitions::is_opaque_view(self, &item.table)
+                {
+                    // a view whose definition is not loaded: its columns come from tables not seen
+                    reason = Some("opaque_view".to_string());
+                }
+                match reason {
                     Some(reason) => {
+                        let mut stop = TraceHop::unknown(item.clone(), reason.clone());
+                        stop.job_id = model.and_then(|m| m.job_id.clone());
+                        stop.step = model.and_then(|m| m.job_step);
+                        hops.push(stop);
                         unknown.insert(item, reason);
                     }
                     None => {
@@ -403,6 +428,7 @@ impl Pipeline {
                     }
                 }
             }
+            hops.push(trace_hop(&item, record, &hop, model));
             pending.extend(hop);
         }
         seen.remove(column);
@@ -414,6 +440,7 @@ impl Pipeline {
             unknown: unknown.into_iter().collect(),
             filters,
             filters_unknown: filters_unknown.into_iter().collect(),
+            hops,
         }
     }
 
@@ -440,6 +467,19 @@ impl Pipeline {
                         row["filters"] =
                             Value::Array(found.iter().map(ColumnFilter::to_json).collect())
                     }
+                }
+                if let Some(expression) = &record.expression {
+                    row["expression"] = json!(expression);
+                }
+                if let Some(keys) = &record.aggregation_keys {
+                    row["aggregation_keys"] = json!(keys);
+                }
+                if let Some(keys) = &record.partition_keys {
+                    row["partition_keys"] = json!(keys);
+                }
+                if !record.steps.is_empty() {
+                    row["steps"] =
+                        Value::Array(record.steps.iter().map(LogicStep::to_json).collect());
                 }
                 row
             })
@@ -629,6 +669,27 @@ impl Pipeline {
             false,
         );
         report["coverage"] = serde_json::to_value(coverage).unwrap_or(Value::Null);
+        // where a model came from when not the project: a scheduled job's step
+        // (crate::job_sql) or a view definition read from BigQuery (crate::view_definitions)
+        let provenance: serde_json::Map<String, Value> = self
+            .models
+            .iter()
+            .filter_map(|(key, model)| {
+                let mut row = serde_json::Map::new();
+                if let Some(job) = &model.job_id {
+                    row.insert("job_id".into(), json!(job));
+                    row.insert("step".into(), json!(model.job_step));
+                }
+                if !model.fetched_from.is_empty() {
+                    row.insert("fetched_from".into(), json!(model.fetched_from));
+                    row.insert("fetched_at".into(), json!(model.fetched_at));
+                }
+                (!row.is_empty()).then(|| (key.clone(), Value::Object(row)))
+            })
+            .collect();
+        if !provenance.is_empty() {
+            report["node_provenance"] = Value::Object(provenance);
+        }
         report
     }
 }
@@ -827,6 +888,32 @@ pub(crate) fn reverse_hops(
         }
     }
     out
+}
+
+/// One step of a trace: how `column` is computed in its model (`record`), from `sources` one hop
+/// back. A model read from a scheduled job ([`crate::job_sql`]) names the job and its step.
+fn trace_hop(
+    column: &ColumnRef,
+    record: &ColumnLineage,
+    sources: &BTreeSet<ColumnRef>,
+    model: Option<&Model>,
+) -> TraceHop {
+    TraceHop {
+        column: column.clone(),
+        model: column.table.clone(),
+        transform: record.transform,
+        status: record.status,
+        sources: sources.iter().cloned().collect(),
+        expression: record.expression.clone(),
+        filters: record.filters.clone().unwrap_or_default(),
+        filters_unknown: record.filters.is_none(),
+        aggregation_keys: record.aggregation_keys.clone(),
+        partition_keys: record.partition_keys.clone(),
+        steps: record.steps.clone(),
+        reason: record.reason.clone(),
+        job_id: model.and_then(|m| m.job_id.clone()),
+        step: model.and_then(|m| m.job_step),
+    }
 }
 
 #[cfg(test)]

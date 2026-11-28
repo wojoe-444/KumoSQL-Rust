@@ -206,6 +206,22 @@ pub struct Model {
     pub config_reads: Vec<String>,
     /// Config keys that read columns but are computed.
     pub config_reads_unread: Vec<String>,
+    /// `requirePartitionFilter: true|false` (top level or under `bigquery`); `None` when absent
+    /// or computed.
+    #[serde(default)]
+    pub require_partition_filter: Option<bool>,
+    /// A statement of a scheduled job loaded beside the project ([`crate::job_sql`]): the job and
+    /// the step that writes this table. `None` for the project's own actions.
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub job_step: Option<u32>,
+    /// A definition read from BigQuery rather than the project ([`crate::view_definitions`]):
+    /// where it came from (`tables.get` or `INFORMATION_SCHEMA.VIEWS`) and when (ISO 8601).
+    #[serde(default)]
+    pub fetched_from: String,
+    #[serde(default)]
+    pub fetched_at: String,
 }
 
 impl Model {
@@ -238,6 +254,11 @@ impl Model {
             columns_doc: ColumnDocs::new(),
             config_reads: Vec::new(),
             config_reads_unread: Vec::new(),
+            require_partition_filter: None,
+            job_id: None,
+            job_step: None,
+            fetched_from: String::new(),
+            fetched_at: String::new(),
         }
     }
 
@@ -429,6 +450,15 @@ impl Transform {
 }
 
 /// How one model output column is built, one hop back.
+///
+/// The logic of the column ([`crate::lineage_logic`]): `expression` is the SQL that computes it,
+/// with the CTEs and derived tables of the model inlined where that keeps the meaning (`None`: not
+/// worked out, or a set operation whose branches differ, see `steps`). `aggregation_keys` is the
+/// grain the value is computed at: `None` when no `GROUP BY` or aggregate computes it, `[]` for one
+/// aggregate over all rows, otherwise the grouping keys, named by the output column that carries
+/// each one when there is one. `partition_keys` is the `PARTITION BY` of the window functions in
+/// the expression when they share one (`[]`: `OVER ()`). `steps` are the values inside the model the
+/// expression names but does not inline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnLineage {
     pub column: ColumnRef,
@@ -439,12 +469,187 @@ pub struct ColumnLineage {
     pub reason: Option<String>,
     /// The conditions that limit which rows reach this column (`None`: could not be worked out).
     pub filters: Option<Vec<ColumnFilter>>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub aggregation_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub partition_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub steps: Vec<LogicStep>,
 }
 
 impl ColumnLineage {
+    /// A record with no logic worked out.
+    pub fn new(
+        column: ColumnRef,
+        sources: BTreeSet<ColumnRef>,
+        status: LineageStatus,
+        transform: Transform,
+        reason: Option<String>,
+        filters: Option<Vec<ColumnFilter>>,
+    ) -> Self {
+        ColumnLineage {
+            column,
+            sources,
+            status,
+            transform,
+            reason,
+            filters,
+            expression: None,
+            aggregation_keys: None,
+            partition_keys: None,
+            steps: Vec::new(),
+        }
+    }
+
     /// Whether this hop is fully known.
     pub fn complete(&self) -> bool {
         self.status != LineageStatus::Unknown
+    }
+
+    /// Whether the value is computed at a grain of its own (a `GROUP BY` or an aggregate).
+    pub fn aggregated(&self) -> bool {
+        self.aggregation_keys.is_some()
+    }
+
+    /// Whether two records compute their column the same way (expression, keys, steps).
+    pub fn same_logic(&self, other: &ColumnLineage) -> bool {
+        self.expression == other.expression
+            && self.aggregation_keys == other.aggregation_keys
+            && self.partition_keys == other.partition_keys
+            && self.steps == other.steps
+    }
+}
+
+/// A value inside one model that a column's expression names instead of inlining (see
+/// [`ColumnLineage::steps`]).
+///
+/// `reference` is how the expression names it (`d.daily_max`), or the column name for a branch of
+/// the model's own set operation; `scope` is where it is computed, labelled as filters label theirs
+/// (a CTE name, `subquery d`, `main branch 2`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LogicStep {
+    pub reference: String,
+    pub scope: String,
+    pub expression: Option<String>,
+    pub aggregation_keys: Option<Vec<String>>,
+}
+
+impl LogicStep {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "reference": self.reference,
+            "scope": self.scope,
+            "expression": self.expression,
+            "aggregation_keys": self.aggregation_keys,
+        })
+    }
+}
+
+/// One model column on a [`ColumnTrace`] path: how it is computed, at what grain, and which rows
+/// reach it.
+///
+/// `column` is the column this hop computes (`model` is its table). `sources` are the columns it is
+/// built from one hop back. `expression`, `aggregation_keys`, `partition_keys` and `steps` are as on
+/// [`ColumnLineage`]; `filters` are the `WHERE`, `JOIN ... ON` / `USING`, `HAVING` and `QUALIFY`
+/// conditions of this model that limit its rows (`filters_unknown`: they could not be worked out).
+/// `reason` says why a hop is unknown (`opaque_view`: a view whose definition is not loaded).
+/// `job_id` and `step` name the scheduled job and its statement when the hop was read from one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceHop {
+    pub column: ColumnRef,
+    pub model: String,
+    pub transform: Transform,
+    pub status: LineageStatus,
+    pub sources: Vec<ColumnRef>,
+    pub expression: Option<String>,
+    pub filters: Vec<ColumnFilter>,
+    pub filters_unknown: bool,
+    pub aggregation_keys: Option<Vec<String>>,
+    pub partition_keys: Option<Vec<String>>,
+    pub steps: Vec<LogicStep>,
+    pub reason: Option<String>,
+    pub job_id: Option<String>,
+    pub step: Option<u32>,
+}
+
+impl TraceHop {
+    /// An unknown hop: a column with no lineage record, with the reason.
+    pub fn unknown(column: ColumnRef, reason: impl Into<String>) -> Self {
+        TraceHop {
+            model: column.table.clone(),
+            column,
+            transform: Transform::Unknown,
+            status: LineageStatus::Unknown,
+            sources: Vec::new(),
+            expression: None,
+            filters: Vec::new(),
+            filters_unknown: true,
+            aggregation_keys: None,
+            partition_keys: None,
+            steps: Vec::new(),
+            reason: Some(reason.into()),
+            job_id: None,
+            step: None,
+        }
+    }
+
+    /// Whether the value is computed at a grain of its own.
+    pub fn aggregated(&self) -> bool {
+        self.aggregation_keys.is_some()
+    }
+
+    /// JSON row: filters under `where`, `join_on`, `having`, `qualify` (and `exists`,
+    /// `in_subquery`), the rest only when set.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut row = serde_json::json!({
+            "column": self.column.to_string(),
+            "model": self.model,
+            "transform": self.transform,
+            "status": self.status,
+            "expression": self.expression,
+            "aggregation_keys": self.aggregation_keys,
+            "sources": self.sources.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
+        });
+        if let Some(keys) = &self.partition_keys {
+            row["partition_keys"] = serde_json::json!(keys);
+        }
+        if !self.steps.is_empty() {
+            row["steps"] =
+                serde_json::Value::Array(self.steps.iter().map(LogicStep::to_json).collect());
+        }
+        if self.filters_unknown {
+            row["filters_unknown"] = serde_json::Value::Bool(true);
+        }
+        for item in &self.filters {
+            let mut found = item.to_json();
+            let key = match item.kind {
+                FilterKind::Where => "where",
+                FilterKind::Join => "join_on",
+                FilterKind::Having => "having",
+                FilterKind::Qualify => "qualify",
+                FilterKind::Exists => "exists",
+                FilterKind::InSubquery => "in_subquery",
+            };
+            if let Some(map) = found.as_object_mut() {
+                map.remove("kind");
+            }
+            match row.get_mut(key).and_then(|v| v.as_array_mut()) {
+                Some(list) => list.push(found),
+                None => row[key] = serde_json::Value::Array(vec![found]),
+            }
+        }
+        if let Some(reason) = &self.reason {
+            row["reason"] = serde_json::json!(reason);
+        }
+        if let Some(job) = &self.job_id {
+            row["job_id"] = serde_json::json!(job);
+        }
+        if let Some(step) = self.step {
+            row["step"] = serde_json::json!(step);
+        }
+        row
     }
 }
 
@@ -570,11 +775,35 @@ pub struct ColumnTrace {
     pub filters: Vec<(String, ColumnFilter)>,
     /// Models whose conditions could not be worked out.
     pub filters_unknown: Vec<String>,
+    /// One entry per model column on the way, the asked column first, then upstream in the order
+    /// the trace reached them.
+    #[serde(default)]
+    pub hops: Vec<TraceHop>,
 }
 
 impl ColumnTrace {
     pub fn complete(&self) -> bool {
         self.unknown.is_empty()
+    }
+
+    /// JSON: the column, whether the trace is complete, sources, unknowns and hops.
+    pub fn to_json(&self) -> serde_json::Value {
+        let unknown: Vec<serde_json::Value> = self
+            .unknown
+            .iter()
+            .map(|(r, reason)| {
+                let mut row = r.to_row();
+                row["reason"] = serde_json::json!(reason);
+                row
+            })
+            .collect();
+        serde_json::json!({
+            "column": self.column.to_string(),
+            "complete": self.complete(),
+            "sources": self.sources.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
+            "unknown": unknown,
+            "hops": self.hops.iter().map(TraceHop::to_json).collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -630,6 +859,13 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "template_columns",
     "linked_path",
     "path_rejected",
+    // Scheduled-job SQL loaded beside the project (crate::job_sql).
+    "job_sql_unread",
+    "job_writer_ambiguous",
+    "job_writer_missing",
+    "job_destination_ambiguous",
+    // A view the project reads whose definition BigQuery would not give (crate::view_definitions).
+    "view_definition_unreadable",
 ];
 
 /// Views a gap can make unreliable.
@@ -642,6 +878,11 @@ fn effects_of(code: &str) -> Vec<String> {
         "lineage_skipped" | "insert_target_columns" => &["lineage", "impact", "dead_columns"],
         "template_columns" => &["impact", "dead_columns"],
         "dynamic_config" => &[],
+        // a declared table whose writer is not settled: the trace stops there
+        "job_writer_ambiguous"
+        | "job_writer_missing"
+        | "job_destination_ambiguous"
+        | "view_definition_unreadable" => &["lineage", "impact"],
         _ => VIEWS,
     };
     views.iter().map(|v| v.to_string()).collect()
@@ -662,6 +903,8 @@ fn gap_kind(code: &str) -> &str {
         }
         "lineage_skipped" => "lineage_skipped",
         "unknown_reads" => "unattributed_reads",
+        "job_sql_unread" => "parse_error",
+        "job_destination_ambiguous" => "unmatched_reference",
         other => other,
     }
 }

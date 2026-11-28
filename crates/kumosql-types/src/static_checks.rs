@@ -16,9 +16,13 @@
 //! | `case_branch`      | a `CASE` branch (or `ELSE`) that can never be reached |
 //! | `system_time`      | `FOR SYSTEM_TIME AS OF` on only some references to one table |
 //! | `cte_shadow`       | a CTE named like a column of another table in scope, so the column reads as the CTE's STRUCT |
+//! | `partition_pruning`| a filter on a partitioned table BigQuery cannot prune with (`CAST(d AS STRING) IN ...`), and, as `partition_filter_required`, a table that requires a partition filter read without one it accepts ([`crate::partition_pruning`]; silent when the partitioning is not known) |
 //!
 //! The optional [`StaticCheckContext::column_is_nullable`] hook answers whether a column can be NULL
-//! (from a schema snapshot, say); without it, `not_in_null` reports that it could not decide.
+//! (from a schema snapshot, say); without it, `not_in_null` reports that it could not decide. The
+//! optional [`StaticCheckContext::partitioning`] hook gives a table's partitioning (schema snapshot,
+//! Dataform config, saved table metadata); without it, or for a table it does not describe,
+//! `partition_pruning` says nothing.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -142,7 +146,7 @@ pub fn is_reserved_keyword(word: &str) -> bool {
 }
 
 /// The rule names, in the order they run.
-pub const RULES: [&str; 8] = [
+pub const RULES: [&str; 9] = [
     "reserved_alias",
     "subquery",
     "not_in_null",
@@ -151,9 +155,12 @@ pub const RULES: [&str; 8] = [
     "case_branch",
     "system_time",
     "cte_shadow",
+    "partition_pruning",
 ];
 
 type NullableHook<'a> = Box<dyn Fn(&str, &str) -> Option<bool> + 'a>;
+type PartitionHook<'a> =
+    Box<dyn Fn(&TableName) -> Option<crate::partition_pruning::Partitioning> + 'a>;
 
 /// What the rules may read besides the SQL: the columns of the tables it names (lower-case dotted
 /// table key → column names) and an optional nullability hook `(table key, column) -> Option<bool>`.
@@ -161,6 +168,10 @@ type NullableHook<'a> = Box<dyn Fn(&str, &str) -> Option<bool> + 'a>;
 pub struct StaticCheckContext<'a> {
     pub tables: BTreeMap<String, Vec<String>>,
     pub column_is_nullable: Option<NullableHook<'a>>,
+    /// The partitioning of a table the query reads, when it is known.
+    pub partitioning: Option<PartitionHook<'a>>,
+    /// Script variables (`DECLARE`) a filter may compare with: constants for partition pruning.
+    pub variables: Vec<String>,
 }
 
 impl<'a> StaticCheckContext<'a> {
@@ -183,6 +194,15 @@ impl<'a> StaticCheckContext<'a> {
         self
     }
 
+    /// Set the partitioning hook (see [`crate::partition_pruning`]).
+    pub fn with_partitioning(
+        mut self,
+        hook: impl Fn(&TableName) -> Option<crate::partition_pruning::Partitioning> + 'a,
+    ) -> Self {
+        self.partitioning = Some(Box::new(hook));
+        self
+    }
+
     /// Columns and nullability from a type catalog.
     pub fn from_catalog(catalog: &'a TypeCatalog) -> Self {
         let tables = catalog
@@ -195,6 +215,8 @@ impl<'a> StaticCheckContext<'a> {
             column_is_nullable: Some(Box::new(move |table, column| {
                 catalog.column_nullable(table, column)
             })),
+            partitioning: None,
+            variables: Vec::new(),
         }
     }
 
@@ -352,7 +374,7 @@ fn finish(state: Ctx<'_, '_>) -> StaticCheckResult {
 type Rule = fn(&Query, &mut Ctx<'_, '_>);
 
 fn run_rules(query: &Query, state: &mut Ctx<'_, '_>) {
-    let rules: [(&str, Rule); 7] = [
+    let rules: [(&str, Rule); 8] = [
         ("subquery", subqueries),
         ("not_in_null", not_in_null),
         ("limit_reread", limit_reread),
@@ -360,12 +382,35 @@ fn run_rules(query: &Query, state: &mut Ctx<'_, '_>) {
         ("case_branch", case_branches),
         ("system_time", system_time),
         ("cte_shadow", cte_shadow),
+        ("partition_pruning", partition_pruning),
     ];
     for (name, rule) in rules {
         let outcome = catch_unwind(AssertUnwindSafe(|| rule(query, state)));
         if outcome.is_err() {
             state.gap(&format!("static check {name}"), "could not run");
         }
+    }
+}
+
+// ------------------------------------------------------------------ 9. partition pruning
+
+fn partition_pruning(query: &Query, state: &mut Ctx<'_, '_>) {
+    let Some(hook) = state.ctx.partitioning.as_ref() else {
+        return; // no partitioning known: silence, never a guess
+    };
+    let lookup = |table: &TableName| hook(table);
+    let (issues, gaps) =
+        crate::partition_pruning::check_query(query, &lookup, &state.ctx.variables);
+    for issue in issues {
+        let finding = issue.finding();
+        state.findings.push(StaticFinding {
+            check: issue.check().to_string(),
+            what: finding["what"].as_str().unwrap_or_default().to_string(),
+            fix: finding["fix"].as_str().unwrap_or_default().to_string(),
+        });
+    }
+    for (what, reason) in gaps {
+        state.gap(&what, &reason);
     }
 }
 
