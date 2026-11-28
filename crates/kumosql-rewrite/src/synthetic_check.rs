@@ -54,7 +54,11 @@ fn to_eval(value: &Value) -> EvalValue {
         Value::Bool(b) => EvalValue::Bool(*b),
         Value::Int(i) => EvalValue::Int64(*i),
         Value::Float(f) => EvalValue::Float64(*f),
-        Value::Numeric(d) => EvalValue::Numeric(*d),
+        // a Decimal's magnitude is below 7.93e28, always inside NUMERIC's range; extra digits round as BigQuery does
+        Value::Numeric(d) => EvalValue::Numeric(
+            kumosql_eval::Numeric::from_decimal(d)
+                .expect("every Decimal is within NUMERIC's range"),
+        ),
         Value::Str(s) => EvalValue::String(s.clone()),
         Value::Date(days) => EvalValue::Date(epoch() + Duration::days(i64::from(*days))),
     }
@@ -66,7 +70,11 @@ fn from_eval(value: &EvalValue) -> Value {
         EvalValue::Bool(b) => Value::Bool(*b),
         EvalValue::Int64(i) => Value::Int(*i),
         EvalValue::Float64(f) => Value::Float(*f),
-        EvalValue::Numeric(d) => Value::Numeric(*d),
+        EvalValue::Numeric(d) => match d.to_decimal() {
+            Some(d) => Value::Numeric(d),
+            // a NUMERIC with more digits than the prover's decimals hold: a tagged text no real string can equal
+            None => Value::Str(format!("\u{0}NUMERIC:{d}")),
+        },
         EvalValue::String(s) => Value::Str(s.clone()),
         EvalValue::Date(d) => {
             let days = d.signed_duration_since(epoch()).num_days();

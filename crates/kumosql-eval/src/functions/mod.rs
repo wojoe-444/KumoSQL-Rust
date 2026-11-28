@@ -147,6 +147,10 @@ fn dispatch(c: &Compiler, call: &Call, cx: &Cx) -> R<CExpr> {
 // --- helpers for the families ----------------------------------------------------------------------------------
 
 pub(crate) fn bad_signature(name: &str, args: &[CExpr]) -> EvalFailure {
+    // BigQuery accepts BIGNUMERIC wherever it accepts NUMERIC: a function that does not implement it here declines
+    if args.iter().any(|a| a.ty.has_bignumeric()) {
+        return unsup(format!("{name} with a BIGNUMERIC argument"));
+    }
     anal(format!(
         "No matching signature for function {name} for argument types: {}",
         args.iter()

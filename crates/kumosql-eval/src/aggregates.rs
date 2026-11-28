@@ -384,13 +384,23 @@ fn numeric_argument(c: &Compiler, p: &Parts, cx: &Cx) -> R<CExpr> {
     if value.ty == EvalType::Interval {
         return Err(unsup(format!("{} of INTERVAL", p.name)));
     }
-    if !value.ty.is_numeric() {
+    if !value.ty.is_number() {
         return Err(anal(format!(
             "No matching signature for aggregate function {} for argument type {}",
             p.name, value.ty
         )));
     }
     Ok(value)
+}
+
+fn bignumerics(values: &[Value]) -> Vec<&crate::numeric::BigNumeric> {
+    values
+        .iter()
+        .filter_map(|x| match x {
+            Value::BigNumeric(b) => Some(b),
+            _ => None,
+        })
+        .collect()
 }
 
 fn gather(f: &ExprFn, rows: &[Row], env: &Env, distinct: bool) -> R<Vec<Value>> {
@@ -458,6 +468,24 @@ fn sum(c: &Compiler, p: &Parts, cx: &Cx) -> R<AggSpec> {
             }
             v::num_value(result)
         })),
+        EvalType::BigNumeric => Ok(AggSpec::new(
+            EvalType::BigNumeric,
+            "SUM",
+            move |rows, env| {
+                let values = gather(&fv, rows, env, distinct)?;
+                if values.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let (total, over) = crate::numeric::big_total(bignumerics(&values));
+                let result = crate::numeric::big_from_total(total)?;
+                if over {
+                    return Err(unsup(
+                        "SUM whose partial sums overflow BIGNUMERIC although the total does not",
+                    ));
+                }
+                Ok(Value::BigNumeric(result))
+            },
+        )),
         _ => Ok(AggSpec::new(EvalType::Float64, "SUM", move |rows, env| {
             let values: Vec<f64> = gather(&fv, rows, env, distinct)?
                 .iter()
@@ -526,6 +554,24 @@ fn avg(c: &Compiler, p: &Parts, cx: &Cx) -> R<AggSpec> {
             let n = values.len() as i128;
             v::num_value(v::div_round_half_away(total, n))
         })),
+        EvalType::BigNumeric => Ok(AggSpec::new(
+            EvalType::BigNumeric,
+            "AVG",
+            move |rows, env| {
+                let values = gather(&fv, rows, env, distinct)?;
+                if values.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let (total, over) = crate::numeric::big_total(bignumerics(&values));
+                if over {
+                    return Err(unsup("AVG whose sum leaves the range of BIGNUMERIC"));
+                }
+                Ok(Value::BigNumeric(crate::numeric::big_average(
+                    &total,
+                    values.len(),
+                )?))
+            },
+        )),
         _ => Ok(AggSpec::new(EvalType::Float64, "AVG", move |rows, env| {
             let values: Vec<f64> = gather(&fv, rows, env, distinct)?
                 .iter()

@@ -4,12 +4,20 @@
 //! (sub-microsecond digits, a text form BigQuery may or may not accept, a named time zone this build has no
 //! database for) nothing is guessed.
 //!
-//! Time zones are fixed offsets (`UTC`, `+05:30`, `-8`): this crate carries no tz database, so a named zone such as
-//! `America/New_York` is `Unsupported`.
+//! Time zones are fixed offsets (`UTC`, `+05:30`, `-8`) or IANA names (`America/Los_Angeles`, `Europe/London`,
+//! `Asia/Tokyo`) from the tz database `chrono-tz` compiles in (pure Rust, no system files). A civil time a named
+//! zone repeats (the hour clocks fall back) or skips (the hour they spring forward) is read with the offset in force
+//! before the transition, as BigQuery does. Offsets that are not whole minutes (local mean time before a zone adopted
+//! standard time), names that differ from the database only in letter case, and instants after the last transition
+//! the compiled database lists with summer time still in use are declined rather than guessed.
 
 use std::sync::OnceLock;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
+use chrono::{
+    Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone,
+    Timelike, Weekday,
+};
+use chrono_tz::Tz;
 use regex::Regex;
 
 use crate::error::{anal, rt, unsup, EvalFailure};
@@ -59,17 +67,114 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 
 // --- time zones ------------------------------------------------------------------------------------------------
 
-/// A time zone: a fixed offset from UTC in minutes.
+/// A time zone: a fixed offset from UTC in minutes, or a named IANA zone whose offset depends on the instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Zone {
+    /// The fixed offset in minutes (0 for a named zone).
     pub minutes: i32,
+    /// The IANA zone, when the zone is named.
+    pub named: Option<Tz>,
 }
+
+/// Instants up to the end of this year are within the transitions the compiled tz database lists for every zone.
+const NAMED_ZONE_LAST_YEAR: i32 = 2037;
 
 impl Zone {
-    pub const UTC: Zone = Zone { minutes: 0 };
+    pub const UTC: Zone = Zone {
+        minutes: 0,
+        named: None,
+    };
+
+    /// A fixed offset from UTC.
+    pub const fn fixed(minutes: i32) -> Zone {
+        Zone {
+            minutes,
+            named: None,
+        }
+    }
+
+    /// The IANA zone `tz`.
+    pub const fn iana(tz: Tz) -> Zone {
+        Zone {
+            minutes: 0,
+            named: Some(tz),
+        }
+    }
+
+    /// UTC itself (a named zone that is always UTC, such as `Etc/UTC`, is folded into it by [`zone`]).
+    pub fn is_utc(&self) -> bool {
+        self.named.is_none() && self.minutes == 0
+    }
+
+    /// The offset from UTC, in minutes, at the instant `micros`.
+    pub fn offset_at(&self, micros: i64) -> R<i32> {
+        let Some(tz) = self.named else {
+            return Ok(self.minutes);
+        };
+        let utc = epoch()
+            .checked_add_signed(Duration::microseconds(micros))
+            .ok_or_else(|| unsup("timestamp at the ends of the range for time zone arithmetic"))?;
+        named_offset_minutes(tz, &tz.offset_from_utc_datetime(&utc), &utc)
+    }
+
+    /// The offset from UTC, in minutes, of the civil time `civil` in this zone: a repeated or skipped civil time
+    /// takes the offset in force before the transition.
+    pub fn offset_for_civil(&self, civil: &NaiveDateTime) -> R<i32> {
+        let Some(tz) = self.named else {
+            return Ok(self.minutes);
+        };
+        let offset = match tz.offset_from_local_datetime(civil) {
+            LocalResult::Single(o) => o,
+            LocalResult::Ambiguous(earlier, later) => {
+                // the earlier instant has the offset of before the transition (the larger one)
+                let a = earlier.fix().local_minus_utc();
+                let b = later.fix().local_minus_utc();
+                if a >= b {
+                    earlier
+                } else {
+                    later
+                }
+            }
+            LocalResult::None => {
+                // skipped: the offset a day earlier is the one before the transition
+                let before = *civil - Duration::days(1);
+                tz.offset_from_utc_datetime(&before)
+            }
+        };
+        named_offset_minutes(tz, &offset, civil)
+    }
 }
 
-/// A time zone by GoogleSQL name: `UTC`, an offset (`+05:30`, `-8`, `UTC+3`); named zones are unsupported here.
+fn named_offset_minutes(tz: Tz, offset: &<Tz as TimeZone>::Offset, when: &NaiveDateTime) -> R<i32> {
+    if when.year() > NAMED_ZONE_LAST_YEAR && zone_keeps_summer_time(tz) {
+        return Err(unsup(format!(
+            "time zone {} after {NAMED_ZONE_LAST_YEAR}: the compiled tz database lists its summer time only that far",
+            tz.name()
+        )));
+    }
+    let seconds = offset.fix().local_minus_utc();
+    if seconds % 60 != 0 {
+        return Err(unsup(format!(
+            "time zone {} at a time its offset is not whole minutes (local mean time)",
+            tz.name()
+        )));
+    }
+    Ok(seconds / 60)
+}
+
+/// Whether the zone still switches to summer time in the last year the database fully lists.
+fn zone_keeps_summer_time(tz: Tz) -> bool {
+    let probe = |month: u32| {
+        let at = NaiveDate::from_ymd_opt(NAMED_ZONE_LAST_YEAR, month, 1)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        tz.offset_from_utc_datetime(&at).fix().local_minus_utc()
+    };
+    probe(1) != probe(7)
+}
+
+/// A time zone by GoogleSQL name: `UTC`, an offset (`+05:30`, `-8`, `UTC+3`) or an IANA name.
 pub fn zone(name: &str) -> R<Zone> {
     static OFFSET: OnceLock<Regex> = OnceLock::new();
     let text = name.trim();
@@ -101,12 +206,21 @@ pub fn zone(name: &str) -> R<Zone> {
             return Err(rt(format!("Invalid time zone: {name}")));
         }
         let total = hours * 60 + minutes;
-        return Ok(Zone {
-            minutes: if &c[1] == "-" { -total } else { total },
-        });
+        return Ok(Zone::fixed(if &c[1] == "-" { -total } else { total }));
+    }
+    if let Ok(tz) = text.parse::<Tz>() {
+        return Ok(Zone::iana(tz));
+    }
+    if chrono_tz::TZ_VARIANTS
+        .iter()
+        .any(|tz| tz.name().eq_ignore_ascii_case(text))
+    {
+        return Err(unsup(format!(
+            "time zone {text:?}: the name differs from the tz database's only in letter case"
+        )));
     }
     Err(unsup(format!(
-        "time zone {text:?}: named time zones need a tz database this build does not carry"
+        "time zone {text:?} is not in the compiled tz database (BigQuery may know it, or reject it)"
     )))
 }
 
@@ -142,7 +256,7 @@ pub(crate) fn date_in_range(d: &NaiveDate) -> bool {
 /// The local civil time of a TIMESTAMP in `zone`.
 pub fn to_civil(micros: i64, zone: Zone) -> R<NaiveDateTime> {
     let shifted = micros
-        .checked_add(zone.minutes as i64 * MICROS_PER_MINUTE)
+        .checked_add(zone.offset_at(micros)? as i64 * MICROS_PER_MINUTE)
         .ok_or_else(|| unsup("timestamp at the ends of the range"))?;
     let civil = epoch()
         .checked_add_signed(Duration::microseconds(shifted))
@@ -155,9 +269,9 @@ pub fn to_civil(micros: i64, zone: Zone) -> R<NaiveDateTime> {
     Ok(civil)
 }
 
-/// The TIMESTAMP of a civil time in `zone`.
-pub fn from_civil(value: &NaiveDateTime, zone: Zone) -> i64 {
-    civil_micros_since_epoch(value) - zone.minutes as i64 * MICROS_PER_MINUTE
+/// The TIMESTAMP of a civil time in `zone` (a repeated or skipped civil time uses the offset before the transition).
+pub fn from_civil(value: &NaiveDateTime, zone: Zone) -> R<i64> {
+    Ok(civil_micros_since_epoch(value) - zone.offset_for_civil(value)? as i64 * MICROS_PER_MINUTE)
 }
 
 pub(crate) fn civil_micros_since_epoch(value: &NaiveDateTime) -> i64 {
@@ -352,7 +466,7 @@ pub fn parse_timestamp(text: &str, default_zone: Zone) -> R<i64> {
         }
         None => default_zone,
     };
-    check_timestamp(from_civil(&civil, tz))
+    check_timestamp(from_civil(&civil, tz)?)
 }
 
 // --- INTERVAL --------------------------------------------------------------------------------------------------
@@ -818,7 +932,7 @@ pub fn timestamp_add_interval(micros: i64, i: Interval, zone: Zone) -> R<i64> {
     if i.days != 0 {
         date = add_days(date, i.days).map_err(|_| range())?;
     }
-    let moved = from_civil(&date.and_time(civil.time()), zone);
+    let moved = from_civil(&date.and_time(civil.time()), zone)?;
     check_timestamp(moved.checked_add(i.micros).ok_or_else(range)?)
 }
 
@@ -971,7 +1085,7 @@ pub fn trunc_timestamp(micros: i64, part: &str, start: Option<u32>, zone: Zone) 
         let unit = micros_of_part(part).unwrap();
         return Ok(micros - time_micros(&civil.time()) % unit);
     }
-    check_timestamp(from_civil(&trunc_datetime(&civil, part, start)?, zone))
+    check_timestamp(from_civil(&trunc_datetime(&civil, part, start)?, zone)?)
 }
 
 pub fn last_day(d: &NaiveDate, part: &str, start: Option<u32>) -> R<NaiveDate> {
@@ -1197,15 +1311,19 @@ fn element(
         if code == "s" {
             return Ok(micros.div_euclid(MICROS_PER_SECOND).to_string());
         }
-        let offset = zone.minutes;
+        let offset = zone.offset_at(micros)?;
         let sign = if offset < 0 { '-' } else { '+' };
         let (h, m) = (offset.abs() / 60, offset.abs() % 60);
         return match code {
             "z" => Ok(format!("{sign}{h:02}{m:02}")),
             "Ez" => Ok(format!("{sign}{h:02}:{m:02}")),
             _ => {
-                if zone.minutes == 0 {
+                if zone.is_utc() {
                     Ok("UTC".into())
+                } else if zone.named.is_some() {
+                    Err(unsup(
+                        "%Z in a named time zone (its abbreviation is not certain)",
+                    ))
                 } else {
                     Err(unsup("%Z in a fixed-offset time zone"))
                 }
@@ -1672,7 +1790,7 @@ pub fn parse_timestamp_fmt(fmt: &str, text: &str, zone: Zone) -> R<i64> {
             civil_micros_since_epoch(&civil) - offset as i64 * MICROS_PER_MINUTE,
         );
     }
-    check_timestamp(from_civil(&civil, zone))
+    check_timestamp(from_civil(&civil, zone)?)
 }
 
 #[cfg(test)]
@@ -1683,12 +1801,20 @@ mod tests {
     fn parses_timestamps_with_offsets() {
         let t = parse_timestamp("2020-01-01 00:00:00+01", Zone::UTC).unwrap();
         assert_eq!(t, 1_577_833_200_000_000);
-        assert!(parse_timestamp("2020-01-01 America/New_York", Zone::UTC).is_err());
-        assert!(matches!(
-            zone("Europe/Paris"),
-            Err(EvalFailure::Unsupported(_))
-        ));
+        // midnight in New York (EST, -5) is 05:00 UTC
+        assert_eq!(
+            parse_timestamp("2020-01-01 America/New_York", Zone::UTC).unwrap(),
+            1_577_854_800_000_000
+        );
+        assert!(zone("Europe/Paris").unwrap().named.is_some());
+        for unknown in ["europe/paris", "Mars/Phobos"] {
+            assert!(
+                matches!(zone(unknown), Err(EvalFailure::Unsupported(_))),
+                "{unknown}"
+            );
+        }
         assert_eq!(zone("+05:30").unwrap().minutes, 330);
+        assert!(zone("Etc/UTC").unwrap().is_utc());
     }
 
     #[test]

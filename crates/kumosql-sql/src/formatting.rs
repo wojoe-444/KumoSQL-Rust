@@ -255,6 +255,12 @@ const RULES: &[(&str, &str, &str, &[&str])] = &[
         &["core", "layout"],
     ),
     (
+        "LT03",
+        "layout.operators",
+        "Operators should follow a standard for being before/after newlines.",
+        &["layout"],
+    ),
+    (
         "LT04",
         "layout.commas",
         "Leading/trailing comma enforcement.",
@@ -264,6 +270,18 @@ const RULES: &[(&str, &str, &str, &[&str])] = &[
         "LT05",
         "layout.long_lines",
         "Line is too long.",
+        &["core", "layout"],
+    ),
+    (
+        "LT06",
+        "layout.functions",
+        "Function name not immediately followed by parenthesis.",
+        &["core", "layout"],
+    ),
+    (
+        "LT07",
+        "layout.cte_bracket",
+        "'WITH' clause closing bracket should be on a new line.",
         &["core", "layout"],
     ),
     (
@@ -279,15 +297,39 @@ const RULES: &[(&str, &str, &str, &[&str])] = &[
         &["layout"],
     ),
     (
+        "LT10",
+        "layout.select_modifiers",
+        "'SELECT' modifiers (e.g. 'DISTINCT') must be on the same line as 'SELECT'.",
+        &["core", "layout"],
+    ),
+    (
+        "LT11",
+        "layout.set_operators",
+        "Set operators should be surrounded by newlines.",
+        &["core", "layout"],
+    ),
+    (
         "LT12",
         "layout.end_of_file",
         "Files must end with a single trailing newline.",
         &["core", "layout"],
     ),
     (
+        "LT13",
+        "layout.start_of_file",
+        "Files must not begin with newlines or whitespace.",
+        &["layout"],
+    ),
+    (
         "LT14",
         "layout.keyword_newline",
         "Keyword clauses should follow a standard for being before/after newlines.",
+        &["layout"],
+    ),
+    (
+        "LT15",
+        "layout.newlines",
+        "Too many consecutive blank lines.",
         &["layout"],
     ),
     (
@@ -341,6 +383,10 @@ pub fn format_rules() -> Vec<FormatRule> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Flags {
     relayout: bool,
+    /// LT03: a binary operator leads its line, even next to a line comment.
+    operators: bool,
+    /// LT10: `DISTINCT` / `ALL` stay on the `SELECT` line, even next to a comment.
+    select_modifiers: bool,
     commas: bool,
     long_lines: bool,
     keywords: bool,
@@ -380,9 +426,14 @@ fn flags(prefs: &FormatPreferences) -> Flags {
             || selected.iter().any(|s| ln.starts_with(&format!("{s}.")))
     };
     Flags {
-        relayout: ["LT01", "LT02", "LT08", "LT09", "LT12", "LT14"]
-            .iter()
-            .any(|c| on(c)),
+        relayout: [
+            "LT01", "LT02", "LT03", "LT06", "LT07", "LT08", "LT09", "LT10", "LT11", "LT12", "LT13",
+            "LT14", "LT15",
+        ]
+        .iter()
+        .any(|c| on(c)),
+        operators: on("LT03"),
+        select_modifiers: on("LT10"),
         commas: on("LT04"),
         long_lines: on("LT05"),
         keywords: on("CP01"),
@@ -1527,7 +1578,74 @@ impl<'a> Layout<'a> {
         self.out.push_str(&comment.text);
     }
 
+    /// Whether the token at `i` is a binary operator (`AND`, `OR`, arithmetic, comparison, `||`, `|>`).
+    fn is_binary_operator(&self, i: usize) -> bool {
+        let t = &self.tokens[i];
+        if t.is_keyword("AND") || t.is_keyword("OR") {
+            return self.role(i) == TokenRole::Keyword;
+        }
+        let TokenKind::Punct(p) = &t.kind else {
+            return false;
+        };
+        match p {
+            Punct::Plus | Punct::Minus => !self.is_unary(i),
+            Punct::Star => {
+                // `a * b`, not `SELECT *`, `t.*` or `COUNT(*)`
+                i > 0
+                    && match &self.tokens[i - 1].kind {
+                        TokenKind::Punct(q) => matches!(q, Punct::RParen | Punct::RBracket),
+                        TokenKind::Word | TokenKind::QuotedIdentifier(_) => {
+                            self.role(i - 1) != TokenRole::Keyword
+                        }
+                        _ => true,
+                    }
+            }
+            Punct::Slash
+            | Punct::Concat
+            | Punct::Pipe
+            | Punct::Eq
+            | Punct::NotEq
+            | Punct::LtGt
+            | Punct::Lt
+            | Punct::Gt
+            | Punct::LtEq
+            | Punct::GtEq => true,
+            _ => false,
+        }
+    }
+
+    /// Move comments so the layout can follow LT03 and LT10: a line comment after a binary operator goes before it
+    /// (the operator then leads the next line), and a comment between `SELECT` and `DISTINCT`/`ALL` goes after
+    /// the modifier. Comments keep their order; only their place relative to that one keyword changes.
+    fn place_comments(&mut self) {
+        let n = self.tokens.len();
+        if self.flags.operators {
+            for i in 0..n.saturating_sub(1) {
+                if self.is_binary_operator(i) && self.gaps[i + 1].iter().any(|c| c.newline_after) {
+                    let moved = std::mem::take(&mut self.gaps[i + 1]);
+                    self.gaps[i].extend(moved);
+                }
+            }
+        }
+        if self.flags.select_modifiers {
+            for i in 0..n.saturating_sub(2) {
+                if self.is_kw(i, "SELECT")
+                    && (self.is_kw(i + 1, "DISTINCT") || self.is_kw(i + 1, "ALL"))
+                    && !self.gaps[i + 1].is_empty()
+                {
+                    let mut moved = std::mem::take(&mut self.gaps[i + 1]);
+                    if let Some(first) = moved.first_mut() {
+                        first.own_line = true;
+                    }
+                    moved.append(&mut self.gaps[i + 2]);
+                    self.gaps[i + 2] = moved;
+                }
+            }
+        }
+    }
+
     fn run(mut self) -> String {
+        self.place_comments();
         let n = self.tokens.len();
         let mut pending_newline = false;
         for i in 0..n {

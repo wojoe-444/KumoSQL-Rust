@@ -883,8 +883,7 @@ fn json_functions() {
 #[test]
 fn explicit_unsupported() {
     unsupported("SELECT NO_SUCH_FUNCTION(1)");
-    unsupported("SELECT BIGNUMERIC '1'");
-    unsupported("SELECT DATE(TIMESTAMP '2020-01-01', 'America/New_York')");
+    unsupported("SELECT DATE(TIMESTAMP '2020-01-01', 'america/new_york')");
     unsupported("SELECT * FROM customers TABLESAMPLE SYSTEM (10 PERCENT)");
     unsupported(
         "SELECT * FROM orders MATCH_RECOGNIZE (ORDER BY oid MEASURES COUNT(*) AS n PATTERN (a+))",
@@ -892,7 +891,7 @@ fn explicit_unsupported() {
     unsupported("SELECT CAST('1' AS STRING FORMAT 'x')");
     unsupported(r"SELECT REGEXP_CONTAINS('a', r'(?=a)')");
     unsupported("INSERT INTO customers VALUES (1, 'x')");
-    let opts = EvalOptions::default().with_time_zone("Europe/Paris");
+    let opts = EvalOptions::default().with_time_zone("Mars/Phobos");
     assert!(evaluate("SELECT 1", &db(), &opts)
         .unwrap_err()
         .is_unsupported());

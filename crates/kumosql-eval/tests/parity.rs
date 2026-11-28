@@ -361,3 +361,311 @@ fn rows_with_param() -> Vec<Vec<Value>> {
     r.sort_by_key(|row| format!("{row:?}"));
     r
 }
+
+// --- named IANA time zones ----------------------------------------------------------------------------------------
+
+fn truth(sql: &str) {
+    assert_eq!(one(sql), Value::Bool(true), "{sql}");
+}
+
+fn text(sql: &str) -> String {
+    match one(sql) {
+        Value::String(s) => s,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+#[test]
+fn named_time_zones_convert_both_ways() {
+    // TIMESTAMP -> civil time: summer and winter offsets of the same zone
+    assert_eq!(
+        text("SELECT CAST(DATETIME(TIMESTAMP '2024-07-01 12:00:00+00', 'America/Los_Angeles') AS STRING)"),
+        "2024-07-01 05:00:00"
+    );
+    assert_eq!(
+        text("SELECT CAST(DATETIME(TIMESTAMP '2024-01-01 12:00:00+00', 'America/Los_Angeles') AS STRING)"),
+        "2024-01-01 04:00:00"
+    );
+    assert_eq!(
+        text("SELECT CAST(DATE(TIMESTAMP '2024-01-01 03:00:00+00', 'America/Los_Angeles') AS STRING)"),
+        "2023-12-31"
+    );
+    assert_eq!(
+        text("SELECT CAST(TIME(TIMESTAMP '2024-06-30 23:30:00+00', 'Asia/Tokyo') AS STRING)"),
+        "08:30:00"
+    );
+    assert_eq!(one("SELECT EXTRACT(HOUR FROM TIMESTAMP '2024-01-01 00:00:00+00' AT TIME ZONE 'Asia/Tokyo')"), i(9));
+    assert_eq!(one("SELECT EXTRACT(MINUTE FROM TIMESTAMP '2024-01-01 00:00:00+00' AT TIME ZONE 'Asia/Kathmandu')"), i(45));
+    // civil time -> TIMESTAMP
+    truth("SELECT TIMESTAMP('2024-07-01 08:00:00', 'America/New_York') = TIMESTAMP '2024-07-01 12:00:00+00'");
+    truth("SELECT TIMESTAMP '2024-07-01 08:00:00 America/New_York' = TIMESTAMP '2024-07-01 12:00:00+00'");
+    truth(
+        "SELECT TIMESTAMP(DATE '2024-12-25', 'Europe/London') = TIMESTAMP '2024-12-25 00:00:00+00'",
+    );
+    truth("SELECT TIMESTAMP(DATETIME '2024-06-25 09:15:00', 'Europe/London') = TIMESTAMP '2024-06-25 08:15:00+00'");
+    // the hour skipped in spring and the hour repeated in autumn take the offset of before the change
+    truth("SELECT TIMESTAMP('2024-03-10 02:30:00', 'America/Los_Angeles') = TIMESTAMP '2024-03-10 10:30:00+00'");
+    truth("SELECT TIMESTAMP('2024-11-03 01:30:00', 'America/Los_Angeles') = TIMESTAMP '2024-11-03 08:30:00+00'");
+    truth("SELECT TIMESTAMP('2024-03-31 01:30:00', 'Europe/London') = TIMESTAMP '2024-03-31 01:30:00+00'");
+    // UTC by any of its names
+    truth("SELECT TIMESTAMP('2024-01-01 00:00:00', 'Etc/UTC') = TIMESTAMP('2024-01-01 00:00:00', 'UTC')");
+}
+
+#[test]
+fn named_time_zones_in_truncation_formatting_and_defaults() {
+    // midnight of the day DST starts is still standard time (-8)
+    truth("SELECT TIMESTAMP_TRUNC(TIMESTAMP '2024-03-10 12:00:00+00', DAY, 'America/Los_Angeles') = TIMESTAMP '2024-03-10 08:00:00+00'");
+    truth("SELECT TIMESTAMP_TRUNC(TIMESTAMP '2024-07-15 12:00:00+00', MONTH, 'Europe/London') = TIMESTAMP '2024-06-30 23:00:00+00'");
+    assert_eq!(
+        text("SELECT FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%S%Ez', TIMESTAMP '2024-07-01 12:00:00+00', 'Europe/London')"),
+        "2024-07-01 13:00:00+01:00"
+    );
+    assert_eq!(
+        text("SELECT FORMAT_TIMESTAMP('%H:%M %z', TIMESTAMP '2024-01-01 12:00:00+00', 'Australia/Sydney')"),
+        "23:00 +1100"
+    );
+    assert_eq!(
+        text("SELECT STRING(TIMESTAMP '2024-07-01 12:00:00+00', 'America/New_York')"),
+        "2024-07-01 08:00:00-04"
+    );
+    // the evaluation's default time zone may be named too
+    let options = EvalOptions::default().with_time_zone("America/New_York");
+    let r = evaluate(
+        "SELECT CAST(TIMESTAMP '2024-07-01 12:00:00+00' AS STRING), CAST(DATE(TIMESTAMP '2024-07-01 02:00:00+00') AS STRING)",
+        &db(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![s("2024-07-01 08:00:00-04"), s("2024-06-30")]]
+    );
+}
+
+#[test]
+fn time_zone_answers_that_are_not_certain_are_declined() {
+    // a name that differs from the tz database only in letter case, or that it does not know
+    unsupported("SELECT DATE(TIMESTAMP '2024-01-01 00:00:00+00', 'america/los_angeles')");
+    unsupported("SELECT DATE(TIMESTAMP '2024-01-01 00:00:00+00', 'Mars/Phobos')");
+    // summer time after the last year the compiled database lists, and local mean time before standard time
+    unsupported("SELECT DATE(TIMESTAMP '2100-07-01 00:00:00+00', 'America/Los_Angeles')");
+    unsupported("SELECT DATE(TIMESTAMP '1800-07-01 00:00:00+00', 'America/Los_Angeles')");
+    // a zone without summer time is certain at any date
+    assert_eq!(
+        text("SELECT CAST(DATE(TIMESTAMP '2100-07-01 20:00:00+00', 'Asia/Tokyo') AS STRING)"),
+        "2100-07-02"
+    );
+    // the abbreviation %Z prints in a named zone is not certain
+    unsupported(
+        "SELECT FORMAT_TIMESTAMP('%Z', TIMESTAMP '2024-01-01 00:00:00+00', 'Europe/Paris')",
+    );
+}
+
+// --- NUMERIC in full and BIGNUMERIC -------------------------------------------------------------------------------
+
+fn ty(sql: &str) -> EvalType {
+    run(sql).columns[0].1.clone()
+}
+
+#[test]
+fn numeric_holds_all_38_digits() {
+    assert_eq!(
+        text("SELECT CAST(NUMERIC '99999999999999999999999999999.999999999' AS STRING)"),
+        "99999999999999999999999999999.999999999"
+    );
+    assert_eq!(
+        text("SELECT CAST(NUMERIC '12345678901234567890123456789' + NUMERIC '0.000000001' AS STRING)"),
+        "12345678901234567890123456789.000000001"
+    );
+    assert_eq!(
+        text("SELECT CAST(NUMERIC '-12345678901234567890.123456789' * 1000 AS STRING)"),
+        "-12345678901234567890123.456789"
+    );
+    let e = fails("SELECT NUMERIC '99999999999999999999999999999' + 1");
+    assert!(e.is_runtime_error(), "{e}");
+    assert_eq!(
+        rows("SELECT SUM(x) FROM UNNEST([NUMERIC '50000000000000000000000000000', NUMERIC '49999999999999999999999999999']) AS x")[0][0],
+        Value::numeric("99999999999999999999999999999")
+    );
+}
+
+#[test]
+fn bignumeric_arithmetic_and_types() {
+    assert_eq!(ty("SELECT BIGNUMERIC '1'"), EvalType::BigNumeric);
+    assert_eq!(
+        text("SELECT CAST(BIGNUMERIC '1' / 3 AS STRING)"),
+        "0.33333333333333333333333333333333333333"
+    );
+    assert_eq!(
+        text("SELECT CAST(-BIGNUMERIC '2' / 3 AS STRING)"),
+        "-0.66666666666666666666666666666666666667"
+    );
+    assert_eq!(
+        text("SELECT CAST(BIGNUMERIC '578960446186580977117854925043439539266.34992332820282019728792003956564819967' AS STRING)"),
+        "578960446186580977117854925043439539266.34992332820282019728792003956564819967"
+    );
+    // NUMERIC widens to BIGNUMERIC, BIGNUMERIC to FLOAT64; a FLOAT64 literal takes the BIGNUMERIC type
+    assert_eq!(
+        ty("SELECT NUMERIC '1.5' + BIGNUMERIC '1e-38'"),
+        EvalType::BigNumeric
+    );
+    assert_eq!(
+        text("SELECT CAST(NUMERIC '1.5' + BIGNUMERIC '1e-38' AS STRING)"),
+        "1.50000000000000000000000000000000000001"
+    );
+    assert_eq!(ty("SELECT BIGNUMERIC '1.5' + 1.25"), EvalType::BigNumeric);
+    assert_eq!(
+        one("SELECT BIGNUMERIC '1.5' + 1.25"),
+        Value::bignumeric("2.75")
+    );
+    assert_eq!(
+        ty("SELECT BIGNUMERIC '1.5' + CAST(1 AS FLOAT64)"),
+        EvalType::Float64
+    );
+    assert_eq!(one("SELECT BIGNUMERIC '1.5' + CAST(1 AS FLOAT64)"), f(2.5));
+    assert_eq!(one("SELECT BIGNUMERIC '1.5' * 2"), Value::bignumeric("3"));
+    // comparisons across the number types
+    truth("SELECT BIGNUMERIC '1' = 1");
+    truth("SELECT BIGNUMERIC '1.0000000001' > NUMERIC '1'");
+    truth("SELECT BIGNUMERIC '1e-38' > 0");
+    // overflow and division by zero are BigQuery's runtime errors
+    for sql in [
+        "SELECT BIGNUMERIC '578960446186580977117854925043439539266' + 1",
+        "SELECT BIGNUMERIC '1e38' * 10",
+        "SELECT BIGNUMERIC '1' / 0",
+    ] {
+        let e = fails(sql);
+        assert!(e.is_runtime_error(), "{sql}: {e}");
+    }
+}
+
+#[test]
+fn bignumeric_casts_aggregates_and_rounding() {
+    assert_eq!(one("SELECT CAST(BIGNUMERIC '2.5' AS INT64)"), i(3));
+    assert_eq!(one("SELECT CAST(BIGNUMERIC '-2.5' AS INT64)"), i(-3));
+    assert_eq!(
+        one("SELECT CAST(BIGNUMERIC '1.0000000005' AS NUMERIC)"),
+        Value::numeric("1.000000001")
+    );
+    assert_eq!(one("SELECT CAST(BIGNUMERIC '0.25' AS FLOAT64)"), f(0.25));
+    assert_eq!(
+        one("SELECT CAST('  -1.5e2 ' AS BIGNUMERIC)"),
+        Value::bignumeric("-150")
+    );
+    assert_eq!(
+        one("SELECT CAST(0.1 AS BIGNUMERIC)"),
+        Value::bignumeric("0.1")
+    );
+    assert_eq!(
+        one("SELECT CAST(NUMERIC '7.25' AS BIGNUMERIC)"),
+        Value::bignumeric("7.25")
+    );
+    assert_eq!(
+        one("SELECT CAST(-3 AS BIGNUMERIC)"),
+        Value::bignumeric("-3")
+    );
+    for sql in [
+        "SELECT CAST(BIGNUMERIC '1e30' AS NUMERIC)",
+        "SELECT CAST(BIGNUMERIC '1e20' AS INT64)",
+        "SELECT CAST('abc' AS BIGNUMERIC)",
+    ] {
+        let e = fails(sql);
+        assert!(e.is_runtime_error(), "{sql}: {e}");
+    }
+    let sql = "SELECT SUM(x), AVG(x), MIN(x), MAX(x), COUNT(DISTINCT x) FROM UNNEST([BIGNUMERIC '1', BIGNUMERIC '2', BIGNUMERIC '2']) AS x";
+    assert_eq!(
+        rows(sql),
+        vec![vec![
+            Value::bignumeric("5"),
+            Value::bignumeric("1.66666666666666666666666666666666666667"),
+            Value::bignumeric("1"),
+            Value::bignumeric("2"),
+            i(2),
+        ]]
+    );
+    assert_eq!(
+        rows("SELECT x, COUNT(*) FROM UNNEST([BIGNUMERIC '0.5', BIGNUMERIC '0.50', BIGNUMERIC '1']) AS x GROUP BY x ORDER BY x"),
+        vec![vec![Value::bignumeric("0.5"), i(2)], vec![Value::bignumeric("1"), i(1)]]
+    );
+    assert_eq!(
+        one("SELECT ROUND(BIGNUMERIC '2.5')"),
+        Value::bignumeric("3")
+    );
+    assert_eq!(
+        one("SELECT ROUND(BIGNUMERIC '2.5', 0, 'ROUND_HALF_EVEN')"),
+        Value::bignumeric("2")
+    );
+    assert_eq!(
+        one("SELECT ROUND(BIGNUMERIC '1.23456789012345678901234567890123456789', 30)"),
+        Value::bignumeric("1.234567890123456789012345678901")
+    );
+    assert_eq!(
+        one("SELECT ROUND(BIGNUMERIC '1234.5', -2)"),
+        Value::bignumeric("1200")
+    );
+    assert_eq!(
+        one("SELECT TRUNC(BIGNUMERIC '-1.9')"),
+        Value::bignumeric("-1")
+    );
+    assert_eq!(
+        one("SELECT CEIL(BIGNUMERIC '-1.1')"),
+        Value::bignumeric("-1")
+    );
+    assert_eq!(
+        one("SELECT FLOOR(BIGNUMERIC '-1.1')"),
+        Value::bignumeric("-2")
+    );
+    assert_eq!(
+        one("SELECT ABS(BIGNUMERIC '-1e-38')"),
+        Value::bignumeric("1e-38")
+    );
+    assert_eq!(
+        one("SELECT SIGN(BIGNUMERIC '-7.5')"),
+        Value::bignumeric("-1")
+    );
+    // a table column of the type
+    let mut db = Database::new();
+    db.add(
+        "ledger",
+        Table::new(
+            vec![("amount".into(), EvalType::BigNumeric)],
+            vec![
+                vec![Value::bignumeric(
+                    "0.00000000000000000000000000000000000001",
+                )],
+                vec![Value::bignumeric(
+                    "12345678901234567890123456789012345678.9",
+                )],
+                vec![N],
+            ],
+        ),
+    );
+    let r = evaluate(
+        "SELECT SUM(amount), COUNT(amount) FROM ledger",
+        &db,
+        &EvalOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::bignumeric(
+                "12345678901234567890123456789012345678.90000000000000000000000000000000000001"
+            ),
+            i(2)
+        ]]
+    );
+}
+
+#[test]
+fn bignumeric_functions_not_implemented_here_are_declined_not_rejected() {
+    for sql in [
+        "SELECT SQRT(BIGNUMERIC '4')",
+        "SELECT MOD(BIGNUMERIC '5', 2)",
+        "SELECT POW(BIGNUMERIC '2', 2)",
+        "SELECT TO_JSON_STRING(BIGNUMERIC '1')",
+        "SELECT CAST(BIGNUMERIC '1' AS BIGNUMERIC(10, 2))",
+    ] {
+        unsupported(sql);
+    }
+}

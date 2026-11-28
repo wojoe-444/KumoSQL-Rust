@@ -700,6 +700,20 @@ impl<'d> Compiler<'d> {
                 }
             }
             if let Some(v) = value.value.as_ref().filter(|v| !v.is_null()) {
+                if value.ty == EvalType::Float64 && *target == EvalType::BigNumeric {
+                    let converted = match &value.exact {
+                        Some(text) => text
+                            .parse::<crate::numeric::BigNumeric>()
+                            .map(Value::BigNumeric)
+                            .map_err(|_| {
+                                unsup("FLOAT64 literal that does not convert to BIGNUMERIC")
+                            }),
+                        None => v::cast(v, target, self.zone).map_err(|_| {
+                            unsup("FLOAT64 literal that does not convert to BIGNUMERIC")
+                        }),
+                    }?;
+                    return Ok(CExpr::constant(target.clone(), converted));
+                }
                 if value.ty == EvalType::Float64 && *target == EvalType::Numeric {
                     let converted = match &value.exact {
                         Some(text) => v::parse_scaled(text)

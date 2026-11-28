@@ -520,10 +520,10 @@ impl Compiler<'_> {
                     .map_err(|_| anal(format!("Invalid NUMERIC literal: {text}")))?;
                 typed_literal(EvalType::Numeric, v::num_value(scaled)?)
             }
-            Literal::BigNumeric(_) => {
-                return Err(unsup(
-                    "BIGNUMERIC (beyond this evaluator's decimal precision)",
-                ))
+            Literal::BigNumeric(text) => {
+                let value = v::parse_bignumeric_text(text)
+                    .map_err(|_| anal(format!("Invalid BIGNUMERIC literal: {text}")))?;
+                typed_literal(EvalType::BigNumeric, Value::BigNumeric(value))
             }
             Literal::String(s) => CExpr::constant(EvalType::String, Value::String(s.value.clone())),
             Literal::Bytes(b) => CExpr::constant(EvalType::Bytes, Value::Bytes(b.value.clone())),
@@ -623,9 +623,14 @@ impl Compiler<'_> {
                 if let (Some(Value::Numeric(d)), true) =
                     (&value.value, value.ty == EvalType::Numeric)
                 {
+                    return Ok(typed_literal(EvalType::Numeric, v::num_value(-d.scaled())?));
+                }
+                if let (Some(Value::BigNumeric(d)), true) =
+                    (&value.value, value.ty == EvalType::BigNumeric)
+                {
                     return Ok(typed_literal(
-                        EvalType::Numeric,
-                        v::num_value(-v::dec_to_scaled(d)?)?,
+                        EvalType::BigNumeric,
+                        Value::BigNumeric(crate::numeric::big_neg(d)?),
                     ));
                 }
                 let f = value.f.clone();
@@ -645,6 +650,10 @@ impl Compiler<'_> {
                     }),
                     EvalType::Numeric => lift1(&value, EvalType::Numeric, |x, _| {
                         v::num_value(-v::num_of(&x)?)
+                    }),
+                    EvalType::BigNumeric => lift1(&value, EvalType::BigNumeric, |x, _| match x {
+                        Value::BigNumeric(d) => Ok(Value::BigNumeric(crate::numeric::big_neg(&d)?)),
+                        other => Ok(other),
                     }),
                     EvalType::Float64 => lift1(&value, EvalType::Float64, |x, _| {
                         Ok(Value::Float64(-x.as_f64().unwrap()))
@@ -931,7 +940,7 @@ impl Compiler<'_> {
         if op == Arith::Div && target == EvalType::Int64 {
             target = EvalType::Float64;
         }
-        if !target.is_numeric() {
+        if !target.is_number() {
             return Err(anal(format!(
                 "No matching signature for operator {} for argument types: {}, {}",
                 op.symbol(),
@@ -996,7 +1005,7 @@ impl Compiler<'_> {
                 _ => Err(unsup(format!("{ka} - {ka} as an INTERVAL"))),
             };
         }
-        if (a.ty.is_numeric() || a.lit == Lit::Null) && (b.ty.is_numeric() || b.lit == Lit::Null) {
+        if (a.ty.is_number() || a.lit == Lit::Null) && (b.ty.is_number() || b.lit == Lit::Null) {
             if a.lit == Lit::Null {
                 a = self.coerce(&a, &b.ty, "")?;
             }
@@ -1298,6 +1307,11 @@ impl Compiler<'_> {
         if let (Some(exact), EvalType::Numeric) = (&value.exact, &target) {
             if let Some(s) = v::parse_scaled(exact).filter(|s| v::num_check(*s).is_ok()) {
                 return Ok(typed_literal(EvalType::Numeric, v::num_value(s)?));
+            }
+        }
+        if let (Some(exact), EvalType::BigNumeric) = (&value.exact, &target) {
+            if let Ok(b) = exact.parse::<crate::numeric::BigNumeric>() {
+                return Ok(typed_literal(EvalType::BigNumeric, Value::BigNumeric(b)));
             }
         }
         if !safe {
@@ -1731,6 +1745,12 @@ pub(crate) fn arith(op: Arith, x: &Value, y: &Value) -> R<Value> {
                 Arith::Div => v::num_div(a, b)?,
             })?
         }
+        (Value::BigNumeric(a), Value::BigNumeric(b)) => Value::BigNumeric(match op {
+            Arith::Add => crate::numeric::big_add(a, b)?,
+            Arith::Sub => crate::numeric::big_sub(a, b)?,
+            Arith::Mul => crate::numeric::big_mul(a, b)?,
+            Arith::Div => crate::numeric::big_div(a, b)?,
+        }),
         (Value::Float64(a), Value::Float64(b)) => Value::Float64(match op {
             Arith::Add => v::float_checked(a + b, *a, *b)?,
             Arith::Sub => v::float_checked(a - b, *a, *b)?,

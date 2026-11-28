@@ -1,0 +1,432 @@
+{
+ "source": {
+  "repository": "https://github.com/sqlfluff/sqlfluff",
+  "version": "4.3.0",
+  "commit": "2e2275713d078f29529250f7ff883fbf66f83e0d",
+  "path": "test/fixtures/rules/std_rule_cases/*.yml",
+  "licence": "MIT (Copyright (c) 2018-2026 Alan Cruickshank), see benchmarks/sqlfluff_rule_cases/LICENSE.md"
+ },
+ "note": "SQLFluff (MIT) layout-rule fail/fix pairs for LT03, LT06, LT07, LT10, LT11, LT13 and LT15: ANSI and BigQuery dialects, no templating, default layout configuration (LT15 cases keep their own newline limits as data; the tests check SQLFluff defaults). Copied unmodified from KumoSQL benchmarks/sqlfluff_rule_cases/rule-fixtures.json; licence in LICENSE.md next to this file.",
+ "cases": [
+  {
+   "id": "LT03/fails_on_after_default",
+   "rule": "LT03",
+   "dialect": "ansi",
+   "fail": "select\n    a +\n    b\nfrom foo\n",
+   "fix": "select\n    a\n    + b\nfrom foo\n",
+   "configs": {}
+  },
+  {
+   "id": "LT03/fails_on_after_default_on_and",
+   "rule": "LT03",
+   "dialect": "ansi",
+   "fail": "select\n    a AND\n    b\nfrom foo\n",
+   "fix": "select\n    a\n    AND b\nfrom foo\n",
+   "configs": {}
+  },
+  {
+   "id": "LT03/fails_on_after_with_comment_order_preserved",
+   "rule": "LT03",
+   "dialect": "ansi",
+   "fail": "select\n    a AND\n    -- comment1!\n    -- comment2!\n    b\nfrom foo\n",
+   "fix": "select\n    a\n    -- comment1!\n    -- comment2!\n    AND b\nfrom foo\n",
+   "configs": {}
+  },
+  {
+   "id": "LT03/test_fail_bigquery_pipe_operator_trailing",
+   "rule": "LT03",
+   "dialect": "bigquery",
+   "fail": "FROM my_database.my_table |>\nWHERE some_condition\n",
+   "fix": "FROM my_database.my_table\n|> WHERE some_condition\n",
+   "configs": {
+    "core": {
+     "dialect": "bigquery"
+    }
+   }
+  },
+  {
+   "id": "LT03/test_fail_bigquery_pipe_operator_inline",
+   "rule": "LT03",
+   "dialect": "bigquery",
+   "fail": "FROM my_database.my_table |> WHERE some_condition |> ORDER BY my_column\n",
+   "fix": "FROM my_database.my_table\n|> WHERE some_condition\n|> ORDER BY my_column\n",
+   "configs": {
+    "core": {
+     "dialect": "bigquery"
+    }
+   }
+  },
+  {
+   "id": "LT03/test_fail_bigquery_pipe_operator_standalone",
+   "rule": "LT03",
+   "dialect": "bigquery",
+   "fail": "FROM my_database.my_table\n|>\nWHERE some_condition\n",
+   "fix": "FROM my_database.my_table\n|> WHERE some_condition\n",
+   "configs": {
+    "core": {
+     "dialect": "bigquery"
+    }
+   }
+  },
+  {
+   "id": "LT03/test_fail_bigquery_pipe_operator_inline_block_comment",
+   "rule": "LT03",
+   "dialect": "bigquery",
+   "fail": "FROM t /* c */ |> WHERE x\n",
+   "fix": "FROM t /* c */\n|> WHERE x\n",
+   "configs": {
+    "core": {
+     "dialect": "bigquery"
+    }
+   }
+  },
+  {
+   "id": "LT06/simple_fail",
+   "rule": "LT06",
+   "dialect": "ansi",
+   "fail": "SELECT SUM (1)",
+   "fix": "SELECT SUM(1)",
+   "configs": {}
+  },
+  {
+   "id": "LT07/test_move_parenthesis_to_next_line",
+   "rule": "LT07",
+   "dialect": "ansi",
+   "fail": "with cte_1 as (\n    select foo\n    from tbl_1) -- Foobar\n\nselect cte_1.foo\nfrom cte_1\n",
+   "fix": "with cte_1 as (\n    select foo\n    from tbl_1\n) -- Foobar\n\nselect cte_1.foo\nfrom cte_1\n",
+   "configs": {}
+  },
+  {
+   "id": "LT10/test_fail_distinct_on_next_line_1",
+   "rule": "LT10",
+   "dialect": "ansi",
+   "fail": "SELECT\n    DISTINCT user_id,\n    list_id\nFROM\n    safe_user\n",
+   "fix": "SELECT DISTINCT\n    user_id,\n    list_id\nFROM\n    safe_user\n",
+   "configs": {}
+  },
+  {
+   "id": "LT10/test_fail_distinct_on_next_line_2",
+   "rule": "LT10",
+   "dialect": "ansi",
+   "fail": "SELECT\n    -- The table contains duplicates, so we use DISTINCT.\n    DISTINCT user_id\nFROM\n    safe_user\n",
+   "fix": "SELECT DISTINCT\n    -- The table contains duplicates, so we use DISTINCT.\n    user_id\nFROM\n    safe_user\n",
+   "configs": {}
+  },
+  {
+   "id": "LT10/test_fail_distinct_on_next_line_3",
+   "rule": "LT10",
+   "dialect": "ansi",
+   "fail": "select\ndistinct\n    abc,\n    def\nfrom a;\n",
+   "fix": "select distinct\n    abc,\n    def\nfrom a;\n",
+   "configs": {}
+  },
+  {
+   "id": "LT10/test_fail_distinct_on_next_line_4",
+   "rule": "LT10",
+   "dialect": "ansi",
+   "fail": "CREATE OR REPLACE TABLE myschema.mytable AS (\n  SELECT\n    DISTINCT\n    cola\n    , colb\n  FROM myschema.mytable\n);\n",
+   "fix": "CREATE OR REPLACE TABLE myschema.mytable AS (\n  SELECT DISTINCT\n    cola\n    , colb\n  FROM myschema.mytable\n);\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_union_all_before",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' UNION ALL\nSELECT 'b'\n",
+   "fix": "SELECT 'a'\nUNION ALL\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_union_all_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a'\nUNION ALL SELECT 'b'\n",
+   "fix": "SELECT 'a'\nUNION ALL\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_union_all_before_and_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' UNION ALL SELECT 'b'\n",
+   "fix": "SELECT 'a'\nUNION ALL\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_fix_works_in_subqueries",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT * FROM (\n    SELECT 'g' UNION ALL\n    SELECT 'h'\n    UNION ALL SELECT 'j'\n)\n",
+   "fix": "SELECT * FROM (\n    SELECT 'g'\n    UNION ALL\n    SELECT 'h'\n    UNION ALL\n    SELECT 'j'\n)\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_union_before_and_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' UNION SELECT 'b'\n",
+   "fix": "SELECT 'a'\nUNION\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_intersect_before_and_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' INTERSECT SELECT 'b'\n",
+   "fix": "SELECT 'a'\nINTERSECT\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_except_before_and_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' EXCEPT SELECT 'b'\n",
+   "fix": "SELECT 'a'\nEXCEPT\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_minus_before_and_after",
+   "rule": "LT11",
+   "dialect": "ansi",
+   "fail": "SELECT 'a' EXCEPT SELECT 'b'\n",
+   "fix": "SELECT 'a'\nEXCEPT\nSELECT 'b'\n",
+   "configs": {}
+  },
+  {
+   "id": "LT11/test_fail_simple_fix_bigquery_intersect_distinct_before_and_after",
+   "rule": "LT11",
+   "dialect": "bigquery",
+   "fail": "SELECT 'a' INTERSECT DISTINCT SELECT 'b'\n",
+   "fix": "SELECT 'a'\nINTERSECT DISTINCT\nSELECT 'b'\n",
+   "configs": {
+    "core": {
+     "dialect": "bigquery"
+    }
+   }
+  },
+  {
+   "id": "LT13/test_fail_leading_whitespace_statement",
+   "rule": "LT13",
+   "dialect": "ansi",
+   "fail": "\n  SELECT foo FROM bar\n",
+   "fix": "SELECT foo FROM bar\n",
+   "configs": {}
+  },
+  {
+   "id": "LT13/test_fail_leading_whitespace_comment",
+   "rule": "LT13",
+   "dialect": "ansi",
+   "fail": "\n  /*I am a comment*/\nSELECT foo FROM bar\n",
+   "fix": "/*I am a comment*/\nSELECT foo FROM bar\n",
+   "configs": {}
+  },
+  {
+   "id": "LT13/test_fail_leading_whitespace_inline_comment",
+   "rule": "LT13",
+   "dialect": "ansi",
+   "fail": "\n  --I am a comment\nSELECT foo FROM bar\n",
+   "fix": "--I am a comment\nSELECT foo FROM bar\n",
+   "configs": {}
+  },
+  {
+   "id": "LT15/test_fail_no_empty_lines",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT foo\n\nFROM\n  bar\n",
+   "fix": "SELECT foo\nFROM\n  bar\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "maximum_empty_lines_inside_statements": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_one_empty_line_between_statements",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT foo\nFROM\n  bar\n;\n\n\nSELECT foo\n;\n",
+   "fix": "SELECT foo\nFROM\n  bar\n;\n\nSELECT foo\n;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "maximum_empty_lines_between_statements": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_bad_edge_case",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT foo\nFROM\n  bar\n\n\n;\n\n\nSELECT foo\n;\n",
+   "fix": "SELECT foo\nFROM\n  bar\n\n;\n\nSELECT foo\n;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "maximum_empty_lines_between_statements": 1,
+      "maximum_empty_lines_within_statements": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_extra_blank_in_cte_body",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "WITH plop AS (\n    SELECT *\n\n    FROM foo\n)\n\nSELECT a FROM plop\n",
+   "fix": "WITH plop AS (\n    SELECT *\n    FROM foo\n)\n\nSELECT a FROM plop\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "maximum_empty_lines_inside_statements": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_blank_lines_between_statements",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_of_two_blank_lines",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\n\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 2
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_pads_a_whitespace_only_gap",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\n   \nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n   \n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 2
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_statements_sharing_a_line",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab; SELECT b FROM tab;",
+   "fix": "SELECT a FROM tab;\n\nSELECT b FROM tab;",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_two_statements_sharing_a_line_higher_minimum",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab; SELECT b FROM tab;",
+   "fix": "SELECT a FROM tab;\n\n\nSELECT b FROM tab;",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 2
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_above_maximum_is_capped_not_oscillating",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 5,
+      "maximum_empty_lines_between_statements": 2
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_equal_to_maximum_is_satisfiable",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 2,
+      "maximum_empty_lines_between_statements": 2
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_maximum_reports_only_the_final_newline_of_a_whitespace_broken_run",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\n   \n\n\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n   \n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "maximum_empty_lines_between_statements": 1,
+      "minimum_empty_lines_between_statements": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_pads_a_comment_separated_gap_once",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\n-- a note\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n-- a note\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "LT15/test_fail_minimum_ignores_blank_lines_internal_to_a_multiline_comment",
+   "rule": "LT15",
+   "dialect": "ansi",
+   "fail": "SELECT a FROM tab;\n/* line1\n\nline2 */\nSELECT b FROM tab;\n",
+   "fix": "SELECT a FROM tab;\n/* line1\n\nline2 */\n\nSELECT b FROM tab;\n",
+   "configs": {
+    "rules": {
+     "layout.newlines": {
+      "minimum_empty_lines_between_statements": 1
+     }
+    }
+   }
+  }
+ ]
+}

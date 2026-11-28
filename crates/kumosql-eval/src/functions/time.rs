@@ -294,10 +294,11 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                 let zone = zone_of(env, v.get(1))?;
                 Ok(Value::Timestamp(match &v[0] {
                     Value::String(s) => dt::parse_timestamp(s, zone)?,
-                    Value::Date(d) => {
-                        dt::check_timestamp(dt::from_civil(&d.and_hms_opt(0, 0, 0).unwrap(), zone))?
-                    }
-                    Value::Datetime(d) => dt::check_timestamp(dt::from_civil(d, zone))?,
+                    Value::Date(d) => dt::check_timestamp(dt::from_civil(
+                        &d.and_hms_opt(0, 0, 0).unwrap(),
+                        zone,
+                    )?)?,
+                    Value::Datetime(d) => dt::check_timestamp(dt::from_civil(d, zone)?)?,
                     _ => return Ok(Value::Null),
                 }))
             })
