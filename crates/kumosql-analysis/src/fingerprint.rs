@@ -17,7 +17,10 @@
 //!
 //! Nothing here runs a query; results are handed back to [`summarize_comparison`] or
 //! [`compare_snapshots`]. Every generated query is one read-only SELECT. A match is strong
-//! evidence that the compared columns hold the same rows, not a proof (64-bit hashes).
+//! evidence that the compared columns hold the same rows, not a proof (64-bit hashes). Use
+//! `normalize` for expected noise such as float rounding, and `ignore_columns` for load
+//! timestamps: [`audit_column_suggestions`] proposes them from saved results
+//! ([`crate::audit_columns`]); it never applies them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -846,6 +849,14 @@ pub fn compare_snapshots(
     before_rows: &[BTreeMap<String, Json>],
     after_rows: &[BTreeMap<String, Json>],
 ) -> Vec<ModelDiff> {
+    summarize_comparison(&join_snapshots(before_rows, after_rows))
+}
+
+/// Two saved fingerprint runs joined into the rows a [`ComparisonPlan::compare_sql`] run returns.
+pub fn join_snapshots(
+    before_rows: &[BTreeMap<String, Json>],
+    after_rows: &[BTreeMap<String, Json>],
+) -> Vec<BTreeMap<String, Json>> {
     let index =
         |rows: &[BTreeMap<String, Json>]| -> BTreeMap<(String, String), BTreeMap<String, Json>> {
             rows.iter()
@@ -862,8 +873,7 @@ pub fn compare_snapshots(
         };
     let (before, after) = (index(before_rows), index(after_rows));
     let keys: BTreeSet<(String, String)> = before.keys().chain(after.keys()).cloned().collect();
-    let joined: Vec<BTreeMap<String, Json>> = keys
-        .into_iter()
+    keys.into_iter()
         .map(|key| {
             let (b, a) = (before.get(&key), after.get(&key));
             let bc = b.and_then(|r| int(r.get("row_count")));
@@ -893,6 +903,54 @@ pub fn compare_snapshots(
                 ("matches".to_string(), Json::Bool(matches)),
             ])
         })
-        .collect();
-    summarize_comparison(&joined)
+        .collect()
+}
+
+// ------------------------------------------------------------------ audit columns
+
+/// Audit columns the results of `compare-outputs` point to, as suggestions only: the comparison
+/// itself is unchanged and nothing is applied.
+///
+/// `results` are the rows of a [`ComparisonPlan::compare_sql`] run, or the *before* fingerprints
+/// when `after` (the after fingerprints) is given. `previous` confirms the suggestions with an
+/// earlier run: the earlier compare results, or, with two fingerprint files, the snapshot taken
+/// before `results` (the two pairs then share a snapshot, so they are consecutive).
+pub fn audit_column_suggestions(
+    results: &[BTreeMap<String, Json>],
+    after: Option<&[BTreeMap<String, Json>]>,
+    previous: Option<&[BTreeMap<String, Json>]>,
+) -> crate::audit_columns::ByModel {
+    use crate::audit_columns::{confirm_by_model, propose_from_comparison, MIN_ROWS};
+    let joined = match after {
+        Some(after) => join_snapshots(results, after),
+        None => results.to_vec(),
+    };
+    let found = propose_from_comparison(&joined, MIN_ROWS);
+    let Some(previous) = previous else {
+        return found;
+    };
+    let earlier = match after {
+        Some(_) => join_snapshots(previous, results),
+        None => previous.to_vec(),
+    };
+    confirm_by_model(&propose_from_comparison(&earlier, MIN_ROWS), &found)
+}
+
+/// One line per suggestion, as `compare-outputs summarize` prints them after its verdicts.
+pub fn audit_suggestion_lines(found: &crate::audit_columns::ByModel) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (model, candidates) in found {
+        for c in candidates {
+            let pairs = if c.confidence == "high" {
+                "two runs agree"
+            } else {
+                "one run; --previous can confirm it"
+            };
+            lines.push(format!(
+                "suggestion: {model}: {} looks like an audit column ({} confidence, {pairs}): {}. To skip it, rerun with --ignore-column {}. Nothing was applied.",
+                c.column, c.confidence, c.reason, c.column
+            ));
+        }
+    }
+    lines
 }
