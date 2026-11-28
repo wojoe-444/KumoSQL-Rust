@@ -1,0 +1,2566 @@
+//! Reading sources into the asset index: code (Dataform projects, compiled graphs, folders of
+//! scheduled-job SQL), job history, BI workbooks, notebooks, boundary files and docs.
+//!
+//! Every function here takes an index opened for writing, reads local files only and records the
+//! source with the options that read it, so [`refresh`] can read every source again on demand.
+//! Nothing here reaches a network; job history comes from an exported file
+//! (`INFORMATION_SCHEMA.JOBS` rows or API job resources, as JSON, JSON lines or CSV).
+//!
+//! Edges and their evidence:
+//!
+//! * **declared**: the code or a file states it: a Dataform config's target and `dependencies`, a
+//!   `${ref()}`, a job manifest's destination, a workbook connection's table, a boundary file.
+//!   Confidence `high`.
+//! * **parsed**: read from SQL: tables a query or script reads or writes, custom SQL in a
+//!   workbook, SQL cells of a notebook. Confidence `medium`, `low` when part of the SQL could not
+//!   be read.
+//! * **observed**: job history saw it happen. Confidence `high` when the warehouse listed the
+//!   tables, `medium` when they were read from the job's query text.
+//!
+//! `first_seen` and `last_seen` are job times for observed edges, and the times this index first
+//! and last read the edge from code for declared and parsed ones (an edge the code still has keeps
+//! its `first_seen` across refreshes).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use kumosql_pipeline::{LineageStatus, ModelKind, Pipeline, Transform};
+
+use super::principals as P;
+use super::references::{walk_and_scan, NameBook, Target, MAX_TOTAL_BYTES};
+use super::store::{
+    iso, now_iso, parse_time, AssetIndex, AssetIndexError, ColumnRow, DefinitionRow, EdgeKey,
+    EdgeRow, FileRow, JobRef, JobRow, Keyed, NameOptions, RefRow, TableName,
+};
+use crate::fsutil::{absolute, posix, relative_to};
+
+pub const JOB_MANIFEST_NAMES: &[&str] = &["jobs.yml", "jobs.yaml", "jobs.json"];
+pub const CODEOWNERS_PLACES: &[&str] = &[
+    "CODEOWNERS",
+    ".github/CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".gitlab/CODEOWNERS",
+];
+const VIEW_STATEMENTS: &[&str] = &[
+    "CREATE_VIEW",
+    "ALTER_VIEW",
+    "DROP_VIEW",
+    "CREATE_MATERIALIZED_VIEW",
+];
+
+/// A source cannot be read at all; the message names it and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct IngestError(pub String);
+
+impl From<AssetIndexError> for IngestError {
+    fn from(e: AssetIndexError) -> Self {
+        IngestError(e.0)
+    }
+}
+
+/// What one ingest found: counts and notes, as recorded on the source.
+pub type Summary = Map<String, Value>;
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| posix(path))
+}
+
+/// The id of a source: its kind and its absolute location.
+pub fn source_id(kind: &str, location: &str) -> String {
+    if location.starts_with("coverage:") || location.starts_with("memory:") {
+        return format!("{kind}:{location}");
+    }
+    format!("{kind}:{}", posix(&absolute(Path::new(location))))
+}
+
+fn absolute_text(path: Option<&Path>) -> String {
+    path.map(|p| posix(&absolute(p))).unwrap_or_default()
+}
+
+fn clip200(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
+/// One code source being read: the rows it adds and what it could not see.
+struct Code<'a> {
+    index: &'a mut AssetIndex,
+    source: String,
+    when: String,
+    kept: BTreeMap<EdgeKey, String>,
+    project: String,
+    dataset: String,
+    gaps: Vec<(String, String, String)>,
+    counts: BTreeMap<String, i64>,
+}
+
+impl Code<'_> {
+    fn name(&self, reference: &str) -> Option<TableName> {
+        self.name_in(reference, &self.project.clone(), &self.dataset.clone())
+    }
+
+    fn name_in(&self, reference: &str, project: &str, dataset: &str) -> Option<TableName> {
+        super::store::table_name_with(
+            &Value::String(reference.to_string()),
+            &NameOptions {
+                default_project: project,
+                default_dataset: dataset,
+                fold_shards: false,
+            },
+        )
+    }
+
+    fn count(&mut self, key: &str) {
+        *self.counts.entry(key.to_string()).or_default() += 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edge(
+        &mut self,
+        relation: &str,
+        asset: &TableName,
+        actor_kind: &str,
+        actor: &str,
+        origin: &str,
+        confidence: &str,
+        actor_project: &str,
+        path: &str,
+        detail: Map<String, Value>,
+    ) -> Result<(), IngestError> {
+        self.index.add_asset(asset)?;
+        let row = EdgeRow {
+            relation: relation.into(),
+            asset: asset.key.clone(),
+            actor_kind: actor_kind.into(),
+            actor: actor.into(),
+            actor_project: actor_project.into(),
+            origin: origin.into(),
+            source: self.source.clone(),
+            path: path.into(),
+            first_seen: String::new(),
+            last_seen: self.when.clone(),
+            confidence: confidence.into(),
+            count: 1,
+            detail,
+        };
+        let first = self
+            .kept
+            .get(&row.key())
+            .cloned()
+            .unwrap_or_else(|| self.when.clone());
+        let row = EdgeRow {
+            first_seen: first.min(self.when.clone()),
+            ..row
+        };
+        self.index.add_edge(row)?;
+        self.count(&format!("{relation}_{origin}"));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn define(
+        &mut self,
+        asset: &TableName,
+        kind: &str,
+        path: &str,
+        model: &str,
+        owner: &str,
+        owner_origin: &str,
+        tags: &[String],
+    ) -> Result<(), IngestError> {
+        self.index.add_asset(asset)?;
+        let mut tags: Vec<String> = tags
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        tags.sort();
+        let row = DefinitionRow {
+            asset: asset.key.clone(),
+            source: self.source.clone(),
+            kind: kind.into(),
+            path: path.into(),
+            model: model.into(),
+            owner: owner.into(),
+            owner_origin: owner_origin.into(),
+            tags,
+            ..DefinitionRow::default()
+        };
+        let definitions = &mut self.index.data.definitions;
+        match definitions.get_mut(&row.key()) {
+            Some(existing) => {
+                existing.model = row.model;
+                existing.owner = row.owner;
+                existing.owner_origin = row.owner_origin;
+                existing.tags = row.tags;
+            }
+            None => {
+                definitions.insert(row.key(), row);
+            }
+        }
+        self.count("definitions");
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn column(
+        &mut self,
+        asset: &str,
+        name: &str,
+        origin: &str,
+        path: &str,
+        data_type: &str,
+        description: &str,
+        role: &str,
+        from_columns: &[String],
+    ) {
+        let row = ColumnRow {
+            asset: asset.into(),
+            column_name: name.into(),
+            column_folded: name.to_lowercase(),
+            source: self.source.clone(),
+            origin: origin.into(),
+            path: path.into(),
+            data_type: data_type.into(),
+            description: description.into(),
+            role: role.into(),
+            from_columns: from_columns.iter().take(5).cloned().collect(),
+        };
+        let columns = &mut self.index.data.columns;
+        match columns.get_mut(&row.key()) {
+            Some(existing) => {
+                if !row.data_type.is_empty() {
+                    existing.data_type = row.data_type;
+                }
+                if !row.description.is_empty() {
+                    existing.description = row.description;
+                }
+                if !row.role.is_empty() {
+                    existing.role = row.role;
+                }
+                if !row.from_columns.is_empty() {
+                    existing.from_columns = row.from_columns;
+                }
+            }
+            None => {
+                columns.insert(row.key(), row);
+            }
+        }
+        self.count("columns");
+    }
+
+    fn gap(&mut self, scope: &str, what: &str, reason: &str) {
+        self.gaps.push((scope.into(), what.into(), reason.into()));
+    }
+
+    fn finish(
+        mut self,
+        root: Option<&Path>,
+        git: bool,
+        status: &str,
+        extra: Summary,
+    ) -> Result<Summary, IngestError> {
+        if let Some(root) = root {
+            if git {
+                self.git_dates(root);
+            }
+            self.codeowners(root);
+        }
+        for (scope, what, reason) in self.gaps.clone() {
+            self.index.add_gap(&self.source, &scope, &what, &reason)?;
+        }
+        let mut summary: Summary = self
+            .counts
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        summary.insert("gaps".into(), json!(self.gaps.len()));
+        summary.extend(extra);
+        let status = if self.gaps.is_empty() || status != "ok" {
+            status
+        } else {
+            "partial"
+        };
+        let source = self.source.clone();
+        self.index.finish_source(&source, status, summary.clone())?;
+        self.index.commit()?;
+        Ok(summary)
+    }
+
+    fn definition_paths(&self) -> Vec<String> {
+        self.index
+            .data
+            .definitions
+            .values()
+            .filter(|d| d.source == self.source && !d.path.is_empty())
+            .map(|d| d.path.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn git_dates(&mut self, root: &Path) {
+        let paths = self.definition_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let (found, problem) = git_last_changed(root, &paths);
+        if let Some(problem) = problem {
+            self.gap("source", "last changed", &problem);
+            return;
+        }
+        for row in self.index.data.definitions.values_mut() {
+            if row.source != self.source {
+                continue;
+            }
+            if let Some((date, commit, author)) = found.get(&row.path) {
+                row.last_changed = Some(date.clone());
+                row.last_commit = Some(commit.clone());
+                row.last_author = Some(author.clone());
+            }
+        }
+        let missing: Vec<&String> = paths.iter().filter(|p| !found.contains_key(*p)).collect();
+        if let Some(first) = missing.first() {
+            let reason = format!(
+                "{} file(s) have no commit in git yet (new or ignored), e.g. {first}",
+                missing.len()
+            );
+            self.gap("source", "last changed", &reason);
+        }
+    }
+
+    fn codeowners(&mut self, root: &Path) {
+        let Some((file, base, entries)) = read_codeowners(root) else {
+            return;
+        };
+        for path in self.definition_paths() {
+            let Some(relative) = relative_to(&root.join(&path), &base) else {
+                continue;
+            };
+            let Some((line, owners)) = codeowners_match(&entries, &relative) else {
+                continue;
+            };
+            let rows: Vec<DefinitionRow> = self
+                .index
+                .data
+                .definitions
+                .values()
+                .filter(|d| d.source == self.source && d.path == path && d.kind != "codeowners")
+                .cloned()
+                .collect();
+            for row in rows {
+                let owned = DefinitionRow {
+                    kind: "codeowners".into(),
+                    owner: owners.join(" "),
+                    owner_origin: format!("{file} line {line}"),
+                    tags: Vec::new(),
+                    last_changed: None,
+                    last_commit: None,
+                    last_author: None,
+                    ..row
+                };
+                self.index.data.definitions.insert(owned.key(), owned);
+            }
+        }
+    }
+}
+
+fn start<'a>(
+    index: &'a mut AssetIndex,
+    kind: &str,
+    location: &str,
+    options: Map<String, Value>,
+    project: &str,
+    sid: Option<&str>,
+) -> Result<Code<'a>, IngestError> {
+    let sid = sid
+        .map(str::to_string)
+        .unwrap_or_else(|| source_id(kind, location));
+    let when = now_iso();
+    let shown = if location.starts_with("coverage:") || location.starts_with("memory:") {
+        location.to_string()
+    } else {
+        posix(&absolute(Path::new(location)))
+    };
+    index.upsert_source(&sid, kind, &shown, options, project, &when)?;
+    let kept = index.clear_code_rows(&sid)?;
+    Ok(Code {
+        index,
+        source: sid,
+        when,
+        kept,
+        project: project.to_string(),
+        dataset: String::new(),
+        gaps: Vec::new(),
+        counts: BTreeMap::new(),
+    })
+}
+
+fn options(pairs: Value) -> Map<String, Value> {
+    match pairs {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+fn scan_list(scan: &[PathBuf]) -> Value {
+    Value::Array(
+        scan.iter()
+            .map(|p| Value::String(absolute_text(Some(p))))
+            .collect(),
+    )
+}
+
+// --------------------------------------------------------------------------- Dataform and .sql models
+
+/// A Dataform project folder (`definitions/**.sqlx`), a folder of `.sql` models, or the JSON of
+/// `dataform compile --json`.
+pub fn ingest_dataform(
+    index: &mut AssetIndex,
+    root: &Path,
+    source_schema: Option<&Path>,
+    git: bool,
+    scan: &[PathBuf],
+) -> Result<Summary, IngestError> {
+    if !root.exists() {
+        return Err(IngestError(format!("{} was not found", root.display())));
+    }
+    let schema = match source_schema {
+        Some(path) => Some(
+            kumosql_pipeline::loader::read_source_schema(path)
+                .map_err(|e| IngestError(format!("the source schema file cannot be read: {e}")))?,
+        ),
+        None => None,
+    };
+    let pipeline = if root.is_file() {
+        kumosql_pipeline::load_compiled_graph(root, schema)
+    } else {
+        kumosql_pipeline::load_sqlx_project(root, schema)
+    }
+    .map_err(|e| IngestError(format!("{}: {e}", file_label(root))))?;
+    let opts = options(json!({"source_schema": absolute_text(source_schema), "git": git}));
+    ingest_pipeline(
+        index,
+        &pipeline,
+        "dataform",
+        Some(root),
+        opts,
+        git,
+        scan,
+        None,
+    )
+}
+
+fn role_of(record: Option<&kumosql_pipeline::ColumnLineage>) -> (&'static str, Vec<String>) {
+    let Some(record) = record else {
+        return ("unknown", Vec::new());
+    };
+    let sources: Vec<String> = record
+        .sources
+        .iter()
+        .map(|s| format!("{}.{}", s.table, s.column))
+        .collect();
+    if record.status == LineageStatus::Unknown {
+        return ("unknown", sources);
+    }
+    let role = match record.transform {
+        Transform::Passthrough => "passthrough",
+        Transform::Rename => "renamed",
+        _ => "computed",
+    };
+    (role, sources)
+}
+
+fn config_block(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = None;
+    let mut i = 0;
+    while i + 6 <= chars.len() {
+        if chars[i..i + 6].iter().collect::<String>() == "config"
+            && (i == 0
+                || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_' || chars[i - 1] == '$'))
+        {
+            let mut j = i + 6;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if chars.get(j) == Some(&'{') {
+                at = Some(j);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let Some(open) = at else {
+        return String::new();
+    };
+    let (mut depth, mut quote, mut i) = (0i32, None::<char>, open);
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+        } else if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+        } else if c == '{' {
+            depth += 1;
+        } else if c == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return chars[open + 1..i].iter().collect();
+            }
+        }
+        i += 1;
+    }
+    String::new()
+}
+
+fn owner_label() -> &'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r#"(?:^|[^\w$])["']?(owner|team|data_owner|maintainer|steward)["']?\s*:\s*(["'])([^"'\n]{1,200})["']"#)
+            .expect("valid pattern")
+    })
+}
+
+/// An owner the SQLX config states in its `labels` (`owner`, `team`, ...), with where it was found.
+fn sqlx_owner(root: Option<&Path>, path: Option<&str>) -> (String, String) {
+    let (Some(root), Some(path)) = (root, path) else {
+        return (String::new(), String::new());
+    };
+    if !path.ends_with(".sqlx") {
+        return (String::new(), String::new());
+    }
+    let Ok(data) = std::fs::read(root.join(path)) else {
+        return (String::new(), String::new());
+    };
+    let config = config_block(&String::from_utf8_lossy(&data));
+    let Some(labels_at) = config.find("labels") else {
+        return (String::new(), String::new());
+    };
+    let rest = config[labels_at + "labels".len()..].trim_start();
+    let Some(rest) = rest.strip_prefix(':') else {
+        return (String::new(), String::new());
+    };
+    let rest = rest.trim_start();
+    let Some(body) = rest.strip_prefix('{') else {
+        return (String::new(), String::new());
+    };
+    let body = &body[..body.find('}').unwrap_or(body.len())];
+    match owner_label().captures(body) {
+        Some(found) => (
+            found[3].trim().to_string(),
+            format!("labels.{} in the config of {path}", &found[1]),
+        ),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// The tables, edges and columns of a loaded [`Pipeline`] (shared by the command line and the
+/// agent server). `location` is the project folder (or compiled graph file) it was loaded from;
+/// `None` for a project with no folder (no git dates, no CODEOWNERS, no files to search).
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_pipeline(
+    index: &mut AssetIndex,
+    pipeline: &Pipeline,
+    kind: &str,
+    location: Option<&Path>,
+    mut opts: Map<String, Value>,
+    git: bool,
+    scan: &[PathBuf],
+    sid: Option<&str>,
+) -> Result<Summary, IngestError> {
+    let root: Option<PathBuf> = location.map(|l| {
+        if l.is_file() {
+            l.parent().map(Path::to_path_buf).unwrap_or_default()
+        } else {
+            l.to_path_buf()
+        }
+    });
+    let shown = location
+        .map(posix)
+        .unwrap_or_else(|| "memory:project".into());
+    opts.insert("scan".into(), scan_list(scan));
+    let project = pipeline.default_project.clone();
+    let mut code = start(index, kind, &shown, opts, &project, sid)?;
+    code.dataset = pipeline.default_dataset.clone();
+    let diagnostics = pipeline.all_diagnostics();
+    let incomplete: BTreeSet<String> = diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.code.as_str(),
+                "parse_error" | "no_query" | "qualify_error" | "unparsed_operation"
+            )
+        })
+        .map(|d| d.model.clone())
+        .collect();
+    let mut actors: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let name = code.name(key);
+        let model_project = if model.target.database.is_empty() {
+            project.clone()
+        } else {
+            model.target.database.clone()
+        };
+        actors.insert(key.clone(), (key.clone(), model_project.clone()));
+        if model.kind == ModelKind::Sql {
+            continue; // a plain .sql file: what it writes comes from its statements below
+        }
+        let path = model.path.clone().unwrap_or_default();
+        let Some(name) = name else {
+            let scope = format!("file:{}", if path.is_empty() { key } else { &path });
+            code.gap(&scope, "target", "the table it builds is not a table name");
+            continue;
+        };
+        let (owner, via) = sqlx_owner(root.as_deref(), model.path.as_deref());
+        let model_name = if model.name.is_empty() {
+            model.target.name.clone()
+        } else {
+            model.name.clone()
+        };
+        code.define(
+            &name,
+            model.kind.as_str(),
+            &path,
+            &model_name,
+            &owner,
+            &via,
+            &model.tags,
+        )?;
+        if model.kind == ModelKind::Declaration {
+            continue;
+        }
+        if model.kind == ModelKind::Operations && !model.has_output {
+            continue;
+        }
+        let mut detail = Map::new();
+        detail.insert("kind".into(), json!(model.kind.as_str()));
+        if model.disabled {
+            detail.insert("disabled".into(), json!(true));
+        }
+        code.edge(
+            "writes",
+            &name,
+            "model",
+            key,
+            "declared",
+            "high",
+            &model_project,
+            &path,
+            detail,
+        )?;
+    }
+    for (key, target) in &pipeline.sources {
+        if let Some(name) = code.name(key) {
+            // declared as a source: read by the project, built elsewhere
+            code.define(&name, "declaration", "", &target.name, "", "", &[])?;
+        }
+    }
+    let model_keys: HashMap<String, String> = pipeline
+        .models
+        .keys()
+        .map(|k| (k.to_lowercase(), k.clone()))
+        .collect();
+    let graph = kumosql_pipeline::build_query_graph(
+        pipeline,
+        &[],
+        &kumosql_pipeline::GraphOptions::default(),
+    );
+    let nodes: HashMap<&str, &kumosql_pipeline::GraphNode> =
+        graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    for edge in &graph.edges {
+        let Some(downstream) = model_keys.get(&edge.downstream.to_lowercase()) else {
+            continue;
+        };
+        let Some(upstream_node) = nodes.get(edge.upstream.as_str()) else {
+            continue;
+        };
+        let spelled = if upstream_node.key.is_empty() {
+            &upstream_node.id
+        } else {
+            &upstream_node.key
+        };
+        let Some(upstream) = code.name(spelled) else {
+            continue;
+        };
+        if code.name(downstream).map(|n| n.key) == Some(upstream.key.clone()) {
+            continue;
+        }
+        let (actor, actor_project) = actors[downstream].clone();
+        let path = pipeline.models[downstream].path.clone().unwrap_or_default();
+        if edge.declared {
+            code.edge(
+                "reads",
+                &upstream,
+                "model",
+                &actor,
+                "declared",
+                "high",
+                &actor_project,
+                &path,
+                Map::new(),
+            )?;
+        }
+        if edge.parsed {
+            let confidence = if incomplete.contains(downstream) {
+                "low"
+            } else {
+                "medium"
+            };
+            code.edge(
+                "reads",
+                &upstream,
+                "model",
+                &actor,
+                "parsed",
+                confidence,
+                &actor_project,
+                &path,
+                Map::new(),
+            )?;
+        }
+    }
+    for (key, tables) in pipeline.table_writes() {
+        let Some(model) = pipeline.models.get(&key) else {
+            continue;
+        };
+        let (actor, actor_project) = actors[&key].clone();
+        let path = model.path.clone().unwrap_or_default();
+        for table in tables {
+            let Some(name) = code.name(&table) else {
+                continue;
+            };
+            let confidence = if incomplete.contains(&key) {
+                "low"
+            } else {
+                "medium"
+            };
+            let detail = options(json!({"by": "a statement of its script"}));
+            code.edge(
+                "writes",
+                &name,
+                "model",
+                &actor,
+                "parsed",
+                confidence,
+                &actor_project,
+                &path,
+                detail,
+            )?;
+            if model.kind == ModelKind::Sql {
+                code.define(&name, "script", &path, &model.target.name, "", "", &[])?;
+            }
+        }
+    }
+    let records: HashMap<(String, String), &kumosql_pipeline::ColumnLineage> = pipeline
+        .explain_lineage()
+        .iter()
+        .map(|(c, r)| ((c.table.to_lowercase(), c.column.to_lowercase()), r))
+        .collect();
+    for (key, model) in &pipeline.models {
+        if matches!(
+            model.kind,
+            ModelKind::Declaration | ModelKind::Assertion | ModelKind::Sql | ModelKind::Operations
+        ) {
+            continue;
+        }
+        let Some(name) = code.name(key) else {
+            continue;
+        };
+        let path = model.path.clone().unwrap_or_default();
+        for column in pipeline.output_columns(key) {
+            let record = records
+                .get(&(key.to_lowercase(), column.to_lowercase()))
+                .copied();
+            let (role, sources) = role_of(record);
+            code.column(&name.key, &column, "parsed", &path, "", "", role, &sources);
+        }
+    }
+    for (key, columns) in &pipeline.source_schema {
+        let Some(name) = code.name(key) else {
+            continue;
+        };
+        code.index.add_asset(&name)?;
+        for (column, data_type) in columns {
+            code.column(&name.key, column, "declared", "", data_type, "", "", &[]);
+        }
+    }
+    let mut docs: BTreeMap<String, kumosql_pipeline::ColumnDocs> = pipeline.column_docs.clone();
+    for (key, model) in &pipeline.models {
+        if !model.columns_doc.is_empty() {
+            let entry = docs.entry(key.clone()).or_default();
+            for (column, attributes) in &model.columns_doc {
+                entry
+                    .entry(column.clone())
+                    .or_insert_with(|| attributes.clone());
+            }
+        }
+    }
+    for (key, columns) in &docs {
+        let Some(name) = code.name(key) else {
+            continue;
+        };
+        let path = pipeline
+            .models
+            .get(key)
+            .and_then(|m| m.path.clone())
+            .unwrap_or_default();
+        for (column, attributes) in columns {
+            let description = attributes.get("description").cloned().unwrap_or_default();
+            code.column(
+                &name.key,
+                column,
+                "declared",
+                &path,
+                "",
+                &description,
+                "",
+                &[],
+            );
+        }
+    }
+    for diagnostic in &diagnostics {
+        if matches!(
+            diagnostic.code.as_str(),
+            "parse_error"
+                | "unparsed_operation"
+                | "unknown_reads"
+                | "unresolved_template"
+                | "dynamic_config"
+        ) {
+            let path = pipeline
+                .models
+                .get(&diagnostic.model)
+                .and_then(|m| m.path.clone())
+                .unwrap_or_else(|| diagnostic.model.clone());
+            code.gap(
+                &format!("file:{path}"),
+                &diagnostic.code,
+                &clip200(&diagnostic.message),
+            );
+        }
+    }
+    let extra = options(json!({"models": pipeline.models.len()}));
+    code.finish(root.as_deref(), git, "ok", extra)
+}
+
+// ------------------------------------------------------------------------------ scheduled-job SQL
+
+/// One scheduled job's SQL, from a folder of `.sql` files or any other loader.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobDefinition {
+    pub path: String,
+    pub sql: Option<String>,
+    pub name: String,
+    /// A destination table set outside the SQL (a scheduled query's destination setting).
+    pub destination: String,
+    pub project: String,
+    pub dataset: String,
+    pub owner: String,
+    pub schedule: String,
+    pub disabled: bool,
+}
+
+fn yaml_or_json(path: &Path) -> Result<Value, IngestError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| IngestError(format!("{} cannot be read ({e})", file_label(path))))?;
+    let is_json = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let parsed = if is_json {
+        serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+    } else {
+        serde_yaml::from_str::<serde_yaml::Value>(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+    };
+    parsed.map_err(|_| IngestError(format!("{} is not valid YAML or JSON", file_label(path))))
+}
+
+fn value_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn sql_files(folder: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = super::references::files_under(folder)
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The `.sql` files of `folder` as job definitions, with what a manifest (`jobs.yml`/`.json`)
+/// says about each: a list (or `{jobs: [...]}`) of `{file, destination, project, dataset, owner,
+/// schedule, name, disabled}`; `file` is relative to the manifest (`script` and `job_id` are read
+/// too, and `defaults` give `project` and `dataset`). A file the manifest names that does not
+/// exist is a problem, not a guess.
+pub fn read_job_folder(
+    folder: &Path,
+    manifest: Option<&Path>,
+) -> Result<(Vec<JobDefinition>, Vec<String>), IngestError> {
+    let mut problems = Vec::new();
+    let mut entries: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let manifest: Option<PathBuf> = manifest.map(Path::to_path_buf).or_else(|| {
+        JOB_MANIFEST_NAMES
+            .iter()
+            .map(|n| folder.join(n))
+            .find(|p| p.is_file())
+    });
+    let base = manifest
+        .as_ref()
+        .and_then(|m| m.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| folder.to_path_buf());
+    let key_of = |path: &Path| posix(&absolute(path)).to_lowercase();
+    if let Some(manifest) = &manifest {
+        let data = yaml_or_json(manifest)?;
+        let items = match &data {
+            Value::Object(map) => map.get("jobs").cloned().unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let defaults = data
+            .get("defaults")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (number, item) in items
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let map = item.as_object().cloned().unwrap_or_default();
+            let file = ["file", "path", "script"].iter().find_map(|k| {
+                map.get(*k)
+                    .map(|v| value_text(Some(v)))
+                    .filter(|v| !v.is_empty())
+            });
+            let Some(file) = file else {
+                problems.push(format!(
+                    "{} entry {} has no file",
+                    file_label(manifest),
+                    number + 1
+                ));
+                continue;
+            };
+            let mut entry = Map::new();
+            for key in ["project", "dataset"] {
+                if let Some(v) = defaults
+                    .get(key)
+                    .filter(|v| !value_text(Some(v)).is_empty())
+                {
+                    entry.insert(key.into(), v.clone());
+                }
+            }
+            for (k, v) in &map {
+                if !(v.is_null() || v.as_str() == Some("")) {
+                    entry.insert(k.clone(), v.clone());
+                }
+            }
+            entry.insert("file".into(), json!(file));
+            entries.insert(key_of(&base.join(&file)), entry);
+        }
+    }
+    let mut definitions = Vec::new();
+    let mut seen = BTreeSet::new();
+    for path in sql_files(folder) {
+        let key = key_of(&path);
+        seen.insert(key.clone());
+        let item = entries.get(&key).cloned().unwrap_or_default();
+        let relative = relative_to(&path, folder).unwrap_or_else(|| posix(&path));
+        let sql = match std::fs::read(&path) {
+            Ok(data) => Some(super::references::decode_text(&data)),
+            Err(_) => {
+                problems.push(format!("{relative} cannot be read"));
+                None
+            }
+        };
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let text = |k: &str| value_text(item.get(k));
+        let name = [text("name"), text("job_id"), stem]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let destination = [text("destination"), text("destination_table")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        definitions.push(JobDefinition {
+            path: relative,
+            sql,
+            name,
+            destination,
+            project: text("project"),
+            dataset: text("dataset"),
+            owner: text("owner"),
+            schedule: text("schedule"),
+            disabled: item
+                .get("disabled")
+                .is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
+        });
+    }
+    for (key, item) in &entries {
+        if !seen.contains(key) {
+            problems.push(format!(
+                "the manifest names {}, which is not a .sql file in the folder",
+                value_text(item.get("file"))
+            ));
+        }
+    }
+    Ok((definitions, problems))
+}
+
+/// A folder of scheduled-job SQL (scheduled queries, Airflow or cron SQL), optionally with a
+/// `jobs.yml` manifest.
+pub fn ingest_sql_jobs(
+    index: &mut AssetIndex,
+    folder: &Path,
+    manifest: Option<&Path>,
+    project: &str,
+    dataset: &str,
+    git: bool,
+    scan: &[PathBuf],
+) -> Result<Summary, IngestError> {
+    if !folder.is_dir() {
+        return Err(IngestError(format!("{} is not a folder", folder.display())));
+    }
+    let (definitions, problems) = read_job_folder(folder, manifest)?;
+    let opts = options(
+        json!({"manifest": absolute_text(manifest), "project": project, "dataset": dataset,
+                              "git": git, "scan": scan_list(scan)}),
+    );
+    ingest_job_definitions(
+        index,
+        &definitions,
+        "sql_jobs",
+        folder,
+        opts,
+        project,
+        dataset,
+        git,
+        &problems,
+    )
+}
+
+fn sql_name(table: &kumosql_sql::ast::TableName) -> String {
+    table.dotted()
+}
+
+/// Job definitions from any loader: what each job's SQL writes and reads, and its declared
+/// destination and owner.
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_job_definitions(
+    index: &mut AssetIndex,
+    definitions: &[JobDefinition],
+    kind: &str,
+    location: &Path,
+    opts: Map<String, Value>,
+    project: &str,
+    dataset: &str,
+    git: bool,
+    problems: &[String],
+) -> Result<Summary, IngestError> {
+    let mut code = start(index, kind, &posix(location), opts, project, None)?;
+    code.dataset = dataset.to_string();
+    for problem in problems {
+        code.gap("source", "manifest", problem);
+    }
+    for job in definitions {
+        let job_project = if job.project.is_empty() {
+            project
+        } else {
+            &job.project
+        };
+        let job_dataset = if job.dataset.is_empty() {
+            dataset
+        } else {
+            &job.dataset
+        };
+        let actor = job.path.clone();
+        let stem = Path::new(&job.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut detail = Map::new();
+        if !job.schedule.is_empty() {
+            detail.insert("schedule".into(), json!(job.schedule));
+        }
+        if !job.name.is_empty() && job.name != stem {
+            detail.insert("name".into(), json!(job.name));
+        }
+        if job.disabled {
+            detail.insert("disabled".into(), json!(true));
+        }
+        let owner_origin = if job.owner.is_empty() {
+            ""
+        } else {
+            "the job manifest"
+        };
+        let mut written: BTreeSet<String> = BTreeSet::new();
+        if !job.destination.is_empty() {
+            match code.name_in(&job.destination, job_project, job_dataset) {
+                None => code.gap(
+                    &format!("file:{}", job.path),
+                    "destination",
+                    &format!(
+                        "the manifest's destination {:?} is not a table name",
+                        job.destination
+                    ),
+                ),
+                Some(name) => {
+                    code.define(
+                        &name,
+                        "job",
+                        &job.path,
+                        &job.name,
+                        &job.owner,
+                        owner_origin,
+                        &[],
+                    )?;
+                    code.edge(
+                        "writes",
+                        &name,
+                        "job_file",
+                        &actor,
+                        "declared",
+                        "high",
+                        job_project,
+                        &job.path,
+                        detail.clone(),
+                    )?;
+                    written.insert(name.key);
+                }
+            }
+        }
+        let Some(sql) = &job.sql else {
+            code.gap(
+                &format!("file:{}", job.path),
+                "sql",
+                "the file could not be read",
+            );
+            continue;
+        };
+        let analysis = kumosql_sql::analyse_script(sql);
+        let unknown = analysis
+            .statements
+            .iter()
+            .filter(|s| {
+                s.disposition == kumosql_sql::scripts::Disposition::Unknown && !s.definition
+            })
+            .count();
+        let confidence = if unknown > 0 { "low" } else { "medium" };
+        if unknown > 0 {
+            code.gap(
+                &format!("file:{}", job.path),
+                "statements",
+                &format!(
+                    "{unknown} statement(s) could not be read; the tables they use may be missing"
+                ),
+            );
+        }
+        for write in &analysis.writes {
+            let Some(name) = code.name_in(&sql_name(&write.table), job_project, job_dataset) else {
+                continue;
+            };
+            if !written.contains(&name.key) {
+                code.define(
+                    &name,
+                    "job",
+                    &job.path,
+                    &job.name,
+                    &job.owner,
+                    owner_origin,
+                    &[],
+                )?;
+            }
+            let mut statement = detail.clone();
+            statement.insert("statement".into(), json!(write.kind));
+            code.edge(
+                "writes",
+                &name,
+                "job_file",
+                &actor,
+                "parsed",
+                confidence,
+                job_project,
+                &job.path,
+                statement,
+            )?;
+            written.insert(name.key);
+        }
+        for table in analysis.all_reads() {
+            let Some(name) = code.name_in(&sql_name(&table), job_project, job_dataset) else {
+                continue;
+            };
+            code.edge(
+                "reads",
+                &name,
+                "job_file",
+                &actor,
+                "parsed",
+                confidence,
+                job_project,
+                &job.path,
+                detail.clone(),
+            )?;
+        }
+        if written.is_empty() {
+            code.gap(
+                &format!("file:{}", job.path),
+                "destination",
+                "the SQL writes no table and the manifest names no destination (a scheduled query's destination setting lives outside the SQL: add it to jobs.yml)",
+            );
+        }
+    }
+    let extra = options(json!({"jobs": definitions.len()}));
+    code.finish(Some(location), git, "ok", extra)
+}
+
+// ------------------------------------------------------------------------------------ job history
+
+/// Load, copy and extract jobs of an API job resource: the tables they read and write, and the
+/// job type.
+fn api_extras(record: &Map<String, Value>) -> Map<String, Value> {
+    let mut extras = Map::new();
+    let configuration = record.get("configuration").and_then(Value::as_object);
+    if let Some(configuration) = configuration {
+        if let Some(job_type) = configuration.get("jobType").filter(|v| !v.is_null()) {
+            extras.insert("job_type".into(), job_type.clone());
+        }
+        for kind in ["load", "copy", "extract", "query"] {
+            let Some(section) = configuration.get(kind).and_then(Value::as_object) else {
+                continue;
+            };
+            extras
+                .entry("job_type")
+                .or_insert_with(|| json!(kind.to_uppercase()));
+            if let Some(destination) = section.get("destinationTable").filter(|v| !v.is_null()) {
+                extras.insert("destination_table".into(), destination.clone());
+            }
+            if kind == "copy" {
+                let sources = match section.get("sourceTables") {
+                    Some(Value::Array(items)) => items.clone(),
+                    _ => section
+                        .get("sourceTable")
+                        .map(|v| vec![v.clone()])
+                        .unwrap_or_default(),
+                };
+                extras.insert("copy_sources".into(), Value::Array(sources));
+            }
+            if kind == "extract" {
+                if let Some(source) = section.get("sourceTable") {
+                    extras.insert("copy_sources".into(), Value::Array(vec![source.clone()]));
+                }
+            }
+        }
+    }
+    if let Some(end) = record
+        .get("statistics")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("endTime"))
+        .filter(|v| !v.is_null())
+    {
+        extras.insert("end_time".into(), end.clone());
+    }
+    extras
+}
+
+fn present(value: Option<&Value>) -> Option<&Value> {
+    value.filter(|v| !v.is_null() && v.as_str() != Some(""))
+}
+
+fn failed_value(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => !s.is_empty() && s != "null",
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// One job-history export. `covers` names projects the export covers completely
+/// (`JOBS_BY_PROJECT` of each); `unavailable` maps a project to why its job history could not be
+/// read, so answers name that gap. With no `path`, only the coverage notes are recorded.
+///
+/// Jobs are deduplicated by project and job id, so ingesting an overlapping export again adds only
+/// the new jobs. Dry runs and script parents whose child jobs are present are skipped (their
+/// children carry the reads). Query text is hashed, never stored.
+pub fn ingest_jobs(
+    index: &mut AssetIndex,
+    path: Option<&Path>,
+    project: &str,
+    covers: &[String],
+    unavailable: &BTreeMap<String, String>,
+) -> Result<Summary, IngestError> {
+    index.writable()?;
+    let location = path
+        .map(posix)
+        .unwrap_or_else(|| "coverage:declared".into());
+    let opts = options(json!({"project": project, "covers": covers, "unavailable": unavailable}));
+    let sid = source_id("job_history", &location);
+    let when = now_iso();
+    let shown = path
+        .map(|p| posix(&absolute(p)))
+        .unwrap_or_else(|| location.clone());
+    index.upsert_source(&sid, "job_history", &shown, opts, project, &when)?;
+    index.data.gaps.retain(|_, g| g.source != sid);
+    for (name, reason) in unavailable {
+        let reason = if reason.is_empty() {
+            "not accessible"
+        } else {
+            reason
+        };
+        index.add_gap(
+            &sid,
+            &format!("project:{}", name.to_lowercase()),
+            "job history",
+            reason,
+        )?;
+    }
+    let Some(path) = path else {
+        let summary =
+            options(json!({"declared_unavailable": unavailable.keys().collect::<Vec<_>>()}));
+        index.finish_source(&sid, "ok", summary.clone())?;
+        index.commit()?;
+        return Ok(summary);
+    };
+    let records = kumosql_refactor::costs::read_job_records(path).map_err(|e| {
+        IngestError(format!(
+            "{} cannot be read as job history ({})",
+            file_label(path),
+            clip200(&e)
+        ))
+    })?;
+    let storage = index.meta().principal_storage.clone();
+    let salt = index.salt().to_string();
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    let bump = |counts: &mut BTreeMap<String, i64>, key: &str, by: i64| {
+        *counts.entry(key.to_string()).or_default() += by;
+    };
+    let mut flats: Vec<Map<String, Value>> = Vec::new();
+    for raw in &records {
+        let Some(map) = raw.as_object() else {
+            bump(&mut counts, "invalid_record", 1);
+            continue;
+        };
+        let mut flat = kumosql_refactor::costs::flatten_job_resource(map);
+        for (k, v) in api_extras(map) {
+            flat.entry(k).or_insert(v);
+        }
+        flats.push(flat);
+    }
+    let parents: BTreeSet<String> = flats
+        .iter()
+        .filter_map(|f| present(f.get("parent_job_id")).map(|v| value_text(Some(v))))
+        .collect();
+    let mut seen_projects: BTreeSet<String> = BTreeSet::new();
+    let mut times: Vec<String> = Vec::new();
+    for flat in &flats {
+        let job = kumosql_refactor::costs::ObservedJob::from_record(&Value::Object(flat.clone()));
+        if job.dry_run {
+            bump(&mut counts, "dry_run", 1);
+            continue;
+        }
+        if !job.job_id.is_empty() && parents.contains(&job.job_id) {
+            bump(&mut counts, "script_parent", 1);
+            continue;
+        }
+        let job_project = if job.project.is_empty() {
+            project.to_string()
+        } else {
+            job.project.clone()
+        };
+        if !job_project.is_empty() {
+            seen_projects.insert(job_project.to_lowercase());
+        }
+        let raw_principal = [
+            "user_email",
+            "principal_subject",
+            "principal",
+            "user",
+            "service_account",
+            "reader",
+        ]
+        .iter()
+        .find_map(|k| present(flat.get(*k)).map(|v| value_text(Some(v))))
+        .unwrap_or_default();
+        let principal = P::normalise(&raw_principal);
+        let principal_kind = P::kind(&raw_principal);
+        if principal.is_empty() {
+            bump(&mut counts, "no_principal", 1);
+        }
+        let statement = job.statement_type.to_uppercase();
+        let job_type = value_text(flat.get("job_type")).to_uppercase();
+        let created = present(flat.get("creation_time"))
+            .or_else(|| present(flat.get("creationTime")))
+            .and_then(parse_time)
+            .or_else(|| {
+                job.creation_time
+                    .as_deref()
+                    .and_then(super::store::parse_time_text)
+            })
+            .map(|t| iso(&t))
+            .unwrap_or_default();
+        let ended = present(flat.get("end_time"))
+            .and_then(parse_time)
+            .map(|t| iso(&t))
+            .unwrap_or_default();
+        if !created.is_empty() {
+            times.push(created.clone());
+        }
+        let text = job.query.clone();
+        let query_hash = if text.is_empty() {
+            String::new()
+        } else {
+            let normal = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            hex::encode(Sha256::digest(normal.as_bytes()))[..16].to_string()
+        };
+        let failed = failed_value(job.error_result.as_ref());
+        let name_options = NameOptions {
+            default_project: &job_project,
+            default_dataset: "",
+            fold_shards: true,
+        };
+        let mut reads: BTreeSet<String> = BTreeSet::new();
+        let mut writes: BTreeSet<String> = BTreeSet::new();
+        let mut assets: Vec<TableName> = Vec::new();
+        let add = |reference: &Value, into: &mut BTreeSet<String>, assets: &mut Vec<TableName>| {
+            if let Some(name) = super::store::table_name_with(reference, &name_options) {
+                into.insert(name.key.clone());
+                assets.push(name);
+            }
+        };
+        for reference in &job.referenced_tables {
+            add(reference, &mut reads, &mut assets);
+        }
+        if let Some(Value::Array(sources)) = flat.get("copy_sources") {
+            for reference in sources {
+                add(reference, &mut reads, &mut assets);
+            }
+        }
+        let mut refs_from = "none";
+        if !reads.is_empty() {
+            refs_from = "job";
+        }
+        let mut destination_key = String::new();
+        if let Some(destination) = present(job.destination_table.as_ref()) {
+            // an anonymous result table (a dataset starting with _) is no destination
+            if let Some(name) = super::store::table_name_with(destination, &name_options) {
+                destination_key = name.key.clone();
+                writes.insert(name.key.clone());
+                assets.push(name);
+                refs_from = "job";
+            }
+        }
+        if reads.is_empty() && !text.is_empty() {
+            if present(flat.get("query_truncated")).is_some()
+                || present(flat.get("truncated")).is_some()
+            {
+                bump(&mut counts, "truncated_text", 1);
+            }
+            let analysis = kumosql_sql::analyse_script(&text);
+            for table in analysis.all_reads() {
+                add(&Value::String(sql_name(&table)), &mut reads, &mut assets);
+            }
+            for write in &analysis.writes {
+                add(
+                    &Value::String(sql_name(&write.table)),
+                    &mut writes,
+                    &mut assets,
+                );
+            }
+            if !reads.is_empty() || !writes.is_empty() {
+                refs_from = "parsed_text";
+            }
+        }
+        if refs_from == "none" {
+            bump(&mut counts, "no_tables", 1);
+        }
+        let is_view = VIEW_STATEMENTS.contains(&statement.as_str());
+        let role_write = if is_view { "define" } else { "write" };
+        if is_view {
+            reads.clear(); // a view definition moves no data: it reads nothing
+        }
+        let stored_principal = P::stored(&principal, &storage, &salt);
+        let job_key = if job.job_id.is_empty() {
+            let identity = json!([job_project, created, principal, query_hash, reads, writes]);
+            format!(
+                "row:{}",
+                &hex::encode(Sha256::digest(identity.to_string().as_bytes()))[..24]
+            )
+        } else {
+            format!("{job_project}:{}", job.job_id)
+        };
+        for name in &assets {
+            index.add_asset(name)?;
+        }
+        if index.data.jobs.contains_key(&job_key) {
+            bump(&mut counts, "already_indexed", 1);
+            continue;
+        }
+        index.data.jobs.insert(
+            job_key.clone(),
+            JobRow {
+                job_key: job_key.clone(),
+                source: sid.clone(),
+                project: job_project.clone(),
+                principal: stored_principal,
+                principal_kind: principal_kind.to_string(),
+                created: (!created.is_empty()).then(|| created.clone()),
+                ended: (!ended.is_empty()).then(|| ended.clone()),
+                statement_type: statement.clone(),
+                job_type,
+                destination: destination_key,
+                query_hash,
+                failed,
+                refs_from: refs_from.into(),
+            },
+        );
+        bump(&mut counts, "jobs", 1);
+        bump(&mut counts, "failed", i64::from(failed));
+        for key in &reads {
+            let r = JobRef {
+                job_key: job_key.clone(),
+                asset: key.clone(),
+                role: "read".into(),
+            };
+            index.data.job_refs.insert(r.key(), r);
+        }
+        for key in &writes {
+            let r = JobRef {
+                job_key: job_key.clone(),
+                asset: key.clone(),
+                role: role_write.into(),
+            };
+            index.data.job_refs.insert(r.key(), r);
+        }
+    }
+    rebuild_observed_edges(index)?;
+    let mut summary: Summary = counts.into_iter().map(|(k, v)| (k, json!(v))).collect();
+    summary.insert("records".into(), json!(records.len()));
+    let covered: BTreeSet<String> = covers.iter().map(|c| c.to_lowercase()).collect();
+    let projects: BTreeSet<String> = seen_projects.union(&covered).cloned().collect();
+    summary.insert("projects".into(), json!(projects));
+    summary.insert("covers".into(), json!(covered));
+    summary.insert("first_job".into(), json!(times.iter().min()));
+    summary.insert("last_job".into(), json!(times.iter().max()));
+    index.finish_source(&sid, "ok", summary.clone())?;
+    index.commit()?;
+    Ok(summary)
+}
+
+/// Observed edges, recomputed from every stored job: one per table, role, principal, project and
+/// source.
+pub fn rebuild_observed_edges(index: &mut AssetIndex) -> Result<(), IngestError> {
+    index.writable()?;
+    index.data.edges.retain(|_, e| e.origin != "observed");
+    struct Group {
+        first: Option<String>,
+        last: Option<String>,
+        all_job: bool,
+        jobs: BTreeSet<String>,
+        kind: String,
+    }
+    let mut groups: BTreeMap<(String, String, String, String, String), Group> = BTreeMap::new();
+    for r in index.data.job_refs.values() {
+        let Some(job) = index.data.jobs.get(&r.job_key) else {
+            continue;
+        };
+        if job.failed {
+            continue;
+        }
+        let key = (
+            r.role.clone(),
+            r.asset.clone(),
+            job.principal.clone(),
+            job.project.clone(),
+            job.source.clone(),
+        );
+        let at = job.ended.clone().or_else(|| job.created.clone());
+        let group = groups.entry(key).or_insert(Group {
+            first: None,
+            last: None,
+            all_job: true,
+            jobs: BTreeSet::new(),
+            kind: String::new(),
+        });
+        if let Some(at) = at {
+            if group.first.as_ref().map_or(true, |f| at < *f) {
+                group.first = Some(at.clone());
+            }
+            if group.last.as_ref().map_or(true, |l| at > *l) {
+                group.last = Some(at);
+            }
+        }
+        group.all_job &= job.refs_from == "job";
+        group.jobs.insert(job.job_key.clone());
+        if job.principal_kind > group.kind {
+            group.kind = job.principal_kind.clone();
+        }
+    }
+    for ((role, asset, principal, project, source), group) in groups {
+        let mut detail = Map::new();
+        detail.insert("principal_kind".into(), json!(group.kind));
+        detail.insert("role".into(), json!(role));
+        index.add_edge(EdgeRow {
+            relation: if role == "read" { "reads" } else { "writes" }.into(),
+            asset,
+            actor_kind: "principal".into(),
+            actor: principal,
+            actor_project: project,
+            origin: "observed".into(),
+            source,
+            path: String::new(),
+            first_seen: group.first.unwrap_or_default(),
+            last_seen: group.last.unwrap_or_default(),
+            confidence: if group.all_job { "high" } else { "medium" }.into(),
+            count: group.jobs.len() as u64,
+            detail,
+        })?;
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------------- BI workbooks
+
+fn common_parent(paths: &[PathBuf]) -> PathBuf {
+    let absolute: Vec<PathBuf> = paths.iter().map(|p| absolute(p)).collect();
+    let mut common = absolute[0].clone();
+    for path in &absolute[1..] {
+        while !path.starts_with(&common) {
+            if !common.pop() {
+                break;
+            }
+        }
+    }
+    common
+}
+
+fn files_with(paths: &[PathBuf], suffixes: &[&str]) -> Result<Vec<PathBuf>, IngestError> {
+    let mut files = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let mut found: Vec<PathBuf> = super::references::files_under(path)
+                .into_iter()
+                .map(|(p, _)| p)
+                .filter(|p| {
+                    let name = p.to_string_lossy().to_lowercase();
+                    suffixes.iter().any(|s| name.ends_with(s))
+                })
+                .collect();
+            found.sort();
+            files.extend(found);
+        } else if path.is_file() {
+            files.push(path.clone());
+        } else {
+            return Err(IngestError(format!("{} was not found", path.display())));
+        }
+    }
+    Ok(files)
+}
+
+/// Tableau workbooks (`.twb`, `.twbx`, or folders of them): the tables each data source reads,
+/// recorded as edges and as `workbook_relation` references.
+pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Summary, IngestError> {
+    if paths.is_empty() {
+        return Err(IngestError("no workbook given".into()));
+    }
+    let files = files_with(paths, crate::bi_workbook::SUFFIXES)?;
+    let location = if paths.len() == 1 {
+        paths[0].clone()
+    } else {
+        common_parent(paths)
+    };
+    let opts =
+        options(json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>()}));
+    let mut code = start(index, "workbook", &posix(&location), opts, "", None)?;
+    let base = if location.is_dir() {
+        location.clone()
+    } else {
+        location.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    for file in &files {
+        let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
+        let view = match crate::bi_workbook::open_workbook(file) {
+            Ok(book) => book.view(),
+            Err(e) => {
+                code.gap(&format!("file:{label}"), "workbook", &clip200(&e.0));
+                continue;
+            }
+        };
+        let mut billing: HashMap<String, String> = HashMap::new();
+        for datasource in &view.datasources {
+            let projects: BTreeSet<String> = datasource
+                .connections
+                .iter()
+                .map(|c| {
+                    c.get("billing_project")
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| c.get("project"))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .filter(|p| !p.is_empty())
+                .collect();
+            let single = if projects.len() == 1 {
+                projects.into_iter().next().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            billing.insert(datasource.name.clone(), single);
+        }
+        for entry in crate::bi_workbook::tables_read(&view) {
+            let actor = format!("{label}!{}", entry.datasource);
+            for table in &entry.tables {
+                let Some(name) = super::store::table_name(&table.table) else {
+                    continue;
+                };
+                let custom = table.via == "custom_sql";
+                let confidence = if custom || table.completed_from.is_some() {
+                    "medium"
+                } else {
+                    "high"
+                };
+                let mut detail = Map::new();
+                detail.insert("relation".into(), json!(table.relation));
+                detail.insert("via".into(), json!(table.via));
+                if let Some(from) = &table.completed_from {
+                    detail.insert("completed_from".into(), json!(from));
+                }
+                let origin = if table.via == "table" {
+                    "declared"
+                } else {
+                    "parsed"
+                };
+                let project = billing.get(&entry.name).cloned().unwrap_or_default();
+                code.edge(
+                    "reads", &name, "workbook", &actor, origin, confidence, &project, &label,
+                    detail,
+                )?;
+                code.index.data.refs.push(RefRow {
+                    asset: name.key.clone(),
+                    source: code.source.clone(),
+                    path: label.clone(),
+                    line: 0,
+                    col: 0,
+                    end_col: 0,
+                    offset: -1,
+                    length: 0,
+                    text: table.relation.clone(),
+                    parts: Vec::new(),
+                    kind: "workbook_relation".into(),
+                    form: if name.partial {
+                        "dataset.table"
+                    } else {
+                        "project.dataset.table"
+                    }
+                    .into(),
+                    file_kind: "workbook".into(),
+                    generated: false,
+                    file_sha256: String::new(),
+                    context: format!("data source {}", entry.datasource),
+                    ambiguity: 1,
+                });
+            }
+            for unparsed in &entry.unparsed {
+                let reason = clip200(&format!(
+                    "custom SQL {:?}: {}",
+                    unparsed.relation, unparsed.reason
+                ));
+                code.gap(
+                    &format!("file:{label}"),
+                    &format!("data source {}", entry.datasource),
+                    &reason,
+                );
+            }
+        }
+    }
+    let extra = options(json!({"workbooks": files.len()}));
+    code.finish(None, false, "ok", extra)
+}
+
+// --------------------------------------------------------------------------------------- notebooks
+
+/// The SQL of a notebook cell run through a SQL magic (`%%bigquery`, `%%sql`), and the project the
+/// magic names (`--project P`).
+fn magic_sql(source: &str) -> Option<(String, String)> {
+    let mut lines = source.lines();
+    let first = lines.next()?.trim();
+    let rest = first
+        .strip_prefix("%%bigquery")
+        .or_else(|| first.strip_prefix("%%sql"))?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let project = words
+        .iter()
+        .position(|w| *w == "--project")
+        .and_then(|at| words.get(at + 1))
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    Some((lines.collect::<Vec<_>>().join("\n"), project))
+}
+
+/// Jupyter notebooks (`.ipynb`, or folders of them): the tables their SQL cells (`%%bigquery`,
+/// `%%sql`) read and write. Their text is searched by `references()` too.
+pub fn ingest_notebooks(
+    index: &mut AssetIndex,
+    paths: &[PathBuf],
+    project: &str,
+    dataset: &str,
+) -> Result<Summary, IngestError> {
+    if paths.is_empty() {
+        return Err(IngestError("no notebook given".into()));
+    }
+    let files = files_with(paths, &[".ipynb"])?;
+    let location = if paths.len() == 1 {
+        paths[0].clone()
+    } else {
+        common_parent(paths)
+    };
+    let opts = options(
+        json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>(),
+                              "project": project, "dataset": dataset}),
+    );
+    let mut code = start(index, "notebooks", &posix(&location), opts, project, None)?;
+    code.dataset = dataset.to_string();
+    let base = if location.is_dir() {
+        location.clone()
+    } else {
+        location.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    let mut cells = 0;
+    for file in &files {
+        let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
+        let notebook = match crate::notebook_text::read_notebook(file) {
+            Ok(n) => n,
+            Err(e) => {
+                code.gap(&format!("file:{label}"), "notebook", &clip200(&e.0));
+                continue;
+            }
+        };
+        let raw = notebook
+            .json
+            .get("cells")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for (number, cell) in raw.iter().enumerate() {
+            if cell.get("cell_type").and_then(Value::as_str) != Some("code") {
+                continue;
+            }
+            let source = match cell.get("source") {
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .map(|p| value_text(Some(p)))
+                    .collect::<String>(),
+                other => value_text(other),
+            };
+            let Some((sql, magic_project)) = magic_sql(&source) else {
+                continue;
+            };
+            cells += 1;
+            let cell_project = if magic_project.is_empty() {
+                project.to_string()
+            } else {
+                magic_project
+            };
+            let actor = format!("{label}#cell{}", number + 1);
+            let analysis = kumosql_sql::analyse_script(&sql);
+            let unknown = analysis
+                .statements
+                .iter()
+                .filter(|s| {
+                    s.disposition == kumosql_sql::scripts::Disposition::Unknown && !s.definition
+                })
+                .count();
+            let confidence = if unknown > 0 { "low" } else { "medium" };
+            if unknown > 0 {
+                code.gap(
+                    &format!("file:{label}"),
+                    &format!("cell {}", number + 1),
+                    "its SQL could not be read; the tables it uses may be missing",
+                );
+            }
+            let mut detail = Map::new();
+            detail.insert("cell".into(), json!(number + 1));
+            for table in analysis.all_reads() {
+                if let Some(name) = code.name_in(&sql_name(&table), &cell_project, dataset) {
+                    code.edge(
+                        "reads",
+                        &name,
+                        "notebook",
+                        &actor,
+                        "parsed",
+                        confidence,
+                        &cell_project,
+                        &label,
+                        detail.clone(),
+                    )?;
+                }
+            }
+            for write in &analysis.writes {
+                if let Some(name) = code.name_in(&sql_name(&write.table), &cell_project, dataset) {
+                    code.edge(
+                        "writes",
+                        &name,
+                        "notebook",
+                        &actor,
+                        "parsed",
+                        confidence,
+                        &cell_project,
+                        &label,
+                        detail.clone(),
+                    )?;
+                }
+            }
+        }
+    }
+    let extra = options(json!({"notebooks": files.len(), "sql_cells": cells}));
+    code.finish(None, false, "ok", extra)
+}
+
+// ------------------------------------------------------------------------- boundary files and docs
+
+/// A boundary file: producers outside the repository write, consumers read.
+pub fn ingest_boundary(index: &mut AssetIndex, path: &Path) -> Result<Summary, IngestError> {
+    let spec =
+        kumosql_pipeline::read_boundary_file(path).map_err(|e| IngestError(e.to_string()))?;
+    let mut code = start(index, "boundary", &posix(path), Map::new(), "", None)?;
+    for producer in &spec.producers {
+        let Some(name) = super::store::table_name(&producer.table) else {
+            continue;
+        };
+        let label = producer.label();
+        let actor = if label.is_empty() {
+            "producer".to_string()
+        } else {
+            label
+        };
+        let mut detail = Map::new();
+        if !producer.url.is_empty() {
+            detail.insert("url".into(), json!(producer.url));
+        }
+        code.edge(
+            "writes", &name, "producer", &actor, "declared", "high", "", "", detail,
+        )?;
+        let first_sql = producer
+            .sqls
+            .first()
+            .map(|s| s.path.clone())
+            .unwrap_or_default();
+        code.define(&name, "producer", &first_sql, &actor, "", "", &[])?;
+        for sql in &producer.sqls {
+            for table in kumosql_sql::analyse_script(&sql.text).all_reads() {
+                if let Some(upstream) = super::store::table_name(&sql_name(&table)) {
+                    code.edge(
+                        "reads",
+                        &upstream,
+                        "producer",
+                        &actor,
+                        "parsed",
+                        "medium",
+                        "",
+                        &sql.path,
+                        Map::new(),
+                    )?;
+                }
+            }
+        }
+        if producer.sqls.is_empty() {
+            code.gap(
+                &format!("table:{}", name.key),
+                &format!("producer {actor}"),
+                &producer.no_sql_reason(),
+            );
+        }
+    }
+    for consumer in &spec.consumers {
+        if let Some(sql) = &consumer.sql {
+            for table in kumosql_sql::analyse_script(&sql.text).all_reads() {
+                if let Some(name) = super::store::table_name(&sql_name(&table)) {
+                    let actor = format!("{} {}", consumer.kind, consumer.name);
+                    code.edge(
+                        "reads",
+                        &name,
+                        "consumer",
+                        &actor,
+                        "parsed",
+                        "medium",
+                        "",
+                        &sql.path,
+                        Map::new(),
+                    )?;
+                }
+            }
+        } else if !consumer.patterns.is_empty() {
+            code.gap(
+                "source",
+                &format!("consumer {}", consumer.name),
+                "its files are matched by pattern; the index reads only a consumer's sql",
+            );
+        }
+    }
+    let extra =
+        options(json!({"producers": spec.producers.len(), "consumers": spec.consumers.len()}));
+    code.finish(None, false, "ok", extra)
+}
+
+/// A folder of docs (Markdown, YAML, text, notebooks) searched by `references(name)`; it defines nothing.
+pub fn ingest_docs(index: &mut AssetIndex, folder: &Path) -> Result<Summary, IngestError> {
+    if !folder.exists() {
+        return Err(IngestError(format!("{} was not found", folder.display())));
+    }
+    let code = start(index, "docs", &posix(folder), Map::new(), "", None)?;
+    code.finish(None, false, "ok", Map::new())
+}
+
+// ------------------------------------------------------------------------- references, after ingest
+
+/// Scan the files of every code and docs source for every table the index now knows.
+///
+/// Run after each ingest, so a table one source adds is found in the files of every other. A
+/// source whose folder is gone keeps its earlier references and gets a gap that says so.
+pub fn rescan_references(index: &mut AssetIndex) -> Result<Summary, IngestError> {
+    index.writable()?;
+    let targets = name_targets(index);
+    let book = NameBook::new(targets.iter());
+    let (mut files, mut references) = (0usize, 0usize);
+    let sources: Vec<super::store::SourceRow> = index.sources().into_iter().cloned().collect();
+    for source in sources {
+        let Some((roots, main)) = source_roots(&source) else {
+            continue;
+        };
+        index
+            .data
+            .gaps
+            .retain(|_, g| !(g.source == source.id && g.what == "references"));
+        if let Some(missing) = roots.iter().find(|r| !r.exists()) {
+            let reason = format!(
+                "{} is gone; its earlier references are kept",
+                posix(missing)
+            );
+            index.add_gap(&source.id, "source", "references", &reason)?;
+            continue;
+        }
+        index.data.files.retain(|_, f| f.source != source.id);
+        index
+            .data
+            .refs
+            .retain(|r| r.source != source.id || r.kind == "workbook_relation");
+        let mut budget = MAX_TOTAL_BYTES;
+        for root in &roots {
+            let prefix = if main
+                .as_deref()
+                .is_some_and(|m| crate::fsutil::path_key(m) == crate::fsutil::path_key(root))
+            {
+                String::new()
+            } else {
+                prefix_for(root, main.as_deref())
+            };
+            let walk = walk_and_scan(root, &book, &prefix, &mut budget);
+            for f in &walk.files {
+                let row = FileRow {
+                    source: source.id.clone(),
+                    path: f.path.clone(),
+                    size: f.size,
+                    sha256: f.sha256.clone(),
+                    file_kind: f.kind.clone(),
+                    generated: f.generated,
+                    scanned: f.scanned,
+                };
+                index.data.files.insert(row.key(), row);
+            }
+            for r in &walk.references {
+                index.data.refs.push(RefRow {
+                    asset: r.asset.clone(),
+                    source: source.id.clone(),
+                    path: r.path.clone(),
+                    line: r.line,
+                    col: r.col,
+                    end_col: r.end_col,
+                    offset: r.offset as i64,
+                    length: r.length,
+                    text: r.text.clone(),
+                    parts: r.parts.clone(),
+                    kind: r.kind.clone(),
+                    form: r.form.clone(),
+                    file_kind: r.file_kind.clone(),
+                    generated: r.generated,
+                    file_sha256: r.file_sha256.clone(),
+                    context: r.context.clone(),
+                    ambiguity: r.ambiguity,
+                });
+            }
+            files += walk.files.len();
+            references += walk.references.len();
+            for label in walk.too_large.iter().take(20) {
+                index.add_gap(
+                    &source.id,
+                    &format!("file:{label}"),
+                    "references",
+                    "larger than 2 MB, not scanned",
+                )?;
+            }
+            if walk.truncated {
+                index.add_gap(&source.id, "source", "references", "the folder has more files or bytes than one scan reads; later files were not scanned")?;
+            }
+        }
+    }
+    index.commit()?;
+    Ok(options(json!({"files": files, "references": references})))
+}
+
+fn option_paths(source: &super::store::SourceRow, key: &str) -> Vec<PathBuf> {
+    source
+        .options
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The folders (or files) [`rescan_references`] searches for one recorded source, and the folder its
+/// reference paths are relative to (`None`: they are absolute); `None` for a source with no text
+/// files to search.
+pub fn source_roots(source: &super::store::SourceRow) -> Option<(Vec<PathBuf>, Option<PathBuf>)> {
+    if !matches!(
+        source.kind.as_str(),
+        "dataform" | "dbt" | "sql_jobs" | "docs" | "notebooks"
+    ) {
+        return None;
+    }
+    let scan = option_paths(source, "scan");
+    let virtual_location =
+        source.location.starts_with("memory:") || source.location.starts_with("coverage:");
+    if virtual_location && scan.is_empty() {
+        return None;
+    }
+    let location = PathBuf::from(&source.location);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if !virtual_location {
+        let root = if source.kind == "docs" || source.kind == "notebooks" || location.is_dir() {
+            location.clone()
+        } else {
+            location.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        if !(source.kind == "dataform" && location.is_file()) {
+            roots.push(root); // a compiled graph has no source folder to scan unless --scan names one
+        }
+    }
+    roots.extend(scan);
+    roots.retain(|r| !r.as_os_str().is_empty());
+    let main = (location.is_dir() && roots.first() == Some(&location)).then(|| location.clone());
+    Some((roots, main))
+}
+
+fn prefix_for(root: &Path, main: Option<&Path>) -> String {
+    if let Some(main) = main {
+        if let Some(relative) = relative_to(root, main) {
+            if root.is_dir() {
+                return format!("{}/", relative.trim_end_matches('/'));
+            }
+            return match relative.rsplit_once('/') {
+                Some((folder, _)) => format!("{folder}/"),
+                None => String::new(),
+            };
+        }
+    }
+    let base = if root.is_dir() {
+        root.to_path_buf()
+    } else {
+        root.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    format!("{}/", posix(&absolute(&base)).trim_end_matches('/'))
+}
+
+/// Every known table as a [`Target`]: its key parts, the model names a ref may use for it, and
+/// its dbt source names.
+pub fn name_targets(index: &AssetIndex) -> Vec<Target> {
+    let mut names: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut sources: BTreeMap<&str, BTreeSet<(String, String)>> = BTreeMap::new();
+    for row in index.data.definitions.values() {
+        if row.model.is_empty() {
+            continue;
+        }
+        if row.kind == "dbt_source" && row.model.contains('.') {
+            let (source, table) = row.model.split_once('.').expect("contains a dot");
+            sources
+                .entry(&row.asset)
+                .or_default()
+                .insert((source.to_lowercase(), table.to_lowercase()));
+        } else if row.kind != "codeowners" && row.kind != "producer" {
+            names
+                .entry(&row.asset)
+                .or_default()
+                .insert(row.model.to_lowercase());
+        }
+    }
+    index
+        .data
+        .assets
+        .keys()
+        .map(|key| Target {
+            asset: key.clone(),
+            parts: key.split('.').map(str::to_string).collect(),
+            ref_names: names.get(key.as_str()).cloned().unwrap_or_default(),
+            sources: sources.get(key.as_str()).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+// -------------------------------------------------------------------------------------------- refresh
+
+/// The result of reading one source again.
+pub type RefreshResult = Map<String, Value>;
+
+fn option_text(source: &super::store::SourceRow, key: &str) -> String {
+    value_text(source.options.get(key))
+}
+
+fn option_path(source: &super::store::SourceRow, key: &str) -> Option<PathBuf> {
+    Some(option_text(source, key))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn option_bool(source: &super::store::SourceRow, key: &str, default: bool) -> bool {
+    source
+        .options
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// Read every recorded source again, then rescan references. A source that cannot be read keeps
+/// its rows and says why.
+pub fn refresh(index: &mut AssetIndex) -> Result<Vec<RefreshResult>, IngestError> {
+    index.writable()?;
+    let mut results = Vec::new();
+    let sources: Vec<super::store::SourceRow> = index.sources().into_iter().cloned().collect();
+    for source in sources {
+        let location = PathBuf::from(&source.location);
+        let scan = option_paths(&source, "scan");
+        let outcome = match source.kind.as_str() {
+            "dataform" => ingest_dataform(
+                index,
+                &location,
+                option_path(&source, "source_schema").as_deref(),
+                option_bool(&source, "git", true),
+                &scan,
+            ),
+            "sql_jobs" => ingest_sql_jobs(
+                index,
+                &location,
+                option_path(&source, "manifest").as_deref(),
+                &option_text(&source, "project"),
+                &option_text(&source, "dataset"),
+                option_bool(&source, "git", true),
+                &scan,
+            ),
+            "job_history" => {
+                let covers: Vec<String> = source
+                    .options
+                    .get("covers")
+                    .and_then(Value::as_array)
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let unavailable: BTreeMap<String, String> = source
+                    .options
+                    .get("unavailable")
+                    .and_then(Value::as_object)
+                    .map(|m| {
+                        m.iter()
+                            .map(|(k, v)| (k.clone(), value_text(Some(v))))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let path =
+                    (!source.location.starts_with("coverage:")).then_some(location.as_path());
+                if path.is_some_and(|p| !p.exists()) {
+                    Err(IngestError(format!("{} was not found", location.display())))
+                } else {
+                    ingest_jobs(
+                        index,
+                        path,
+                        &option_text(&source, "project"),
+                        &covers,
+                        &unavailable,
+                    )
+                }
+            }
+            "workbook" => {
+                let mut paths = option_paths(&source, "paths");
+                if paths.is_empty() {
+                    paths.push(location.clone());
+                }
+                ingest_workbooks(index, &paths)
+            }
+            "notebooks" => {
+                let mut paths = option_paths(&source, "paths");
+                if paths.is_empty() {
+                    paths.push(location.clone());
+                }
+                ingest_notebooks(
+                    index,
+                    &paths,
+                    &option_text(&source, "project"),
+                    &option_text(&source, "dataset"),
+                )
+            }
+            "boundary" => ingest_boundary(index, &location),
+            "docs" => ingest_docs(index, &location),
+            _ => continue,
+        };
+        match outcome {
+            Ok(summary) => {
+                let mut result = Map::new();
+                result.insert("source".into(), json!(source.id));
+                result.insert("status".into(), json!("read"));
+                for (k, v) in summary {
+                    if v.is_number() || v.is_string() {
+                        result.insert(k, v);
+                    }
+                }
+                results.push(result);
+            }
+            Err(e) => {
+                index.add_gap(&source.id, "source", "refresh", &clip200(&e.0))?;
+                index.commit()?;
+                let mut result = Map::new();
+                result.insert("source".into(), json!(source.id));
+                result.insert("status".into(), json!("kept (could not read it again)"));
+                result.insert("reason".into(), json!(clip200(&e.0)));
+                results.push(result);
+            }
+        }
+    }
+    rescan_references(index)?;
+    Ok(results)
+}
+
+// ----------------------------------------------------------------------------- git and CODEOWNERS
+
+fn git(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn is_git(root: &Path) -> bool {
+    git(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false)
+}
+
+fn git_top(root: &Path) -> Option<PathBuf> {
+    let output = git(root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// `{path: (date, short commit, author name)}`.
+pub type LastChanged = BTreeMap<String, (String, String, String)>;
+
+/// `{path: (date, short commit, author name)}` of the last commit that changed each file, and a
+/// problem when git could not tell.
+///
+/// One `git log --name-only` walk from the newest commit, stopped as soon as every file is found;
+/// paths are relative to `root`. Only the author's name is read, never an e-mail address. Local
+/// only: git is never asked to fetch.
+pub fn git_last_changed(root: &Path, paths: &[String]) -> (LastChanged, Option<String>) {
+    if !is_git(root) {
+        return (
+            BTreeMap::new(),
+            Some("the folder is not in a git repository (or git is not installed), so when each file last changed is unknown".into()),
+        );
+    }
+    let wanted: HashMap<String, &String> = paths.iter().map(|p| (p.to_lowercase(), p)).collect();
+    let mut found: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let child = git(root)
+        .args([
+            "-c",
+            "core.quotepath=off",
+            "log",
+            "--no-renames",
+            "--relative",
+            "--format=%x1e%h%x1f%cI%x1f%an",
+            "--name-only",
+            "--",
+            ".",
+        ])
+        .stdout(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else {
+        return (
+            BTreeMap::new(),
+            Some("git was not found on PATH, so when each file last changed is unknown".into()),
+        );
+    };
+    let mut current: Option<(String, String, String)> = None;
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).split(b'\n') {
+            let Ok(line) = line else {
+                break;
+            };
+            let line = String::from_utf8_lossy(&line)
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
+            if let Some(header) = line.strip_prefix('\u{1e}') {
+                let mut fields = header.split('\u{1f}').map(str::to_string);
+                let commit = fields.next().unwrap_or_default();
+                let date = fields.next().unwrap_or_default();
+                let author = fields.next().unwrap_or_default();
+                current = Some((date, commit, author));
+                continue;
+            }
+            let Some(commit) = &current else {
+                continue;
+            };
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(path) = wanted.get(&line.to_lowercase()) {
+                if !found.contains_key(*path) {
+                    found.insert((*path).clone(), commit.clone());
+                    if found.len() == wanted.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    (found, None)
+}
+
+/// One CODEOWNERS rule: its line number, its pattern and its owners.
+pub type CodeownersEntry = (usize, Regex, Vec<String>);
+
+/// The CODEOWNERS file that governs `root` (searched in the project folder, then the repository's
+/// top), parsed: its place, its base folder, and its rules.
+pub fn read_codeowners(root: &Path) -> Option<(String, PathBuf, Vec<CodeownersEntry>)> {
+    let mut bases = vec![root.to_path_buf()];
+    if let Some(top) = git_top(root) {
+        if crate::fsutil::path_key(&top) != crate::fsutil::path_key(root) {
+            bases.push(top);
+        }
+    }
+    for base in bases {
+        for place in CODEOWNERS_PLACES {
+            let file = base.join(place);
+            if !file.is_file() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&file).ok()?).into_owned();
+            let mut entries = Vec::new();
+            for (number, line) in text.lines().enumerate() {
+                let text = line.split('#').next().unwrap_or("").trim();
+                if text.is_empty() || text.starts_with('[') {
+                    continue;
+                }
+                let mut words = text.split_whitespace();
+                let pattern = words.next().unwrap_or("");
+                let owners: Vec<String> = words.map(str::to_string).collect();
+                if owners.is_empty() {
+                    continue;
+                }
+                if let Some(regex) = codeowners_pattern(pattern) {
+                    entries.push((number + 1, regex, owners));
+                }
+            }
+            return Some((place.to_string(), base, entries));
+        }
+    }
+    None
+}
+
+fn codeowners_pattern(pattern: &str) -> Option<Regex> {
+    let anchored = pattern.starts_with('/') || pattern.trim_end_matches('/').contains('/');
+    let body = pattern.trim_matches('/');
+    let directory = pattern.ends_with('/');
+    let mut regex = String::new();
+    let chars: Vec<char> = body.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i..].starts_with(&['*', '*', '/']) {
+            regex.push_str("(?:.*/)?");
+            i += 3;
+        } else if chars[i..].starts_with(&['*', '*']) {
+            regex.push_str(".*");
+            i += 2;
+        } else if chars[i] == '*' {
+            regex.push_str("[^/]*");
+            i += 1;
+        } else if chars[i] == '?' {
+            regex.push_str("[^/]");
+            i += 1;
+        } else {
+            regex.push_str(&regex::escape(&chars[i].to_string()));
+            i += 1;
+        }
+    }
+    let prefix = if anchored { "^" } else { "^(?:.*/)?" };
+    let suffix = if directory { "/.*$" } else { "(?:/.*)?$" };
+    Regex::new(&format!("{prefix}{regex}{suffix}")).ok()
+}
+
+/// The owners of `path` (relative to the CODEOWNERS base): the last matching line wins, as on
+/// GitHub and GitLab.
+pub fn codeowners_match(entries: &[CodeownersEntry], path: &str) -> Option<(usize, Vec<String>)> {
+    let mut found = None;
+    for (number, pattern, owners) in entries {
+        if pattern.is_match(path) {
+            found = Some((*number, owners.clone()));
+        }
+    }
+    found
+}

@@ -1,0 +1,34 @@
+[package]
+name = "kumosql-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tableau workbooks (.twb/.twbx) as compact views with verified in-place patches, Jupyter notebooks as bounded timelines, a local-first data-asset index (writers, readers, freshness, owner, where_defined, references) and table renames across code, docs and workbooks for KumoSQL-Rust"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+kumosql-pipeline = { path = "../kumosql-pipeline" }
+kumosql-refactor = { path = "../kumosql-refactor" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+hex.workspace = true
+similar.workspace = true
+chrono.workspace = true
+encoding_rs.workspace = true
+rand.workspace = true
+# Pure Rust only: an independent XML reader to check the in-place span scanner against, and a zip
+# reader (deflate through miniz_oxide) for packaged workbooks. No C library is built.
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+zip = { version = "2.6", default-features = false, features = ["deflate-flate2", "flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
