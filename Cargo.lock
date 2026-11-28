@@ -936,6 +936,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-refactor"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "csv",
+ "hex",
+ "indexmap",
+ "kumosql-analysis",
+ "kumosql-bq",
+ "kumosql-core",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "kumosql-rewrite"
 version = "0.1.0"
 dependencies = [

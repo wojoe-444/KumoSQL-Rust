@@ -1,0 +1,1009 @@
+//! Turn a CTE repeated across Dataform models into one shared model, as a reviewable patch.
+//!
+//! [`repeated_ctes`] lists the exact-duplicate groups whose copies are WITH tables of `.sqlx` models.
+//! [`extract_shared_model`] writes the patch for one group: a new `.sqlx` file holding the CTE body
+//! (refs and all, copied from the first copy's text) and, in every model that held a copy, the CTE
+//! body replaced by `SELECT <its columns> FROM ${ref("<new>")}`. Only the CTE body changes; the rest
+//! of each file is kept byte for byte. **The patch is returned, never applied.**
+//!
+//! The patch is then checked, never trusted from the fingerprint that found the group: the project
+//! is loaded again with the patch applied (in memory), and for every edited model the prover
+//! compares its query before the patch with its query after it, the new model inlined in place of
+//! the read. Each edited model is `proven`, `proven_with_assumptions`, `differs` or `unknown`; a
+//! downstream model is `unchanged` only when every edited model it reads through is proven. The
+//! verdict is the weakest of its models.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::OnceLock;
+
+use kumosql_pipeline::{load_from_files, Pipeline};
+use kumosql_prover::{prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions};
+use kumosql_sql::ast::*;
+use regex::Regex;
+use serde_json::{json, Value};
+
+use crate::sqltools::{bare_reads, cte_names, print, query_or_error, run_dependent};
+
+pub const KINDS: &[&str] = &["view", "table"];
+pub const PROVEN: &str = "proven";
+pub const PROVEN_WITH_ASSUMPTIONS: &str = "proven_with_assumptions";
+pub const UNKNOWN: &str = "unknown";
+pub const DIFFERS: &str = "differs";
+pub const UNCHANGED: &str = "unchanged";
+const PROJECT_SUFFIXES: &[&str] = &[".sqlx", ".sql", ".js"];
+const CONFIG_FILES: &[&str] = &[
+    "workflow_settings.yaml",
+    "workflow_settings.yml",
+    "dataform.json",
+];
+
+fn rank(label: &str) -> u8 {
+    match label {
+        PROVEN | UNCHANGED => 0,
+        PROVEN_WITH_ASSUMPTIONS => 1,
+        DIFFERS => 3,
+        _ => 2,
+    }
+}
+
+/// The request cannot be turned into a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedModelError(pub String);
+
+impl std::fmt::Display for SharedModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SharedModelError {}
+
+fn name_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]{0,1023}$").expect("regex"))
+}
+
+fn ref_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"^\$\{\s*(?:ref|resolve)\(\s*(?:"[^"\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:"[^"\\\n]*"|'[^'\\\n]*'))*\s*\)\s*\}$"#)
+            .expect("regex")
+    })
+}
+
+// ---------------------------------------------------------------------------------- source text
+
+fn skip_quoted(text: &[u8], index: usize) -> usize {
+    let quote = text[index];
+    if quote != b'`' && text[index..].starts_with(&[quote, quote, quote]) {
+        let end = find(text, &[quote, quote, quote], index + 3);
+        return end.map_or(text.len(), |e| e + 3);
+    }
+    let mut i = index + 1;
+    while i < text.len() {
+        match text[i] {
+            b'\\' => i += 2,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    text.len()
+}
+
+fn find(text: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    (from..=text.len().saturating_sub(needle.len())).find(|&i| text[i..].starts_with(needle))
+}
+
+/// The index of the `}` closing the `{` at `start` (strings and nested braces respected).
+fn interpolation_end(text: &[u8], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < text.len() {
+        match text[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i;
+                }
+            }
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(text, i);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    text.len().saturating_sub(1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tok {
+    Word,
+    Open,
+    Close,
+    Interp,
+    Other,
+}
+
+/// `(kind, start, end)` of the SQL tokens of `text[start..end]` that matter here.
+fn tokens(text: &str, start: usize, end: usize) -> Vec<(Tok, usize, usize)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        let c = b[i];
+        let next = if i + 1 < end { b[i + 1] } else { 0 };
+        if c.is_ascii_whitespace() {
+            i += 1;
+        } else if (c == b'-' && next == b'-') || c == b'#' {
+            i = find(b, b"\n", i).map_or(end, |n| n + 1);
+        } else if c == b'/' && next == b'*' {
+            i = find(b, b"*/", i + 2).map_or(end, |n| n + 2);
+        } else if c == b'$' && next == b'{' {
+            let close = interpolation_end(b, i + 1);
+            out.push((Tok::Interp, i, close + 1));
+            i = close + 1;
+        } else if c == b'`' {
+            let stop = skip_quoted(b, i);
+            out.push((Tok::Word, i, stop));
+            i = stop;
+        } else if c == b'\'' || c == b'"' {
+            let stop = skip_quoted(b, i);
+            out.push((Tok::Other, i, stop));
+            i = stop;
+        } else if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 {
+            let mut stop = i;
+            while stop < end
+                && (b[stop].is_ascii_alphanumeric() || b[stop] == b'_' || b[stop] >= 0x80)
+            {
+                stop += 1;
+            }
+            out.push((Tok::Word, i, stop));
+            i = stop;
+        } else if c == b'(' {
+            out.push((Tok::Open, i, i + 1));
+            i += 1;
+        } else if c == b')' {
+            out.push((Tok::Close, i, i + 1));
+            i += 1;
+        } else {
+            out.push((Tok::Other, i, i + 1));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn word(text: &str, start: usize, end: usize) -> String {
+    text[start..end].trim_matches('`').to_lowercase()
+}
+
+/// The SQL sections of a `.sqlx` file (outside its config, js and operations blocks).
+fn sql_ranges(text: &str) -> Vec<(usize, usize)> {
+    match kumosql_sql::split_sqlx_sections(text) {
+        Ok(sections) => sections
+            .iter()
+            .filter(|s| !s.is_block())
+            .map(|s| (s.span.start, s.span.end))
+            .collect(),
+        Err(_) => vec![(0, text.len())],
+    }
+}
+
+/// `(start, end)` of the body of every WITH table named `name` in the SQL of a `.sqlx` file
+/// (`start` just past `name AS (`, `end` at its closing parenthesis).
+pub fn cte_bodies(text: &str, name: &str) -> Vec<(usize, usize)> {
+    let wanted = name.to_lowercase();
+    let mut found = Vec::new();
+    for (low, high) in sql_ranges(text) {
+        let toks = tokens(text, low, high);
+        for i in 0..toks.len().saturating_sub(2) {
+            let (k0, s0, e0) = toks[i];
+            let (k1, s1, e1) = toks[i + 1];
+            let (k2, s2, _) = toks[i + 2];
+            if k0 != Tok::Word || k1 != Tok::Word || k2 != Tok::Open {
+                continue;
+            }
+            if word(text, s0, e0) != wanted || word(text, s1, e1) != "as" {
+                continue;
+            }
+            let previous_ok = i > 0 && {
+                let (kp, sp, ep) = toks[i - 1];
+                (kp == Tok::Word && matches!(word(text, sp, ep).as_str(), "with" | "recursive"))
+                    || (kp == Tok::Other && &text[sp..ep] == ",")
+            };
+            if !previous_ok {
+                continue;
+            }
+            let mut depth = 0i32;
+            for &(kind, start, _) in &toks[i + 2..] {
+                if kind == Tok::Open {
+                    depth += 1;
+                }
+                if kind == Tok::Close {
+                    depth -= 1;
+                }
+                if depth == 0 {
+                    found.push((s2 + 1, start));
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn interpolation_problem(text: &str) -> String {
+    for (kind, start, end) in tokens(text, 0, text.len()) {
+        if kind == Tok::Interp && !ref_re().is_match(&text[start..end]) {
+            let shown: String = text[start..end].chars().take(60).collect();
+            return format!("uses the Dataform expression {shown}");
+        }
+    }
+    String::new()
+}
+
+fn dedent(body: &str) -> String {
+    let mut lines: Vec<&str> = body.trim_matches('\n').lines().collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let cut = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ""
+            } else {
+                &l[cut.min(l.len())..]
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_matches('\n')
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------------- candidates
+
+/// One copy of a repeated CTE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub model: String,
+    pub path: String,
+    pub cte: String,
+    pub columns: Vec<String>,
+    pub problem: String,
+}
+
+impl Site {
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({"model": self.model, "path": self.path, "cte": self.cte, "columns": self.columns});
+        if !self.problem.is_empty() {
+            out["problem"] = json!(self.problem);
+        }
+        out
+    }
+}
+
+/// An exact-duplicate group with copies that are WITH tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatedCte {
+    pub id: String,
+    pub sql: String,
+    pub node_count: usize,
+    pub sites: Vec<Site>,
+    /// Copies that are not WITH tables; left as they are.
+    pub others: Vec<Value>,
+    pub problem: String,
+}
+
+impl RepeatedCte {
+    pub fn extractable(&self) -> bool {
+        self.problem.is_empty() && self.sites.len() >= 2
+    }
+
+    pub fn suggested_name(&self) -> String {
+        self.sites
+            .iter()
+            .map(|s| s.cte.clone())
+            .min()
+            .unwrap_or_else(|| "shared_model".into())
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
+            "id": self.id, "sql": self.sql, "node_count": self.node_count,
+            "sites": self.sites.iter().map(Site::to_json).collect::<Vec<_>>(), "others": self.others,
+            "extractable": self.extractable(), "suggested_name": self.suggested_name(),
+        });
+        if !self.problem.is_empty() {
+            out["problem"] = json!(self.problem);
+        }
+        out
+    }
+}
+
+/// Every WITH table named `name` anywhere in the query (subqueries included), with whether its WITH
+/// is recursive.
+fn find_ctes(query: &Query, name: &str) -> Vec<(Cte, bool)> {
+    struct Finder {
+        name: String,
+        found: Vec<(Cte, bool)>,
+    }
+    impl Visitor for Finder {
+        fn visit_query(&mut self, query: &Query) {
+            if let Some(with) = &query.with {
+                for cte in &with.ctes {
+                    if cte.name.value.eq_ignore_ascii_case(&self.name) {
+                        self.found.push((cte.clone(), with.recursive));
+                    }
+                }
+            }
+        }
+    }
+    let mut finder = Finder {
+        name: name.to_string(),
+        found: Vec::new(),
+    };
+    walk_query(query, &mut finder);
+    finder.found
+}
+
+fn site_problem(
+    model: &kumosql_pipeline::Model,
+    text: Option<&String>,
+    cte: &str,
+) -> (String, Vec<String>) {
+    let fail = |m: String| (m, Vec::new());
+    if !model
+        .path
+        .as_deref()
+        .is_some_and(|p| p.to_lowercase().ends_with(".sqlx"))
+    {
+        return fail("is not defined in a .sqlx file".into());
+    }
+    let Some(text) = text else {
+        return fail("its source file is not available".into());
+    };
+    let spans = cte_bodies(text, cte);
+    if spans.len() != 1 {
+        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
+    }
+    let problem = interpolation_problem(&text[spans[0].0..spans[0].1]);
+    if !problem.is_empty() {
+        return fail(problem);
+    }
+    let Ok(tree) = query_or_error(&model.sql) else {
+        return fail("its query could not be parsed".into());
+    };
+    let copies = find_ctes(&tree, cte);
+    if copies.len() != 1 {
+        return fail(format!("defines {} WITH tables named {cte}", copies.len()));
+    }
+    let (copy, recursive) = &copies[0];
+    if *recursive {
+        return fail("is in a recursive WITH".into());
+    }
+    let query = &copy.query;
+    if !matches!(query.body, SetExpr::Select(_)) || !query.pipes.is_empty() {
+        return fail("is not a single SELECT".into());
+    }
+    let inner = cte_names(query);
+    let outer: BTreeSet<String> = cte_names(&tree).difference(&inner).cloned().collect();
+    let reads = bare_reads(query);
+    let outside: Vec<&String> = reads.iter().filter(|r| outer.contains(*r)).collect();
+    if !outside.is_empty() {
+        return fail(format!(
+            "reads {}, defined elsewhere in the model",
+            outside
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(one) = reads.iter().find(|r| !inner.contains(*r)) {
+        return fail(format!("reads {one} without a dataset"));
+    }
+    let volatile = run_dependent(query);
+    if !volatile.is_empty() {
+        return fail(volatile);
+    }
+    let Some(names) = query.output_names() else {
+        return fail("does not name every output column once".into());
+    };
+    let lowered: BTreeSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    if names.is_empty() || lowered.len() != names.len() || names.iter().any(|n| n.is_empty()) {
+        return fail("does not name every output column once".into());
+    }
+    (String::new(), names)
+}
+
+/// Exact-duplicate groups with at least two copies that are WITH tables.
+pub fn repeated_ctes(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    min_nodes: usize,
+) -> Vec<RepeatedCte> {
+    let mut groups = Vec::new();
+    for group in kumosql_analysis::duplicate_selects(pipeline, min_nodes) {
+        let mut item = RepeatedCte {
+            id: group.fingerprint.clone(),
+            sql: group.sql.clone(),
+            node_count: group.node_count,
+            sites: Vec::new(),
+            others: Vec::new(),
+            problem: String::new(),
+        };
+        for occurrence in &group.occurrences {
+            let model = pipeline.models.get(&occurrence.model);
+            let (Some(model), Some(cte)) = (model, occurrence.location.strip_prefix("cte:")) else {
+                item.others
+                    .push(json!({"model": occurrence.model, "location": occurrence.location}));
+                continue;
+            };
+            if item
+                .sites
+                .iter()
+                .any(|s| s.model == occurrence.model && s.cte.eq_ignore_ascii_case(cte))
+            {
+                continue;
+            }
+            let path = model.path.clone().unwrap_or_default();
+            let (problem, columns) = site_problem(model, files.get(&path), cte);
+            item.sites.push(Site {
+                model: occurrence.model.clone(),
+                path,
+                cte: cte.to_string(),
+                columns,
+                problem,
+            });
+        }
+        if item.sites.len() < 2 {
+            continue;
+        }
+        if let Some(bad) = item.sites.iter().find(|s| !s.problem.is_empty()) {
+            item.problem = format!("{} in {} {}", bad.cte, bad.model, bad.problem);
+        } else {
+            let first: BTreeSet<String> = item.sites[0]
+                .columns
+                .iter()
+                .map(|c| c.to_lowercase())
+                .collect();
+            if item.sites[1..].iter().any(|s| {
+                s.columns
+                    .iter()
+                    .map(|c| c.to_lowercase())
+                    .collect::<BTreeSet<_>>()
+                    != first
+            }) {
+                item.problem = "the copies name their columns differently".into();
+            }
+        }
+        groups.push(item);
+    }
+    groups
+}
+
+// ---------------------------------------------------------------------------------- patch
+
+/// The check of one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCheck {
+    pub model: String,
+    /// `edited` or `downstream`.
+    pub role: String,
+    pub label: String,
+    pub reason: String,
+    pub assumptions: Vec<String>,
+    pub via: Vec<String>,
+}
+
+impl ModelCheck {
+    fn edited(
+        model: &str,
+        label: &str,
+        reason: impl Into<String>,
+        assumptions: Vec<String>,
+    ) -> Self {
+        ModelCheck {
+            model: model.into(),
+            role: "edited".into(),
+            label: label.into(),
+            reason: reason.into(),
+            assumptions,
+            via: Vec::new(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({"model": self.model, "role": self.role, "label": self.label,
+                             "reason": self.reason, "assumptions": self.assumptions});
+        if !self.via.is_empty() {
+            out["via"] = json!(self.via);
+        }
+        out
+    }
+}
+
+/// The patch for one group with its checks. Nothing is written: apply it yourself (`git apply`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedModelPatch {
+    pub group: RepeatedCte,
+    pub name: String,
+    pub kind: String,
+    pub new_file: String,
+    /// Path -> new text, for every file the patch writes.
+    pub files: BTreeMap<String, String>,
+    pub diff: String,
+    pub checks: Vec<ModelCheck>,
+    pub diagnostics: Vec<String>,
+}
+
+impl SharedModelPatch {
+    pub fn verdict(&self) -> &'static str {
+        if !self.diagnostics.is_empty() || self.checks.is_empty() {
+            return UNKNOWN;
+        }
+        let worst = self
+            .checks
+            .iter()
+            .map(|c| c.label.as_str())
+            .max_by_key(|l| rank(l))
+            .unwrap_or(UNKNOWN);
+        match worst {
+            PROVEN | UNCHANGED => PROVEN,
+            PROVEN_WITH_ASSUMPTIONS => PROVEN_WITH_ASSUMPTIONS,
+            DIFFERS => DIFFERS,
+            _ => UNKNOWN,
+        }
+    }
+
+    pub fn assumptions(&self) -> Vec<String> {
+        crate::util::dedup_keep_order(
+            self.checks
+                .iter()
+                .flat_map(|c| c.assumptions.iter().cloned()),
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "group": self.group.to_json(), "name": self.name, "kind": self.kind, "new_file": self.new_file,
+            "changed_files": self.files.keys().collect::<Vec<_>>(), "diff": self.diff,
+            "verdict": self.verdict(), "assumptions": self.assumptions(),
+            "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
+            "diagnostics": self.diagnostics,
+        })
+    }
+}
+
+fn model_names(pipeline: &Pipeline) -> BTreeSet<String> {
+    pipeline
+        .models
+        .values()
+        .map(|m| m.target.name.to_lowercase())
+        .chain(pipeline.sources.values().map(|t| t.name.to_lowercase()))
+        .collect()
+}
+
+fn folder_of(path: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((dir, _)) => dir.to_string(),
+        None => String::new(),
+    }
+}
+
+fn join_path(folder: &str, file: &str) -> String {
+    if folder.is_empty() {
+        file.to_string()
+    } else {
+        format!("{folder}/{file}")
+    }
+}
+
+fn free_name(
+    wanted: &str,
+    taken: &BTreeSet<String>,
+    paths: &BTreeSet<String>,
+    folder: &str,
+) -> Result<String, SharedModelError> {
+    let mut candidates = vec![wanted.to_string(), format!("{wanted}_shared")];
+    candidates.extend((2..100).map(|i| format!("{wanted}_shared_{i}")));
+    candidates
+        .into_iter()
+        .find(|n| {
+            !taken.contains(&n.to_lowercase())
+                && !paths.contains(&join_path(folder, &format!("{n}.sqlx")))
+        })
+        .ok_or_else(|| SharedModelError(format!("no free model name starting with {wanted}")))
+}
+
+/// The Dataform files of a project folder as `{relative posix path: text}` (read only).
+pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    fn visit(dir: &Path, root: &Path, files: &mut BTreeMap<String, String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            if path.is_dir() {
+                visit(&path, root, files);
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if PROJECT_SUFFIXES.iter().any(|s| lower.ends_with(s))
+                || CONFIG_FILES.contains(&lower.as_str())
+            {
+                if let (Ok(text), Ok(relative)) =
+                    (std::fs::read_to_string(&path), path.strip_prefix(root))
+                {
+                    let key = relative
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    files.insert(key, text);
+                }
+            }
+        }
+    }
+    visit(root, root, &mut files);
+    files
+}
+
+/// `after_sql` with every read of the shared model replaced by its query, or why not.
+fn inline(after_sql: &str, shared_key: &str, shared_sql: &str) -> Result<String, String> {
+    let mut tree =
+        query_or_error(after_sql).map_err(|e| format!("the query could not be parsed: {e}"))?;
+    let body =
+        query_or_error(shared_sql).map_err(|e| format!("the query could not be parsed: {e}"))?;
+    let wanted = shared_key.to_lowercase();
+    let captured = !cte_names(&tree).is_disjoint(&bare_reads(&body));
+    let resolve = |name: &str| (name.to_lowercase() == wanted).then(|| wanted.clone());
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
+        if captured {
+            return Err(crate::sqltools::ReplaceError::Captured(key.to_string()));
+        }
+        Ok(Some(TableFactor::Derived {
+            subquery: Box::new(body.clone()),
+            alias: Some(Ident::new(crate::sqltools::alias_of(alias, key))),
+            sample: None,
+        }))
+    };
+    match crate::sqltools::replace_in_query(&mut tree, &resolve, &mut swap) {
+        Err(crate::sqltools::ReplaceError::Captured(_)) => {
+            Err("a WITH table of the model has the name of a table the new model reads".into())
+        }
+        Err(e) => Err(e.to_string()),
+        Ok(0) => Err("the edited query does not read the new model".into()),
+        Ok(_) => Ok(print(&tree)),
+    }
+}
+
+fn check(
+    prove: &dyn Fn(&str, &str) -> EquivalenceResult,
+    model: &str,
+    before: &str,
+    after: &str,
+) -> ModelCheck {
+    if before.contains("__sqlx_token_") || after.contains("__sqlx_token_") {
+        return ModelCheck::edited(
+            model,
+            UNKNOWN,
+            "the model uses Dataform expressions the prover cannot read",
+            Vec::new(),
+        );
+    }
+    let result = prove(before, after);
+    match result.status {
+        EquivalenceStatus::Proven => {
+            let label = if result.assumptions.is_empty() {
+                PROVEN
+            } else {
+                PROVEN_WITH_ASSUMPTIONS
+            };
+            ModelCheck::edited(model, label, result.reason, result.assumptions)
+        }
+        EquivalenceStatus::NotEquivalent => {
+            ModelCheck::edited(model, DIFFERS, result.reason, Vec::new())
+        }
+        EquivalenceStatus::Unknown => ModelCheck::edited(model, UNKNOWN, result.reason, Vec::new()),
+    }
+}
+
+/// Options of [`extract_shared_model`].
+#[derive(Default)]
+pub struct ExtractOptions<'a> {
+    /// The new model's name (default: the CTE name).
+    pub name: Option<String>,
+    /// `view` (default) or `table`.
+    pub kind: Option<String>,
+    /// The project already loaded from `files`.
+    pub pipeline: Option<&'a Pipeline>,
+    /// `prove(old_sql, new_sql)` (default: the prover with the facts the project declares).
+    pub prove: Option<&'a dyn Fn(&str, &str) -> EquivalenceResult>,
+    pub min_nodes: Option<usize>,
+}
+
+/// The patch that moves repeated CTE `group_id` into a new model, checked by the prover. `files` is
+/// the project as `{relative path: text}`; it is never written.
+pub fn extract_shared_model(
+    files: &BTreeMap<String, String>,
+    group_id: &str,
+    options: &ExtractOptions<'_>,
+) -> Result<SharedModelPatch, SharedModelError> {
+    let kind = options.kind.clone().unwrap_or_else(|| "view".into());
+    if !KINDS.contains(&kind.as_str()) {
+        return Err(SharedModelError(format!(
+            "kind must be one of {}",
+            KINDS.join(", ")
+        )));
+    }
+    if let Some(name) = &options.name {
+        if !name_re().is_match(name) {
+            return Err(SharedModelError(
+                "the model name must be letters, digits and underscores, starting with a letter or underscore".into(),
+            ));
+        }
+    }
+    let loaded;
+    let before = match options.pipeline {
+        Some(p) => p,
+        None => {
+            loaded = load_from_files(files, None).map_err(|e| SharedModelError(e.to_string()))?;
+            &loaded
+        }
+    };
+    let group = repeated_ctes(before, files, options.min_nodes.unwrap_or(12))
+        .into_iter()
+        .find(|g| g.id == group_id)
+        .ok_or_else(|| {
+            SharedModelError("no repeated WITH table with that id in this project".into())
+        })?;
+    if !group.extractable() {
+        return Err(SharedModelError(if group.problem.is_empty() {
+            "this group cannot be extracted".into()
+        } else {
+            group.problem.clone()
+        }));
+    }
+    let first = &group.sites[0];
+    let folder = folder_of(&first.path);
+    let taken = model_names(before);
+    let wanted = options
+        .name
+        .clone()
+        .unwrap_or_else(|| group.suggested_name());
+    if let Some(name) = &options.name {
+        if taken.contains(&name.to_lowercase()) {
+            return Err(SharedModelError(format!(
+                "a table named {name} already exists in the project"
+            )));
+        }
+    }
+    let paths: BTreeSet<String> = files.keys().cloned().collect();
+    let name = free_name(&wanted, &taken, &paths, &folder)?;
+    let new_file = join_path(&folder, &format!("{name}.sqlx"));
+    let first_text = &files[&first.path];
+    let (start, end) = cte_bodies(first_text, &first.cte)[0];
+    let shared_body = dedent(&first_text[start..end]);
+    let new_text = format!("config {{\n  type: \"{kind}\"\n}}\n\n{shared_body}\n");
+
+    let mut by_path: BTreeMap<&String, Vec<&Site>> = BTreeMap::new();
+    for site in &group.sites {
+        by_path.entry(&site.path).or_default().push(site);
+    }
+    let mut changed: BTreeMap<String, String> = BTreeMap::new();
+    for (path, sites) in by_path {
+        let mut text = files[path].clone();
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for site in sites {
+            let spans = cte_bodies(&text, &site.cte);
+            let Some(&(low, high)) = spans.first() else {
+                continue;
+            };
+            let line_start = text[..low].rfind('\n').map_or(0, |i| i + 1);
+            let indent: String = text[line_start..]
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let columns = site
+                .columns
+                .iter()
+                .map(|c| kumosql_sql::printer::ident_to_sql(&Ident::new(c.clone())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            edits.push((
+                low,
+                high,
+                format!(
+                    "\n{indent}  SELECT {columns}\n{indent}  FROM ${{ref(\"{name}\")}}\n{indent}"
+                ),
+            ));
+        }
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        for (low, high, replacement) in edits {
+            text = format!("{}{}{}", &text[..low], replacement, &text[high..]);
+        }
+        changed.insert(path.clone(), text);
+    }
+    changed.insert(new_file.clone(), new_text);
+    let diff: String = changed
+        .iter()
+        .map(|(path, after)| {
+            crate::util::unified_diff(path, files.get(path).map(String::as_str), Some(after))
+        })
+        .collect();
+    let mut patched = files.clone();
+    patched.extend(changed.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut diagnostics = Vec::new();
+    let after = match load_from_files(&patched, None) {
+        Ok(p) => p,
+        Err(error) => {
+            diagnostics.push(format!("the patched project could not be loaded: {error}"));
+            return Ok(SharedModelPatch {
+                group,
+                name,
+                kind,
+                new_file,
+                files: changed,
+                diff,
+                checks: Vec::new(),
+                diagnostics,
+            });
+        }
+    };
+    let shared_key = after
+        .models
+        .iter()
+        .find(|(_, m)| m.path.as_deref() == Some(new_file.as_str()))
+        .map(|(k, _)| k.clone());
+    if shared_key.is_none() {
+        diagnostics.push(format!("{new_file} did not load as a model"));
+    }
+    let before_codes: BTreeSet<(String, String)> = before
+        .all_diagnostics()
+        .iter()
+        .map(|d| (d.model.clone(), d.code.clone()))
+        .collect();
+    for d in after.all_diagnostics() {
+        if !before_codes.contains(&(d.model.clone(), d.code.clone()))
+            && matches!(
+                d.code.as_str(),
+                "parse_error" | "no_query" | "duplicate_model"
+            )
+        {
+            diagnostics.push(format!("{}: {}", d.model, d.message));
+        }
+    }
+    let Some(shared_key) = shared_key.filter(|_| diagnostics.is_empty()) else {
+        return Ok(SharedModelPatch {
+            group,
+            name,
+            kind,
+            new_file,
+            files: changed,
+            diff,
+            checks: Vec::new(),
+            diagnostics,
+        });
+    };
+    let schema = crate::pipeline_equivalence::prover_schema(before);
+    let default_prove = move |old: &str, new: &str| {
+        prove_equivalent(
+            old,
+            new,
+            &ProveOptions::default().with_schema(schema.clone()),
+        )
+    };
+    let prove: &dyn Fn(&str, &str) -> EquivalenceResult = match options.prove {
+        Some(p) => p,
+        None => &default_prove,
+    };
+    let shared_sql = after.models[&shared_key].sql.clone();
+    let edited: BTreeSet<String> = group.sites.iter().map(|s| s.model.clone()).collect();
+    let mut checks = Vec::new();
+    for key in &edited {
+        let Some(model) = after.models.get(key) else {
+            checks.push(ModelCheck::edited(
+                key,
+                UNKNOWN,
+                "the model is missing after the patch",
+                Vec::new(),
+            ));
+            continue;
+        };
+        match inline(&model.sql, &shared_key, &shared_sql) {
+            Err(why) => checks.push(ModelCheck::edited(key, UNKNOWN, why, Vec::new())),
+            Ok(inlined) => checks.push(check(prove, key, &before.models[key].sql, &inlined)),
+        }
+    }
+    let status: BTreeMap<String, ModelCheck> = checks
+        .iter()
+        .map(|c| (c.model.clone(), c.clone()))
+        .collect();
+    let downstream = before.downstream();
+    let mut via: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for origin in &edited {
+        let mut seen: BTreeSet<String> = BTreeSet::from([origin.clone()]);
+        let mut todo = vec![origin.clone()];
+        while let Some(node) = todo.pop() {
+            for child in downstream.get(&node).into_iter().flatten() {
+                if seen.insert(child.clone()) {
+                    todo.push(child.clone());
+                    via.entry(child.clone()).or_default().insert(origin.clone());
+                }
+            }
+        }
+    }
+    for (node, origins) in via {
+        if status.contains_key(&node) {
+            continue;
+        }
+        let proven = origins
+            .iter()
+            .all(|o| matches!(status[o].label.as_str(), PROVEN | PROVEN_WITH_ASSUMPTIONS));
+        let inherited: Vec<String> = if proven {
+            crate::util::dedup_keep_order(
+                origins
+                    .iter()
+                    .flat_map(|o| status[o].assumptions.iter().cloned()),
+            )
+        } else {
+            Vec::new()
+        };
+        checks.push(ModelCheck {
+            model: node,
+            role: "downstream".into(),
+            label: if proven { UNCHANGED } else { UNKNOWN }.into(),
+            reason: if proven {
+                "every edited model it reads returns the same rows"
+            } else {
+                "an edited model it reads was not proven"
+            }
+            .into(),
+            assumptions: inherited,
+            via: origins.into_iter().collect(),
+        });
+    }
+    Ok(SharedModelPatch {
+        group,
+        name,
+        kind,
+        new_file,
+        files: changed,
+        diff,
+        checks,
+        diagnostics,
+    })
+}
+
+/// The repeated WITH tables of a project, extractable ones first.
+pub fn repeated_payload(pipeline: &Pipeline, files: &BTreeMap<String, String>) -> Value {
+    let mut groups = repeated_ctes(pipeline, files, 12);
+    groups.sort_by(|a, b| {
+        (!a.extractable())
+            .cmp(&!b.extractable())
+            .then(b.sites.len().cmp(&a.sites.len()))
+            .then(b.node_count.cmp(&a.node_count))
+    });
+    json!({"loaded": true, "files_available": !files.is_empty(),
+           "groups": groups.iter().map(RepeatedCte::to_json).collect::<Vec<_>>()})
+}
