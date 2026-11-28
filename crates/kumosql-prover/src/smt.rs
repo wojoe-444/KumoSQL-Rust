@@ -1,0 +1,1246 @@
+//! The constraint-based equivalence prover: canonical forms, predicate reasoning, bounded
+//! counterexamples and conditional proofs.
+//!
+//! [`prove_equivalent_smt`] answers in four ways:
+//!
+//! * [`SmtStatus::Proven`]: the canonical forms are equal, or equal once every filter slot
+//!   (`WHERE`, `HAVING`, `QUALIFY`, outer-join `ON`) is replaced by a placeholder and each pair
+//!   of differing filters is proven to keep the same rows by [`crate::logic`];
+//! * [`SmtStatus::NotEquivalent`]: a small database on which the two queries return different
+//!   bags was found and checked by evaluation ([`Counterexample`]), or the output column names or
+//!   counts differ;
+//! * [`SmtStatus::ProvenConditionally`]: proven once some facts the queries never state are
+//!   assumed (a column is NOT NULL, a column set is unique, a foreign key holds). The conditions
+//!   are minimal for this prover, and each carries `check_sql` counting the rows that break it;
+//! * [`SmtStatus::Unknown`]: none of these.
+
+use std::collections::HashSet;
+
+use indexmap::IndexMap;
+use kumosql_sql::ast::*;
+use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
+use serde::Serialize;
+
+use crate::canonical::{
+    canonicalize_query, null_supplied, output_columns, select_aliases, AliasInfo, CanonOptions,
+    Canonical, ERRORS_ASSUMPTION, ROUTINE_ASSUMPTION,
+};
+use crate::logic::{filter_equivalent, Decision, PredicateFacts};
+use crate::schema::{ProverSchema, TableSchema};
+use crate::search::{
+    find_counterexample, infer_specs, satisfies, search, Comparison, Found, SearchConfig,
+};
+use crate::util::{quote_ident, quote_path};
+use crate::value::Value;
+
+/// Outcomes of the constraint-based prover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmtStatus {
+    Proven,
+    /// Equivalent on every database meeting [`SmtEquivalenceResult::conditions`]; never counted
+    /// as proven.
+    ProvenConditionally,
+    NotEquivalent,
+    Unknown,
+}
+
+/// A database on which two queries return different result bags.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Counterexample {
+    /// Table -> rows (column -> value).
+    pub tables: IndexMap<String, Vec<IndexMap<String, Value>>>,
+    /// Table -> its columns (also for a table without rows).
+    pub columns: IndexMap<String, Vec<String>>,
+    pub left_rows: Vec<Vec<Value>>,
+    pub right_rows: Vec<Vec<Value>>,
+    pub description: String,
+}
+
+impl Counterexample {
+    pub(crate) fn from_found(found: &Found) -> Self {
+        let mut tables = IndexMap::new();
+        let mut columns = IndexMap::new();
+        for (name, t) in &found.database.tables {
+            columns.insert(name.clone(), t.columns.clone());
+            let rows = t
+                .rows
+                .iter()
+                .map(|r| {
+                    t.columns
+                        .iter()
+                        .cloned()
+                        .zip(r.iter().cloned())
+                        .collect::<IndexMap<String, Value>>()
+                })
+                .collect();
+            tables.insert(name.clone(), rows);
+        }
+        let (only_l, only_r) = crate::eval::bag_difference(&found.left, &found.right);
+        let mut description = if found.left.columns.len() != found.right.columns.len() {
+            format!(
+                "the queries return {} and {} columns",
+                found.left.columns.len(),
+                found.right.columns.len()
+            )
+        } else {
+            format!(
+                "on this database the left query returns {} row(s) the right one does not, and the right {} row(s) the left one does not",
+                only_l.len(),
+                only_r.len()
+            )
+        };
+        if found.inferred {
+            description.push_str(
+                " (no schema listed the tables' columns: they hold only the columns the queries read)",
+            );
+        }
+        Counterexample {
+            tables,
+            columns,
+            left_rows: found.left.rows.clone(),
+            right_rows: found.right.rows.clone(),
+            description,
+        }
+    }
+
+    /// The database as a BigQuery `WITH` clause of literal tables, to run both queries on.
+    pub fn as_with_clause(&self) -> String {
+        let mut ctes = Vec::new();
+        for (name, rows) in &self.tables {
+            let alias = quote_ident(name.rsplit('.').next().unwrap_or(name));
+            let body = if rows.is_empty() {
+                let cols: Vec<String> = self
+                    .columns
+                    .get(name)
+                    .map(|cs| {
+                        cs.iter()
+                            .map(|c| format!("NULL AS {}", quote_ident(c)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let cols = if cols.is_empty() {
+                    vec!["NULL AS empty".to_string()]
+                } else {
+                    cols
+                };
+                format!("SELECT {} FROM (SELECT 1) WHERE FALSE", cols.join(", "))
+            } else {
+                rows.iter()
+                    .map(|r| {
+                        let cols: Vec<String> = r
+                            .iter()
+                            .map(|(c, v)| format!("{} AS {}", v.to_sql(), quote_ident(c)))
+                            .collect();
+                        format!("SELECT {}", cols.join(", "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" UNION ALL ")
+            };
+            ctes.push(format!("{alias} AS ({body})"));
+        }
+        format!("WITH {}", ctes.join(", "))
+    }
+}
+
+/// What a condition asserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionKind {
+    NotNull,
+    Unique,
+    ForeignKey,
+}
+
+/// One fact a pair is equivalent under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct Condition {
+    pub kind: ConditionKind,
+    /// The table, lower-case, as the prover looks it up.
+    pub table: String,
+    pub columns: Vec<String>,
+    pub parent: Option<String>,
+    pub parent_columns: Vec<String>,
+    /// The fact in words.
+    pub text: String,
+    /// A query counting the rows that break the fact (zero when it holds).
+    pub check_sql: String,
+}
+
+impl Condition {
+    pub fn not_null(table: &str, column: &str) -> Self {
+        let t = quote_path(table);
+        let c = quote_ident(column);
+        Condition {
+            kind: ConditionKind::NotNull,
+            table: table.to_string(),
+            columns: vec![column.to_string()],
+            parent: None,
+            parent_columns: Vec::new(),
+            text: format!("{table}.{column} is NOT NULL"),
+            check_sql: format!("SELECT COUNT(*) AS violations FROM {t} WHERE {c} IS NULL"),
+        }
+    }
+
+    pub fn unique(table: &str, columns: &[String]) -> Self {
+        let t = quote_path(table);
+        let cols: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+        Condition {
+            kind: ConditionKind::Unique,
+            table: table.to_string(),
+            columns: columns.to_vec(),
+            parent: None,
+            parent_columns: Vec::new(),
+            text: format!("({}) is unique in {table}", columns.join(", ")),
+            check_sql: format!(
+                "SELECT COUNT(*) AS violations FROM (SELECT {c} FROM {t} GROUP BY {c} HAVING COUNT(*) > 1) AS duplicated",
+                c = cols.join(", ")
+            ),
+        }
+    }
+
+    pub fn foreign_key(
+        table: &str,
+        columns: &[String],
+        parent: &str,
+        parent_columns: &[String],
+    ) -> Self {
+        let present: Vec<String> = columns
+            .iter()
+            .map(|c| format!("c.{} IS NOT NULL", quote_ident(c)))
+            .collect();
+        let matched: Vec<String> = columns
+            .iter()
+            .zip(parent_columns)
+            .map(|(c, p)| format!("p.{} = c.{}", quote_ident(p), quote_ident(c)))
+            .collect();
+        Condition {
+            kind: ConditionKind::ForeignKey,
+            table: table.to_string(),
+            columns: columns.to_vec(),
+            parent: Some(parent.to_string()),
+            parent_columns: parent_columns.to_vec(),
+            text: format!(
+                "{table}({}) references {parent}({})",
+                columns.join(", "),
+                parent_columns.join(", ")
+            ),
+            check_sql: format!(
+                "SELECT COUNT(*) AS violations FROM {} AS c WHERE {} AND NOT EXISTS (SELECT 1 FROM {} AS p WHERE {})",
+                quote_path(table),
+                present.join(" AND "),
+                quote_path(parent),
+                matched.join(" AND ")
+            ),
+        }
+    }
+
+    /// The assumption text the canonicalizer records when it uses this fact.
+    pub(crate) fn fact_text(&self) -> String {
+        match self.kind {
+            ConditionKind::NotNull => {
+                format!("{}.{} is NOT NULL (declared)", self.table, self.columns[0])
+            }
+            ConditionKind::Unique => format!(
+                "({}) is unique in {} (declared key)",
+                self.columns.join(", "),
+                self.table
+            ),
+            ConditionKind::ForeignKey => format!(
+                "{}({}) references {}({}) (declared foreign key)",
+                self.table,
+                self.columns.join(", "),
+                self.parent.as_deref().unwrap_or_default(),
+                self.parent_columns.join(", ")
+            ),
+        }
+    }
+
+    /// A predicate over the condition's table, TRUE on the rows breaking it.
+    pub fn violation_predicate(&self) -> String {
+        let t = self
+            .table
+            .rsplit('.')
+            .next()
+            .unwrap_or(&self.table)
+            .to_string();
+        match self.kind {
+            ConditionKind::NotNull => format!(
+                "{}.{} IS NULL",
+                quote_ident(&t),
+                quote_ident(&self.columns[0])
+            ),
+            ConditionKind::Unique => {
+                let eq: Vec<String> = self
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "d.{c} IS NOT DISTINCT FROM {}.{c}",
+                            quote_ident(&t),
+                            c = quote_ident(c)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "(SELECT COUNT(*) FROM {} AS d WHERE {}) > 1",
+                    quote_path(&self.table),
+                    eq.join(" AND ")
+                )
+            }
+            ConditionKind::ForeignKey => {
+                let parent = self.parent.clone().unwrap_or_default();
+                let present: Vec<String> = self
+                    .columns
+                    .iter()
+                    .map(|c| format!("{}.{} IS NOT NULL", quote_ident(&t), quote_ident(c)))
+                    .collect();
+                let matched: Vec<String> = self
+                    .columns
+                    .iter()
+                    .zip(&self.parent_columns)
+                    .map(|(c, p)| {
+                        format!(
+                            "p.{} = {}.{}",
+                            quote_ident(p),
+                            quote_ident(&t),
+                            quote_ident(c)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{} AND NOT EXISTS (SELECT 1 FROM {} AS p WHERE {})",
+                    present.join(" AND "),
+                    quote_path(&parent),
+                    matched.join(" AND ")
+                )
+            }
+        }
+    }
+
+    fn apply(&self, schema: &mut ProverSchema) {
+        let key = schema
+            .resolve_key(&self.table)
+            .unwrap_or_else(|| self.table.clone());
+        if !schema.tables.contains_key(&key) {
+            schema.tables.insert(key.clone(), TableSchema::default());
+        }
+        let table = schema.tables.get_mut(&key).expect("table");
+        match self.kind {
+            ConditionKind::NotNull => {
+                if !table.not_null.contains(&self.columns[0]) {
+                    table.not_null.push(self.columns[0].clone());
+                }
+            }
+            ConditionKind::Unique => {
+                if !table.unique_keys.contains(&self.columns) {
+                    table.unique_keys.push(self.columns.clone());
+                }
+            }
+            ConditionKind::ForeignKey => {
+                let fk = crate::schema::ForeignKey {
+                    columns: self.columns.clone(),
+                    parent: self.parent.clone().unwrap_or_default(),
+                    parent_columns: self.parent_columns.clone(),
+                };
+                if !table.foreign_keys.contains(&fk) {
+                    table.foreign_keys.push(fk);
+                }
+            }
+        }
+    }
+
+    fn declared(&self, schema: Option<&ProverSchema>) -> bool {
+        let Some(table) = schema.and_then(|s| s.table(&self.table)) else {
+            return false;
+        };
+        match self.kind {
+            ConditionKind::NotNull => table.is_not_null(&self.columns[0]),
+            ConditionKind::Unique => table.key_within(&self.columns).is_some(),
+            ConditionKind::ForeignKey => table.foreign_keys.iter().any(|fk| {
+                fk.columns == self.columns
+                    && fk.parent_columns == self.parent_columns
+                    && schema.and_then(|s| s.resolve_key(&fk.parent))
+                        == schema
+                            .and_then(|s| s.resolve_key(self.parent.as_deref().unwrap_or_default()))
+            }),
+        }
+    }
+}
+
+/// The result of [`prove_equivalent_smt`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SmtEquivalenceResult {
+    pub status: SmtStatus,
+    pub reason: String,
+    pub method: Option<String>,
+    pub counterexample: Option<Counterexample>,
+    pub assumptions: Vec<String>,
+    pub conditions: Vec<Condition>,
+    pub diagnostics: Vec<String>,
+    pub normalized_left: Option<String>,
+    pub normalized_right: Option<String>,
+}
+
+impl SmtEquivalenceResult {
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        SmtEquivalenceResult {
+            status: SmtStatus::Unknown,
+            reason: reason.into(),
+            method: None,
+            counterexample: None,
+            assumptions: Vec::new(),
+            conditions: Vec::new(),
+            diagnostics: Vec::new(),
+            normalized_left: None,
+            normalized_right: None,
+        }
+    }
+
+    pub fn proven(&self) -> bool {
+        self.status == SmtStatus::Proven
+    }
+
+    pub fn conditionally_proven(&self) -> bool {
+        self.status == SmtStatus::ProvenConditionally
+    }
+}
+
+/// How the constraint-based prover works.
+#[derive(Debug, Clone, Copy)]
+pub struct SmtOptions<'a> {
+    pub schema: Option<&'a ProverSchema>,
+    pub ignore_row_order: bool,
+    pub compare_names: bool,
+    /// Search for a counterexample database when the proof fails.
+    pub counterexamples: bool,
+    /// Look for conditions (NOT NULL, unique, foreign keys) under which the pair is equivalent.
+    pub conditional: bool,
+    pub search: SearchConfig,
+}
+
+impl Default for SmtOptions<'_> {
+    fn default() -> Self {
+        SmtOptions {
+            schema: None,
+            ignore_row_order: true,
+            compare_names: true,
+            counterexamples: true,
+            conditional: true,
+            search: SearchConfig::default(),
+        }
+    }
+}
+
+/// Prove two single queries equivalent (see the module docs).
+pub fn prove_equivalent_smt(left: &str, right: &str, opts: &SmtOptions) -> SmtEquivalenceResult {
+    let l = match kumosql_sql::parse_query(left) {
+        Ok(q) => q,
+        Err(e) => {
+            return SmtEquivalenceResult::unknown(format!("the left query does not parse: {e}"))
+        }
+    };
+    let r = match kumosql_sql::parse_query(right) {
+        Ok(q) => q,
+        Err(e) => {
+            return SmtEquivalenceResult::unknown(format!("the right query does not parse: {e}"))
+        }
+    };
+    prove_queries(&l, &r, opts)
+}
+
+/// Nondeterminism of a query: what blocks a proof, and what a proof must assume.
+pub(crate) fn nondeterminism(
+    q: &Query,
+    schema: Option<&ProverSchema>,
+) -> (Vec<String>, Vec<String>) {
+    let scan = crate::volatile::scan_query(q);
+    let mut blocking = scan.blocking();
+    let mut assumptions = Vec::new();
+    if !scan.stable.is_empty() {
+        assumptions.push(
+            "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"
+                .to_string(),
+        );
+    }
+    if !scan.routines.is_empty() {
+        assumptions.push(ROUTINE_ASSUMPTION.to_string());
+    }
+    if scan.inner_limits > 0 {
+        blocking.push("LIMIT inside a subquery can select different rows on each run".to_string());
+    }
+    if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
+        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        for f in report
+            .findings
+            .iter()
+            .filter(|f| f.kind == crate::tie_determinism::TieKind::Window)
+        {
+            blocking.push(format!("tie-dependent window: {}", f.detail));
+        }
+        if report.unsupported.is_some() {
+            blocking.push("window calls the tie analysis could not read".to_string());
+        }
+        for j in report.judged_assuming {
+            assumptions.push(j);
+        }
+    }
+    if q.limit.is_some() && q.order_by.is_empty() {
+        blocking.push("LIMIT without ORDER BY can return different rows on each run".to_string());
+    }
+    (blocking, assumptions)
+}
+
+/// The prover on parsed queries.
+pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    let (lb, la) = nondeterminism(l, opts.schema);
+    let (rb, ra) = nondeterminism(r, opts.schema);
+    let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
+    if !blocking.is_empty() {
+        let mut out = SmtEquivalenceResult::unknown(
+            "nondeterministic value or row selection was not proven stable",
+        );
+        out.diagnostics = blocking;
+        return out;
+    }
+    let mut assumptions: Vec<String> = crate::util::dedup(la.into_iter().chain(ra));
+    // output columns that differ by name or count are different results
+    if let (Some(ln), Some(rn)) = (output_columns(l), output_columns(r)) {
+        if ln.len() != rn.len() {
+            let mut out = SmtEquivalenceResult::unknown(format!(
+                "the queries return {} and {} columns",
+                ln.len(),
+                rn.len()
+            ));
+            out.status = SmtStatus::NotEquivalent;
+            return out;
+        }
+        if opts.compare_names
+            && ln.iter().all(|n| !n.is_empty())
+            && rn.iter().all(|n| !n.is_empty())
+            && ln != rn
+        {
+            let mut out = SmtEquivalenceResult::unknown(format!(
+                "the queries name their output columns differently ({} vs {})",
+                ln.join(", "),
+                rn.join(", ")
+            ));
+            out.status = SmtStatus::NotEquivalent;
+            return out;
+        }
+    }
+    let proof = static_proof(l, r, opts.schema, opts);
+    if proof.proven {
+        assumptions.extend(proof.assumptions);
+        assumptions.push(ERRORS_ASSUMPTION.to_string());
+        if let Some(schema) = opts.schema {
+            if assumptions.iter().any(|a| a.contains("(declared")) {
+                assumptions.extend(schema.notes());
+            }
+        }
+        let mut diagnostics = proof.diagnostics;
+        if l.limit.is_some() {
+            diagnostics.push(
+                "both apply the same ORDER BY ... LIMIT: rows tied on the ordering may be picked differently, as on any two runs of either query"
+                    .to_string(),
+            );
+        }
+        return SmtEquivalenceResult {
+            status: SmtStatus::Proven,
+            reason: proof.reason,
+            method: Some(proof.method),
+            counterexample: None,
+            assumptions: crate::util::dedup(assumptions),
+            conditions: Vec::new(),
+            diagnostics,
+            normalized_left: proof.normalized.as_ref().map(|n| n.0.clone()),
+            normalized_right: proof.normalized.as_ref().map(|n| n.1.clone()),
+        };
+    }
+    let mut result = SmtEquivalenceResult::unknown(proof.reason.clone());
+    result.diagnostics = proof.diagnostics.clone();
+    result.normalized_left = proof.normalized.as_ref().map(|n| n.0.clone());
+    result.normalized_right = proof.normalized.as_ref().map(|n| n.1.clone());
+    let found = if opts.counterexamples {
+        find_counterexample(l, r, opts.schema, &opts.search, Comparison::Equal)
+    } else {
+        None
+    };
+    if let Some(f) = &found {
+        result.status = SmtStatus::NotEquivalent;
+        result.reason = "a database on which the queries return different rows was found and checked by evaluation".into();
+        result.method = Some("bounded counterexample search".into());
+        result.counterexample = Some(Counterexample::from_found(f));
+    }
+    if opts.conditional {
+        if let Some((conditions, extra)) = conditional_proof(l, r, opts, found.as_ref()) {
+            if found.is_none() {
+                result.status = SmtStatus::ProvenConditionally;
+                result.reason = format!(
+                    "equivalent on every database meeting {} condition(s)",
+                    conditions.len()
+                );
+                result.method = Some("conditional canonical proof".into());
+                assumptions.extend(extra);
+                assumptions.push(ERRORS_ASSUMPTION.to_string());
+                result.assumptions = crate::util::dedup(assumptions);
+            }
+            result.conditions = conditions;
+        }
+    }
+    result
+}
+
+/// A static proof attempt.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StaticProof {
+    pub proven: bool,
+    pub reason: String,
+    pub method: String,
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub normalized: Option<(String, String)>,
+}
+
+pub(crate) fn static_proof(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+    opts: &SmtOptions,
+) -> StaticProof {
+    let copts = CanonOptions {
+        schema,
+        ignore_row_order: opts.ignore_row_order,
+        compare_names: opts.compare_names,
+    };
+    let lc = match canonicalize_query(l, &copts) {
+        Ok(c) => c,
+        Err(e) => {
+            return StaticProof {
+                reason: format!("the left query could not be normalized conservatively: {e}"),
+                ..StaticProof::default()
+            }
+        }
+    };
+    let rc = match canonicalize_query(r, &copts) {
+        Ok(c) => c,
+        Err(e) => {
+            return StaticProof {
+                reason: format!("the right query could not be normalized conservatively: {e}"),
+                ..StaticProof::default()
+            }
+        }
+    };
+    let normalized = Some((lc.text.clone(), rc.text.clone()));
+    let mut assumptions: Vec<String> =
+        crate::util::dedup(lc.assumptions.iter().chain(rc.assumptions.iter()).cloned());
+    let mut diagnostics: Vec<String> = Vec::new();
+    for s in lc.steps.iter().chain(rc.steps.iter()) {
+        let d = format!("step: {s}");
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
+        }
+    }
+    if !opts.ignore_row_order && (l.order_by.is_empty() || r.order_by.is_empty()) {
+        return StaticProof {
+            reason: "exact sequence comparison requires an explicit ORDER BY on both queries"
+                .into(),
+            normalized,
+            diagnostics,
+            ..StaticProof::default()
+        };
+    }
+    if lc.text == rc.text && lc.query == rc.query {
+        if !opts.ignore_row_order {
+            diagnostics
+                .push("rows tied on the ORDER BY keys may come back in a different order".into());
+        }
+        return StaticProof {
+            proven: true,
+            reason: "the canonical query structures match".into(),
+            method: "canonical".into(),
+            assumptions,
+            diagnostics,
+            normalized,
+        };
+    }
+    if let Some(alignment) = align(&lc, &rc, schema) {
+        let mut all = true;
+        let mut used = Vec::new();
+        for (a, b) in &alignment.pairs {
+            if a.expr == b.expr {
+                continue;
+            }
+            match filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()) {
+                Decision::Holds => continue,
+                _ => match filter_equivalent(&a.expr, &b.expr, &a.facts) {
+                    Decision::Holds => used.extend(a.fact_texts.iter().cloned()),
+                    _ => {
+                        all = false;
+                        break;
+                    }
+                },
+            }
+        }
+        if all {
+            assumptions.extend(used);
+            if alignment.pairs.iter().any(|(a, b)| a.expr != b.expr) {
+                assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());
+            }
+            return StaticProof {
+                proven: true,
+                reason: "the canonical structures match and every differing filter keeps the same rows (three-valued predicate proof)".into(),
+                method: "canonical + predicate solver".into(),
+                assumptions: crate::util::dedup(assumptions),
+                diagnostics,
+                normalized,
+            };
+        }
+    }
+    StaticProof {
+        reason: "the normalized query structures differ".into(),
+        diagnostics,
+        normalized,
+        ..StaticProof::default()
+    }
+}
+
+// ------------------------------------------------------------- filter slots
+
+/// Where a filter slot sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotKind {
+    Where,
+    Having,
+    Qualify,
+    On,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Slot {
+    pub kind: SlotKind,
+    pub expr: Expr,
+    pub facts: PredicateFacts,
+    pub fact_texts: Vec<String>,
+    /// The select's FROM aliases with their tables (base tables only carry one).
+    pub sources: Vec<(String, Option<String>)>,
+}
+
+pub(crate) struct Alignment {
+    pub pairs: Vec<(Slot, Slot)>,
+}
+
+/// Replace every filter of the canonical forms by a placeholder; when the rest is equal, the
+/// pairs of filters.
+pub(crate) fn align(
+    l: &Canonical,
+    r: &Canonical,
+    schema: Option<&ProverSchema>,
+) -> Option<Alignment> {
+    let mut lq = l.query.clone();
+    let mut rq = r.query.clone();
+    let mut ls = Vec::new();
+    let mut rs = Vec::new();
+    let mut n = 0;
+    slots_query(&mut lq, &l.aliases, schema, &mut ls, &mut n);
+    let mut m = 0;
+    slots_query(&mut rq, &r.aliases, schema, &mut rs, &mut m);
+    if ls.len() != rs.len() || query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq {
+        return None;
+    }
+    Some(Alignment {
+        pairs: ls.into_iter().zip(rs).collect(),
+    })
+}
+
+fn slots_query(
+    q: &mut Query,
+    aliases: &IndexMap<String, AliasInfo>,
+    schema: Option<&ProverSchema>,
+    out: &mut Vec<Slot>,
+    n: &mut usize,
+) {
+    slots_set_expr(&mut q.body, aliases, schema, out, n);
+}
+
+fn slots_set_expr(
+    b: &mut SetExpr,
+    aliases: &IndexMap<String, AliasInfo>,
+    schema: Option<&ProverSchema>,
+    out: &mut Vec<Slot>,
+    n: &mut usize,
+) {
+    match b {
+        SetExpr::Select(s) => slots_select(s, aliases, schema, out, n),
+        SetExpr::Query(q) => slots_query(q, aliases, schema, out, n),
+        SetExpr::SetOperation { left, right, .. } => {
+            slots_set_expr(left, aliases, schema, out, n);
+            slots_set_expr(right, aliases, schema, out, n);
+        }
+        SetExpr::From(_) => {}
+    }
+}
+
+fn placeholder(n: &mut usize) -> Expr {
+    let e = Expr::Parameter(Parameter::Named(format!("__p{n}")));
+    *n += 1;
+    e
+}
+
+fn facts_for(
+    aliases_here: &[String],
+    nullable: &HashSet<String>,
+    aliases: &IndexMap<String, AliasInfo>,
+    schema: Option<&ProverSchema>,
+) -> (PredicateFacts, Vec<String>) {
+    let mut facts = PredicateFacts::default();
+    let mut texts = Vec::new();
+    let Some(schema) = schema else {
+        return (facts, texts);
+    };
+    for alias in aliases_here {
+        let Some(key) = aliases.get(alias).and_then(|a| a.table.clone()) else {
+            continue;
+        };
+        let Some(table) = schema.tables.get(&key) else {
+            continue;
+        };
+        let mut columns: Vec<String> = table.columns.clone();
+        for c in table.types.keys().chain(table.not_null.iter()) {
+            if !columns.contains(c) {
+                columns.push(c.clone());
+            }
+        }
+        for c in columns {
+            let term = expr_to_sql(&Expr::CompoundIdentifier(vec![
+                Ident::new(alias.clone()),
+                Ident::new(c.clone()),
+            ]));
+            if !nullable.contains(alias) && table.is_not_null(&c) {
+                facts.not_null.insert(term.clone());
+                texts.push(format!("{key}.{c} is NOT NULL (declared)"));
+            }
+            match table.type_of(&c) {
+                Some("INT64") => {
+                    facts.integer.insert(term.clone());
+                    facts.exact.insert(term);
+                    texts.push(format!("{key}.{c} holds INT64 values (declared type)"));
+                }
+                Some("NUMERIC") | Some("BIGNUMERIC") => {
+                    facts.exact.insert(term);
+                    texts.push(format!(
+                        "{key}.{c} holds exact NUMERIC values (declared type)"
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    (facts, texts)
+}
+
+fn slots_select(
+    s: &mut Select,
+    aliases: &IndexMap<String, AliasInfo>,
+    schema: Option<&ProverSchema>,
+    out: &mut Vec<Slot>,
+    n: &mut usize,
+) {
+    // derived tables first
+    fn factors(
+        f: &mut TableFactor,
+        aliases: &IndexMap<String, AliasInfo>,
+        schema: Option<&ProverSchema>,
+        out: &mut Vec<Slot>,
+        n: &mut usize,
+    ) {
+        match f {
+            TableFactor::Derived { subquery, .. } => slots_query(subquery, aliases, schema, out, n),
+            TableFactor::NestedJoin { table, .. } => {
+                factors(&mut table.relation, aliases, schema, out, n);
+                for j in &mut table.joins {
+                    factors(&mut j.relation, aliases, schema, out, n);
+                }
+            }
+            _ => {}
+        }
+    }
+    for t in &mut s.from {
+        factors(&mut t.relation, aliases, schema, out, n);
+        for j in &mut t.joins {
+            factors(&mut j.relation, aliases, schema, out, n);
+        }
+    }
+    let nullable = null_supplied(s);
+    let here = select_aliases(s);
+    let sources: Vec<(String, Option<String>)> = here
+        .iter()
+        .map(|a| (a.clone(), aliases.get(a).and_then(|i| i.table.clone())))
+        .collect();
+    // ON slots
+    for t in &mut s.from {
+        let mut seen: Vec<String> = crate::canonical::factor_aliases(&t.relation);
+        let mut extended: HashSet<String> = HashSet::new();
+        for j in &mut t.joins {
+            let right = crate::canonical::factor_aliases(&j.relation);
+            let mut visible: Vec<String> = seen
+                .iter()
+                .filter(|a| !extended.contains(*a))
+                .cloned()
+                .collect();
+            visible.extend(right.iter().cloned());
+            if let JoinConstraint::On(e) = &mut j.constraint {
+                let (facts, texts) = facts_for(&visible, &HashSet::new(), aliases, schema);
+                let expr = std::mem::replace(e, placeholder(n));
+                out.push(Slot {
+                    kind: SlotKind::On,
+                    expr,
+                    facts,
+                    fact_texts: texts,
+                    sources: sources.clone(),
+                });
+            }
+            match j.kind {
+                JoinKind::Left => extended.extend(right.iter().cloned()),
+                JoinKind::Right => extended.extend(seen.iter().cloned()),
+                JoinKind::Full => {
+                    extended.extend(seen.iter().cloned());
+                    extended.extend(right.iter().cloned());
+                }
+                _ => {}
+            }
+            seen.extend(right);
+        }
+    }
+    let (facts, texts) = facts_for(&here, &nullable, aliases, schema);
+    let w = s
+        .where_clause
+        .take()
+        .unwrap_or_else(|| crate::util::bool_lit(true));
+    out.push(Slot {
+        kind: SlotKind::Where,
+        expr: w,
+        facts: facts.clone(),
+        fact_texts: texts,
+        sources: sources.clone(),
+    });
+    s.where_clause = Some(placeholder(n));
+    let aggregated = s.group_by.is_some()
+        || s.projection.iter().any(
+            |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)),
+        );
+    if aggregated {
+        let h = s
+            .having
+            .take()
+            .unwrap_or_else(|| crate::util::bool_lit(true));
+        out.push(Slot {
+            kind: SlotKind::Having,
+            expr: h,
+            facts: PredicateFacts::default(),
+            fact_texts: Vec::new(),
+            sources: sources.clone(),
+        });
+        s.having = Some(placeholder(n));
+    }
+    if let Some(q) = s.qualify.take() {
+        out.push(Slot {
+            kind: SlotKind::Qualify,
+            expr: q,
+            facts: PredicateFacts::default(),
+            fact_texts: Vec::new(),
+            sources,
+        });
+        s.qualify = Some(placeholder(n));
+    }
+}
+
+// ------------------------------------------------------------- conditions
+
+const MAX_CANDIDATES: usize = 40;
+
+/// Candidate facts from the canonical forms: every column read may be NOT NULL; the columns
+/// joined by equality may be unique; joined tables may be linked by a foreign key.
+fn candidates(forms: &[&Canonical], schema: Option<&ProverSchema>) -> Vec<Condition> {
+    let mut out: Vec<Condition> = Vec::new();
+    let push = |c: Condition, out: &mut Vec<Condition>| {
+        if out.len() < MAX_CANDIDATES && !out.contains(&c) && !c.declared(schema) {
+            out.push(c);
+        }
+    };
+    let column = |e: &Expr, aliases: &IndexMap<String, AliasInfo>| -> Option<(String, String)> {
+        let Expr::CompoundIdentifier(parts) = e.unnested() else {
+            return None;
+        };
+        if parts.len() != 2 {
+            return None;
+        }
+        let info = aliases.get(&parts[0].value)?;
+        if info.derived {
+            return None;
+        }
+        Some((info.table.clone()?, parts[1].value.clone()))
+    };
+    for form in forms {
+        let mut equalities: Vec<((String, String), (String, String))> = Vec::new();
+        form.query.walk_exprs(|e| {
+            if let Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } = e
+            {
+                if let (Some(a), Some(b)) =
+                    (column(left, &form.aliases), column(right, &form.aliases))
+                {
+                    equalities.push((a, b));
+                }
+            }
+        });
+        // keys and foreign keys of joined columns come first: they enable the strongest rewrites
+        for (a, b) in &equalities {
+            if a.0 == b.0 {
+                continue;
+            }
+            push(
+                Condition::unique(&b.0, std::slice::from_ref(&b.1)),
+                &mut out,
+            );
+            push(
+                Condition::unique(&a.0, std::slice::from_ref(&a.1)),
+                &mut out,
+            );
+            push(
+                Condition::foreign_key(
+                    &a.0,
+                    std::slice::from_ref(&a.1),
+                    &b.0,
+                    std::slice::from_ref(&b.1),
+                ),
+                &mut out,
+            );
+            push(
+                Condition::foreign_key(
+                    &b.0,
+                    std::slice::from_ref(&b.1),
+                    &a.0,
+                    std::slice::from_ref(&a.1),
+                ),
+                &mut out,
+            );
+        }
+        let mut reads: Vec<(String, String)> = Vec::new();
+        form.query.walk_exprs(|e| {
+            if let Some(c) = column(e, &form.aliases) {
+                if !reads.contains(&c) {
+                    reads.push(c);
+                }
+            }
+        });
+        for (t, c) in reads {
+            push(Condition::not_null(&t, &c), &mut out);
+        }
+    }
+    out
+}
+
+fn with_conditions(schema: Option<&ProverSchema>, conditions: &[Condition]) -> ProverSchema {
+    let mut s = schema.cloned().unwrap_or_default();
+    for c in conditions {
+        c.apply(&mut s);
+    }
+    s
+}
+
+/// Conditions under which the pair is proven (minimal for this prover), with the assumptions
+/// of the proof that are not conditions; `None` when no such set exists or a counterexample meets
+/// the conditions.
+fn conditional_proof(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+    unconditional: Option<&Found>,
+) -> Option<(Vec<Condition>, Vec<String>)> {
+    let copts = CanonOptions {
+        schema: opts.schema,
+        ignore_row_order: opts.ignore_row_order,
+        compare_names: opts.compare_names,
+    };
+    let lc = canonicalize_query(l, &copts).ok()?;
+    let rc = canonicalize_query(r, &copts).ok()?;
+    let all = candidates(&[&lc, &rc], opts.schema);
+    if all.is_empty() {
+        return None;
+    }
+    let proves = |conds: &[Condition]| -> Option<StaticProof> {
+        let schema = with_conditions(opts.schema, conds);
+        let p = static_proof(l, r, Some(&schema), opts);
+        p.proven.then_some(p)
+    };
+    proves(&all)?;
+    // drop every condition the proof survives without
+    let mut kept = all.clone();
+    let mut i = 0;
+    while i < kept.len() {
+        let mut fewer = kept.clone();
+        fewer.remove(i);
+        if proves(&fewer).is_some() {
+            kept = fewer;
+        } else {
+            i += 1;
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let proof = proves(&kept)?;
+    let facts: HashSet<String> = kept.iter().map(Condition::fact_text).collect();
+    let extra: Vec<String> = proof
+        .assumptions
+        .into_iter()
+        .filter(|a| {
+            !facts.contains(a)
+                && !kept
+                    .iter()
+                    .any(|c| a.starts_with(&format!("{}.{} ", c.table, c.columns[0])))
+        })
+        .collect();
+    // soundness guard: a database meeting the conditions must not refute the pair
+    let schema = with_conditions(opts.schema, &kept);
+    let (specs, inferred) = infer_specs(&[l, r], Some(&schema)).ok()?;
+    if let Some(found) = unconditional {
+        if satisfies(&found.database, &specs) {
+            return None;
+        }
+    }
+    if opts.counterexamples
+        && search(l, r, &specs, inferred, &opts.search, Comparison::Equal).is_some()
+    {
+        return None;
+    }
+    Some((kept, extra))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::TableSchema;
+
+    fn prove(a: &str, b: &str) -> SmtEquivalenceResult {
+        prove_equivalent_smt(a, b, &SmtOptions::default())
+    }
+
+    #[test]
+    fn predicate_alignment_proves_filters() {
+        let r = prove(
+            "SELECT a FROM t WHERE a > 1 AND a > 2",
+            "SELECT a FROM t WHERE a > 2",
+        );
+        assert_eq!(r.status, SmtStatus::Proven, "{r:?}");
+        assert_eq!(r.method.as_deref(), Some("canonical + predicate solver"));
+        let r = prove(
+            "SELECT a FROM t WHERE (a = 1 OR a = 2) AND b IS NOT NULL AND b = 3",
+            "SELECT a FROM t WHERE a IN (1, 2) AND b = 3",
+        );
+        assert_eq!(r.status, SmtStatus::Proven, "{r:?}");
+    }
+
+    #[test]
+    fn counterexamples_for_differences() {
+        let r = prove(
+            "SELECT a FROM t WHERE a > 5",
+            "SELECT a FROM t WHERE a > 10",
+        );
+        assert_eq!(r.status, SmtStatus::NotEquivalent, "{r:?}");
+        let c = r.counterexample.unwrap();
+        assert!(!c.left_rows.is_empty() || !c.right_rows.is_empty());
+        assert!(c.as_with_clause().starts_with("WITH t AS"));
+    }
+
+    #[test]
+    fn output_names_and_counts() {
+        assert_eq!(
+            prove("SELECT a AS x FROM t", "SELECT a AS y FROM t").status,
+            SmtStatus::NotEquivalent
+        );
+        assert_eq!(
+            prove("SELECT a, b FROM t", "SELECT a FROM t").status,
+            SmtStatus::NotEquivalent
+        );
+    }
+
+    #[test]
+    fn conditional_not_null() {
+        let r = prove("SELECT COUNT(c) AS n FROM t", "SELECT COUNT(*) AS n FROM t");
+        assert_eq!(r.status, SmtStatus::NotEquivalent, "{r:?}");
+        assert_eq!(r.conditions.len(), 1, "{r:?}");
+        assert_eq!(r.conditions[0].kind, ConditionKind::NotNull);
+        assert!(r.conditions[0].check_sql.contains("IS NULL"));
+        // with counterexamples off the conditional verdict stands alone
+        let r = prove_equivalent_smt(
+            "SELECT COUNT(c) AS n FROM t",
+            "SELECT COUNT(*) AS n FROM t",
+            &SmtOptions {
+                counterexamples: false,
+                ..SmtOptions::default()
+            },
+        );
+        assert_eq!(r.status, SmtStatus::ProvenConditionally, "{r:?}");
+        assert_eq!(r.conditions[0].text, "t.c is NOT NULL");
+    }
+
+    #[test]
+    fn conditional_foreign_key() {
+        let schema = ProverSchema::new()
+            .with_table("orders", TableSchema::new(["id", "customer_id"]))
+            .with_table("customers", TableSchema::new(["id", "name"]));
+        let r = prove_equivalent_smt(
+            "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id",
+            "SELECT o.id FROM orders o JOIN customers c ON o.customer_id = c.id",
+            &SmtOptions {
+                schema: Some(&schema),
+                counterexamples: false,
+                ..SmtOptions::default()
+            },
+        );
+        assert_eq!(r.status, SmtStatus::ProvenConditionally, "{r:?}");
+        let kinds: Vec<ConditionKind> = r.conditions.iter().map(|c| c.kind).collect();
+        assert!(kinds.contains(&ConditionKind::ForeignKey), "{kinds:?}");
+        assert!(kinds.contains(&ConditionKind::NotNull), "{kinds:?}");
+        for c in &r.conditions {
+            assert!(
+                kumosql_sql::parse_query(&c.check_sql).is_ok(),
+                "{}",
+                c.check_sql
+            );
+        }
+    }
+
+    #[test]
+    fn declared_facts_prove_outright() {
+        let schema =
+            ProverSchema::new().with_table("t", TableSchema::new(["a", "b"]).with_not_null(["b"]));
+        let r = prove_equivalent_smt(
+            "SELECT a FROM t WHERE b IS NOT NULL",
+            "SELECT a FROM t",
+            &SmtOptions {
+                schema: Some(&schema),
+                ..SmtOptions::default()
+            },
+        );
+        assert_eq!(r.status, SmtStatus::Proven, "{r:?}");
+        assert!(
+            r.assumptions.iter().any(|a| a.contains("t.b is NOT NULL")),
+            "{:?}",
+            r.assumptions
+        );
+    }
+
+    #[test]
+    fn volatile_calls_block() {
+        let r = prove("SELECT RAND() AS r FROM t", "SELECT RAND() AS r FROM t");
+        assert_eq!(r.status, SmtStatus::Unknown);
+        assert!(r.diagnostics.iter().any(|d| d.contains("RAND")));
+    }
+}

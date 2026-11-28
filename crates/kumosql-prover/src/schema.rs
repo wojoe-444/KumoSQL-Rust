@@ -1,0 +1,445 @@
+//! What the prover may assume about tables: columns, types, NOT NULL columns, unique keys and
+//! foreign keys.
+//!
+//! A fact is used only when it is declared here; every proof step that relies on one lists it in
+//! the result's assumptions (BigQuery does not enforce primary or foreign keys, and Dataform
+//! assertions are only checked when they run).
+//!
+//! Tables are registered by their lower-cased dotted name. A lookup accepts any suffix of that
+//! name (`orders`, `sales.orders`, `p.sales.orders`) as long as it names exactly one table: a
+//! spelling shared by two tables says nothing about either.
+//!
+//! A unique key means "no two different rows agree on every key column", with NULLs compared as
+//! equal (primary-key semantics). Declare the key columns NOT NULL as well when they are.
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+/// The note every result relying on declared facts carries.
+pub const DECLARED_FACTS_NOTE: &str = "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)";
+
+/// `columns` of this table reference `parent_columns` of `parent`: every row whose columns are
+/// all non-NULL has a matching row in the parent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ForeignKey {
+    pub columns: Vec<String>,
+    pub parent: String,
+    pub parent_columns: Vec<String>,
+}
+
+/// Declared facts about one table. Names are lower-case.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableSchema {
+    /// The columns in order, when known.
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// Column -> BigQuery type name (`INT64`, `STRING`, ...), when known.
+    #[serde(default)]
+    pub types: IndexMap<String, String>,
+    #[serde(default)]
+    pub not_null: Vec<String>,
+    #[serde(default)]
+    pub unique_keys: Vec<Vec<String>>,
+    #[serde(default)]
+    pub foreign_keys: Vec<ForeignKey>,
+}
+
+impl TableSchema {
+    pub fn new<I: AsRef<str>>(columns: impl IntoIterator<Item = I>) -> Self {
+        TableSchema {
+            columns: columns
+                .into_iter()
+                .map(|c| c.as_ref().to_lowercase())
+                .collect(),
+            ..TableSchema::default()
+        }
+    }
+
+    pub fn with_types<I: AsRef<str>, T: AsRef<str>>(
+        mut self,
+        types: impl IntoIterator<Item = (I, T)>,
+    ) -> Self {
+        for (c, t) in types {
+            let c = c.as_ref().to_lowercase();
+            if !self.columns.contains(&c) {
+                self.columns.push(c.clone());
+            }
+            self.types.insert(c, t.as_ref().to_ascii_uppercase());
+        }
+        self
+    }
+
+    pub fn with_not_null<I: AsRef<str>>(mut self, columns: impl IntoIterator<Item = I>) -> Self {
+        for c in columns {
+            let c = c.as_ref().to_lowercase();
+            if !self.not_null.contains(&c) {
+                self.not_null.push(c);
+            }
+        }
+        self
+    }
+
+    pub fn with_unique_key<I: AsRef<str>>(mut self, key: impl IntoIterator<Item = I>) -> Self {
+        let key: Vec<String> = key.into_iter().map(|c| c.as_ref().to_lowercase()).collect();
+        if !key.is_empty() && !self.unique_keys.contains(&key) {
+            self.unique_keys.push(key);
+        }
+        self
+    }
+
+    pub fn with_foreign_key<I: AsRef<str>, J: AsRef<str>>(
+        mut self,
+        columns: impl IntoIterator<Item = I>,
+        parent: &str,
+        parent_columns: impl IntoIterator<Item = J>,
+    ) -> Self {
+        let fk = ForeignKey {
+            columns: columns
+                .into_iter()
+                .map(|c| c.as_ref().to_lowercase())
+                .collect(),
+            parent: normalize_table_key(parent),
+            parent_columns: parent_columns
+                .into_iter()
+                .map(|c| c.as_ref().to_lowercase())
+                .collect(),
+        };
+        if !fk.columns.is_empty()
+            && fk.columns.len() == fk.parent_columns.len()
+            && !self.foreign_keys.contains(&fk)
+        {
+            self.foreign_keys.push(fk);
+        }
+        self
+    }
+
+    pub fn is_not_null(&self, column: &str) -> bool {
+        let column = column.to_lowercase();
+        self.not_null.contains(&column)
+    }
+
+    pub fn has_column(&self, column: &str) -> Option<bool> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let column = column.to_lowercase();
+        Some(self.columns.contains(&column))
+    }
+
+    pub fn type_of(&self, column: &str) -> Option<&str> {
+        self.types.get(&column.to_lowercase()).map(String::as_str)
+    }
+
+    /// Whether `columns` contain a declared unique key.
+    pub fn key_within(&self, columns: &[String]) -> Option<&Vec<String>> {
+        self.unique_keys
+            .iter()
+            .find(|key| key.iter().all(|k| columns.iter().any(|c| c == k)))
+    }
+
+    fn has_facts(&self) -> bool {
+        !self.not_null.is_empty() || !self.unique_keys.is_empty() || !self.foreign_keys.is_empty()
+    }
+}
+
+/// Lower-cased dotted table key without backticks.
+pub fn normalize_table_key(name: &str) -> String {
+    kumosql_sql::TableName::parse(name).key()
+}
+
+/// Columns, types and constraints per table, ready for the prover.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProverSchema {
+    pub tables: IndexMap<String, TableSchema>,
+}
+
+impl ProverSchema {
+    pub fn new() -> Self {
+        ProverSchema::default()
+    }
+
+    /// Register (or merge into) a table.
+    pub fn add_table(&mut self, name: &str, table: TableSchema) -> &mut Self {
+        let key = normalize_table_key(name);
+        match self.tables.get_mut(&key) {
+            Some(existing) => {
+                if existing.columns.is_empty() {
+                    existing.columns = table.columns;
+                } else {
+                    for c in table.columns {
+                        if !existing.columns.contains(&c) {
+                            existing.columns.push(c);
+                        }
+                    }
+                }
+                existing.types.extend(table.types);
+                for c in table.not_null {
+                    if !existing.not_null.contains(&c) {
+                        existing.not_null.push(c);
+                    }
+                }
+                for k in table.unique_keys {
+                    if !existing.unique_keys.contains(&k) {
+                        existing.unique_keys.push(k);
+                    }
+                }
+                for f in table.foreign_keys {
+                    if !existing.foreign_keys.contains(&f) {
+                        existing.foreign_keys.push(f);
+                    }
+                }
+            }
+            None => {
+                self.tables.insert(key, table);
+            }
+        }
+        self
+    }
+
+    pub fn with_table(mut self, name: &str, table: TableSchema) -> Self {
+        self.add_table(name, table);
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty()
+    }
+
+    /// The registered key a spelling names, when exactly one table has it as a suffix.
+    pub fn resolve_key(&self, name: &str) -> Option<String> {
+        let wanted = normalize_table_key(name);
+        if self.tables.contains_key(&wanted) {
+            return Some(wanted);
+        }
+        let wanted_parts: Vec<&str> = wanted.split('.').collect();
+        let mut found: Option<&String> = None;
+        for key in self.tables.keys() {
+            let parts: Vec<&str> = key.split('.').collect();
+            let matches = if wanted_parts.len() <= parts.len() {
+                parts[parts.len() - wanted_parts.len()..] == wanted_parts[..]
+            } else {
+                wanted_parts[wanted_parts.len() - parts.len()..] == parts[..]
+            };
+            if matches {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(key);
+            }
+        }
+        found.cloned()
+    }
+
+    pub fn table(&self, name: &str) -> Option<&TableSchema> {
+        self.resolve_key(name).and_then(|k| self.tables.get(&k))
+    }
+
+    pub fn table_mut(&mut self, name: &str) -> Option<&mut TableSchema> {
+        let key = self.resolve_key(name)?;
+        self.tables.get_mut(&key)
+    }
+
+    /// The notes a result relying on this schema's facts carries.
+    pub fn notes(&self) -> Vec<String> {
+        if self.tables.values().any(TableSchema::has_facts) {
+            vec![DECLARED_FACTS_NOTE.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Facts from BigQuery table metadata (`{"schema": {"fields": [...]}, "tableConstraints": ...}`
+    /// or `{"schema": [...], "constraints": ...}`): column names, `REQUIRED` columns, primary and
+    /// foreign keys.
+    pub fn add_bigquery_table(&mut self, name: &str, metadata: &serde_json::Value) {
+        let fields = metadata
+            .get("schema")
+            .and_then(|s| s.get("fields").or(Some(s)))
+            .and_then(|f| f.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut table = TableSchema::default();
+        for field in &fields {
+            let Some(column) = field.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let column = column.to_lowercase();
+            table.columns.push(column.clone());
+            if let Some(t) = field.get("type").and_then(|t| t.as_str()) {
+                let t = match t.to_ascii_uppercase().as_str() {
+                    "INTEGER" => "INT64".to_string(),
+                    "FLOAT" => "FLOAT64".to_string(),
+                    "BOOLEAN" => "BOOL".to_string(),
+                    other => other.to_string(),
+                };
+                table.types.insert(column.clone(), t);
+            }
+            if field
+                .get("mode")
+                .and_then(|m| m.as_str())
+                .is_some_and(|m| m.eq_ignore_ascii_case("REQUIRED"))
+            {
+                table.not_null.push(column);
+            }
+        }
+        let constraints = metadata
+            .get("tableConstraints")
+            .or_else(|| metadata.get("constraints"));
+        if let Some(constraints) = constraints {
+            if let Some(primary) = constraints
+                .get("primaryKey")
+                .and_then(|p| p.get("columns"))
+                .and_then(|c| c.as_array())
+            {
+                let key: Vec<String> = primary
+                    .iter()
+                    .filter_map(|c| c.as_str())
+                    .map(str::to_lowercase)
+                    .collect();
+                if !key.is_empty() {
+                    for c in &key {
+                        if !table.not_null.contains(c) {
+                            table.not_null.push(c.clone());
+                        }
+                    }
+                    table.unique_keys.push(key);
+                }
+            }
+            for fk in constraints
+                .get("foreignKeys")
+                .and_then(|f| f.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let referenced = fk.get("referencedTable");
+                let parent: Vec<String> = ["projectId", "datasetId", "tableId"]
+                    .iter()
+                    .filter_map(|k| referenced.and_then(|r| r.get(*k)).and_then(|v| v.as_str()))
+                    .map(str::to_string)
+                    .collect();
+                let refs = fk
+                    .get("columnReferences")
+                    .and_then(|c| c.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let cols: Vec<String> = refs
+                    .iter()
+                    .filter_map(|r| r.get("referencingColumn").and_then(|c| c.as_str()))
+                    .map(str::to_lowercase)
+                    .collect();
+                let parent_cols: Vec<String> = refs
+                    .iter()
+                    .filter_map(|r| r.get("referencedColumn").and_then(|c| c.as_str()))
+                    .map(str::to_lowercase)
+                    .collect();
+                if !parent.is_empty() && !cols.is_empty() && cols.len() == parent_cols.len() {
+                    table.foreign_keys.push(ForeignKey {
+                        columns: cols,
+                        parent: parent.join(".").to_lowercase(),
+                        parent_columns: parent_cols,
+                    });
+                }
+            }
+        }
+        self.add_table(name, table);
+    }
+
+    /// Read a schema from JSON: `{"tables": {"name": {columns, types, not_null, unique_keys,
+    /// foreign_keys}}}`.
+    pub fn from_json(text: &str) -> Result<ProverSchema, serde_json::Error> {
+        let raw: ProverSchema = serde_json::from_str(text)?;
+        let mut schema = ProverSchema::new();
+        for (name, table) in raw.tables {
+            let table = TableSchema {
+                columns: table.columns.iter().map(|c| c.to_lowercase()).collect(),
+                types: table
+                    .types
+                    .into_iter()
+                    .map(|(c, t)| (c.to_lowercase(), t.to_ascii_uppercase()))
+                    .collect(),
+                not_null: table.not_null.iter().map(|c| c.to_lowercase()).collect(),
+                unique_keys: table
+                    .unique_keys
+                    .iter()
+                    .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
+                    .collect(),
+                foreign_keys: table
+                    .foreign_keys
+                    .into_iter()
+                    .map(|f| ForeignKey {
+                        columns: f.columns.iter().map(|c| c.to_lowercase()).collect(),
+                        parent: normalize_table_key(&f.parent),
+                        parent_columns: f.parent_columns.iter().map(|c| c.to_lowercase()).collect(),
+                    })
+                    .collect(),
+            };
+            schema.add_table(&name, table);
+        }
+        Ok(schema)
+    }
+
+    /// Unique keys per table, in the shape [`crate::tie_determinism::check_tie_determinism`] takes.
+    pub fn unique_key_map(&self) -> std::collections::HashMap<String, Vec<Vec<String>>> {
+        self.tables
+            .iter()
+            .filter(|(_, t)| !t.unique_keys.is_empty())
+            .map(|(k, t)| (k.clone(), t.unique_keys.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suffix_lookup_is_unique_or_nothing() {
+        let schema = ProverSchema::new()
+            .with_table("p.sales.orders", TableSchema::new(["id", "amount"]))
+            .with_table("p.ops.orders", TableSchema::new(["id"]))
+            .with_table("p.sales.customers", TableSchema::new(["id"]));
+        assert!(schema.table("customers").is_some());
+        assert!(schema.table("sales.customers").is_some());
+        assert!(schema.table("`p.sales.orders`").is_some());
+        assert!(schema.table("orders").is_none(), "ambiguous spelling");
+    }
+
+    #[test]
+    fn bigquery_metadata_facts() {
+        let meta = serde_json::json!({
+            "schema": {"fields": [
+                {"name": "id", "type": "INTEGER", "mode": "REQUIRED"},
+                {"name": "customer_id", "type": "INTEGER"}
+            ]},
+            "tableConstraints": {
+                "primaryKey": {"columns": ["id"]},
+                "foreignKeys": [{
+                    "referencedTable": {"projectId": "p", "datasetId": "d", "tableId": "customers"},
+                    "columnReferences": [{"referencingColumn": "customer_id", "referencedColumn": "id"}]
+                }]
+            }
+        });
+        let mut schema = ProverSchema::new();
+        schema.add_bigquery_table("p.d.orders", &meta);
+        let t = schema.table("orders").unwrap();
+        assert_eq!(t.columns, vec!["id", "customer_id"]);
+        assert_eq!(t.type_of("ID"), Some("INT64"));
+        assert!(t.is_not_null("id"));
+        assert_eq!(t.unique_keys, vec![vec!["id".to_string()]]);
+        assert_eq!(t.foreign_keys[0].parent, "p.d.customers");
+        assert_eq!(schema.notes().len(), 1);
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let schema = ProverSchema::new().with_table(
+            "d.t",
+            TableSchema::new(["a", "b"])
+                .with_not_null(["a"])
+                .with_unique_key(["a"]),
+        );
+        let text = serde_json::to_string(&schema).unwrap();
+        let back = ProverSchema::from_json(&text).unwrap();
+        assert_eq!(back, schema);
+    }
+}

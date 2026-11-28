@@ -1,0 +1,24 @@
+[package]
+name = "kumosql-prover"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Sound BigQuery SQL equivalence proving for KumoSQL-Rust: canonicalization, a 3-valued predicate solver, conditional proofs, counterexamples, difference surfaces, tie determinism, subquery lifting, containment and synthetic-data checks"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+ordered-float.workspace = true
+rust_decimal.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

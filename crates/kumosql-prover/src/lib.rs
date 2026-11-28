@@ -1,0 +1,71 @@
+//! Sound equivalence proving for BigQuery SQL.
+//!
+//! Unknown is always preferred to wrong: [`EquivalenceStatus::Proven`] is returned only when
+//! every step is sound under BigQuery's bag semantics and three-valued logic, and every fact or
+//! modeling assumption a proof rests on is listed with it. A
+//! [`EquivalenceStatus::NotEquivalent`] answer comes with a counterexample database checked by
+//! evaluation (or a difference in the output columns).
+//!
+//! * [`canonical`]: the canonicalizer (CTE inlining, alpha-renaming, predicate and join
+//!   normalization, derived-table merging, `DISTINCT`/`GROUP BY`/set-operation algebra);
+//! * [`equivalence`]: [`prove_equivalent`], [`prove_statements`] (scripts, SQLX) and
+//!   [`build_bag_verifier_sql`];
+//! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
+//!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
+//! * [`smt`]: the query-level prover with conditional proofs (NOT NULL, unique and foreign-key
+//!   conditions with `check_sql`) and checked counterexamples;
+//! * [`difference_surface`]: verified "equivalent except when P" predicates;
+//! * [`tie_determinism`]: results that depend on how ties are broken;
+//! * [`lift_subqueries`]: inline `FROM` subqueries lifted into CTEs;
+//! * [`containment`]: query containment (bags and sets);
+//! * [`synthetic`]: seeded synthetic datasets and a pluggable [`QueryRunner`] so an executing
+//!   evaluator (`kumosql-eval`) can confirm or refute results;
+//! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.
+
+pub mod canonical;
+pub mod containment;
+pub mod difference_surface;
+pub mod equivalence;
+pub mod eval;
+pub mod lift_subqueries;
+pub mod logic;
+pub mod schema;
+pub mod search;
+pub mod smt;
+pub mod synthetic;
+pub mod tie_determinism;
+pub mod util;
+pub mod value;
+pub mod volatile;
+
+pub use canonical::{
+    canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
+};
+pub use containment::{
+    check_containment, check_containment_with, ContainmentResult, ContainmentSemantics,
+    ContainmentStatus,
+};
+pub use difference_surface::{find_difference_surface, DifferenceKind, DifferenceSurface};
+pub use equivalence::{
+    build_bag_verifier_sql, prove_equivalent, prove_statements, EquivalenceResult,
+    EquivalenceStatus, ProveOptions,
+};
+pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
+pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
+pub use logic::{Decision, PredicateFacts, Witness};
+pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
+pub use search::{ColType, Comparison, SearchConfig};
+pub use smt::{
+    prove_equivalent_smt, Condition, ConditionKind, Counterexample, SmtEquivalenceResult,
+    SmtOptions, SmtStatus,
+};
+pub use synthetic::{
+    check_result_equivalence, check_result_equivalence_with_runner, generate_synthetic_dataset,
+    generate_synthetic_dataset_with, BuiltinRunner, QueryOutput, QueryRunner, ResultEquivalence,
+    ResultEquivalenceStatus, RunnerError, SyntheticDataset, SyntheticError, SyntheticOptions,
+    SyntheticSchema, SyntheticTable,
+};
+pub use tie_determinism::{
+    check_query_ties, check_tie_determinism, TieFinding, TieKind, TieReport,
+};
+pub use value::Value;

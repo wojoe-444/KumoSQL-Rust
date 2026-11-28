@@ -1,0 +1,1334 @@
+//! A small decision procedure for SQL predicates under three-valued logic.
+//!
+//! A predicate `P` is encoded as two ordinary formulas, `T(P)` ("P is TRUE") and `F(P)`
+//! ("P is FALSE"); `P` is NULL where neither holds. Value expressions become guarded cases
+//! (`COALESCE`, `CASE` and `IF` split into one case per branch), each either NULL or a linear term
+//! `x + c`. Atoms are
+//!
+//! * `x IS NULL` for a column or other opaque term;
+//! * `a < b`, `a <= b`, `a = b` between linear terms and constants (numbers, strings by rank,
+//!   booleans, dates);
+//! * a boolean term being TRUE;
+//! * opaque predicates (`LIKE`, subqueries, calls the procedure does not read), TRUE or FALSE
+//!   but never both.
+//!
+//! Satisfiability is decided by a DPLL search over the atoms with a theory check at every node:
+//! difference constraints over the rationals (Floyd–Warshall with strictness, integer tightening
+//! for declared INT64 columns) plus disequalities, which over a dense order fail only when the
+//! constraints force equality. Rationals and dense string ranks relax the real domains, so an
+//! UNSAT answer is a proof; a SAT answer is only a candidate counterexample and is reported with
+//! its model, never as a refutation by itself.
+//!
+//! Arithmetic offsets (`x + 1 > y`) are read only for columns declared exact (INT64, NUMERIC):
+//! FLOAT64 addition rounds. Float literals are read as the shortest decimal that round-trips to
+//! their FLOAT64 value, which preserves their order.
+
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use kumosql_sql::ast::*;
+use kumosql_sql::printer::expr_to_sql;
+use rust_decimal::Decimal;
+
+use crate::value::Value;
+
+/// What the procedure may assume about the terms of a predicate (keys are the terms' SQL).
+#[derive(Debug, Clone, Default)]
+pub struct PredicateFacts {
+    /// Terms that are never NULL.
+    pub not_null: HashSet<String>,
+    /// Terms holding whole numbers (INT64).
+    pub integer: HashSet<String>,
+    /// Terms of an exact numeric type (INT64, NUMERIC, BIGNUMERIC): `x + c` is read exactly.
+    pub exact: HashSet<String>,
+}
+
+/// A candidate assignment of the terms of a predicate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Witness {
+    /// Term SQL -> its value (`Value::Null` for NULL).
+    pub values: Vec<(String, Value)>,
+}
+
+/// The outcome of a question to the procedure.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    /// The property holds on every row.
+    Holds,
+    /// The relaxed search found a candidate row breaking it (check it before relying on it).
+    Fails(Option<Witness>),
+    /// No answer: budget exhausted or a construct outside the procedure.
+    Unknown(String),
+}
+
+impl Decision {
+    pub fn holds(&self) -> bool {
+        matches!(self, Decision::Holds)
+    }
+}
+
+/// `T(a) <=> T(b)`: the two predicates keep the same rows in `WHERE`, `ON`, `HAVING`,
+/// `QUALIFY`, `CASE WHEN` and `COUNTIF`.
+pub fn filter_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
+    let mut s = Solver::new(facts);
+    let (ta, _) = s.pred(a);
+    let (tb, _) = s.pred(b);
+    let goal = iff(ta, tb);
+    s.valid(goal)
+}
+
+/// `T(a) <=> T(b)` and `F(a) <=> F(b)`: the predicates are equal as three-valued values.
+pub fn equivalent_3vl(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
+    let mut s = Solver::new(facts);
+    let (ta, fa) = s.pred(a);
+    let (tb, fb) = s.pred(b);
+    let goal = and(vec![iff(ta, tb), iff(fa, fb)]);
+    s.valid(goal)
+}
+
+/// `T(a) => T(b)`: every row `a` keeps, `b` keeps.
+pub fn implies(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
+    let mut s = Solver::new(facts);
+    let (ta, _) = s.pred(a);
+    let (tb, _) = s.pred(b);
+    s.valid(or(vec![not(ta), tb]))
+}
+
+/// `NOT T(a)`: no row makes `a` TRUE (`UNSAT(a)`).
+pub fn never_true(a: &Expr, facts: &PredicateFacts) -> Decision {
+    let mut s = Solver::new(facts);
+    let (ta, _) = s.pred(a);
+    s.valid(not(ta))
+}
+
+/// No row makes both `a` and `b` TRUE.
+pub fn disjoint(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
+    let both = Expr::binary(a.clone(), BinaryOperator::And, b.clone());
+    never_true(&both, facts)
+}
+
+/// Parse two predicates and ask [`filter_equivalent`].
+pub fn filter_equivalent_sql(a: &str, b: &str, facts: &PredicateFacts) -> Decision {
+    match (kumosql_sql::parse_expr(a), kumosql_sql::parse_expr(b)) {
+        (Ok(x), Ok(y)) => filter_equivalent(&x, &y, facts),
+        _ => Decision::Unknown("a predicate does not parse".into()),
+    }
+}
+
+// ------------------------------------------------------------------ formulas
+
+#[derive(Debug, Clone, PartialEq)]
+enum F {
+    True,
+    False,
+    Lit(usize, bool),
+    And(Vec<F>),
+    Or(Vec<F>),
+}
+
+fn and(items: Vec<F>) -> F {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            F::True => {}
+            F::False => return F::False,
+            F::And(inner) => out.extend(inner),
+            other => out.push(other),
+        }
+    }
+    match out.len() {
+        0 => F::True,
+        1 => out.pop().expect("one"),
+        _ => F::And(out),
+    }
+}
+
+fn or(items: Vec<F>) -> F {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            F::False => {}
+            F::True => return F::True,
+            F::Or(inner) => out.extend(inner),
+            other => out.push(other),
+        }
+    }
+    match out.len() {
+        0 => F::False,
+        1 => out.pop().expect("one"),
+        _ => F::Or(out),
+    }
+}
+
+fn not(f: F) -> F {
+    match f {
+        F::True => F::False,
+        F::False => F::True,
+        F::Lit(a, p) => F::Lit(a, !p),
+        F::And(items) => or(items.into_iter().map(not).collect()),
+        F::Or(items) => and(items.into_iter().map(not).collect()),
+    }
+}
+
+fn iff(a: F, b: F) -> F {
+    or(vec![
+        and(vec![a.clone(), b.clone()]),
+        and(vec![not(a), not(b)]),
+    ])
+}
+
+fn eval(f: &F, assign: &[Option<bool>]) -> Option<bool> {
+    match f {
+        F::True => Some(true),
+        F::False => Some(false),
+        F::Lit(a, p) => assign[*a].map(|v| v == *p),
+        F::And(items) => {
+            let mut all = true;
+            for i in items {
+                match eval(i, assign) {
+                    Some(false) => return Some(false),
+                    None => all = false,
+                    Some(true) => {}
+                }
+            }
+            all.then_some(true)
+        }
+        F::Or(items) => {
+            let mut none = true;
+            for i in items {
+                match eval(i, assign) {
+                    Some(true) => return Some(true),
+                    None => none = false,
+                    Some(false) => {}
+                }
+            }
+            none.then_some(false)
+        }
+    }
+}
+
+fn first_open(f: &F, assign: &[Option<bool>]) -> Option<usize> {
+    match f {
+        F::True | F::False => None,
+        F::Lit(a, _) => assign[*a].is_none().then_some(*a),
+        F::And(items) | F::Or(items) => {
+            for i in items {
+                if eval(i, assign).is_none() {
+                    if let Some(a) = first_open(i, assign) {
+                        return Some(a);
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+// ------------------------------------------------------------------ atoms
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Sort {
+    Unknown,
+    Num,
+    Str,
+    Bool,
+    Date,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Konst {
+    Num(Decimal),
+    Str(String),
+    Bool(bool),
+    Date(i64),
+}
+
+impl Konst {
+    fn sort(&self) -> Sort {
+        match self {
+            Konst::Num(_) => Sort::Num,
+            Konst::Str(_) => Sort::Str,
+            Konst::Bool(_) => Sort::Bool,
+            Konst::Date(_) => Sort::Date,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Lin {
+    Var(usize, Decimal),
+    Const(Konst),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Op {
+    Lt,
+    Le,
+    Eq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Atom {
+    Null(usize),
+    Cmp(Lin, Op, Lin),
+    BoolTrue(usize),
+    Opaque(String, bool),
+}
+
+struct Term {
+    key: String,
+    sort: Sort,
+    integer: bool,
+}
+
+/// A value: guarded cases, `None` standing for NULL. The guards are exclusive and exhaustive.
+type Val = Vec<(F, Option<Lin>)>;
+
+const MAX_CASES: usize = 24;
+const MAX_NODES: usize = 200_000;
+
+struct Solver<'f> {
+    facts: &'f PredicateFacts,
+    atoms: Vec<Atom>,
+    index: HashMap<Atom, usize>,
+    terms: Vec<Term>,
+    term_index: HashMap<String, usize>,
+    axioms: Vec<F>,
+    problem: Option<String>,
+    strings: Vec<String>,
+}
+
+impl<'f> Solver<'f> {
+    fn new(facts: &'f PredicateFacts) -> Self {
+        Solver {
+            facts,
+            atoms: Vec::new(),
+            index: HashMap::new(),
+            terms: Vec::new(),
+            term_index: HashMap::new(),
+            axioms: Vec::new(),
+            problem: None,
+            strings: Vec::new(),
+        }
+    }
+
+    fn atom(&mut self, atom: Atom) -> F {
+        if let Atom::Cmp(Lin::Const(a), op, Lin::Const(b)) = &atom {
+            if let Some(v) = compare_consts(a, *op, b) {
+                return if v { F::True } else { F::False };
+            }
+        }
+        let id = match self.index.get(&atom) {
+            Some(id) => *id,
+            None => {
+                let id = self.atoms.len();
+                self.atoms.push(atom.clone());
+                self.index.insert(atom, id);
+                id
+            }
+        };
+        F::Lit(id, true)
+    }
+
+    fn term(&mut self, key: String) -> usize {
+        if let Some(id) = self.term_index.get(&key) {
+            return *id;
+        }
+        let id = self.terms.len();
+        let integer = self.facts.integer.contains(&key);
+        self.terms.push(Term {
+            key: key.clone(),
+            sort: if integer { Sort::Num } else { Sort::Unknown },
+            integer,
+        });
+        self.term_index.insert(key.clone(), id);
+        if self.facts.not_null.contains(&key) {
+            let null = self.atom(Atom::Null(id));
+            self.axioms.push(not(null));
+        }
+        id
+    }
+
+    fn set_sort(&mut self, lin: &Lin, sort: Sort) {
+        if let Lin::Var(t, _) = lin {
+            let term = &mut self.terms[*t];
+            if term.sort == Sort::Unknown {
+                term.sort = sort;
+            } else if term.sort != sort {
+                self.problem = Some(format!("{} is compared with values of two types", term.key));
+            }
+        }
+    }
+
+    fn lin_sort(&self, lin: &Lin) -> Sort {
+        match lin {
+            Lin::Var(t, _) => self.terms[*t].sort,
+            Lin::Const(k) => k.sort(),
+        }
+    }
+
+    // ------------------------------------------------------------ encoding
+
+    fn opaque_val(&mut self, e: &Expr) -> Val {
+        let key = expr_to_sql(e);
+        let t = self.term(key);
+        let null = self.atom(Atom::Null(t));
+        vec![
+            (not(null.clone()), Some(Lin::Var(t, Decimal::ZERO))),
+            (null, None),
+        ]
+    }
+
+    fn val(&mut self, e: &Expr) -> Val {
+        match e.unnested() {
+            Expr::Literal(Literal::Null) => vec![(F::True, None)],
+            Expr::Literal(lit) => match konst(lit) {
+                Some(k) => vec![(F::True, Some(Lin::Const(k)))],
+                None => self.opaque_val(e),
+            },
+            Expr::UnaryOp {
+                op: UnaryOperator::Minus,
+                expr,
+            } => match expr.unnested() {
+                Expr::Literal(lit) => match konst(lit) {
+                    Some(Konst::Num(d)) => vec![(F::True, Some(Lin::Const(Konst::Num(-d))))],
+                    _ => self.opaque_val(e),
+                },
+                _ => self.opaque_val(e),
+            },
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) => {
+                self.opaque_val(e)
+            }
+            Expr::BinaryOp {
+                left,
+                op: op @ (BinaryOperator::Plus | BinaryOperator::Minus),
+                right,
+            } => {
+                // x + c with an exact x
+                let (var, c, sign) = match (konst_of(right), konst_of(left)) {
+                    (Some(Konst::Num(c)), _) => {
+                        (left, c, if *op == BinaryOperator::Plus { 1 } else { -1 })
+                    }
+                    (_, Some(Konst::Num(c))) if *op == BinaryOperator::Plus => (right, c, 1),
+                    _ => return self.opaque_val(e),
+                };
+                let key = expr_to_sql(var);
+                let simple = matches!(
+                    var.unnested(),
+                    Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+                );
+                if !simple || !self.facts.exact.contains(&key) {
+                    return self.opaque_val(e);
+                }
+                let offset = if sign == 1 { c } else { -c };
+                let base = self.val(var);
+                base.into_iter()
+                    .map(|(g, lin)| {
+                        let lin = lin.map(|l| match l {
+                            Lin::Var(t, d) => Lin::Var(t, d + offset),
+                            other => other,
+                        });
+                        (g, lin)
+                    })
+                    .collect()
+            }
+            Expr::Function(f) if f.over.is_none() && !f.distinct => {
+                let name = f.upper_name();
+                let args: Option<Vec<&Expr>> = f
+                    .args
+                    .iter()
+                    .map(|a| match a {
+                        FunctionArg::Expr(x) => Some(x),
+                        _ => None,
+                    })
+                    .collect();
+                match (name.as_str(), args) {
+                    ("COALESCE" | "IFNULL", Some(args)) if !args.is_empty() => {
+                        let mut out: Val = Vec::new();
+                        let mut pending = F::True;
+                        for (i, a) in args.iter().enumerate() {
+                            let v = self.val(a);
+                            let last = i + 1 == args.len();
+                            let mut next_null = Vec::new();
+                            for (g, lin) in v {
+                                let guard = and(vec![pending.clone(), g]);
+                                match lin {
+                                    Some(l) => out.push((guard, Some(l))),
+                                    None if last => out.push((guard, None)),
+                                    None => next_null.push(guard),
+                                }
+                            }
+                            pending = or(next_null);
+                            if pending == F::False {
+                                break;
+                            }
+                        }
+                        self.capped(out, e)
+                    }
+                    ("IF", Some(args)) if args.len() == 3 => {
+                        let (t, _) = self.pred(args[0]);
+                        let a = self.val(args[1]);
+                        let b = self.val(args[2]);
+                        let mut out = Vec::new();
+                        for (g, l) in a {
+                            out.push((and(vec![t.clone(), g]), l));
+                        }
+                        for (g, l) in b {
+                            out.push((and(vec![not(t.clone()), g]), l));
+                        }
+                        self.capped(out, e)
+                    }
+                    _ => self.opaque_val(e),
+                }
+            }
+            Expr::Case {
+                operand: None,
+                branches,
+                else_result,
+            } => {
+                let mut out = Vec::new();
+                let mut earlier = F::True;
+                for b in branches {
+                    let (t, _) = self.pred(&b.condition);
+                    let here = and(vec![earlier.clone(), t.clone()]);
+                    for (g, l) in self.val(&b.result) {
+                        out.push((and(vec![here.clone(), g]), l));
+                    }
+                    earlier = and(vec![earlier, not(t)]);
+                }
+                match else_result {
+                    Some(x) => {
+                        for (g, l) in self.val(x) {
+                            out.push((and(vec![earlier.clone(), g]), l));
+                        }
+                    }
+                    None => out.push((earlier, None)),
+                }
+                self.capped(out, e)
+            }
+            _ => self.opaque_val(e),
+        }
+    }
+
+    fn capped(&mut self, cases: Val, e: &Expr) -> Val {
+        let cases: Val = cases.into_iter().filter(|(g, _)| *g != F::False).collect();
+        if cases.len() > MAX_CASES {
+            self.opaque_val(e)
+        } else {
+            cases
+        }
+    }
+
+    fn null_of(v: &Val) -> F {
+        or(v.iter()
+            .filter(|(_, l)| l.is_none())
+            .map(|(g, _)| g.clone())
+            .collect())
+    }
+
+    fn compare(&mut self, a: &Val, op: BinaryOperator, b: &Val) -> (F, F) {
+        let mut t = Vec::new();
+        let mut f = Vec::new();
+        for (ga, la) in a {
+            for (gb, lb) in b {
+                let (Some(la), Some(lb)) = (la, lb) else {
+                    continue;
+                };
+                let (sa, sb) = (self.lin_sort(la), self.lin_sort(lb));
+                let sort = match (sa, sb) {
+                    (Sort::Unknown, s) | (s, Sort::Unknown) => s,
+                    (x, y) if x == y => x,
+                    _ => {
+                        self.problem = Some("a comparison of two different types".into());
+                        Sort::Unknown
+                    }
+                };
+                if sort != Sort::Unknown {
+                    self.set_sort(la, sort);
+                    self.set_sort(lb, sort);
+                }
+                if let Lin::Const(Konst::Str(s)) = la {
+                    self.strings.push(s.clone());
+                }
+                if let Lin::Const(Konst::Str(s)) = lb {
+                    self.strings.push(s.clone());
+                }
+                let cmp = match op {
+                    BinaryOperator::Eq => self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())),
+                    BinaryOperator::NotEq => {
+                        not(self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())))
+                    }
+                    BinaryOperator::Lt => self.atom(Atom::Cmp(la.clone(), Op::Lt, lb.clone())),
+                    BinaryOperator::LtEq => self.atom(Atom::Cmp(la.clone(), Op::Le, lb.clone())),
+                    BinaryOperator::Gt => self.atom(Atom::Cmp(lb.clone(), Op::Lt, la.clone())),
+                    _ => self.atom(Atom::Cmp(lb.clone(), Op::Le, la.clone())),
+                };
+                let guard = and(vec![ga.clone(), gb.clone()]);
+                t.push(and(vec![guard.clone(), cmp.clone()]));
+                f.push(and(vec![guard, not(cmp)]));
+            }
+        }
+        (or(t), or(f))
+    }
+
+    fn opaque_pred(&mut self, e: &Expr, two_valued: bool) -> (F, F) {
+        let key = expr_to_sql(e);
+        let t = self.atom(Atom::Opaque(key.clone(), true));
+        if two_valued {
+            return (t.clone(), not(t));
+        }
+        let f = self.atom(Atom::Opaque(key, false));
+        self.axioms.push(not(and(vec![t.clone(), f.clone()])));
+        (t, f)
+    }
+
+    /// `(T(e), F(e))`.
+    fn pred(&mut self, e: &Expr) -> (F, F) {
+        match e.unnested() {
+            Expr::Literal(Literal::Bool(true)) => (F::True, F::False),
+            Expr::Literal(Literal::Bool(false)) => (F::False, F::True),
+            Expr::Literal(Literal::Null) => (F::False, F::False),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                let (lt, lf) = self.pred(left);
+                let (rt, rf) = self.pred(right);
+                (and(vec![lt, rt]), or(vec![lf, rf]))
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Or,
+                right,
+            } => {
+                let (lt, lf) = self.pred(left);
+                let (rt, rf) = self.pred(right);
+                (or(vec![lt, rt]), and(vec![lf, rf]))
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => {
+                let (t, f) = self.pred(expr);
+                (f, t)
+            }
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ) =>
+            {
+                if is_predicate_shaped(left) || is_predicate_shaped(right) {
+                    return self.opaque_pred(e, false);
+                }
+                let a = self.val(left);
+                let b = self.val(right);
+                self.compare(&a, *op, &b)
+            }
+            Expr::IsNull { expr, negated } => {
+                let null = if is_predicate_shaped(expr) {
+                    let (t, f) = self.pred(expr);
+                    and(vec![not(t), not(f)])
+                } else {
+                    let v = self.val(expr);
+                    Self::null_of(&v)
+                };
+                if *negated {
+                    (not(null.clone()), null)
+                } else {
+                    (null.clone(), not(null))
+                }
+            }
+            Expr::IsBool {
+                expr,
+                value,
+                negated,
+            } => {
+                let (t, f) = self.pred(expr);
+                let hit = match value {
+                    Some(true) => t,
+                    Some(false) => f,
+                    None => and(vec![not(t), not(f)]),
+                };
+                if *negated {
+                    (not(hit.clone()), hit)
+                } else {
+                    (hit.clone(), not(hit))
+                }
+            }
+            Expr::IsDistinctFrom {
+                left,
+                right,
+                negated,
+            } => {
+                let a = self.val(left);
+                let b = self.val(right);
+                let (eq, _) = self.compare(&a, BinaryOperator::Eq, &b);
+                let both_null = and(vec![Self::null_of(&a), Self::null_of(&b)]);
+                let same = or(vec![eq, both_null]);
+                if *negated {
+                    (same.clone(), not(same))
+                } else {
+                    (not(same.clone()), same)
+                }
+            }
+            Expr::InList {
+                expr,
+                list,
+                negated,
+            } => {
+                if list.is_empty() {
+                    return self.opaque_pred(e, false);
+                }
+                let mut disj = Vec::new();
+                for item in list {
+                    disj.push(Expr::binary(
+                        (**expr).clone(),
+                        BinaryOperator::Eq,
+                        item.clone(),
+                    ));
+                }
+                let mut acc = disj.pop().expect("item");
+                while let Some(x) = disj.pop() {
+                    acc = Expr::binary(x, BinaryOperator::Or, acc);
+                }
+                let (t, f) = self.pred(&acc);
+                if *negated {
+                    (f, t)
+                } else {
+                    (t, f)
+                }
+            }
+            Expr::Between {
+                expr,
+                negated,
+                low,
+                high,
+            } => {
+                let range = Expr::binary(
+                    Expr::binary((**expr).clone(), BinaryOperator::GtEq, (**low).clone()),
+                    BinaryOperator::And,
+                    Expr::binary((**expr).clone(), BinaryOperator::LtEq, (**high).clone()),
+                );
+                let (t, f) = self.pred(&range);
+                if *negated {
+                    (f, t)
+                } else {
+                    (t, f)
+                }
+            }
+            Expr::Case { .. } => {
+                // a boolean CASE: TRUE where the chosen branch is TRUE
+                self.bool_cases(e)
+            }
+            Expr::Function(f)
+                if f.upper_name() == "IF" && f.args.len() == 3 && f.over.is_none() =>
+            {
+                self.bool_cases(e)
+            }
+            Expr::Function(f)
+                if matches!(f.upper_name().as_str(), "COALESCE" | "IFNULL") && f.over.is_none() =>
+            {
+                self.bool_cases(e)
+            }
+            Expr::Exists(_) => self.opaque_pred(e, true),
+            Expr::Like { expr, .. } => {
+                let (t, f) = self.opaque_pred(e, false);
+                // NULL LIKE p is NULL
+                let v = self.val(expr);
+                let null = Self::null_of(&v);
+                self.axioms.push(or(vec![
+                    not(null),
+                    and(vec![not(t.clone()), not(f.clone())]),
+                ]));
+                (t, f)
+            }
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) => {
+                let key = expr_to_sql(e);
+                let id = self.term(key);
+                if self.terms[id].sort == Sort::Unknown {
+                    self.terms[id].sort = Sort::Bool;
+                } else if self.terms[id].sort != Sort::Bool {
+                    self.problem = Some("a non-boolean column used as a predicate".into());
+                }
+                let null = self.atom(Atom::Null(id));
+                let truth = self.atom(Atom::BoolTrue(id));
+                (
+                    and(vec![not(null.clone()), truth.clone()]),
+                    and(vec![not(null), not(truth)]),
+                )
+            }
+            _ => self.opaque_pred(e, false),
+        }
+    }
+
+    /// A boolean-valued CASE/IF/COALESCE: read the branches as predicates.
+    fn bool_cases(&mut self, e: &Expr) -> (F, F) {
+        match e.unnested() {
+            Expr::Case {
+                operand: None,
+                branches,
+                else_result,
+            } => {
+                let mut t = Vec::new();
+                let mut f = Vec::new();
+                let mut earlier = F::True;
+                for b in branches {
+                    let (ct, _) = self.pred(&b.condition);
+                    let (rt, rf) = self.pred(&b.result);
+                    let here = and(vec![earlier.clone(), ct.clone()]);
+                    t.push(and(vec![here.clone(), rt]));
+                    f.push(and(vec![here, rf]));
+                    earlier = and(vec![earlier, not(ct)]);
+                }
+                if let Some(x) = else_result {
+                    let (rt, rf) = self.pred(x);
+                    t.push(and(vec![earlier.clone(), rt]));
+                    f.push(and(vec![earlier, rf]));
+                }
+                (or(t), or(f))
+            }
+            Expr::Function(func) if func.upper_name() == "IF" => {
+                let args: Vec<&Expr> = func
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        FunctionArg::Expr(x) => Some(x),
+                        _ => None,
+                    })
+                    .collect();
+                if args.len() != 3 {
+                    return self.opaque_pred(e, false);
+                }
+                let (ct, _) = self.pred(args[0]);
+                let (at, af) = self.pred(args[1]);
+                let (bt, bf) = self.pred(args[2]);
+                (
+                    or(vec![
+                        and(vec![ct.clone(), at]),
+                        and(vec![not(ct.clone()), bt]),
+                    ]),
+                    or(vec![and(vec![ct.clone(), af]), and(vec![not(ct), bf])]),
+                )
+            }
+            Expr::Function(func) => {
+                // COALESCE of predicates: the first non-NULL one
+                let args: Vec<&Expr> = func
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        FunctionArg::Expr(x) => Some(x),
+                        _ => None,
+                    })
+                    .collect();
+                let mut t = Vec::new();
+                let mut f = Vec::new();
+                let mut earlier = F::True;
+                for a in args {
+                    let (at, af) = self.pred(a);
+                    t.push(and(vec![earlier.clone(), at.clone()]));
+                    f.push(and(vec![earlier.clone(), af.clone()]));
+                    earlier = and(vec![earlier, not(at), not(af)]);
+                }
+                (or(t), or(f))
+            }
+            _ => self.opaque_pred(e, false),
+        }
+    }
+
+    // ------------------------------------------------------------ search
+
+    fn valid(&mut self, goal: F) -> Decision {
+        if let Some(p) = &self.problem {
+            return Decision::Unknown(p.clone());
+        }
+        let mut parts = self.axioms.clone();
+        parts.push(not(goal));
+        let formula = and(parts);
+        let mut assign = vec![None; self.atoms.len()];
+        let mut nodes = 0usize;
+        self.strings.sort();
+        self.strings.dedup();
+        match self.search(&formula, &mut assign, &mut nodes) {
+            Err(()) => Decision::Unknown("the search budget ran out".into()),
+            Ok(None) => Decision::Holds,
+            Ok(Some(model)) => Decision::Fails(self.witness(&model)),
+        }
+    }
+
+    fn search(
+        &self,
+        f: &F,
+        assign: &mut Vec<Option<bool>>,
+        nodes: &mut usize,
+    ) -> Result<Option<Vec<Option<bool>>>, ()> {
+        *nodes += 1;
+        if *nodes > MAX_NODES {
+            return Err(());
+        }
+        match eval(f, assign) {
+            Some(false) => Ok(None),
+            Some(true) => Ok(self.consistent(assign).then(|| assign.clone())),
+            None => {
+                if !self.consistent(assign) {
+                    return Ok(None);
+                }
+                // unreachable for a well-formed formula; never read it as UNSAT
+                let Some(atom) = first_open(f, assign) else {
+                    return Err(());
+                };
+                for value in [true, false] {
+                    assign[atom] = Some(value);
+                    if let Some(m) = self.search(f, assign, nodes)? {
+                        assign[atom] = None;
+                        return Ok(Some(m));
+                    }
+                }
+                assign[atom] = None;
+                Ok(None)
+            }
+        }
+    }
+
+    fn rank(&self, s: &str) -> Decimal {
+        let i = self
+            .strings
+            .binary_search_by(|x| x.as_str().cmp(s))
+            .unwrap_or(0);
+        Decimal::from(2 * i as i64)
+    }
+
+    fn const_value(&self, k: &Konst) -> Decimal {
+        match k {
+            Konst::Num(d) => *d,
+            Konst::Str(s) => self.rank(s),
+            Konst::Bool(b) => Decimal::from(*b as i64),
+            Konst::Date(d) => Decimal::from(*d),
+        }
+    }
+
+    /// Difference constraints of the assigned comparison literals: edges `(from, to, w, strict)`
+    /// meaning `x_to - x_from <= w` (or `<`), plus disequalities `(a, b, c)`: `x_a - x_b != c`.
+    #[allow(clippy::type_complexity)]
+    fn constraints(
+        &self,
+        assign: &[Option<bool>],
+    ) -> Option<(
+        Vec<(usize, usize, Decimal, bool)>,
+        Vec<(usize, usize, Decimal)>,
+        Vec<bool>,
+    )> {
+        // node 0 is the constant zero; term t is node t + 1
+        let n = self.terms.len() + 1;
+        let mut integer = vec![true; n];
+        for (i, t) in self.terms.iter().enumerate() {
+            integer[i + 1] = t.integer || matches!(t.sort, Sort::Bool | Sort::Date);
+        }
+        let mut edges = Vec::new();
+        let mut diseq = Vec::new();
+        for (id, value) in assign.iter().enumerate() {
+            let Some(value) = value else { continue };
+            let Atom::Cmp(l, op, r) = &self.atoms[id] else {
+                continue;
+            };
+            let (a, ca) = match l {
+                Lin::Var(t, d) => (t + 1, *d),
+                Lin::Const(k) => (0, self.const_value(k)),
+            };
+            let (b, cb) = match r {
+                Lin::Var(t, d) => (t + 1, *d),
+                Lin::Const(k) => (0, self.const_value(k)),
+            };
+            // x_a + ca (op) x_b + cb  ->  x_a - x_b (op) cb - ca
+            let c = cb.checked_sub(ca)?;
+            match (op, value) {
+                (Op::Lt, true) => edges.push((b, a, c, true)),
+                (Op::Le, true) => edges.push((b, a, c, false)),
+                (Op::Lt, false) => edges.push((a, b, -c, false)), // x_b - x_a <= -c
+                (Op::Le, false) => edges.push((a, b, -c, true)),
+                (Op::Eq, true) => {
+                    edges.push((b, a, c, false));
+                    edges.push((a, b, -c, false));
+                }
+                (Op::Eq, false) => diseq.push((a, b, c)),
+            }
+        }
+        Some((edges, diseq, integer))
+    }
+
+    fn consistent(&self, assign: &[Option<bool>]) -> bool {
+        self.solve(assign).is_some()
+    }
+
+    /// Shortest-path distances when the assigned literals are consistent.
+    fn solve(&self, assign: &[Option<bool>]) -> Option<Distances> {
+        let (edges, diseq, integer) = self.constraints(assign)?;
+        let n = self.terms.len() + 1;
+        let mut d: Vec<Vec<Option<(Decimal, u32)>>> = vec![vec![None; n]; n];
+        for (i, row) in d.iter_mut().enumerate() {
+            row[i] = Some((Decimal::ZERO, 0));
+        }
+        for (from, to, w, strict) in edges {
+            let mut weight = (w, strict as u32);
+            if integer[from] && integer[to] {
+                // whole numbers: x < c is x <= ceil(c) - 1, x <= c is x <= floor(c)
+                weight = if strict {
+                    (w.ceil() - Decimal::ONE, 0)
+                } else {
+                    (w.floor(), 0)
+                };
+            }
+            let slot = &mut d[from][to];
+            if slot.map_or(true, |cur| less(weight, cur)) {
+                *slot = Some(weight);
+            }
+        }
+        for k in 0..n {
+            for i in 0..n {
+                let Some(ik) = d[i][k] else { continue };
+                for j in 0..n {
+                    let Some(kj) = d[k][j] else { continue };
+                    let sum = (ik.0.checked_add(kj.0)?, ik.1 + kj.1);
+                    let sum = if integer[i] && integer[j] && sum.1 > 0 {
+                        (sum.0.ceil() - Decimal::ONE, 0)
+                    } else {
+                        sum
+                    };
+                    if d[i][j].map_or(true, |cur| less(sum, cur)) {
+                        d[i][j] = Some(sum);
+                    }
+                }
+            }
+        }
+        for (i, row) in d.iter().enumerate() {
+            if let Some((w, eps)) = row[i] {
+                if w < Decimal::ZERO || (w == Decimal::ZERO && eps > 0) {
+                    return None;
+                }
+            }
+        }
+        for (a, b, c) in diseq {
+            // forced x_a - x_b = c: upper bound d[b][a] = c (non-strict) and lower bound -d[a][b] = c
+            if let (Some(up), Some(down)) = (d[b][a], d[a][b]) {
+                if up.1 == 0 && down.1 == 0 && up.0 == c && -down.0 == c {
+                    return None;
+                }
+            }
+        }
+        Some(d)
+    }
+
+    fn witness(&self, assign: &[Option<bool>]) -> Option<Witness> {
+        let d = self.solve(assign)?;
+        let mut values = Vec::new();
+        for (i, term) in self.terms.iter().enumerate() {
+            let null = self
+                .index
+                .get(&Atom::Null(i))
+                .and_then(|id| assign[*id])
+                .unwrap_or(false);
+            if null {
+                values.push((term.key.clone(), Value::Null));
+                continue;
+            }
+            let value = match term.sort {
+                Sort::Bool => {
+                    let t = self
+                        .index
+                        .get(&Atom::BoolTrue(i))
+                        .and_then(|id| assign[*id])
+                        .unwrap_or(true);
+                    Value::Bool(t)
+                }
+                Sort::Num | Sort::Unknown | Sort::Str | Sort::Date => {
+                    // the largest value the constraints allow below zero-anchored bounds
+                    let upper = d[0][i + 1];
+                    let lower = d[i + 1][0].map(|(w, e)| (-w, e));
+                    let v = match (lower, upper) {
+                        (Some((lo, le)), Some((hi, he))) => {
+                            if le == 0 {
+                                lo
+                            } else if he == 0 {
+                                hi
+                            } else {
+                                (lo + hi) / Decimal::TWO
+                            }
+                        }
+                        (Some((lo, le)), None) => {
+                            lo + if le > 0 { Decimal::ONE } else { Decimal::ZERO }
+                        }
+                        (None, Some((hi, he))) => {
+                            hi - if he > 0 { Decimal::ONE } else { Decimal::ZERO }
+                        }
+                        (None, None) => Decimal::ZERO,
+                    };
+                    match term.sort {
+                        Sort::Str => {
+                            let idx = v / Decimal::TWO;
+                            if !idx.fract().is_zero() {
+                                return None;
+                            }
+                            let idx: usize = idx.to_string().parse().ok()?;
+                            Value::Str(self.strings.get(idx)?.clone())
+                        }
+                        Sort::Date => Value::Date(v.to_string().parse().ok()?),
+                        _ => {
+                            if v.fract().is_zero() {
+                                Value::Int(v.to_string().parse().ok()?)
+                            } else if term.integer {
+                                return None;
+                            } else {
+                                Value::Float(v.to_string().parse().ok()?)
+                            }
+                        }
+                    }
+                }
+            };
+            values.push((term.key.clone(), value));
+        }
+        Some(Witness { values })
+    }
+}
+
+/// All-pairs shortest paths: `(weight, strict steps)` per pair, `None` when unbounded.
+type Distances = Vec<Vec<Option<(Decimal, u32)>>>;
+
+fn less(a: (Decimal, u32), b: (Decimal, u32)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 > b.1)
+}
+
+fn compare_consts(a: &Konst, op: Op, b: &Konst) -> Option<bool> {
+    let ord = match (a, b) {
+        (Konst::Num(x), Konst::Num(y)) => x.cmp(y),
+        (Konst::Str(x), Konst::Str(y)) => x.cmp(y),
+        (Konst::Bool(x), Konst::Bool(y)) => x.cmp(y),
+        (Konst::Date(x), Konst::Date(y)) => x.cmp(y),
+        _ => return None,
+    };
+    Some(match op {
+        Op::Lt => ord.is_lt(),
+        Op::Le => ord.is_le(),
+        Op::Eq => ord.is_eq(),
+    })
+}
+
+fn is_predicate_shaped(e: &Expr) -> bool {
+    matches!(
+        e.unnested(),
+        Expr::Literal(Literal::Bool(_))
+            | Expr::BinaryOp {
+                op: BinaryOperator::And
+                    | BinaryOperator::Or
+                    | BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                ..
+            }
+            | Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                ..
+            }
+            | Expr::IsNull { .. }
+            | Expr::IsBool { .. }
+            | Expr::InList { .. }
+            | Expr::InSubquery { .. }
+            | Expr::Exists(_)
+            | Expr::Like { .. }
+            | Expr::Between { .. }
+    )
+}
+
+fn konst_of(e: &Expr) -> Option<Konst> {
+    match e.unnested() {
+        Expr::Literal(lit) => konst(lit),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => match expr.unnested() {
+            Expr::Literal(lit) => match konst(lit)? {
+                Konst::Num(d) => Some(Konst::Num(-d)),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A literal as a constant of the procedure; `None` for one it does not read.
+fn konst(lit: &Literal) -> Option<Konst> {
+    match lit {
+        Literal::Int(text) => {
+            let v: i64 =
+                if let Some(h) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                    i64::from_str_radix(h, 16).ok()?
+                } else {
+                    text.parse().ok()?
+                };
+            Some(Konst::Num(Decimal::from(v)))
+        }
+        Literal::Float(text) => {
+            let v: f64 = text.parse().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
+            let shortest = format!("{v:?}");
+            if shortest.contains('e') || shortest.contains('E') {
+                return Decimal::from_scientific(&shortest).ok().map(Konst::Num);
+            }
+            Decimal::from_str(&shortest).ok().map(Konst::Num)
+        }
+        Literal::Numeric(text) | Literal::BigNumeric(text) => {
+            Decimal::from_str(text.trim()).ok().map(Konst::Num)
+        }
+        Literal::String(s) => Some(Konst::Str(s.value.clone())),
+        Literal::Bool(b) => Some(Konst::Bool(*b)),
+        Literal::Date(text) => crate::value::parse_date(text).map(|d| Konst::Date(d as i64)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumosql_sql::parse_expr;
+
+    fn facts() -> PredicateFacts {
+        PredicateFacts::default()
+    }
+
+    fn fe(a: &str, b: &str) -> Decision {
+        filter_equivalent(&parse_expr(a).unwrap(), &parse_expr(b).unwrap(), &facts())
+    }
+
+    fn eq3(a: &str, b: &str) -> Decision {
+        equivalent_3vl(&parse_expr(a).unwrap(), &parse_expr(b).unwrap(), &facts())
+    }
+
+    #[test]
+    fn boolean_identities() {
+        assert!(eq3("NOT (a = 1 OR b = 2)", "a <> 1 AND b <> 2").holds());
+        assert!(eq3("a BETWEEN 1 AND 5", "a >= 1 AND a <= 5").holds());
+        assert!(eq3("a IN (1, 2)", "a = 1 OR a = 2").holds());
+        assert!(eq3("x = 1 AND y = 2", "y = 2 AND x = 1").holds());
+        assert!(eq3("NOT NOT p", "p").holds());
+    }
+
+    #[test]
+    fn filter_vs_three_valued() {
+        // in WHERE, x IS NOT NULL AND x = 1 keeps the same rows as x = 1 ...
+        assert!(fe("x IS NOT NULL AND x = 1", "x = 1").holds());
+        // ... but as values they differ when x is NULL (FALSE vs NULL)
+        assert!(matches!(
+            eq3("x IS NOT NULL AND x = 1", "x = 1"),
+            Decision::Fails(_)
+        ));
+        // the NOT IN trap: NOT (x IN (1, NULL)) is never TRUE
+        assert!(never_true(&parse_expr("x NOT IN (1, NULL)").unwrap(), &facts()).holds());
+    }
+
+    #[test]
+    fn arithmetic_ranges() {
+        assert!(fe("a > 1 AND a > 2", "a > 2").holds());
+        assert!(implies(
+            &parse_expr("a > 10").unwrap(),
+            &parse_expr("a > 5").unwrap(),
+            &facts()
+        )
+        .holds());
+        assert!(!implies(
+            &parse_expr("a > 5").unwrap(),
+            &parse_expr("a > 10").unwrap(),
+            &facts()
+        )
+        .holds());
+        assert!(disjoint(
+            &parse_expr("a < 1").unwrap(),
+            &parse_expr("a > 2").unwrap(),
+            &facts()
+        )
+        .holds());
+        assert!(fe("a < b AND b < c AND a >= c", "FALSE").holds());
+        // strings by order
+        assert!(implies(
+            &parse_expr("s = 'b'").unwrap(),
+            &parse_expr("s > 'a'").unwrap(),
+            &facts()
+        )
+        .holds());
+        // whole numbers only with a declared INT64 column
+        assert!(!fe("a > 5", "a >= 6").holds());
+        let mut f = facts();
+        f.integer.insert("a".into());
+        assert!(filter_equivalent(
+            &parse_expr("a > 5").unwrap(),
+            &parse_expr("a >= 6").unwrap(),
+            &f
+        )
+        .holds());
+    }
+
+    #[test]
+    fn not_null_facts() {
+        assert!(!fe("x IS NOT NULL", "TRUE").holds());
+        let mut f = facts();
+        f.not_null.insert("x".into());
+        assert!(filter_equivalent(
+            &parse_expr("x IS NOT NULL").unwrap(),
+            &parse_expr("TRUE").unwrap(),
+            &f
+        )
+        .holds());
+    }
+
+    #[test]
+    fn coalesce_and_case_values() {
+        assert!(eq3("COALESCE(a, 0) > 0", "a > 0").eq(&eq3("COALESCE(a, 0) > 0", "a > 0")));
+        assert!(fe("COALESCE(a, 0) > 0", "a > 0").holds());
+        assert!(!eq3("COALESCE(a, 0) > 0", "a > 0").holds());
+        assert!(fe("CASE WHEN a > 1 THEN TRUE ELSE FALSE END", "a > 1").holds());
+        assert!(fe(
+            "IF(a > 1, b, c) = 1",
+            "(a > 1 AND b = 1) OR (NOT (a > 1) AND c = 1) OR (a IS NULL AND c = 1)"
+        )
+        .holds());
+    }
+
+    #[test]
+    fn witnesses_are_reported() {
+        match fe("a > 5", "a > 10") {
+            Decision::Fails(Some(w)) => {
+                let v = &w.values[0].1;
+                assert!(matches!(v, Value::Int(_) | Value::Float(_)), "{w:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn opaque_predicates_are_consistent() {
+        assert!(fe("name LIKE 'a%' AND x = 1", "x = 1 AND name LIKE 'a%'").holds());
+        assert!(!fe("name LIKE 'a%'", "name LIKE 'b%'").holds());
+        assert!(fe("EXISTS (SELECT 1) OR NOT EXISTS (SELECT 1)", "TRUE").holds());
+    }
+
+    #[test]
+    fn float_literals_keep_order() {
+        assert!(fe("x > 0.1 AND x <= 0.1", "FALSE").holds());
+        assert!(implies(
+            &parse_expr("x > 0.3").unwrap(),
+            &parse_expr("x > 0.29").unwrap(),
+            &facts()
+        )
+        .holds());
+    }
+}

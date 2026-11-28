@@ -1,0 +1,618 @@
+//! The equivalence prover's public entry points.
+//!
+//! [`prove_equivalent`] proves two queries return the same rows (as bags, or as sequences with
+//! `ignore_row_order: false`), refutes them with a checked counterexample, or answers
+//! [`EquivalenceStatus::Unknown`]. Unknown is always preferred to wrong: a proof needs every step
+//! to be sound under BigQuery's bag semantics and three-valued logic, and every fact or modeling
+//! assumption it rests on is listed in [`EquivalenceResult::assumptions`].
+//!
+//! [`prove_statements`] does the same for scripts and Dataform SQLX files: blocks other than SQL
+//! must be identical, `${...}` interpolations are masked by content (the same interpolation is
+//! the same opaque name on both sides), `CREATE TABLE/VIEW ... AS` and `INSERT ... SELECT` are
+//! equivalent when their headers match and their queries are, and other statements must be equal.
+//!
+//! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
+//! execution check, never a proof.
+
+use std::sync::Arc;
+
+use kumosql_sql::ast::*;
+use kumosql_sql::sqlx::{
+    dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sqlx_sections,
+    SqlxSectionKind,
+};
+use serde::Serialize;
+
+use crate::schema::ProverSchema;
+use crate::search::SearchConfig;
+use crate::smt::{prove_queries, Condition, Counterexample, SmtOptions, SmtStatus};
+use crate::synthetic::{
+    check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
+};
+use crate::util::fingerprint;
+
+/// Outcomes of the prover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EquivalenceStatus {
+    Proven,
+    NotEquivalent,
+    Unknown,
+}
+
+/// A result and the evidence to audit it.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquivalenceResult {
+    pub status: EquivalenceStatus,
+    pub reason: String,
+    /// `canonical`, `canonical + predicate solver`, `bounded counterexample search`, ...
+    pub proof_method: Option<String>,
+    /// Facts and modeling assumptions a proof rests on.
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    /// SQL comparing the two results as bags on BigQuery.
+    pub verifier_sql: Option<String>,
+    pub normalized_left: Option<String>,
+    pub normalized_right: Option<String>,
+    pub left_fingerprint: Option<String>,
+    pub right_fingerprint: Option<String>,
+    pub counterexample: Option<Counterexample>,
+    /// Conditions under which an unproven pair would be equivalent (see [`crate::smt`]).
+    pub conditions: Vec<Condition>,
+}
+
+impl EquivalenceResult {
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        EquivalenceResult {
+            status: EquivalenceStatus::Unknown,
+            reason: reason.into(),
+            proof_method: None,
+            assumptions: Vec::new(),
+            diagnostics: Vec::new(),
+            verifier_sql: None,
+            normalized_left: None,
+            normalized_right: None,
+            left_fingerprint: None,
+            right_fingerprint: None,
+            counterexample: None,
+            conditions: Vec::new(),
+        }
+    }
+
+    pub fn proven(&self) -> bool {
+        self.status == EquivalenceStatus::Proven
+    }
+}
+
+/// How to prove.
+#[derive(Clone)]
+pub struct ProveOptions {
+    /// Compare result bags (default). When false, both queries need an equivalent `ORDER BY`.
+    pub ignore_row_order: bool,
+    /// Output column names are part of the result (default).
+    pub compare_names: bool,
+    /// Declared facts the proof may use.
+    pub schema: Option<ProverSchema>,
+    /// Search for a checked counterexample when no proof is found (default).
+    pub counterexamples: bool,
+    /// Report conditions under which the pair would be equivalent (default).
+    pub conditional: bool,
+    pub search: SearchConfig,
+    /// An executing evaluator (for example `kumosql-eval`) consulted when the static prover
+    /// answers Unknown: a disagreement is a counterexample, an agreement only evidence.
+    pub oracle: Option<Arc<dyn QueryRunner + Send + Sync>>,
+    /// Seeds the oracle runs on.
+    pub oracle_seeds: Vec<u64>,
+}
+
+impl Default for ProveOptions {
+    fn default() -> Self {
+        ProveOptions {
+            ignore_row_order: true,
+            compare_names: true,
+            schema: None,
+            counterexamples: true,
+            conditional: true,
+            search: SearchConfig::default(),
+            oracle: None,
+            oracle_seeds: (0..8).collect(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ProveOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProveOptions")
+            .field("ignore_row_order", &self.ignore_row_order)
+            .field("compare_names", &self.compare_names)
+            .field("schema", &self.schema)
+            .field("counterexamples", &self.counterexamples)
+            .field("conditional", &self.conditional)
+            .field("search", &self.search)
+            .field("oracle", &self.oracle.is_some())
+            .finish()
+    }
+}
+
+impl ProveOptions {
+    pub fn with_schema(mut self, schema: ProverSchema) -> Self {
+        self.schema = Some(schema);
+        self
+    }
+
+    fn smt(&self) -> SmtOptions<'_> {
+        SmtOptions {
+            schema: self.schema.as_ref(),
+            ignore_row_order: self.ignore_row_order,
+            compare_names: self.compare_names,
+            counterexamples: self.counterexamples,
+            conditional: self.conditional,
+            search: self.search,
+        }
+    }
+}
+
+/// SQLX-masked texts, or why they cannot be read.
+fn masked_pair(left: &str, right: &str) -> Result<(String, String, bool), String> {
+    if !left.contains("${")
+        && !right.contains("${")
+        && !left.contains("__sqlx_")
+        && !right.contains("__sqlx_")
+    {
+        return Ok((left.to_string(), right.to_string(), false));
+    }
+    let l = mask_sqlx_by_content(left).map_err(|e| format!("SQLX: {e}"))?;
+    let r = mask_sqlx_by_content(right).map_err(|e| format!("SQLX: {e}"))?;
+    if let Some(problem) = masked_template_problem(&[&l, &r]) {
+        return Err(problem.to_string());
+    }
+    let dynamic = !dynamic_sentinels(left)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+        || !dynamic_sentinels(right)
+            .map_err(|e| e.to_string())?
+            .is_empty();
+    Ok((l, r, dynamic))
+}
+
+fn single_query(sql: &str, side: &str) -> Result<Query, String> {
+    let statements = kumosql_sql::parse_statements(sql)
+        .map_err(|e| format!("the {side} query does not parse: {e}"))?;
+    match <[Statement; 1]>::try_from(statements) {
+        Ok([Statement::Query(q)]) => Ok(*q),
+        Ok(_) => Err(format!(
+            "the {side} SQL is not a query (use prove_statements)"
+        )),
+        Err(v) => Err(format!(
+            "the {side} SQL holds {} statements (use prove_statements)",
+            v.len()
+        )),
+    }
+}
+
+/// Prove two queries equivalent.
+pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+    let (l_sql, r_sql, dynamic) = match masked_pair(left, right) {
+        Ok(x) => x,
+        Err(reason) => return EquivalenceResult::unknown(reason),
+    };
+    let l = match single_query(&l_sql, "left") {
+        Ok(q) => q,
+        Err(e) => return EquivalenceResult::unknown(e),
+    };
+    let r = match single_query(&r_sql, "right") {
+        Ok(q) => q,
+        Err(e) => return EquivalenceResult::unknown(e),
+    };
+    let mut result = prove_parsed(&l, &r, opts, dynamic);
+    if !dynamic && !left.contains("${") && !right.contains("${") {
+        result.verifier_sql = build_bag_verifier_sql(left, right);
+    }
+    result
+}
+
+/// Prove two parsed queries equivalent. `dynamic`: they hold masked SQLX expressions that can
+/// expand to any SQL, so only identical queries are proven.
+pub(crate) fn prove_parsed(
+    l: &Query,
+    r: &Query,
+    opts: &ProveOptions,
+    dynamic: bool,
+) -> EquivalenceResult {
+    if dynamic {
+        let mut out = if l == r {
+            let (blocking, assumptions) = crate::smt::nondeterminism(l, opts.schema.as_ref());
+            if blocking.is_empty() {
+                let mut out = EquivalenceResult::unknown("the queries are identical");
+                out.status = EquivalenceStatus::Proven;
+                out.proof_method = Some("identical".into());
+                out.assumptions = assumptions;
+                out.assumptions.push(
+                    "a masked Dataform expression compiles to the same SQL on both sides".into(),
+                );
+                out
+            } else {
+                let mut out = EquivalenceResult::unknown(
+                    "nondeterministic value or row selection was not proven stable",
+                );
+                out.diagnostics = blocking;
+                out
+            }
+        } else {
+            EquivalenceResult::unknown(
+                "the queries hold Dataform expressions that can compile to any SQL; only identical queries are proven",
+            )
+        };
+        out.diagnostics.push("masked SQLX expression".into());
+        return out;
+    }
+    let smt = prove_queries(l, r, &opts.smt());
+    let mut out = EquivalenceResult {
+        status: match smt.status {
+            SmtStatus::Proven => EquivalenceStatus::Proven,
+            SmtStatus::NotEquivalent => EquivalenceStatus::NotEquivalent,
+            SmtStatus::ProvenConditionally | SmtStatus::Unknown => EquivalenceStatus::Unknown,
+        },
+        reason: smt.reason.clone(),
+        proof_method: smt.method.clone(),
+        assumptions: smt.assumptions.clone(),
+        diagnostics: smt.diagnostics.clone(),
+        verifier_sql: None,
+        left_fingerprint: smt.normalized_left.as_deref().map(fingerprint),
+        right_fingerprint: smt.normalized_right.as_deref().map(fingerprint),
+        normalized_left: smt.normalized_left.clone(),
+        normalized_right: smt.normalized_right.clone(),
+        counterexample: smt.counterexample.clone(),
+        conditions: smt.conditions.clone(),
+    };
+    if smt.status == SmtStatus::ProvenConditionally {
+        out.reason = format!(
+            "not proven unconditionally; {} (see conditions)",
+            smt.reason
+        );
+        out.assumptions.clear();
+    }
+    if out.status == EquivalenceStatus::Unknown {
+        if let Some(oracle) = &opts.oracle {
+            consult_oracle(l, r, opts, oracle.as_ref(), &mut out);
+        }
+    }
+    out
+}
+
+fn consult_oracle(
+    l: &Query,
+    r: &Query,
+    opts: &ProveOptions,
+    oracle: &(dyn QueryRunner + Send + Sync),
+    out: &mut EquivalenceResult,
+) {
+    let schema = match crate::synthetic::synthetic_schema_for(&[l, r], opts.schema.as_ref()) {
+        Ok(s) => s,
+        Err(e) => {
+            out.diagnostics.push(format!("oracle not run: {e}"));
+            return;
+        }
+    };
+    let ls = kumosql_sql::query_to_sql(l);
+    let rs = kumosql_sql::query_to_sql(r);
+    let check = check_result_equivalence_with_runner(
+        &ls,
+        &rs,
+        &schema,
+        opts.schema.as_ref(),
+        &opts.oracle_seeds,
+        oracle,
+    );
+    match check.status {
+        ResultEquivalenceStatus::Different => {
+            out.status = EquivalenceStatus::NotEquivalent;
+            out.reason = format!(
+                "the oracle evaluator returned different rows: {}",
+                check.reason
+            );
+            out.proof_method = Some("oracle execution".into());
+            if let Some(cx) = check.counterexample {
+                out.counterexample = Some(cx);
+            }
+        }
+        ResultEquivalenceStatus::Equivalent => out.diagnostics.push(format!(
+            "the oracle evaluator agreed on {} synthetic datasets (evidence, not proof)",
+            check.seeds_checked.len()
+        )),
+        _ => out.diagnostics.push(format!("oracle: {}", check.reason)),
+    }
+}
+
+// ------------------------------------------------------------------ statements
+
+/// A statement with its query replaced by `SELECT 1`, for comparing the rest.
+fn header(statement: &Statement) -> Option<(Statement, Query)> {
+    let placeholder = || {
+        Box::new(Query::from_select(Select::new(vec![SelectItem::expr(
+            Expr::Literal(Literal::int(1)),
+            None,
+        )])))
+    };
+    let mut s = statement.clone();
+    let q = match &mut s {
+        Statement::CreateTable(c) => {
+            let q = c.query.take()?;
+            c.query = Some(placeholder());
+            *q
+        }
+        Statement::CreateView(c) => std::mem::replace(&mut c.query, placeholder())
+            .as_ref()
+            .clone(),
+        Statement::Insert(i) => match &mut i.source {
+            InsertSource::Query(q) => std::mem::replace(q, placeholder()).as_ref().clone(),
+            InsertSource::Values(_) => return None,
+        },
+        _ => return None,
+    };
+    Some((s, q))
+}
+
+fn statement_pair(
+    l: &Statement,
+    r: &Statement,
+    opts: &ProveOptions,
+    dynamic: bool,
+) -> EquivalenceResult {
+    match (l, r) {
+        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic),
+        _ => match (header(l), header(r)) {
+            (Some((lh, lq)), Some((rh, rq))) => {
+                if lh != rh {
+                    return EquivalenceResult::unknown(
+                        "the statements write different objects, or the same object with different options",
+                    );
+                }
+                let mut inner = prove_parsed(&lq, &rq, opts, dynamic);
+                if inner.proven() {
+                    inner.reason = format!(
+                        "both statements write the same object with the same options; {}",
+                        inner.reason
+                    );
+                }
+                inner
+            }
+            _ => {
+                if l == r {
+                    let mut out = EquivalenceResult::unknown("the statements are identical");
+                    out.status = EquivalenceStatus::Proven;
+                    out.proof_method = Some("identical".into());
+                    out
+                } else {
+                    EquivalenceResult::unknown(
+                        "the statements differ and are not queries the prover reads",
+                    )
+                }
+            }
+        },
+    }
+}
+
+/// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
+pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+    let sqlx = kumosql_sql::looks_like_sqlx(left) || kumosql_sql::looks_like_sqlx(right);
+    let (l_sql, r_sql) = if sqlx {
+        let (ls, rs) = match (split_sqlx_sections(left), split_sqlx_sections(right)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return EquivalenceResult::unknown(format!("SQLX: {e}")),
+        };
+        let blocks = |s: &[kumosql_sql::SqlxSection]| -> Vec<(SqlxSectionKind, String)> {
+            s.iter()
+                .filter(|x| x.is_block())
+                .map(|x| {
+                    (
+                        x.kind.clone(),
+                        x.text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    )
+                })
+                .collect()
+        };
+        if blocks(&ls) != blocks(&rs) {
+            return EquivalenceResult::unknown(
+                "the SQLX files differ outside their SQL (config, js, pre/post operations)",
+            );
+        }
+        let sql = |s: &[kumosql_sql::SqlxSection]| -> String {
+            s.iter()
+                .filter(|x| !x.is_block())
+                .map(|x| x.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        (sql(&ls), sql(&rs))
+    } else {
+        (left.to_string(), right.to_string())
+    };
+    let (l_sql, r_sql, dynamic) = match masked_pair(&l_sql, &r_sql) {
+        Ok(x) => x,
+        Err(reason) => return EquivalenceResult::unknown(reason),
+    };
+    let ls = match kumosql_sql::parse_statements(&l_sql) {
+        Ok(s) => s,
+        Err(e) => return EquivalenceResult::unknown(format!("the left SQL does not parse: {e}")),
+    };
+    let rs = match kumosql_sql::parse_statements(&r_sql) {
+        Ok(s) => s,
+        Err(e) => return EquivalenceResult::unknown(format!("the right SQL does not parse: {e}")),
+    };
+    if ls.len() != rs.len() {
+        return EquivalenceResult::unknown(format!(
+            "the scripts hold {} and {} statements",
+            ls.len(),
+            rs.len()
+        ));
+    }
+    if ls.is_empty() {
+        return EquivalenceResult::unknown("no statements");
+    }
+    if ls.len() == 1 {
+        let mut out = statement_pair(&ls[0], &rs[0], opts, dynamic);
+        if !dynamic
+            && !sqlx
+            && matches!((&ls[0], &rs[0]), (Statement::Query(_), Statement::Query(_)))
+        {
+            out.verifier_sql = build_bag_verifier_sql(left, right);
+        }
+        return out;
+    }
+    let mut assumptions = Vec::new();
+    let mut diagnostics = Vec::new();
+    for (i, (a, b)) in ls.iter().zip(&rs).enumerate() {
+        let r = statement_pair(a, b, opts, dynamic);
+        if !r.proven() {
+            let mut out = EquivalenceResult::unknown(format!(
+                "statement {} was not proven equivalent: {}",
+                i + 1,
+                r.reason
+            ));
+            out.diagnostics = r.diagnostics;
+            out.counterexample = r.counterexample;
+            out.conditions = r.conditions;
+            return out;
+        }
+        assumptions.extend(r.assumptions);
+        diagnostics.extend(r.diagnostics);
+    }
+    let mut out = EquivalenceResult::unknown(format!(
+        "all {} statements are pairwise equivalent",
+        ls.len()
+    ));
+    out.status = EquivalenceStatus::Proven;
+    out.proof_method = Some("statement by statement".into());
+    out.assumptions = crate::util::dedup(assumptions);
+    out.diagnostics = crate::util::dedup(diagnostics);
+    out
+}
+
+/// BigQuery SQL comparing two query results as bags (`equivalent` is TRUE when every row occurs
+/// equally often in both). `None` unless both are single read-only queries.
+pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
+    let left = left.trim().trim_end_matches(';').trim();
+    let right = right.trim().trim_end_matches(';').trim();
+    for sql in [left, right] {
+        if sql.contains("${") {
+            return None;
+        }
+        kumosql_sql::validate_readonly_query(sql).ok()?;
+        single_query(sql, "verified").ok()?;
+    }
+    Some(format!(
+        "WITH
+left_counts AS (
+  SELECT TO_JSON_STRING(left_row) AS row_signature, COUNT(*) AS row_count
+  FROM (
+    {left}
+  ) AS left_row
+  GROUP BY row_signature
+),
+right_counts AS (
+  SELECT TO_JSON_STRING(right_row) AS row_signature, COUNT(*) AS row_count
+  FROM (
+    {right}
+  ) AS right_row
+  GROUP BY row_signature
+),
+joined_counts AS (
+  SELECT
+    COALESCE(left_counts.row_signature, right_counts.row_signature) AS row_signature,
+    COALESCE(left_counts.row_count, 0) AS left_count,
+    COALESCE(right_counts.row_count, 0) AS right_count
+  FROM left_counts
+  FULL OUTER JOIN right_counts
+    USING (row_signature)
+)
+SELECT COUNTIF(left_count != right_count) = 0 AS equivalent
+FROM joined_counts"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prove(a: &str, b: &str) -> EquivalenceResult {
+        prove_equivalent(a, b, &ProveOptions::default())
+    }
+
+    #[test]
+    fn verifier_sql_is_valid_bigquery() {
+        let sql = build_bag_verifier_sql("SELECT a FROM t", "SELECT a FROM u;").unwrap();
+        assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
+        assert!(build_bag_verifier_sql("DELETE FROM t WHERE TRUE", "SELECT 1").is_none());
+    }
+
+    #[test]
+    fn row_order() {
+        let r = prove_equivalent(
+            "SELECT a FROM t ORDER BY a",
+            "SELECT a FROM t",
+            &ProveOptions {
+                ignore_row_order: false,
+                ..ProveOptions::default()
+            },
+        );
+        assert_ne!(r.status, EquivalenceStatus::Proven);
+        let r = prove_equivalent(
+            "SELECT a, b FROM t WHERE b = 1 AND a = 2 ORDER BY a",
+            "SELECT a, b FROM t WHERE a = 2 AND b = 1 ORDER BY a",
+            &ProveOptions {
+                ignore_row_order: false,
+                ..ProveOptions::default()
+            },
+        );
+        assert_eq!(r.status, EquivalenceStatus::Proven, "{r:?}");
+        assert!(prove("SELECT a FROM t ORDER BY a", "SELECT a FROM t").proven());
+    }
+
+    #[test]
+    fn statements_and_sqlx() {
+        let r = prove_statements(
+            "CREATE OR REPLACE TABLE d.x AS SELECT a FROM t WHERE b = 1 AND c = 2",
+            "CREATE OR REPLACE TABLE d.x AS SELECT a FROM t WHERE c = 2 AND b = 1",
+            &ProveOptions::default(),
+        );
+        assert!(r.proven(), "{r:?}");
+        let r = prove_statements(
+            "CREATE OR REPLACE TABLE d.x AS SELECT a FROM t",
+            "CREATE OR REPLACE TABLE d.y AS SELECT a FROM t",
+            &ProveOptions::default(),
+        );
+        assert!(!r.proven());
+        let left = "config { type: \"table\" }\nSELECT a FROM ${ref(\"t\")} WHERE b = 1 AND c = 2";
+        let right = "config { type: \"table\" }\nSELECT a FROM ${ref(\"t\")} WHERE c = 2 AND b = 1";
+        let r = prove_statements(left, right, &ProveOptions::default());
+        assert!(r.proven(), "{r:?}");
+        let other = "config { type: \"view\" }\nSELECT a FROM ${ref(\"t\")} WHERE c = 2 AND b = 1";
+        assert!(!prove_statements(left, other, &ProveOptions::default()).proven());
+        // a dynamic expression is only equal to itself
+        let a = "SELECT a FROM t ${when(incremental(), \"WHERE x > 1\")}";
+        let b = "SELECT a FROM t ${when(incremental(), \"WHERE x > 2\")}";
+        assert!(!prove(a, b).proven());
+        assert!(prove(a, a).proven());
+        let r = prove_statements(
+            "SELECT 1 AS x; SELECT a FROM t",
+            "SELECT 1 AS x; SELECT t.a FROM t",
+            &ProveOptions::default(),
+        );
+        assert!(r.proven(), "{r:?}");
+    }
+
+    #[test]
+    fn struct_of_result() {
+        let r = prove(
+            "SELECT a FROM t WHERE a = 1 AND b = 2",
+            "SELECT a FROM t WHERE b = 2 AND a = 1",
+        );
+        assert!(r.proven());
+        assert!(r.verifier_sql.is_some());
+        assert_eq!(r.left_fingerprint, r.right_fingerprint);
+        assert!(r.assumptions.iter().any(|a| a.contains("runtime errors")));
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["status"], "proven");
+    }
+}
