@@ -1,0 +1,26 @@
+[package]
+name = "kumosql-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust GoogleSQL / BigQuery reference evaluator for KumoSQL-Rust: runs a parsed query over in-memory tables and returns the rows BigQuery returns, or declines (never approximates)"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+chrono.workspace = true
+ordered-float.workspace = true
+rust_decimal.workspace = true
+base64.workspace = true
+hex.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
