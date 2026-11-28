@@ -1,0 +1,18 @@
+[package]
+name = "kumosql-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared foundational types, identity normalization, local state, safe paths, and error utilities for KumoSQL-Rust"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+indexmap.workspace = true
+regex.workspace = true
