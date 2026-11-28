@@ -64,8 +64,47 @@ pub struct Loaded {
     pub files: Arc<BTreeMap<String, String>>,
     /// The content key of the files: the same files always give the same key.
     pub key: String,
+    /// A digest of what was loaded beside the files (scheduled-job SQL, view definitions read
+    /// from BigQuery), empty when nothing was: see [`Loaded::cache_key`].
+    pub extras: String,
     /// The latest change comparison made for this project.
     pub report: Option<Value>,
+}
+
+impl Loaded {
+    /// The key saved analyses of this project are kept under: the content key, and the digest
+    /// of what was loaded beside the files when anything was, so the same files loaded with
+    /// other job SQL or view definitions are analysed apart.
+    pub fn cache_key(&self) -> String {
+        if self.extras.is_empty() {
+            self.key.clone()
+        } else {
+            format!("{}+{}", self.key, self.extras)
+        }
+    }
+}
+
+/// The digest of the models, gaps and notes that job SQL ([`kumosql_pipeline::job_sql`]) and
+/// view definitions ([`kumosql_pipeline::view_definitions`]) added; empty when they added none.
+/// When a view definition was fetched is left out, so the same definitions give the same key.
+fn extras_digest(pipeline: &Pipeline) -> String {
+    let models: Vec<Value> = pipeline
+        .models
+        .iter()
+        .filter(|(_, m)| m.job_id.is_some() || !m.fetched_from.is_empty())
+        .map(|(key, m)| json!([key, m.job_id, m.job_step, m.fetched_from, m.sql]))
+        .collect();
+    let notes: Vec<Value> = pipeline
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("job_") || d.code.starts_with("view_"))
+        .map(|d| json!([d.model, d.code, d.message]))
+        .collect();
+    if models.is_empty() && notes.is_empty() {
+        return String::new();
+    }
+    let text = json!({"models": models, "notes": notes}).to_string();
+    hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
 }
 
 #[derive(Default)]
@@ -272,6 +311,7 @@ pub fn set_project(
     files: BTreeMap<String, String>,
 ) -> Loaded {
     let key = kumosql_pipeline::git_repo::content_key(&files);
+    let extras = extras_digest(&pipeline);
     let loaded = Loaded {
         id: app.live.next_id(),
         pipeline: Arc::new(pipeline),
@@ -279,6 +319,7 @@ pub fn set_project(
         remote,
         files: Arc::new(files),
         key,
+        extras,
         report: None,
     };
     *lock(&app.live.loaded) = Some(loaded.clone());
@@ -330,29 +371,54 @@ pub fn load_files(app: &Arc<App>, files: &Value, label: Option<&str>) -> Result<
         .unwrap_or("uploaded project")
         .to_string();
     let options = load_options(app);
-    let pipeline = {
+    let mut pipeline = {
         let _busy = app.live.busy("Parsing project");
         stage(app, "parse project", json!({"files": texts.len()}), || {
             kumosql_pipeline::loader::load_from_files_with(&texts, &options)
         })
         .map_err(|e| e.to_string())?
     };
+    remember_view_types(app, &mut pipeline);
     Ok(set_project(app, pipeline, &label, None, texts))
 }
 
-/// Load a Dataform or SQL folder (read only) and make it current.
+/// Load a Dataform or SQL folder (read only) and make it current: [`load_folder_with`] and no
+/// job SQL.
 pub fn load_folder(app: &Arc<App>, root: &Path) -> Result<Loaded, String> {
+    load_folder_with(app, root, &[])
+}
+
+/// Load a Dataform or SQL folder (read only) and make it current, as `kumosql ui --project`
+/// does: the scheduled-job SQL in `job_sql` (job folders or job-history exports) is loaded beside
+/// it and joined by the tables the jobs write ([`kumosql_pipeline::job_sql::load_into`]), and the
+/// views it reads are handled as [`with_views`] says. Nothing is written into any of the folders.
+pub fn load_folder_with(
+    app: &Arc<App>,
+    root: &Path,
+    job_sql: &[PathBuf],
+) -> Result<Loaded, String> {
     if !root.is_dir() {
         return Err(format!("no such folder: {}", root.display()));
     }
     let options = load_options(app);
-    let pipeline = {
+    let mut pipeline = {
         let _busy = app.live.busy("Parsing project");
         stage(app, "parse project", json!({}), || {
             kumosql_pipeline::loader::load_sqlx_project_with(root, &options)
         })
         .map_err(|e| e.to_string())?
     };
+    if !job_sql.is_empty() {
+        let _busy = app.live.busy("Loading job SQL");
+        pipeline = stage(
+            app,
+            "load job SQL",
+            json!({"inputs": job_sql.len()}),
+            || kumosql_pipeline::job_sql::load_into(&pipeline, job_sql),
+        )
+        .map_err(|e| format!("could not load --job-sql: {e}"))?;
+    }
+    let pipeline = with_views(app, pipeline);
     let files = kumosql_refactor::shared_models::read_project_files(root);
     let label = root
         .file_name()
@@ -398,7 +464,7 @@ pub fn load_git(
         .map_err(|e| kumosql_pipeline::git_repo::sanitize_credentials(&e.to_string()))?
     };
     let options = load_options(app);
-    let pipeline = {
+    let mut pipeline = {
         let _busy = app.live.busy("Parsing project");
         stage(
             app,
@@ -407,6 +473,7 @@ pub fn load_git(
             || kumosql_pipeline::git_repo::pipeline_from_fetched(&fetched, &options),
         )
     };
+    remember_view_types(app, &mut pipeline);
     let files: BTreeMap<String, String> = fetched
         .files
         .iter()
@@ -429,6 +496,94 @@ pub fn load_git(
         content_key: loaded.key,
         actual_branch: Some(fetched.branch).filter(|b| !b.is_empty()),
         note: fetched.note,
+    })
+}
+
+// ------------------------------------------------------------------------ views the project reads
+
+/// A transport that never reaches the network: the saved BigQuery catalog is read through it.
+struct SavedOnly;
+
+impl kumosql_bq::BqTransport for SavedOnly {
+    fn post_json(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &Value,
+    ) -> Result<kumosql_bq::HttpResponse, kumosql_bq::TransportError> {
+        Err(kumosql_bq::TransportError::Connect(
+            "only the saved catalog is read".into(),
+        ))
+    }
+
+    fn get_json(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<kumosql_bq::HttpResponse, kumosql_bq::TransportError> {
+        self.post_json(url, headers, &Value::Null)
+    }
+}
+
+/// The saved BigQuery catalog: the configured one when BigQuery access is on, otherwise the same
+/// file in the data folder read with no transport at all.
+fn saved_catalog(app: &App) -> kumosql_bq::Catalog {
+    if let Some(catalog) = app.catalog() {
+        return catalog.clone();
+    }
+    kumosql_bq::Catalog::new(
+        Arc::new(SavedOnly),
+        Arc::new(String::new()),
+        app.state().clone(),
+        kumosql_bq::CatalogOptions::default()
+            .with_cache_path(app.data_dir().join(kumosql_bq::catalog::CACHE_FILE_NAME)),
+    )
+}
+
+/// Copy the table types the saved BigQuery catalog knows (table entries and dataset listings)
+/// into `pipeline.table_types`, so a trace that reaches a view with no definition stops there as
+/// `opaque_view` instead of calling the view's columns sources. Calls nothing.
+fn remember_view_types(app: &App, pipeline: &mut Pipeline) {
+    kumosql_pipeline::view_definitions::remember_catalog_types(pipeline, &saved_catalog(app));
+}
+
+/// What `view_fetch_skipped` says when the schema lookup is on but nothing can be asked.
+pub const VIEW_FETCH_SKIPPED: &str =
+    "view definitions were not read: no BigQuery credentials were found, so views stay opaque";
+
+/// The views a project reads, as `ui --project` handles them (`kumosql.view_definitions.attach`):
+/// their types from the saved catalog, always and calling nothing; their definitions only when
+/// the schema lookup is on (`KUMOSQL_SCHEMA_FETCH=1` or the Settings checkbox) and BigQuery
+/// access with credentials is configured, through the free `tables.get` (never the billed
+/// `INFORMATION_SCHEMA.VIEWS`). A view read becomes a model of kind `view` with `fetched_from`
+/// and `fetched_at`; a view BigQuery will not describe is a `view_definition_unreadable` gap. With
+/// the lookup on and no credentials, a `view_fetch_skipped` note says the views stay opaque.
+pub fn with_views(app: &App, mut pipeline: Pipeline) -> Pipeline {
+    remember_view_types(app, &mut pipeline);
+    if !kumosql_bq::schema_fetch::enabled(&kumosql_bq::ProcessEnv, app.state()) {
+        return pipeline;
+    }
+    let Some(catalog) = app.catalog().filter(|c| c.tokens().token().is_ok()) else {
+        pipeline
+            .diagnostics
+            .push(kumosql_pipeline::PipelineDiagnostic::new(
+                "",
+                "view_fetch_skipped",
+                VIEW_FETCH_SKIPPED,
+            ));
+        pipeline.invalidate();
+        return pipeline;
+    };
+    let _busy = app.live.busy("Reading view definitions");
+    stage(app, "read view definitions", json!({}), || {
+        kumosql_pipeline::view_definitions::attach(
+            &pipeline,
+            catalog,
+            kumosql_pipeline::view_definitions::AttachOptions {
+                fetch: true,
+                billed: false,
+            },
+        )
     })
 }
 
@@ -461,7 +616,7 @@ pub fn set_report(app: &App, id: u64, report: Value) {
 // ------------------------------------------------------------------------ parse snapshots
 
 fn save_snapshot(app: &App, loaded: &Loaded) {
-    let path = cache_file(app, "parse-cache", &loaded.key);
+    let path = cache_file(app, "parse-cache", &loaded.cache_key());
     let Ok(pipeline) = serde_json::to_value(&*loaded.pipeline) else {
         return;
     };
@@ -784,7 +939,7 @@ fn finish_analysis(app: &App, id: u64, error: Option<String>) {
 
 /// Start (once per project) the slow analysis Cost and Change reports need, on a background thread.
 pub fn start_background_analysis(app: &Arc<App>, loaded: &Loaded) {
-    let saved = saved_results(app, &loaded.key);
+    let saved = saved_results(app, &loaded.cache_key());
     let done = saved.repeated_work.is_some() && saved.shared_logic.is_some();
     {
         let mut analysis = lock(&app.live.analysis);
@@ -808,23 +963,28 @@ pub fn start_background_analysis(app: &Arc<App>, loaded: &Loaded) {
     let spawned = std::thread::Builder::new()
         .name("kumosql-analysis".into())
         .spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = crate::console::catch(|| {
                 let _busy = worker.live.busy("Analyzing repeated work");
                 set_stage(&worker, loaded.id, "repeated work");
                 repeated_work(&worker, &loaded);
                 set_stage(&worker, loaded.id, "shared logic");
                 shared_logic(&worker, &loaded, &[]);
-            }));
-            let error = outcome.err().map(|panic| {
-                let message = panic
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_else(|| "the analysis stopped unexpectedly".into());
-                worker.console.error(&format!(
-                    "background analysis failed (the pages compute it themselves): {message}"
-                ));
-                message
+            });
+            let error = outcome.err().map(|failure| {
+                let stage = lock(&worker.live.analysis)
+                    .as_ref()
+                    .filter(|a| a.id == loaded.id && !a.stage.is_empty())
+                    .map(|a| a.stage.clone())
+                    .unwrap_or_else(|| "start".into());
+                let failure = failure.with_code("KS-ANALYSIS");
+                worker.console.report_failure(
+                    &format!(
+                        "background analysis failed at stage '{stage}' (the pages compute it themselves)"
+                    ),
+                    &failure,
+                );
+                // what /api/status shows: where, never the panic's message
+                format!("the analysis stopped unexpectedly ({})", failure.summary())
             });
             finish_analysis(&worker, loaded.id, error);
         });
@@ -840,7 +1000,7 @@ pub fn start_background_analysis(app: &Arc<App>, loaded: &Loaded) {
 
 /// The repeated work of a project: from the finished analysis, else computed now.
 pub fn repeated_work(app: &App, loaded: &Loaded) -> Value {
-    if let Some(found) = saved_results(app, &loaded.key).repeated_work {
+    if let Some(found) = saved_results(app, &loaded.cache_key()).repeated_work {
         return found;
     }
     let found = stage(
@@ -849,14 +1009,16 @@ pub fn repeated_work(app: &App, loaded: &Loaded) -> Value {
         json!({"models": loaded.pipeline.models.len()}),
         || repeated_work_report(&loaded.pipeline, &RepeatOptions::default()),
     );
-    remember_results(app, &loaded.key, |r| r.repeated_work = Some(found.clone()));
+    remember_results(app, &loaded.cache_key(), |r| {
+        r.repeated_work = Some(found.clone())
+    });
     found
 }
 
 /// Guided shared-logic refactors, computed once; saved by content when there is no job history.
 pub fn shared_logic(app: &App, loaded: &Loaded, reads: &[Value]) -> Vec<Value> {
     if reads.is_empty() {
-        if let Some(Value::Array(found)) = saved_results(app, &loaded.key).shared_logic {
+        if let Some(Value::Array(found)) = saved_results(app, &loaded.cache_key()).shared_logic {
             return found;
         }
     }
@@ -873,7 +1035,7 @@ pub fn shared_logic(app: &App, loaded: &Loaded, reads: &[Value]) -> Vec<Value> {
         },
     );
     if reads.is_empty() {
-        remember_results(app, &loaded.key, |r| {
+        remember_results(app, &loaded.cache_key(), |r| {
             r.shared_logic = Some(Value::Array(proposals.clone()))
         });
     }
@@ -1140,13 +1302,19 @@ pub fn graph_inputs(
         .keys()
         .map(|key| (key.clone(), json!(pipeline.output_columns(key))))
         .collect();
-    json!({
+    let mut inputs = json!({
         "graph": {"nodes": graph["nodes"], "edges": graph["edges"]},
         "completeness": report["completeness"],
         "coverage": report["coverage"],
         "lineage": lineage,
         "outputs": outputs,
-    })
+    });
+    // where a model came from when not the project: a scheduled job's step or a view
+    // definition read from BigQuery (present only when there is one)
+    if report["node_provenance"].is_object() {
+        inputs["node_provenance"] = report["node_provenance"].clone();
+    }
+    inputs
 }
 
 /// Lineage rows with the filters every column of a model shares moved to one list per model.
@@ -1272,6 +1440,17 @@ pub fn graph_from_inputs(
             "depth": item["depth"], "cyclic": item["cyclic"],
             "dataform_tags": model.map(|m| { let mut t = m.tags.clone(); t.sort(); t.dedup(); t }).unwrap_or_default(),
         });
+        // a job step ({job_id, step}) or a fetched view definition ({fetched_from, fetched_at})
+        if let Some(provenance) = inputs["node_provenance"]
+            .get(&key)
+            .filter(|p| p.is_object())
+        {
+            entry["provenance"] = provenance.clone();
+        }
+        // a BigQuery view the project reads with no definition loaded: lineage stops here
+        if model.is_none() && kumosql_pipeline::view_definitions::is_opaque_view(pipeline, &key) {
+            entry["opaque_view"] = json!(true);
+        }
         if gap_assets.contains(&key) {
             entry["note"] = json!("Could not be fully analyzed; its reads are unknown.");
         }
@@ -1349,7 +1528,7 @@ fn saved_graph(app: &App, current: &Loaded) -> Option<Value> {
     if matches!(state, Some("fresh") | Some("failed")) || current.pipeline.is_analysed() {
         return None;
     }
-    let saved = read_json(&cache_file(app, "graph-cache", &current.key))?;
+    let saved = read_json(&cache_file(app, "graph-cache", &current.cache_key()))?;
     let inputs = saved.get("inputs")?;
     let complete = saved["content_key"] == current.key
         && ["graph", "completeness", "coverage", "lineage", "outputs"]
@@ -1366,7 +1545,7 @@ fn analyse_graph(app: &App, current: &Loaded) -> Arc<Value> {
         || graph_inputs(&current.pipeline, &[], None),
     ));
     lock(&app.live.graph_state).insert(current.id, "fresh");
-    let path = cache_file(app, "graph-cache", &current.key);
+    let path = cache_file(app, "graph-cache", &current.cache_key());
     if write_json(
         &path,
         &json!({"content_key": current.key, "inputs": *inputs}),
@@ -1394,14 +1573,16 @@ fn refresh_graph(app: &Arc<App>, current: &Loaded) {
     let _ = std::thread::Builder::new()
         .name("kumosql-graph-refresh".into())
         .spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = crate::console::catch(|| {
                 let _busy = app.live.busy("Building graph");
                 analyse_graph(&app, &current);
-            }));
-            if outcome.is_err() {
+            });
+            if let Err(failure) = outcome {
                 lock(&app.live.graph_state).insert(current.id, "failed");
-                app.console
-                    .error("graph refresh failed (the next request analyses the project itself)");
+                app.console.report_failure(
+                    "graph refresh failed (the next request analyses the project itself)",
+                    &failure.with_code("KS-GRAPH-BUILD"),
+                );
             }
         });
 }

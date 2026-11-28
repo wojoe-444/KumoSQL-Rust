@@ -207,10 +207,14 @@ pub fn cost_payload(app: &App, scope: Option<&str>, rate: Option<f64>) -> Result
 
 fn proposals(app: &App, current: &Loaded) -> Vec<Value> {
     let reads = live::job_records(app);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        live::shared_logic(app, current, &reads)
-    }))
-    .unwrap_or_default() // proposals are advisory; the rest of the page must still load
+    // proposals are advisory; the rest of the page must still load
+    crate::console::catch(|| live::shared_logic(app, current, &reads)).unwrap_or_else(|failure| {
+        app.console.log_failure(
+            "shared-logic proposals failed (the page is shown without them)",
+            &failure.with_code("KS-ANALYSIS"),
+        );
+        Vec::new()
+    })
 }
 
 /// `GET /api/changes`. Guided refactors and query sources come from the project alone; the change

@@ -102,6 +102,10 @@ pub struct UiOptions {
     pub refresh: bool,
     /// A job-history export to load at start (needs a project).
     pub jobs: Option<PathBuf>,
+    /// With `project`: job folders (SQL scripts plus a `jobs.yaml` manifest) or job-history
+    /// exports whose statements are loaded as models beside the project, so lineage continues
+    /// into the old scheduled jobs (`kumosql_pipeline::job_sql`). Read only, never run.
+    pub job_sql: Vec<PathBuf>,
     /// Reload the active connected repository in the background at start.
     pub autoload: bool,
     pub connections: Connections,
@@ -132,6 +136,7 @@ impl UiOptions {
             branch: None,
             refresh: false,
             jobs: None,
+            job_sql: Vec::new(),
             autoload: true,
             connections,
         }
@@ -160,6 +165,9 @@ impl UiOptions {
         }
         if self.jobs.is_some() && self.git.is_none() && self.project.is_none() {
             return Err("--jobs needs --project or --git".into());
+        }
+        if !self.job_sql.is_empty() && self.project.is_none() {
+            return Err("--job-sql needs --project".into());
         }
         Ok(())
     }

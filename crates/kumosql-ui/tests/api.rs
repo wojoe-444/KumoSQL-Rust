@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{load_fixture, restart, start, start_with, wait_for_analysis};
+use common::{load_fixture, restart, start, start_with, wait_for_analysis, Running};
 use kumosql_ui::github::GitHubTransport;
 use kumosql_ui::smoke::{fixture_files, fixture_jobs, FIXTURE_NODES};
 use kumosql_ui::{live, Connections};
@@ -348,6 +348,179 @@ fn equivalences_are_saved_listed_and_removed() {
         Some(&json!({"entry": {"left": "a", "right": "a", "columns": [["x", "y"]]}})),
     );
     assert_eq!(bad.status, 400);
+}
+
+/// Settings > Solver shows the differs and missing records beside the equal declarations; a
+/// row's Remove takes only its own entry (KumoSQL #964).
+#[test]
+fn crosswalk_records_are_listed_apart_and_removed_one_entry_at_a_time() {
+    let running = start();
+    for entry in [
+        json!({"left": "old.orders", "right": "mart.orders", "columns": [["amt", "amount"]]}),
+        json!({"left": "old.orders", "right": "mart.orders", "columns": [["ts", "ts_est"]], "status": "differs",
+               "explanation": "timezone_utc_vs_est", "evidence": "SELECT 1", "verified_at": "2026-11-20"}),
+        json!({"left": "old.orders", "right": "mart.orders", "columns": [["note", "note_text"]], "status": "differs"}),
+        json!({"left": "old.orders", "right": "mart.orders", "columns": [["legacy", null]], "status": "missing"}),
+        json!({"left": "old.weekly", "right": null, "status": "missing", "explanation": "retired"}),
+    ] {
+        running.post("/api/equivalences", entry);
+    }
+    let listed = running.get("/api/equivalences");
+    let equal: Vec<(&Value, &Value)> = listed["equivalences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (&e["status"], &e["label"]))
+        .collect();
+    assert_eq!(
+        equal,
+        [(
+            &json!("equal"),
+            &json!("old.orders ≡ mart.orders (amt = amount)")
+        )]
+    );
+    let records = listed["crosswalk"].as_array().unwrap().clone();
+    let statuses: Vec<&str> = records
+        .iter()
+        .filter_map(|e| e["status"].as_str())
+        .collect();
+    assert_eq!(statuses, ["differs", "differs", "missing", "missing"]);
+    assert_eq!(
+        records[0]["label"],
+        "old.orders differs from mart.orders (ts vs ts_est) [timezone_utc_vs_est]"
+    );
+    assert_eq!(
+        (&records[0]["evidence"], &records[0]["verified_at"]),
+        (&json!("SELECT 1"), &json!("2026-11-20"))
+    );
+    assert_eq!(records[3]["label"], "old.weekly has no counterpart");
+    assert!(records[3]["right"].is_null());
+
+    // the records live apart from what a proof reads, in the files the analysis crate (and
+    // KumoSQL, the command line and the agent server) share
+    let home = running.home.path();
+    assert_eq!(
+        kumosql_analysis::equivalences::load(home).len(),
+        1,
+        "a proof reads only the equal declaration"
+    );
+    assert_eq!(kumosql_analysis::equivalences::load_all(home).len(), 5);
+    assert!(!std::fs::read_to_string(home.join("equivalences.json"))
+        .unwrap()
+        .contains("differs"));
+
+    // one row's Remove: the other differs entry of the same pair stays, and so does the equal one
+    assert_eq!(
+        running.post("/api/equivalences/remove", json!({"entry": records[0]})),
+        json!({"removed": true})
+    );
+    assert_eq!(
+        running.post("/api/equivalences/remove", json!({"entry": records[0]})),
+        json!({"removed": false}),
+        "already gone"
+    );
+    let after = running.get("/api/equivalences");
+    let columns: Vec<&Value> = after["crosswalk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["columns"])
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            &json!([["note", "note_text"]]),
+            &json!([["legacy", null]]),
+            &json!([])
+        ]
+    );
+    assert_eq!(after["equivalences"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        running.post(
+            "/api/equivalences/remove",
+            json!({"entry": after["crosswalk"][2]})
+        ),
+        json!({"removed": true}),
+        "a table on its own"
+    );
+
+    // saved across a restart
+    let running = restart(running);
+    let statuses = |running: &Running| -> Vec<String> {
+        running.get("/api/equivalences")["crosswalk"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["status"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert_eq!(statuses(&running), ["differs", "missing"]);
+
+    // the older form still removes only equal declarations unless a status is named
+    assert_eq!(
+        running.post("/api/equivalences/remove", json!({"right": "mart.orders"})),
+        json!({"removed": true})
+    );
+    assert_eq!(statuses(&running), ["differs", "missing"]);
+    assert_eq!(
+        running.post(
+            "/api/equivalences/remove",
+            json!({"right": "mart.orders", "left": "old.orders", "status": "missing"})
+        ),
+        json!({"removed": true})
+    );
+    assert_eq!(statuses(&running), ["differs"]);
+    // a null status removes every status of that table
+    assert_eq!(
+        running.post(
+            "/api/equivalences/remove",
+            json!({"right": "mart.orders", "status": null})
+        ),
+        json!({"removed": true})
+    );
+    assert_eq!(
+        running.get("/api/equivalences"),
+        json!({"equivalences": [], "crosswalk": []})
+    );
+
+    // what is not an entry, a table or a status is refused, saying why
+    for (path, body, why) in [
+        (
+            "/api/equivalences/remove",
+            json!({"entry": {"left": "a", "right": "a", "columns": [["x", "y"]]}}),
+            "equivalent to itself",
+        ),
+        (
+            "/api/equivalences/remove",
+            json!({"right": "mart.orders", "status": "maybe"}),
+            "status must be one of",
+        ),
+        (
+            "/api/equivalences/remove",
+            json!({"right": 3}),
+            "right must be a table name",
+        ),
+        (
+            "/api/equivalences",
+            json!({"left": "a", "right": "b", "columns": [["x", "y"]], "explanation": "tz"}),
+            "needs status differs or missing",
+        ),
+        (
+            "/api/equivalences",
+            json!({"left": "a", "right": "b", "columns": [["x", "y"]], "status": "differs", "verified_at": "2026-02-30"}),
+            "not a calendar date",
+        ),
+        (
+            "/api/equivalences",
+            json!({"left": "a", "right": null, "columns": [["x", null]], "status": "missing"}),
+            "takes no columns",
+        ),
+    ] {
+        let response = running.api("POST", path, Some(&body));
+        assert_eq!(response.status, 400, "{body}: {}", response.text());
+        let error = response.json()["error"].as_str().unwrap_or("").to_string();
+        assert!(error.contains(why), "{body}: {error}");
+    }
 }
 
 #[test]
