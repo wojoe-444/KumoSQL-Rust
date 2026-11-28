@@ -289,7 +289,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for len in 0..=data.len() {
             let h = fingerprint64(&data[..len]);
-            assert_eq!(h, fingerprint64(&data[..len].to_vec()));
+            // the same bytes at an odd address hash the same (words are read byte by byte, little-endian)
+            let mut shifted = vec![0u8; len + 1];
+            shifted[1..].copy_from_slice(&data[..len]);
+            assert_eq!(h, fingerprint64(&shifted[1..]));
             assert!(seen.insert(h), "collision at length {len}");
         }
     }

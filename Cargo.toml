@@ -29,7 +29,6 @@ sha2 = "0.10"
 indexmap = { version = "2", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde", "now"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-ordered-float = { version = "4", features = ["serde"] }
 rust_decimal = { version = "1", features = ["serde", "maths"] }
 walkdir = "2"
 similar = "2"

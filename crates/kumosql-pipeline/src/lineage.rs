@@ -2345,7 +2345,7 @@ impl<'c> Tracer<'c> {
     // -------------------------------------------------------------- expressions
 
     fn reference(&mut self, scope: &Scope, parts: &[String]) -> ExprInfo {
-        let resolved = self.resolve_parts(scope, parts);
+        let mut resolved = self.resolve_parts(scope, parts);
         if matches!(
             resolved.unknown.as_deref(),
             Some("unknown_column" | "unresolved_column" | "ambiguous_column")
@@ -2353,6 +2353,14 @@ impl<'c> Tracer<'c> {
             self.unresolved.insert(parts.join(".").to_lowercase());
         }
         self.note_reads(&resolved.sources);
+        if matches!(
+            resolved.unknown.as_deref(),
+            Some("unresolved_column" | "ambiguous_column")
+        ) {
+            // the name could be a column of several inputs: each one may be read (the reads above stay, so impact
+            // and dead-column analysis remain conservative), but none is claimed as the column the value comes from
+            resolved.sources.clear();
+        }
         if let (Some(link), Some(builder)) = (&resolved.link, self.links.as_mut()) {
             builder.derived.push(link.clone());
         }

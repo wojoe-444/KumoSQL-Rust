@@ -20,7 +20,53 @@ cargo build --release          # the binary is target/release/kumosql
 cargo install --path crates/kumosql-cli
 ```
 
-The workspace is pure Rust (no C build dependencies) and builds on Rust 1.80 or newer.
+The workspace is pure Rust (no C build dependencies) and builds on Rust 1.80 or newer. Cryptography (the RS256
+service-account signer), the IANA time-zone database and BIGNUMERIC arithmetic are pure-Rust crates (`rsa`,
+`chrono-tz`, `num-bigint`), so no OpenSSL, `ring`, system tz files or C compiler are involved; the only platform
+library used is the TLS stack of the opt-in HTTPS transport (`reqwest`'s default TLS: SChannel on Windows, OpenSSL on
+Linux).
+
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings` and `cargo test --workspace` on Ubuntu and Windows (MSVC, and GNU as an informational job). Every test runs
+offline: BigQuery, Dataform and GitHub are only ever reached through mocks.
+
+### Windows
+
+Both Windows toolchains work:
+
+* **`x86_64-pc-windows-msvc`** (rustup's default on Windows) needs the Visual Studio Build Tools' linker, nothing
+  else.
+* **`x86_64-pc-windows-gnu`** links with the MinGW linker rustup bundles, but recent toolchains also call
+  **`dlltool.exe`** to make import libraries, and rustup does not ship it. Without it a build stops with
+  `error: error calling dlltool 'dlltool.exe': program not found`. Either of these provides it:
+
+  1. **MSYS2 binutils.** Install [MSYS2](https://www.msys2.org/), then in its UCRT64 shell
+     `pacman -S mingw-w64-ucrt-x86_64-binutils` (or `mingw-w64-x86_64-binutils` for the MINGW64 environment), and put
+     `C:\msys64\ucrt64\bin` on `PATH`. Only binutils is needed: leave MSYS2's `gcc` off `PATH` so rustup's bundled
+     linker is the one used.
+  2. **An LLVM shim.** LLVM's `llvm-ar.exe` is a multi-call binary that behaves as `dlltool` when it is named
+     `dlltool.exe`. Install LLVM (`winget install LLVM.LLVM`), copy `C:\Program Files\LLVM\bin\llvm-ar.exe` (or
+     `llvm-dlltool.exe`) to a folder of its own as `dlltool.exe`, for example `%USERPROFILE%\.cargo\dlltool-shim`,
+     and put that folder first on `PATH`. `dlltool --version` then prints `llvm-dlltool`.
+
+  ```powershell
+  # PowerShell, once per shell (or add both folders to the user PATH)
+  $env:PATH = "$env:USERPROFILE\.cargo\dlltool-shim;$env:USERPROFILE\.cargo\bin;$env:PATH"
+  $env:CARGO_BUILD_JOBS = "4"   # optional: keeps peak memory of the full workspace build down
+  rustup default stable-x86_64-pc-windows-gnu
+  cargo test --workspace
+  ```
+
+  ```sh
+  # Git Bash / MSYS2
+  export PATH="/c/Users/$USERNAME/.cargo/dlltool-shim:/c/Users/$USERNAME/.cargo/bin:$PATH"
+  CARGO_BUILD_JOBS=4 cargo test --workspace
+  ```
+
+* **Tokio features.** The workspace enables an explicit, minimal tokio feature list (`rt-multi-thread`, `macros`,
+  `net`, `sync`, `time`, `io-util`, `signal`) and never `full`: `full` turns on `parking_lot`, which together with
+  tokio's Windows I/O features links test binaries that crash at load with `STATUS_ACCESS_VIOLATION` on
+  `x86_64-pc-windows-gnu`. Crates take tokio through `tokio.workspace = true`; do not add `full` back.
 
 ## Quickstart
 

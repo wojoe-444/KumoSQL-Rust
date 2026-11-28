@@ -4,6 +4,8 @@
 //!   `GOOGLE_APPLICATION_CREDENTIALS_JSON`, `GOOGLE_APPLICATION_CREDENTIALS`, the default
 //!   Application Default Credentials file, then `gcloud auth print-access-token`) and the
 //!   non-secret [`auth::ExecutionContext`] namespace that cache keys are bound to.
+//! * [`rs256`]: the built-in, pure-Rust RS256 [`RsaJwtSigner`] that signs service-account JWTs (PKCS#8 or PKCS#1 PEM
+//!   keys), so `GOOGLE_APPLICATION_CREDENTIALS` service-account keys work with no extra setup.
 //! * [`transport`]: the [`transport::BqTransport`] trait, a [`transport::MockTransport`] so every
 //!   test runs offline, and (with the `reqwest-transport` feature) `ReqwestTransport`, the real
 //!   HTTP transport over reqwest's blocking client.

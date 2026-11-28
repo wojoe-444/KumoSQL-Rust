@@ -677,10 +677,8 @@ fn bind_parameters(
                 *e = Expr::Parameter(Parameter::Named(key.clone()));
             }
         }
-        Expr::CompoundIdentifier(parts) => {
-            if renames.contains_key(&parts[0].value.to_lowercase()) {
-                compound.get_or_insert_with(|| parts[0].value.clone());
-            }
+        Expr::CompoundIdentifier(parts) if renames.contains_key(&parts[0].value.to_lowercase()) => {
+            compound.get_or_insert_with(|| parts[0].value.clone());
         }
         _ => {}
     });
