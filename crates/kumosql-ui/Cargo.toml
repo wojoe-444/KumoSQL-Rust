@@ -24,10 +24,8 @@ kumosql-analysis = { path = "../kumosql-analysis" }
 kumosql-refactor = { path = "../kumosql-refactor" }
 kumosql-bq = { path = "../kumosql-bq", default-features = false }
 axum.workspace = true
-# Not the workspace's `full`: its `parking_lot` feature, combined with tokio's Windows I/O
-# features, links a test binary that crashes at load (STATUS_ACCESS_VIOLATION) on
-# x86_64-pc-windows-gnu. These are exactly the features the server uses.
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+# The workspace's explicit, Windows-GNU-safe feature list (never tokio's `full`).
+tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 csv.workspace = true

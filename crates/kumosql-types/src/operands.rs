@@ -460,9 +460,10 @@ impl<'a> Checker<'a> {
                 self.function_args(function, "expression")
             }
             TableFactor::NestedJoin { table, .. } => self.from(std::slice::from_ref(table)),
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                self.factor(table)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => self.factor(table),
         }
     }
 

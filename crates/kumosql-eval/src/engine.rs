@@ -25,6 +25,8 @@ use crate::types::{self as ty, EvalType, Info};
 use crate::value::{self as v, group_key, row_key, same_spelling, Key, Value};
 use crate::windows::{self, WindowFn};
 
+mod relational;
+
 // ------------------------------------------------------------------------------------------------- scopes
 
 /// A range variable of a FROM clause: a table, subquery, UNNEST or CTE reference.
@@ -2573,13 +2575,26 @@ impl<'d> Compiler<'d> {
                 if system_time.is_some() {
                     return Err(unsup("FOR SYSTEM_TIME AS OF"));
                 }
-                if sample.is_some() {
-                    return Err(unsup("TABLESAMPLE"));
-                }
                 let alias_name = alias.as_ref().map(|a| a.value.clone());
                 let parts = name.parts();
                 if parts.is_empty() {
                     return Err(unsup("table expression"));
+                }
+                if let Some(sample) = sample {
+                    // only a stored table is sampled: an array path or a WITH query is not
+                    let is_cte = parts.len() == 1
+                        && self.ctes.borrow().contains_key(&parts[0].to_lowercase());
+                    if is_cte || (parts.len() >= 2 && self.names_value(&parts[0], left)) {
+                        return Err(unsup("TABLESAMPLE of something other than a table"));
+                    }
+                    let bare = TableFactor::Table {
+                        name: name.clone(),
+                        alias: alias.clone(),
+                        system_time: None,
+                        sample: None,
+                    };
+                    let item = self.compile_from_item(&bare, scope, left)?;
+                    return self.sampled_item(item, sample);
                 }
                 if parts.len() >= 2 && self.names_value(&parts[0], left) {
                     return self.unnest_path(&parts, alias_name, scope, left);
@@ -2724,9 +2739,47 @@ impl<'d> Compiler<'d> {
                     Ok(item)
                 })
             }
-            TableFactor::TableFunction { .. } => Err(unsup("table-valued function")),
-            TableFactor::Pivot { .. } => Err(unsup("PIVOT")),
-            TableFactor::Unpivot { .. } => Err(unsup("UNPIVOT")),
+            TableFactor::TableFunction { function, alias } => {
+                self.table_function_item(function, alias.as_ref())
+            }
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                alias,
+            } => {
+                let base = self.compile_from_item(table, scope, left)?;
+                self.pivot_item(
+                    base,
+                    aggregates,
+                    value_column,
+                    values,
+                    alias.as_ref(),
+                    scope,
+                )
+            }
+            TableFactor::Unpivot {
+                table,
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
+            } => {
+                let base = self.compile_from_item(table, scope, left)?;
+                self.unpivot_item(
+                    base,
+                    *include_nulls,
+                    value_columns,
+                    name_column,
+                    columns,
+                    alias.as_ref(),
+                    scope,
+                )
+            }
+            TableFactor::MatchRecognize { .. } => Err(unsup("MATCH_RECOGNIZE")),
+            TableFactor::Align { .. } => Err(unsup("ALIGN")),
         }
     }
 
@@ -3343,6 +3396,33 @@ impl<'d> Compiler<'d> {
         self.new_from_scope(rel.data.clone(), Some(scope.clone()))
     }
 
+    /// The pipe input as one FROM item (its visible columns under one unnamed source).
+    fn rel_item(&self, rel: Rel) -> R<Item> {
+        let flat = self.flatten_rel(rel, &HashMap::new(), &HashSet::new(), None)?;
+        let run = flat.run.clone();
+        Ok(Item {
+            sources: flat.data.sources.clone(),
+            width: flat.data.width,
+            run: Rc::new(move |env, _| run(env)),
+            star: flat.data.star.clone(),
+            correlated: false,
+        })
+    }
+
+    fn item_rel(&self, item: Item) -> Rel {
+        let run = item.run.clone();
+        Rel {
+            data: FromData {
+                sources: item.sources,
+                width: item.width,
+                star: item.star,
+                ..Default::default()
+            },
+            run: Rc::new(move |env| run(env, &[])),
+            ordered: false,
+        }
+    }
+
     /// The Rel's visible columns as a fresh single unnamed source; every range variable name becomes blocked.
     fn flatten_rel(
         &self,
@@ -3708,9 +3788,52 @@ impl<'d> Compiler<'d> {
                     }
                 }
                 PipeOperator::Call { .. } => return Err(unsup("pipe CALL")),
-                PipeOperator::TableSample(_) => return Err(unsup("pipe TABLESAMPLE")),
-                PipeOperator::Pivot { .. } => return Err(unsup("pipe PIVOT")),
-                PipeOperator::Unpivot { .. } => return Err(unsup("pipe UNPIVOT")),
+                PipeOperator::TableSample(sample) => match self.sample_outcome(sample)? {
+                    relational::Sampled::Everything => rel,
+                    relational::Sampled::Nothing => Rel {
+                        data: rel.data,
+                        run: Rc::new(|_| Ok(Vec::new())),
+                        ordered: false,
+                    },
+                },
+                PipeOperator::Pivot {
+                    aggregates,
+                    value_column,
+                    values,
+                    alias,
+                } => {
+                    let base = self.rel_item(rel)?;
+                    let item = self.pivot_item(
+                        base,
+                        aggregates,
+                        value_column,
+                        values,
+                        alias.as_ref(),
+                        scope,
+                    )?;
+                    self.item_rel(item)
+                }
+                PipeOperator::Unpivot {
+                    include_nulls,
+                    value_columns,
+                    name_column,
+                    columns,
+                    alias,
+                } => {
+                    let base = self.rel_item(rel)?;
+                    let item = self.unpivot_item(
+                        base,
+                        *include_nulls,
+                        value_columns,
+                        name_column,
+                        columns,
+                        alias.as_ref(),
+                        scope,
+                    )?;
+                    self.item_rel(item)
+                }
+                PipeOperator::MatchRecognize { .. } => return Err(unsup("pipe MATCH_RECOGNIZE")),
+                PipeOperator::Align { .. } => return Err(unsup("pipe ALIGN")),
             };
         }
         Ok(rel)

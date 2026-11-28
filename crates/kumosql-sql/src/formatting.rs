@@ -2148,6 +2148,12 @@ impl Counter {
             }
             PipeOperator::Call { function, .. } => self.function(function, depth),
             PipeOperator::Assert { condition, .. } => self.expr(condition, depth),
+            PipeOperator::MatchRecognize { spec, .. } => {
+                spec.exprs().into_iter().for_each(|e| self.expr(e, depth))
+            }
+            PipeOperator::Align { spec, .. } => {
+                spec.exprs().into_iter().for_each(|e| self.expr(e, depth))
+            }
             _ => {}
         }
     }
@@ -2225,6 +2231,14 @@ impl Counter {
                 aggregates.iter().for_each(|a| self.expr(&a.expr, depth));
             }
             TableFactor::Unpivot { table, .. } => self.factor(table, depth),
+            TableFactor::MatchRecognize { table, spec, .. } => {
+                self.factor(table, depth);
+                spec.exprs().into_iter().for_each(|e| self.expr(e, depth));
+            }
+            TableFactor::Align { table, spec, .. } => {
+                self.factor(table, depth);
+                spec.exprs().into_iter().for_each(|e| self.expr(e, depth));
+            }
             TableFactor::Table { system_time, .. } => {
                 if let Some(e) = system_time {
                     self.expr(e, depth);

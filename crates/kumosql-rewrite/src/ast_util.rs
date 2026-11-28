@@ -318,6 +318,18 @@ fn refs_factor(
             refs_expr(value_column, ctx, f);
         }
         TableFactor::Unpivot { table, .. } => refs_factor(table, &not_plain, f),
+        TableFactor::MatchRecognize { table, spec, .. } => {
+            refs_factor(table, &not_plain, f);
+            for e in spec.exprs_mut() {
+                refs_expr(e, ctx, f);
+            }
+        }
+        TableFactor::Align { table, spec, .. } => {
+            refs_factor(table, &not_plain, f);
+            for e in spec.exprs_mut() {
+                refs_expr(e, ctx, f);
+            }
+        }
     }
 }
 
@@ -626,9 +638,10 @@ fn queries_in_factor(factor: &mut TableFactor, f: &mut dyn FnMut(&mut Query)) {
             }
         }
         TableFactor::NestedJoin { table, .. } => queries_in_twj(table, f),
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            queries_in_factor(table, f)
-        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => queries_in_factor(table, f),
     }
 }
 
@@ -669,9 +682,10 @@ pub(crate) fn join_constraints_mut(from: &mut [TableWithJoins]) -> Vec<&mut Join
     fn factor<'a>(f: &'a mut TableFactor, out: &mut Vec<&'a mut JoinConstraint>) {
         match f {
             TableFactor::NestedJoin { table, .. } => twj(table, out),
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                factor(table, out)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => factor(table, out),
             _ => {}
         }
     }

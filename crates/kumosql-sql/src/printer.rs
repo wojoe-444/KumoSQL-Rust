@@ -1384,7 +1384,100 @@ impl Printer {
                 self.unpivot_body(*include_nulls, value_columns, name_column, columns, i),
                 self.alias(alias)
             ),
+            TableFactor::MatchRecognize { table, spec, alias } => format!(
+                "{} {}{}",
+                self.table_factor(table, i),
+                self.match_recognize(spec, i),
+                self.alias(alias)
+            ),
+            TableFactor::Align { table, spec, alias } => format!(
+                "{} {}{}",
+                self.table_factor(table, i),
+                self.align(spec, i),
+                self.alias(alias)
+            ),
         }
+    }
+
+    fn match_recognize(&self, m: &MatchRecognize, i: usize) -> String {
+        let mut parts = Vec::new();
+        if !m.partition_by.is_empty() {
+            parts.push(format!(
+                "PARTITION BY {}",
+                self.list(&m.partition_by, |e| self.expr(e, i))
+            ));
+        }
+        parts.push(format!("ORDER BY {}", self.order_by(&m.order_by, i)));
+        parts.push(format!(
+            "MEASURES {}",
+            self.list(&m.measures, |(e, a)| format!(
+                "{} AS {}",
+                self.expr(e, i),
+                ident_to_sql(a)
+            ))
+        ));
+        match m.after_match {
+            Some(AfterMatchSkip::PastLastRow) => {
+                parts.push("AFTER MATCH SKIP PAST LAST ROW".into())
+            }
+            Some(AfterMatchSkip::ToNextRow) => parts.push("AFTER MATCH SKIP TO NEXT ROW".into()),
+            None => {}
+        }
+        parts.push(format!("PATTERN ({})", row_pattern(&m.pattern)));
+        if !m.define.is_empty() {
+            parts.push(format!(
+                "DEFINE {}",
+                self.list(&m.define, |(s, e)| format!(
+                    "{} AS {}",
+                    ident_to_sql(s),
+                    self.expr(e, i)
+                ))
+            ));
+        }
+        if !m.options.is_empty() {
+            parts.push(self.options(&m.options, i));
+        }
+        format!("MATCH_RECOGNIZE ({})", parts.join(" "))
+    }
+
+    fn align(&self, a: &Align, i: usize) -> String {
+        let mut parts = Vec::new();
+        if let Some(t) = &a.timestamp {
+            let mut s = format!("TIMESTAMP {}", ident_to_sql(t));
+            if let Some(alias) = &a.timestamp_alias {
+                s.push_str(&format!(" AS {}", ident_to_sql(alias)));
+            }
+            parts.push(s);
+        }
+        parts.push(format!("PERIOD {}", self.expr(&a.period, i)));
+        if let Some(o) = &a.origin {
+            parts.push(format!("ORIGIN {}", self.expr(o, i)));
+        }
+        if let Some(o) = &a.output {
+            parts.push(format!("OUTPUT {o}"));
+        }
+        if !a.partition_by.is_empty() {
+            parts.push(format!(
+                "PARTITION BY {}",
+                self.expr_alias_list(&a.partition_by, i)
+            ));
+        }
+        if !a.metrics.is_empty() {
+            parts.push(format!(
+                "METRICS {}",
+                self.list(&a.metrics, |m| {
+                    let mut s = self.expr(&m.expr, i);
+                    if let Some(w) = &m.within {
+                        s.push_str(&format!(" WITHIN ({w})"));
+                    }
+                    if let Some(alias) = &m.alias {
+                        s.push_str(&format!(" AS {}", ident_to_sql(alias)));
+                    }
+                    s
+                })
+            ));
+        }
+        format!("ALIGN ({})", parts.join(" "))
     }
 
     fn expr_alias_list(&self, items: &[ExprWithAlias], i: usize) -> String {
@@ -1556,6 +1649,12 @@ impl Printer {
                     out.push_str(&format!(", {}", self.expr(p, i)));
                 }
                 out
+            }
+            PipeOperator::MatchRecognize { spec, alias } => {
+                format!("{}{}", self.match_recognize(spec, i), self.alias(alias))
+            }
+            PipeOperator::Align { spec, alias } => {
+                format!("{}{}", self.align(spec, i), self.alias(alias))
             }
         }
     }
@@ -2065,4 +2164,56 @@ fn order_suffix(asc: Option<bool>, nulls_first: Option<bool>) -> String {
         None => {}
     }
     s
+}
+
+/// A `MATCH_RECOGNIZE` pattern as written: alternation binds loosest, then concatenation, then quantifiers.
+pub fn row_pattern(p: &RowPattern) -> String {
+    match p {
+        RowPattern::Empty => "()".to_string(),
+        RowPattern::Symbol(s) => ident_to_sql(s),
+        RowPattern::Start => "^".to_string(),
+        RowPattern::Concat(items) => items
+            .iter()
+            .map(|item| match item {
+                RowPattern::Alternation(_) => format!("({})", row_pattern(item)),
+                _ => row_pattern(item),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        RowPattern::Alternation(items) => items
+            .iter()
+            .map(row_pattern)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        RowPattern::Group(inner) => match inner.as_ref() {
+            RowPattern::Empty => "()".to_string(),
+            other => format!("({})", row_pattern(other)),
+        },
+        RowPattern::Quantified {
+            pattern,
+            quantifier,
+            reluctant,
+        } => {
+            let base = match pattern.as_ref() {
+                RowPattern::Symbol(_)
+                | RowPattern::Group(_)
+                | RowPattern::Empty
+                | RowPattern::Start => row_pattern(pattern),
+                RowPattern::Quantified { .. } => row_pattern(pattern),
+                other => format!("({})", row_pattern(other)),
+            };
+            let q = match quantifier {
+                PatternQuantifier::ZeroOrMore => "*".to_string(),
+                PatternQuantifier::OneOrMore => "+".to_string(),
+                PatternQuantifier::ZeroOrOne => "?".to_string(),
+                PatternQuantifier::Exactly(n) => format!("{{{n}}}"),
+                PatternQuantifier::Range { min, max } => format!(
+                    "{{{},{}}}",
+                    min.map(|n| n.to_string()).unwrap_or_default(),
+                    max.map(|n| n.to_string()).unwrap_or_default()
+                ),
+            };
+            format!("{base}{q}{}", if *reluctant { "?" } else { "" })
+        }
+    }
 }

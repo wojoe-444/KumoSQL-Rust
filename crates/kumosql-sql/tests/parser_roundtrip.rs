@@ -362,3 +362,158 @@ fn named_constructs_have_their_own_nodes() {
     };
     assert_eq!(handler.len(), 1);
 }
+
+// ------------------------------------------------------------------ MATCH_RECOGNIZE and ALIGN
+
+const MATCH_RECOGNIZE: &[&str] = &[
+    "FROM t |> MATCH_RECOGNIZE(\n  PARTITION BY b\n  ORDER BY a\n  MEASURES MAX(up.a) AS hi, CLASSIFIER() AS who, FIRST(c) AS first_c,\n           ARRAY_AGG(MATCH_ROW_NUMBER()) AS row_numbers\n  PATTERN (up down*)\n  DEFINE up AS a > 0, down AS a < 0\n)",
+    "SELECT * FROM Employees MATCH_RECOGNIZE(PARTITION BY dept_id ORDER BY emp_id MEASURES MAX(salary) AS top, COUNT(*) AS n PATTERN (a b) DEFINE a AS age > 1, b AS age < 1) AS m",
+    "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts DESC NULLS LAST MEASURES MATCH_NUMBER() AS m AFTER MATCH SKIP TO NEXT ROW PATTERN (^ (a | b){2,} c?? d{,3} e{1,4}? f{2}) DEFINE a AS x = 1 OPTIONS (use_longest_match = TRUE))",
+    "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n AFTER MATCH SKIP PAST LAST ROW PATTERN (() | a+))",
+    "FROM t |> MATCH_RECOGNIZE (ORDER BY a MEASURES LAST(a) AS z PATTERN ((a b)+ | c*)) AS r |> SELECT z",
+];
+
+const ALIGN: &[&str] = &[
+    "FROM m |> ALIGN (TIMESTAMP ts PERIOD INTERVAL 1 MINUTE ORIGIN EPOCH PARTITION BY job\n  METRICS SUM(n) WITHIN (1 PERIOD PRECEDING) AS total)",
+    "SELECT * FROM Series ALIGN (TIMESTAMP ts AS bucket PERIOD INTERVAL 1 MINUTE ORIGIN EPOCH)",
+    "SELECT * FROM Series ALIGN (TIMESTAMP ts PERIOD INTERVAL 1 MINUTE ORIGIN EPOCH PARTITION BY job AS j METRICS CONCAT(j, 'x') AS m, MAX(aligned_timestamp) WITHIN (1 PERIOD) AS t) AS s",
+    "FROM m |> ALIGN (PERIOD INTERVAL 5 SECOND ORIGIN TIMESTAMP '2024-01-01 00:00:00+00' OUTPUT LAST_VALUE METRICS AVG(v) AS v)",
+];
+
+#[test]
+fn round_trips_match_recognize_and_align() {
+    for sql in MATCH_RECOGNIZE.iter().chain(ALIGN) {
+        round_trip(sql);
+    }
+}
+
+#[test]
+fn match_recognize_is_parsed_into_its_clauses() {
+    let q = parse_query(MATCH_RECOGNIZE[0]).unwrap();
+    let PipeOperator::MatchRecognize { spec, alias } = &q.pipes[0] else {
+        panic!("{:?}", q.pipes);
+    };
+    assert!(alias.is_none());
+    assert_eq!(spec.partition_by.len(), 1);
+    assert_eq!(spec.order_by.len(), 1);
+    let names: Vec<&str> = spec
+        .measures
+        .iter()
+        .map(|(_, a)| a.value.as_str())
+        .collect();
+    assert_eq!(names, ["hi", "who", "first_c", "row_numbers"]);
+    let vars: Vec<String> = spec.variables().into_iter().map(|i| i.value).collect();
+    assert_eq!(vars, ["up", "down"]);
+    assert_eq!(
+        spec.pattern,
+        RowPattern::Concat(vec![
+            RowPattern::Symbol(Ident::new("up")),
+            RowPattern::Quantified {
+                pattern: Box::new(RowPattern::Symbol(Ident::new("down"))),
+                quantifier: PatternQuantifier::ZeroOrMore,
+                reluctant: false,
+            },
+        ])
+    );
+
+    let q = parse_query(MATCH_RECOGNIZE[2]).unwrap();
+    let Some(SetExpr::Select(select)) = Some(&q.body) else {
+        panic!()
+    };
+    let TableFactor::MatchRecognize { spec, .. } = &select.from[0].relation else {
+        panic!("{:?}", select.from);
+    };
+    assert_eq!(spec.after_match, Some(AfterMatchSkip::ToNextRow));
+    assert_eq!(spec.options.len(), 1);
+    let RowPattern::Concat(items) = &spec.pattern else {
+        panic!("{:?}", spec.pattern)
+    };
+    assert_eq!(items[0], RowPattern::Start);
+    assert!(matches!(
+        &items[1],
+        RowPattern::Quantified {
+            quantifier: PatternQuantifier::Range {
+                min: Some(2),
+                max: None
+            },
+            reluctant: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &items[2],
+        RowPattern::Quantified {
+            quantifier: PatternQuantifier::ZeroOrOne,
+            reluctant: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &items[4],
+        RowPattern::Quantified {
+            quantifier: PatternQuantifier::Range {
+                min: Some(1),
+                max: Some(4)
+            },
+            reluctant: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &items[5],
+        RowPattern::Quantified {
+            quantifier: PatternQuantifier::Exactly(2),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn align_is_parsed_into_its_clauses() {
+    let q = parse_query(ALIGN[2]).unwrap();
+    let SetExpr::Select(select) = &q.body else {
+        panic!()
+    };
+    let TableFactor::Align { spec, alias, .. } = &select.from[0].relation else {
+        panic!("{:?}", select.from);
+    };
+    assert_eq!(alias.as_ref().unwrap().value, "s");
+    assert_eq!(spec.timestamp.as_ref().unwrap().value, "ts");
+    assert_eq!(spec.output_timestamp_name(), "ts");
+    assert_eq!(spec.partition_by[0].alias.as_ref().unwrap().value, "j");
+    assert_eq!(spec.metrics.len(), 2);
+    assert_eq!(spec.metrics[0].within, None);
+    assert_eq!(spec.metrics[1].within.as_deref(), Some("1 PERIOD"));
+    let q = parse_query(ALIGN[1]).unwrap();
+    let SetExpr::Select(select) = &q.body else {
+        panic!()
+    };
+    let TableFactor::Align { spec, .. } = &select.from[0].relation else {
+        panic!()
+    };
+    assert_eq!(spec.output_timestamp_name(), "bucket");
+    assert_eq!(spec.output.as_deref(), None);
+    let q = parse_query(ALIGN[3]).unwrap();
+    let PipeOperator::Align { spec, .. } = &q.pipes[0] else {
+        panic!()
+    };
+    assert_eq!(spec.output.as_deref(), Some("LAST_VALUE"));
+    assert_eq!(spec.output_timestamp_name(), "timestamp");
+}
+
+#[test]
+fn malformed_match_recognize_and_align_do_not_parse() {
+    for sql in [
+        "SELECT * FROM t MATCH_RECOGNIZE (MEASURES COUNT(*) AS n PATTERN (a))",
+        "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY a MEASURES COUNT(*) n PATTERN (a))",
+        "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY a MEASURES COUNT(*) AS n PATTERN (a{3,1}))",
+        "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY a MEASURES COUNT(*) AS n ONE ROW PER MATCH PATTERN (a))",
+        "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY a MEASURES COUNT(*) AS n PATTERN (a) SUBSET s = (a))",
+        "SELECT * FROM t ALIGN (TIMESTAMP ts ORIGIN EPOCH)",
+        "SELECT * FROM t ALIGN (PERIOD INTERVAL 1 MINUTE METRICS x WITHIN (1 PERIOD) AS y)",
+    ] {
+        assert!(parse_statement(sql).is_err(), "{sql}");
+    }
+    // the words stay ordinary aliases and names elsewhere
+    round_trip("SELECT align, match_recognize FROM t AS align");
+}

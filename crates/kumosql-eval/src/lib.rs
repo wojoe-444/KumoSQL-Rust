@@ -34,6 +34,7 @@ pub mod datetime;
 mod engine;
 pub mod error;
 mod expr;
+pub mod farmhash;
 mod functions;
 mod runtime;
 pub mod types;

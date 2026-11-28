@@ -681,9 +681,10 @@ fn for_each_factor_query<'q>(t: &'q TableFactor, f: &mut dyn FnMut(&'q Query)) {
                 }
             }
         }
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            for_each_factor_query(table, f)
-        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => for_each_factor_query(table, f),
         _ => {}
     }
 }
@@ -922,7 +923,9 @@ fn visit_exprs_ref<'q>(q: &'q Query, f: &mut dyn FnMut(&'q Expr)) {
                 }
                 expr(value_column, f);
             }
-            TableFactor::Unpivot { table, .. } => factor(table, f),
+            TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => factor(table, f),
         }
     }
     fn twj<'q>(t: &'q TableWithJoins, f: &mut dyn FnMut(&'q Expr)) {
@@ -1031,9 +1034,10 @@ fn for_each_factor<'q>(q: &'q Query, f: &mut dyn FnMut(&'q TableFactor)) {
                     shallow(&j.relation, f);
                 }
             }
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                shallow(table, f)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => shallow(table, f),
             _ => {}
         }
     }
@@ -1262,9 +1266,10 @@ fn collect_subqueries(q: &Query) -> Vec<SubUse<'_>> {
                         }
                     }
                 }
-                TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                    self.factor(table)
-                }
+                TableFactor::Pivot { table, .. }
+                | TableFactor::Unpivot { table, .. }
+                | TableFactor::MatchRecognize { table, .. }
+                | TableFactor::Align { table, .. } => self.factor(table),
                 _ => {}
             }
         }

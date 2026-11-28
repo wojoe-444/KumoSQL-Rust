@@ -30,6 +30,7 @@ pub mod catalog;
 pub mod dryrun;
 pub mod env;
 pub mod error;
+pub mod rs256;
 pub mod schema_fetch;
 pub mod settings;
 pub mod sql_validation;
@@ -39,7 +40,7 @@ pub mod util;
 pub use access_cache::{check_access_and_cost, human_bytes, AccessCache, Assessment, CostCheck};
 pub use auth::{
     execution_context, AccessToken, AuthError, Authenticator, CredentialSource, ExecutionContext,
-    SecretString, TokenProvider,
+    JwtSigner, SecretString, TokenProvider,
 };
 pub use catalog::{Catalog, CatalogError, CatalogOptions, TableMetadata};
 pub use dryrun::{
@@ -48,6 +49,7 @@ pub use dryrun::{
 };
 pub use env::{EnvSource, MapEnv, ProcessEnv};
 pub use error::BqError;
+pub use rs256::RsaJwtSigner;
 pub use schema_fetch::{ResolveStats, SchemaFetcher};
 pub use settings::StateStore;
 #[cfg(feature = "reqwest-transport")]

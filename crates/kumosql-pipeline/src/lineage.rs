@@ -1540,6 +1540,184 @@ impl<'c> Tracer<'c> {
                     base: None,
                 });
             }
+            TableFactor::MatchRecognize { table, spec, alias } => {
+                let mut inner = Scope::new(scope.parent);
+                let mut inner_node = SelectNode::default();
+                self.add_factor(&mut inner, &mut inner_node, table, None)?;
+                let input = inner
+                    .items
+                    .first()
+                    .map(|i| i.relation.clone())
+                    .unwrap_or_default();
+                // pattern variables range over the input's rows: `up.a` reads column a. A variable named like a
+                // column or the input's alias could be read either way, so its measures are not traced.
+                let variables: Vec<String> = spec
+                    .variables()
+                    .iter()
+                    .map(|v| v.value.to_lowercase())
+                    .collect();
+                let shadowed = variables.iter().any(|v| {
+                    column_of(&input, v).is_some()
+                        || inner.items.iter().any(|i| {
+                            i.alias
+                                .as_deref()
+                                .is_some_and(|a| a.eq_ignore_ascii_case(v))
+                        })
+                });
+                let strip = |e: &Expr| -> Expr {
+                    let mut e = e.clone();
+                    kumosql_sql::walk_expr_mut(&mut e, false, &mut |x: &mut Expr| {
+                        if let Expr::CompoundIdentifier(parts) = x {
+                            if parts.len() >= 2
+                                && variables.contains(&parts[0].value.to_lowercase())
+                            {
+                                let rest: Vec<Ident> = parts[1..].to_vec();
+                                *x = if rest.len() == 1 {
+                                    Expr::Identifier(rest[0].clone())
+                                } else {
+                                    Expr::CompoundIdentifier(rest)
+                                };
+                            }
+                        }
+                    });
+                    e
+                };
+                let mut columns = Vec::new();
+                for p in &spec.partition_by {
+                    let info = self.eval_expr(&inner, p)?;
+                    let name = p.implicit_name().unwrap_or_default();
+                    columns.push(RelCol {
+                        name,
+                        sources: info.sources.clone(),
+                        transform: info.inherited,
+                        unknown: info.unknown.clone().or_else(|| {
+                            (!info.single).then(|| "match_recognize_partition".to_string())
+                        }),
+                    });
+                }
+                if !shadowed {
+                    for o in &spec.order_by {
+                        self.condition_reads(&inner, &strip(&o.expr))?;
+                    }
+                    for (_, condition) in &spec.define {
+                        self.condition_reads(&inner, &strip(condition))?;
+                    }
+                }
+                for (measure, name) in &spec.measures {
+                    if shadowed {
+                        columns.push(RelCol {
+                            name: name.value.clone(),
+                            sources: BTreeSet::new(),
+                            transform: Transform::Aggregated,
+                            unknown: Some("pattern_variable_shadows_column".to_string()),
+                        });
+                        continue;
+                    }
+                    let info = self.eval_expr(&inner, &strip(measure))?;
+                    columns.push(RelCol {
+                        name: name.value.clone(),
+                        sources: info.sources,
+                        transform: Transform::Aggregated.max(info.inherited),
+                        unknown: info.unknown,
+                    });
+                }
+                let inner_id = self.new_node();
+                self.nodes[inner_id] = FilterNode::Select(inner_node);
+                let alias_name = alias.as_ref().map(|a| a.value.clone());
+                node.sources.push(SourceLink {
+                    alias: alias_name.clone().unwrap_or_default(),
+                    join,
+                    node: Some(inner_id),
+                    label: "match_recognize".to_string(),
+                });
+                scope.items.push(Item {
+                    alias: alias_name,
+                    relation: Relation {
+                        columns,
+                        opaque: input.opaque.clone(),
+                        value_table: false,
+                        node: Some(inner_id),
+                    },
+                    base: None,
+                });
+            }
+            TableFactor::Align { table, spec, alias } => {
+                let mut inner = Scope::new(scope.parent);
+                let mut inner_node = SelectNode::default();
+                self.add_factor(&mut inner, &mut inner_node, table, None)?;
+                let input = inner
+                    .items
+                    .first()
+                    .map(|i| i.relation.clone())
+                    .unwrap_or_default();
+                let mut columns = Vec::new();
+                for p in &spec.partition_by {
+                    let info = self.eval_expr(&inner, &p.expr)?;
+                    let name = p
+                        .alias
+                        .as_ref()
+                        .map(|a| a.value.clone())
+                        .or_else(|| p.expr.implicit_name())
+                        .unwrap_or_default();
+                    columns.push(RelCol {
+                        name,
+                        sources: info.sources,
+                        transform: info.inherited,
+                        unknown: info.unknown,
+                    });
+                }
+                for m in &spec.metrics {
+                    // a metric may name a PARTITION BY alias or the aligned timestamp, which the input does not have
+                    let info = self.eval_expr(&inner, &m.expr)?;
+                    let name = m
+                        .alias
+                        .as_ref()
+                        .map(|a| a.value.clone())
+                        .or_else(|| m.expr.implicit_name())
+                        .unwrap_or_default();
+                    columns.push(RelCol {
+                        name,
+                        sources: info.sources,
+                        transform: Transform::Aggregated.max(info.inherited),
+                        unknown: info.unknown,
+                    });
+                }
+                let stamp = spec
+                    .timestamp
+                    .as_ref()
+                    .map(|t| t.value.clone())
+                    .unwrap_or_else(|| "timestamp".to_string());
+                let (sources, unknown) = match column_of(&input, &stamp) {
+                    Some(c) => (c.sources.clone(), c.unknown.clone()),
+                    None => (BTreeSet::new(), Some("unknown_column".to_string())),
+                };
+                self.note_reads(&sources);
+                columns.push(RelCol {
+                    name: spec.output_timestamp_name(),
+                    sources,
+                    transform: Transform::Computed,
+                    unknown,
+                });
+                let inner_id = self.new_node();
+                self.nodes[inner_id] = FilterNode::Select(inner_node);
+                let alias_name = alias.as_ref().map(|a| a.value.clone());
+                node.sources.push(SourceLink {
+                    alias: alias_name.clone().unwrap_or_default(),
+                    join,
+                    node: Some(inner_id),
+                    label: "align".to_string(),
+                });
+                scope.items.push(Item {
+                    alias: alias_name,
+                    relation: Relation {
+                        columns,
+                        opaque: input.opaque.clone(),
+                        value_table: false,
+                        node: Some(inner_id),
+                    },
+                    base: None,
+                });
+            }
         }
         Ok(())
     }
@@ -1942,7 +2120,9 @@ impl<'c> Tracer<'c> {
                 }
                 PipeOperator::Call { .. }
                 | PipeOperator::Pivot { .. }
-                | PipeOperator::Unpivot { .. } => {
+                | PipeOperator::Unpivot { .. }
+                | PipeOperator::MatchRecognize { .. }
+                | PipeOperator::Align { .. } => {
                     self.function_calls += usize::from(matches!(pipe, PipeOperator::Call { .. }));
                     next = Relation::opaque("pipe_operator", Vec::new());
                     next.node = Some(node);

@@ -1663,6 +1663,35 @@ impl<'c> Typer<'c> {
                     RangeKind::Derived,
                 )]
             }
+            TableFactor::MatchRecognize { table, spec, alias } => {
+                let base = self.range_of(table, scope, outer, ctes);
+                let out = match base.as_slice() {
+                    [b] if b.value.is_none() && b.columns.is_some() => {
+                        let taken: Vec<String> = b.name.iter().cloned().collect();
+                        self.match_recognize(b, &taken, spec, outer, ctes)
+                    }
+                    _ => None,
+                };
+                vec![Range::new(
+                    alias.as_ref().map(|a| a.value.as_str()),
+                    out,
+                    RangeKind::Derived,
+                )]
+            }
+            TableFactor::Align { table, spec, alias } => {
+                let base = self.range_of(table, scope, outer, ctes);
+                let out = match base.as_slice() {
+                    [b] if b.value.is_none() && b.columns.is_some() => {
+                        self.align(b, spec, outer, ctes)
+                    }
+                    _ => None,
+                };
+                vec![Range::new(
+                    alias.as_ref().map(|a| a.value.as_str()),
+                    out,
+                    RangeKind::Derived,
+                )]
+            }
         }
     }
 
@@ -1763,6 +1792,145 @@ impl<'c> Typer<'c> {
             ));
         }
         ranges
+    }
+
+    /// `MATCH_RECOGNIZE`: the `PARTITION BY` columns, then the `MEASURES`. A pattern variable ranges over the input's
+    /// rows (`up.a` is column `a`); `MATCH_NUMBER()` and `MATCH_ROW_NUMBER()` are INT64, `CLASSIFIER()` STRING, and
+    /// `FIRST(e)` / `LAST(e)` have the type of `e`. A variable named like a column or a range variable (`taken`)
+    /// could be read either way, and a `PARTITION BY` item that is not a column has no name: both are unknown.
+    fn match_recognize(
+        &mut self,
+        base: &Range,
+        taken: &[String],
+        spec: &MatchRecognize,
+        outer: Option<&Scope<'_>>,
+        ctes: &Ctes,
+    ) -> Option<Vec<Col>> {
+        let base_cols = base.columns.as_ref()?;
+        let variables: Vec<String> = spec
+            .variables()
+            .iter()
+            .map(|v| v.value.to_lowercase())
+            .collect();
+        let shadowed = variables.iter().any(|v| {
+            taken.iter().any(|t| t.eq_ignore_ascii_case(v))
+                || base_cols
+                    .iter()
+                    .any(|c| c.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(v)))
+        });
+        if shadowed {
+            return None;
+        }
+        let mut scope = Scope::new(outer);
+        scope.ranges.push(base.clone());
+        let mut columns = Vec::new();
+        for p in &spec.partition_by {
+            if !matches!(p, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                return None;
+            }
+            let name = p.implicit_name()?;
+            let t = self.expr(p, Some(&scope), ctes);
+            columns.push(Col::new(Some(name), t.plain()));
+        }
+        for (measure, name) in &spec.measures {
+            let rewritten = match_measure(measure, &variables);
+            let t = self.expr(&rewritten, Some(&scope), ctes);
+            columns.push(Col::new(Some(name.value.clone()), t.plain()));
+        }
+        let lower: Vec<String> = columns
+            .iter()
+            .filter_map(|c| c.name.as_ref().map(|n| n.to_lowercase()))
+            .collect();
+        if lower.iter().collect::<HashSet<_>>().len() != columns.len() {
+            return None;
+        }
+        Some(columns)
+    }
+
+    /// `ALIGN`: the `PARTITION BY` columns, then the `METRICS`, then the aligned timestamp column (`timestamp` unless
+    /// named; TIMESTAMP when the input column is one). A metric is typed as the aggregate it applies (SUM, COUNT, MIN,
+    /// MAX, AVG) without its `WITHIN` range; any other metric is unknown.
+    fn align(
+        &mut self,
+        base: &Range,
+        spec: &Align,
+        outer: Option<&Scope<'_>>,
+        ctes: &Ctes,
+    ) -> Option<Vec<Col>> {
+        let base_cols = base.columns.as_ref()?;
+        let stamp_name = spec
+            .timestamp
+            .as_ref()
+            .map(|t| t.value.clone())
+            .unwrap_or_else(|| "timestamp".to_string());
+        let matching: Vec<&Col> = base_cols
+            .iter()
+            .filter(|c| {
+                c.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&stamp_name))
+            })
+            .collect();
+        let stamp = match matching.as_slice() {
+            [c] if c.t.ty == Some(GType::Timestamp) => ExprType::known(Some(GType::Timestamp)),
+            _ => ExprType::unknown(),
+        };
+        let mut scope = Scope::new(outer);
+        scope.ranges.push(base.clone());
+        let mut columns = Vec::new();
+        for p in &spec.partition_by {
+            let name = p
+                .alias
+                .as_ref()
+                .map(|a| a.value.clone())
+                .or_else(|| p.expr.implicit_name())?;
+            let t = self.expr(&p.expr, Some(&scope), ctes);
+            columns.push(Col::new(Some(name), t.plain()));
+        }
+        // a metric may name a PARTITION BY alias the input does not have
+        let input_names: HashSet<String> = base_cols
+            .iter()
+            .filter_map(|c| c.name.as_ref().map(|n| n.to_lowercase()))
+            .collect();
+        let extra: Vec<Col> = columns
+            .iter()
+            .filter(|c| {
+                c.name
+                    .as_ref()
+                    .is_some_and(|n| !input_names.contains(&n.to_lowercase()))
+            })
+            .cloned()
+            .collect();
+        let mut metric_scope = Scope::new(outer);
+        metric_scope.ranges.push(base.clone());
+        if !extra.is_empty() {
+            metric_scope
+                .ranges
+                .push(Range::new(None, Some(extra), RangeKind::Derived));
+        }
+        for m in &spec.metrics {
+            let name = m
+                .alias
+                .as_ref()
+                .map(|a| a.value.clone())
+                .or_else(|| m.expr.implicit_name());
+            let aggregate = matches!(
+                &m.expr,
+                Expr::Function(f) if f.over.is_none()
+                    && f.name.0.len() == 1
+                    && ["SUM", "COUNT", "MIN", "MAX", "AVG"]
+                        .iter()
+                        .any(|a| f.name.0[0].value.eq_ignore_ascii_case(a))
+            );
+            let t = if m.within.is_some() && aggregate {
+                self.expr(&m.expr, Some(&metric_scope), ctes).plain()
+            } else {
+                ExprType::unknown()
+            };
+            columns.push(Col::new(name, t));
+        }
+        columns.push(Col::new(Some(spec.output_timestamp_name()), stamp));
+        Some(columns)
     }
 
     fn pivot(
@@ -2971,6 +3139,16 @@ impl<'c> Typer<'c> {
                 let base = Range::new(None, Some(base_cols), RangeKind::Derived);
                 unpivot(&base, value_columns, name_column, columns).map(|c| flat(c, outer))
             }),
+            PipeOperator::MatchRecognize { spec, .. } => pipe_columns(&state).and_then(|columns| {
+                let taken: Vec<String> = range_names(&state).into_iter().collect();
+                let base = Range::new(None, Some(columns), RangeKind::Derived);
+                self.match_recognize(&base, &taken, spec, outer, ctes)
+                    .map(|c| flat(c, outer))
+            }),
+            PipeOperator::Align { spec, .. } => pipe_columns(&state).and_then(|columns| {
+                let base = Range::new(None, Some(columns), RangeKind::Derived);
+                self.align(&base, spec, outer, ctes).map(|c| flat(c, outer))
+            }),
             PipeOperator::Where(_)
             | PipeOperator::Assert { .. }
             | PipeOperator::OrderBy(_)
@@ -3449,6 +3627,48 @@ fn pivot_value_name(value: &ExprWithAlias, source: Option<&GType>) -> Option<Str
 
 /// UNPIVOT: the input columns not unpivoted, the value columns (typed as the first column set when
 /// the sets have equal types) and the name column (STRING, or INT64 for integer labels).
+/// A `MEASURES` expression with what `MATCH_RECOGNIZE` adds written as plain expressions of the same type:
+/// pattern-variable qualifiers dropped (`up.a` is `a`), `MATCH_NUMBER()` and `MATCH_ROW_NUMBER()` as INT64,
+/// `CLASSIFIER()` as STRING, and `FIRST(e)` / `LAST(e)` as `e`.
+fn match_measure(measure: &Expr, variables: &[String]) -> Expr {
+    let mut e = measure.clone();
+    walk_expr_mut(&mut e, false, &mut |x: &mut Expr| {
+        let replacement = match x {
+            Expr::CompoundIdentifier(parts)
+                if parts.len() >= 2 && variables.contains(&parts[0].value.to_lowercase()) =>
+            {
+                let rest = parts[1..].to_vec();
+                Some(if rest.len() == 1 {
+                    Expr::Identifier(rest[0].clone())
+                } else {
+                    Expr::CompoundIdentifier(rest)
+                })
+            }
+            Expr::Function(f) if f.over.is_none() && f.name.0.len() == 1 => {
+                let name = f.name.0[0].value.to_ascii_uppercase();
+                let typed_null = |t: DataType| Expr::Cast {
+                    expr: Box::new(Expr::Literal(Literal::Null)),
+                    data_type: t,
+                    safe: false,
+                    format: None,
+                    time_zone: None,
+                };
+                match (name.as_str(), f.args.as_slice()) {
+                    ("MATCH_NUMBER" | "MATCH_ROW_NUMBER", []) => Some(typed_null(DataType::Int64)),
+                    ("CLASSIFIER", []) => Some(typed_null(DataType::String(None))),
+                    ("FIRST" | "LAST", [FunctionArg::Expr(inner)]) => Some(inner.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(r) = replacement {
+            *x = r;
+        }
+    });
+    e
+}
+
 fn unpivot(
     base: &Range,
     value_columns: &[Ident],

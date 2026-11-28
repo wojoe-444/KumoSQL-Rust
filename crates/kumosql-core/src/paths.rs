@@ -94,9 +94,7 @@ pub fn cache_dir() -> PathBuf {
 
 /// Ensure a path is strictly contained within `root` (after normalizing lexical components).
 pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<PathBuf> {
-    let root_canon = root
-        .canonicalize()
-        .unwrap_or_else(|_| root.to_path_buf());
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -119,7 +117,12 @@ mod tests {
     #[test]
     fn accepts_normal_relative_paths() {
         let p = validate_relative_project_path("definitions/staging/orders.sqlx").unwrap();
-        assert_eq!(p, PathBuf::from("definitions").join("staging").join("orders.sqlx"));
+        assert_eq!(
+            p,
+            PathBuf::from("definitions")
+                .join("staging")
+                .join("orders.sqlx")
+        );
     }
 
     #[test]

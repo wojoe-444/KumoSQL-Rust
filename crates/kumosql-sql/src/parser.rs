@@ -502,7 +502,7 @@ impl<'a> Parser<'a> {
         if table && token.is_word() {
             let upper = token.upper();
             let next_paren = self.peek_nth_punct(1, Punct::LParen);
-            if (upper == "PIVOT" && next_paren)
+            if ((upper == "PIVOT" || upper == "MATCH_RECOGNIZE" || upper == "ALIGN") && next_paren)
                 || (upper == "UNPIVOT"
                     && (next_paren
                         || self.peek_nth_keyword(1, "INCLUDE")
@@ -2376,6 +2376,25 @@ impl<'a> Parser<'a> {
                     columns,
                     alias,
                 };
+            } else if self.peek_keyword("MATCH_RECOGNIZE") && self.peek_nth_punct(1, Punct::LParen)
+            {
+                self.parse_keyword("MATCH_RECOGNIZE");
+                let spec = self.parse_match_recognize_body()?;
+                let alias = self.parse_optional_alias(true)?;
+                factor = TableFactor::MatchRecognize {
+                    table: Box::new(factor),
+                    spec: Box::new(spec),
+                    alias,
+                };
+            } else if self.peek_keyword("ALIGN") && self.peek_nth_punct(1, Punct::LParen) {
+                self.parse_keyword("ALIGN");
+                let spec = self.parse_align_body()?;
+                let alias = self.parse_optional_alias(true)?;
+                factor = TableFactor::Align {
+                    table: Box::new(factor),
+                    spec: Box::new(spec),
+                    alias,
+                };
             } else {
                 break;
             }
@@ -2479,6 +2498,294 @@ impl<'a> Parser<'a> {
         self.expect_punct(Punct::RParen)?;
         self.expect_punct(Punct::RParen)?;
         Ok((include_nulls, value_columns, name_column, columns))
+    }
+
+    // ------------------------------------------------------------------ MATCH_RECOGNIZE and ALIGN
+
+    /// An alias that must be written with `AS` (inside clauses whose next word could pass for one).
+    fn parse_as_alias(&mut self) -> Result<Option<Ident>> {
+        if self.parse_keyword("AS") {
+            Ok(Some(self.parse_identifier()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `( [PARTITION BY ...] ORDER BY ... MEASURES ... [AFTER MATCH SKIP ...] PATTERN (...) [DEFINE ...]
+    /// [OPTIONS (...)] )`, the parentheses included.
+    fn parse_match_recognize_body(&mut self) -> Result<MatchRecognize> {
+        self.expect_punct(Punct::LParen)?;
+        let mut partition_by = Vec::new();
+        if self.parse_keywords(&["PARTITION", "BY"]) {
+            loop {
+                partition_by.push(self.parse_expr()?);
+                if !self.consume_punct(Punct::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_keywords(&["ORDER", "BY"])?;
+        let order_by = self.parse_order_by_list()?;
+        self.expect_keyword("MEASURES")?;
+        let mut measures = Vec::new();
+        loop {
+            let expr = self.parse_expr()?;
+            self.expect_keyword("AS")?;
+            measures.push((expr, self.parse_identifier()?));
+            if !self.consume_punct(Punct::Comma) {
+                break;
+            }
+        }
+        let after_match = if self.parse_keywords(&["AFTER", "MATCH", "SKIP"]) {
+            if self.parse_keywords(&["PAST", "LAST", "ROW"]) {
+                Some(AfterMatchSkip::PastLastRow)
+            } else {
+                self.expect_keywords(&["TO", "NEXT", "ROW"])?;
+                Some(AfterMatchSkip::ToNextRow)
+            }
+        } else {
+            None
+        };
+        self.expect_keyword("PATTERN")?;
+        self.expect_punct(Punct::LParen)?;
+        let pattern = if self.peek_punct(Punct::RParen) {
+            RowPattern::Empty
+        } else {
+            self.parse_row_pattern()?
+        };
+        self.expect_punct(Punct::RParen)?;
+        let mut define = Vec::new();
+        if self.parse_keyword("DEFINE") {
+            loop {
+                let symbol = self.parse_identifier()?;
+                self.expect_keyword("AS")?;
+                define.push((symbol, self.parse_expr()?));
+                if !self.consume_punct(Punct::Comma) {
+                    break;
+                }
+            }
+        }
+        let options = if self.parse_keyword("OPTIONS") {
+            self.parse_options_body()?
+        } else {
+            Vec::new()
+        };
+        self.expect_punct(Punct::RParen)?;
+        Ok(MatchRecognize {
+            partition_by,
+            order_by,
+            measures,
+            after_match,
+            pattern,
+            define,
+            options,
+        })
+    }
+
+    /// `a | b c+`: alternation of concatenations of quantified primaries.
+    fn parse_row_pattern(&mut self) -> Result<RowPattern> {
+        let mut branches = vec![self.parse_row_pattern_concat()?];
+        while self.consume_punct(Punct::Bar) {
+            branches.push(self.parse_row_pattern_concat()?);
+        }
+        Ok(if branches.len() == 1 {
+            branches.pop().unwrap()
+        } else {
+            RowPattern::Alternation(branches)
+        })
+    }
+
+    fn parse_row_pattern_concat(&mut self) -> Result<RowPattern> {
+        let mut items = Vec::new();
+        while !(self.at_end() || self.peek_punct(Punct::Bar) || self.peek_punct(Punct::RParen)) {
+            let mut item = if self.consume_punct(Punct::LParen) {
+                let inner = if self.peek_punct(Punct::RParen) {
+                    RowPattern::Empty
+                } else {
+                    self.parse_row_pattern()?
+                };
+                self.expect_punct(Punct::RParen)?;
+                RowPattern::Group(Box::new(inner))
+            } else if self.consume_punct(Punct::Caret) {
+                RowPattern::Start
+            } else {
+                RowPattern::Symbol(self.parse_identifier()?)
+            };
+            while let Some(quantifier) = self.parse_pattern_quantifier()? {
+                let reluctant = self.consume_punct(Punct::Question);
+                item = RowPattern::Quantified {
+                    pattern: Box::new(item),
+                    quantifier,
+                    reluctant,
+                };
+            }
+            items.push(item);
+        }
+        if items.is_empty() {
+            return Err(self.error("expected a row pattern"));
+        }
+        Ok(if items.len() == 1 {
+            items.pop().unwrap()
+        } else {
+            RowPattern::Concat(items)
+        })
+    }
+
+    fn parse_pattern_bound(&mut self) -> Result<Option<u64>> {
+        match self.peek().map(|t| t.kind.clone()) {
+            Some(TokenKind::Integer) => {
+                let text = self.peek().unwrap().text.clone();
+                let value = text
+                    .parse::<u64>()
+                    .map_err(|_| self.error("expected a whole number in a pattern quantifier"))?;
+                self.pos += 1;
+                Ok(Some(value))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_pattern_quantifier(&mut self) -> Result<Option<PatternQuantifier>> {
+        if self.consume_punct(Punct::Star) {
+            return Ok(Some(PatternQuantifier::ZeroOrMore));
+        }
+        if self.consume_punct(Punct::Plus) {
+            return Ok(Some(PatternQuantifier::OneOrMore));
+        }
+        if self.consume_punct(Punct::Question) {
+            return Ok(Some(PatternQuantifier::ZeroOrOne));
+        }
+        if !self.consume_punct(Punct::LBrace) {
+            return Ok(None);
+        }
+        let min = self.parse_pattern_bound()?;
+        let quantifier = if self.consume_punct(Punct::Comma) {
+            let max = self.parse_pattern_bound()?;
+            if let (Some(lo), Some(hi)) = (min, max) {
+                if lo > hi {
+                    return Err(self.error("a pattern quantifier's minimum is above its maximum"));
+                }
+            }
+            PatternQuantifier::Range { min, max }
+        } else {
+            match min {
+                Some(n) => PatternQuantifier::Exactly(n),
+                None => return Err(self.error("expected a number in a pattern quantifier")),
+            }
+        };
+        self.expect_punct(Punct::RBrace)?;
+        Ok(Some(quantifier))
+    }
+
+    /// The source text of the tokens from `start` up to (not including) the current one.
+    fn source_between(&self, start: usize) -> String {
+        if start >= self.pos {
+            return String::new();
+        }
+        let from = self.tokens[start].span.start;
+        let to = self.tokens[self.pos - 1].span.end;
+        self.src[from..to].to_string()
+    }
+
+    /// Skip a balanced token run up to a top-level word of `stops` or the closing parenthesis.
+    fn skip_until_clause(&mut self, stops: &[&str]) -> Result<()> {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            if token.is_punct(Punct::LParen) {
+                depth += 1;
+            } else if token.is_punct(Punct::RParen) {
+                if depth == 0 {
+                    return Ok(());
+                }
+                depth -= 1;
+            } else if depth == 0 && stops.iter().any(|s| token.is_keyword(s)) {
+                return Ok(());
+            }
+            self.pos += 1;
+        }
+        Err(self.error("unclosed parenthesis"))
+    }
+
+    /// `( [TIMESTAMP column [AS name]] PERIOD interval [ORIGIN ...] [OUTPUT ...] [PARTITION BY ...]
+    /// [METRICS ...] )`, the parentheses included.
+    fn parse_align_body(&mut self) -> Result<Align> {
+        self.expect_punct(Punct::LParen)?;
+        let (timestamp, timestamp_alias) = if self.peek_keyword("TIMESTAMP")
+            && self.peek_nth(1).is_some_and(Self::is_identifier_token)
+            && !self.peek_nth_keyword(1, "PERIOD")
+        {
+            self.parse_keyword("TIMESTAMP");
+            let column = self.parse_identifier()?;
+            (Some(column), self.parse_as_alias()?)
+        } else {
+            (None, None)
+        };
+        self.expect_keyword("PERIOD")?;
+        let period = self.parse_expr()?;
+        let origin = if self.parse_keyword("ORIGIN") {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        let output = if self.parse_keyword("OUTPUT") {
+            let start = self.pos;
+            self.skip_until_clause(&["PARTITION", "METRICS"])?;
+            if start == self.pos {
+                return Err(self.error("expected the OUTPUT of ALIGN"));
+            }
+            Some(self.source_between(start))
+        } else {
+            None
+        };
+        let mut partition_by = Vec::new();
+        if self.parse_keywords(&["PARTITION", "BY"]) {
+            loop {
+                let expr = self.parse_expr()?;
+                let alias = self.parse_as_alias()?;
+                partition_by.push(ExprWithAlias { expr, alias });
+                if !self.consume_punct(Punct::Comma) {
+                    break;
+                }
+            }
+        }
+        let mut metrics = Vec::new();
+        if self.parse_keyword("METRICS") {
+            loop {
+                let expr = self.parse_expr()?;
+                let within = if self.parse_keyword("WITHIN") {
+                    if !matches!(expr, Expr::Function(_)) {
+                        return Err(self.error("WITHIN follows an aggregate call"));
+                    }
+                    self.expect_punct(Punct::LParen)?;
+                    let start = self.pos;
+                    self.skip_until_clause(&[])?;
+                    let text = self.source_between(start);
+                    self.expect_punct(Punct::RParen)?;
+                    Some(text)
+                } else {
+                    None
+                };
+                let alias = self.parse_as_alias()?;
+                metrics.push(AlignMetric {
+                    expr,
+                    within,
+                    alias,
+                });
+                if !self.consume_punct(Punct::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_punct(Punct::RParen)?;
+        Ok(Align {
+            timestamp,
+            timestamp_alias,
+            period,
+            origin,
+            output,
+            partition_by,
+            metrics,
+        })
     }
 
     // ------------------------------------------------------------------ pipe syntax
@@ -2621,6 +2928,18 @@ impl<'a> Parser<'a> {
                 columns,
                 alias,
             });
+        }
+        if self.peek_keyword("MATCH_RECOGNIZE") && self.peek_nth_punct(1, Punct::LParen) {
+            self.parse_keyword("MATCH_RECOGNIZE");
+            let spec = Box::new(self.parse_match_recognize_body()?);
+            let alias = self.parse_optional_alias(true)?;
+            return Ok(PipeOperator::MatchRecognize { spec, alias });
+        }
+        if self.peek_keyword("ALIGN") && self.peek_nth_punct(1, Punct::LParen) {
+            self.parse_keyword("ALIGN");
+            let spec = Box::new(self.parse_align_body()?);
+            let alias = self.parse_optional_alias(true)?;
+            return Ok(PipeOperator::Align { spec, alias });
         }
         if self.parse_keyword("ASSERT") {
             let condition = self.parse_expr()?;

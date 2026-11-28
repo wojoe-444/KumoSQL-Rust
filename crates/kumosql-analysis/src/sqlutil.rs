@@ -963,9 +963,10 @@ impl<'a, 'o> SiteWalker<'a, 'o> {
             }
             TableFactor::NestedJoin { table, .. } => self.table_with_joins(table),
             TableFactor::Unnest { array, .. } => self.expr(array),
-            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-                self.factor(table)
-            }
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => self.factor(table),
             TableFactor::TableFunction { function, .. } => {
                 for a in &function.args {
                     if let FunctionArg::Expr(e) = a {
@@ -1080,9 +1081,10 @@ fn factor_nodes(f: &TableFactor) -> usize {
             1 + query_expr_nodes(array) + usize::from(alias.is_some())
         }
         TableFactor::NestedJoin { table, .. } => 1 + twj_nodes(table),
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            2 + factor_nodes(table)
-        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => 2 + factor_nodes(table),
         TableFactor::TableFunction { function, .. } => {
             1 + function
                 .args

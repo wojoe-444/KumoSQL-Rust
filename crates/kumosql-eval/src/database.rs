@@ -60,6 +60,69 @@ impl Table {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Database {
     tables: IndexMap<String, Table>,
+    /// SQL table-valued functions (`CREATE TABLE FUNCTION`), by normalized name.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    table_functions: IndexMap<String, TableFunction>,
+}
+
+/// A SQL table-valued function: typed scalar parameters, an optional `RETURNS TABLE<...>`, and the body query
+/// that reads the parameters by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableFunction {
+    pub params: Vec<(String, EvalType)>,
+    pub returns: Option<Vec<(String, EvalType)>>,
+    pub query: kumosql_sql::Query,
+}
+
+impl TableFunction {
+    /// The function a `CREATE [TEMP] TABLE FUNCTION` statement defines, with its name. `ANY TYPE` and `TABLE`
+    /// parameters are declined.
+    pub fn from_sql(sql: &str) -> Result<(String, TableFunction), EvalFailure> {
+        let statement = kumosql_sql::parse_statement(sql)
+            .map_err(|e| unsup(format!("the table function does not parse here: {e}")))?;
+        let kumosql_sql::Statement::CreateTableFunction(def) = statement else {
+            return Err(unsup("not a CREATE TABLE FUNCTION statement"));
+        };
+        let mut params = Vec::new();
+        for p in &def.params {
+            let ty = match &p.param_type {
+                kumosql_sql::ParamType::Type(t) => EvalType::from_data_type(t)?,
+                kumosql_sql::ParamType::AnyType => {
+                    return Err(unsup("table function parameter of ANY TYPE"))
+                }
+                _ => return Err(unsup("table function parameter that is a table")),
+            };
+            params.push((p.name.value.clone(), ty));
+        }
+        let returns = match &def.returns {
+            None => None,
+            Some(fields) => {
+                let mut out = Vec::new();
+                for f in fields {
+                    let Some(name) = &f.name else {
+                        return Err(unsup("RETURNS TABLE column without a name"));
+                    };
+                    out.push((name.value.clone(), EvalType::from_data_type(&f.data_type)?));
+                }
+                Some(out)
+            }
+        };
+        let name = def
+            .name
+            .0
+            .iter()
+            .map(|p| p.value.clone())
+            .collect::<Vec<_>>()
+            .join(".");
+        Ok((
+            name,
+            TableFunction {
+                params,
+                returns,
+                query: (*def.query).clone(),
+            },
+        ))
+    }
 }
 
 impl Database {
@@ -83,6 +146,23 @@ impl Database {
         self.tables.insert(normalize(name), table);
     }
 
+    /// Register a table-valued function under `name`.
+    pub fn add_table_function(&mut self, name: &str, function: TableFunction) {
+        self.table_functions.insert(normalize(name), function);
+    }
+
+    /// Register the table-valued function a `CREATE TABLE FUNCTION` statement defines.
+    pub fn add_table_function_sql(&mut self, sql: &str) -> Result<(), EvalFailure> {
+        let (name, function) = TableFunction::from_sql(sql)?;
+        self.add_table_function(&name, function);
+        Ok(())
+    }
+
+    /// The table-valued function a (possibly qualified) name calls, looked up as tables are.
+    pub fn table_function(&self, name: &str) -> Result<Option<&TableFunction>, EvalFailure> {
+        lookup_in(&self.table_functions, name, "table function")
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.tables.keys().map(String::as_str)
     }
@@ -98,30 +178,37 @@ impl Database {
     /// The table a (possibly qualified) name reads: the exact name first, then the one registered name that is a
     /// dotted suffix of it or of which it is a dotted suffix. Several candidates are declined.
     pub fn lookup(&self, name: &str) -> Result<Option<&Table>, EvalFailure> {
-        let key = normalize(name);
-        if let Some(t) = self.tables.get(&key) {
-            return Ok(Some(t));
-        }
-        let suffix_of = |long: &str, short: &str| {
-            long.len() > short.len()
-                && long.ends_with(short)
-                && long.as_bytes()[long.len() - short.len() - 1] == b'.'
-        };
-        let hits: Vec<&Table> = self
-            .tables
-            .iter()
-            .filter(|(k, _)| suffix_of(k, &key) || suffix_of(&key, k))
-            .map(|(_, t)| t)
-            .collect();
-        match hits.len() {
-            0 => Ok(None),
-            1 => Ok(Some(hits[0])),
-            _ => Err(unsup(format!("table name {name} matches several tables"))),
-        }
+        lookup_in(&self.tables, name, "table")
     }
 
     pub fn table(&self, name: &str) -> Option<&Table> {
         self.lookup(name).ok().flatten()
+    }
+}
+
+fn lookup_in<'a, T>(
+    map: &'a IndexMap<String, T>,
+    name: &str,
+    what: &str,
+) -> Result<Option<&'a T>, EvalFailure> {
+    let key = normalize(name);
+    if let Some(t) = map.get(&key) {
+        return Ok(Some(t));
+    }
+    let suffix_of = |long: &str, short: &str| {
+        long.len() > short.len()
+            && long.ends_with(short)
+            && long.as_bytes()[long.len() - short.len() - 1] == b'.'
+    };
+    let hits: Vec<&T> = map
+        .iter()
+        .filter(|(k, _)| suffix_of(k, &key) || suffix_of(&key, k))
+        .map(|(_, t)| t)
+        .collect();
+    match hits.len() {
+        0 => Ok(None),
+        1 => Ok(Some(hits[0])),
+        _ => Err(unsup(format!("{what} name {name} matches several {what}s"))),
     }
 }
 
