@@ -53,9 +53,16 @@ fn is_query_shaped(query: &Query) -> bool {
 }
 
 /// Require exactly one read-only `SELECT` statement (CTEs, subqueries, set operations and pipe
-/// syntax allowed). Comments, and semicolons after the statement, are fine.
+/// syntax allowed) of at most [`MAX_READONLY_QUERY_CHARS`] characters. Comments, and semicolons
+/// after the statement, are fine.
 pub fn validate_readonly_query(sql: &str) -> Result<()> {
-    if sql.trim().is_empty() || sql.chars().count() > MAX_READONLY_QUERY_CHARS {
+    validate_readonly_query_with_max(sql, MAX_READONLY_QUERY_CHARS)
+}
+
+/// [`validate_readonly_query`] with another bound on the text: `max_chars` characters. Features
+/// that store queries keep the 20,000 default; a one-off runner may allow more.
+pub fn validate_readonly_query_with_max(sql: &str, max_chars: usize) -> Result<()> {
+    if sql.trim().is_empty() || sql.chars().count() > max_chars {
         return Err(refuse());
     }
     let statements = parse_statements(sql).map_err(|_| refuse())?;
@@ -103,6 +110,16 @@ mod tests {
     fn refused(sql: &str) {
         let err = validate_readonly_query(sql).expect_err(sql);
         assert_eq!(err.to_string(), READONLY_MESSAGE);
+    }
+
+    #[test]
+    fn max_chars_bounds_the_text() {
+        let long = format!("SELECT {}1", " ".repeat(MAX_READONLY_QUERY_CHARS));
+        refused(&long);
+        validate_readonly_query_with_max(&long, MAX_READONLY_QUERY_CHARS * 2).unwrap();
+        assert!(validate_readonly_query_with_max("SELECT 1", 7).is_err());
+        validate_readonly_query_with_max("SELECT 1", 8).unwrap();
+        assert!(validate_readonly_query_with_max("INSERT INTO t VALUES (1)", 1_000_000).is_err());
     }
 
     #[test]

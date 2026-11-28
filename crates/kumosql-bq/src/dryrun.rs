@@ -102,9 +102,40 @@ pub struct DryRunResult {
     pub schema_observed: bool,
     /// BigQuery's `statementType` (`SELECT`, `INSERT`, ...), when the response has one.
     pub statement_type: Option<String>,
+    /// BigQuery's `statistics.query.totalBytesProcessedAccuracy` for the estimate (`PRECISE`,
+    /// `UPPER_BOUND`, `LOWER_BOUND` or `UNKNOWN`); `None` when the response did not say.
+    pub bytes_accuracy: Option<String>,
+    /// The HTTP status of a refused dry run (401, 403, 404, 5xx, ...), so callers can tell auth
+    /// from SQL errors.
+    pub http_status: Option<u16>,
+}
+
+/// How BigQuery's `totalBytesProcessedAccuracy` values read in KumoSQL's summaries.
+pub const BYTES_ACCURACY: &[(&str, &str)] = &[
+    ("PRECISE", "exact"),
+    ("UPPER_BOUND", "upper_bound"),
+    ("LOWER_BOUND", "lower_bound"),
+    ("UNKNOWN", "unknown"),
+];
+
+/// `exact`, `upper_bound`, `lower_bound` or `unknown` for a raw `totalBytesProcessedAccuracy`
+/// (an unrecognised or missing value is `unknown`).
+pub fn bytes_accuracy_label(raw: Option<&str>) -> &'static str {
+    let upper = raw.unwrap_or("").trim().to_ascii_uppercase();
+    BYTES_ACCURACY
+        .iter()
+        .find(|(key, _)| *key == upper)
+        .map_or("unknown", |(_, label)| label)
 }
 
 impl DryRunResult {
+    /// How exact the byte estimate is (`exact`, `upper_bound`, `lower_bound`, `unknown`), or
+    /// `None` without an estimate.
+    pub fn bytes_accuracy_label(&self) -> Option<&'static str> {
+        self.total_bytes_processed
+            .map(|_| bytes_accuracy_label(self.bytes_accuracy.as_deref()))
+    }
+
     /// A planned query.
     pub fn planned(schema: Vec<Field>, total_bytes_processed: Option<u64>) -> Self {
         Self {
@@ -117,6 +148,8 @@ impl DryRunResult {
             error_location: None,
             schema_observed: true,
             statement_type: None,
+            bytes_accuracy: None,
+            http_status: None,
         }
     }
 
@@ -132,6 +165,8 @@ impl DryRunResult {
             error_location: None,
             schema_observed: true,
             statement_type: None,
+            bytes_accuracy: None,
+            http_status: None,
         }
     }
 
@@ -171,6 +206,8 @@ impl DryRunResult {
                 error_location: text(&first, "location"),
                 schema_observed: true,
                 statement_type: None,
+                bytes_accuracy: None,
+                http_status: Some(response.status),
             };
         }
         let statistics = payload.get("statistics").cloned().unwrap_or(json!({}));
@@ -217,7 +254,14 @@ impl DryRunResult {
             statement_type: query_stats
                 .get("statementType")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            bytes_accuracy: query_stats
+                .get("totalBytesProcessedAccuracy")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            http_status: None,
         }
     }
 }
@@ -865,6 +909,9 @@ mod tests {
         assert_eq!(result.referenced_tables, vec!["p.d.t"]);
         assert_eq!(result.schema, vec![Field::new("id", "INT64")]);
         assert_eq!(result.statement_type.as_deref(), Some("SELECT"));
+        assert_eq!(result.bytes_accuracy, None);
+        assert_eq!(result.bytes_accuracy_label(), Some("unknown"));
+        assert_eq!(result.http_status, None);
         let request = &mock.requests()[0];
         assert_eq!(
             request.url,
@@ -911,6 +958,41 @@ mod tests {
             .unwrap()
             .get("jobReference")
             .is_none());
+        assert_eq!(first.http_status, Some(400));
+        assert_eq!(second.http_status, Some(500));
+        assert_eq!(third.http_status, Some(403));
+        assert_eq!(third.bytes_accuracy_label(), None);
+    }
+
+    #[test]
+    fn dry_run_reads_the_estimate_accuracy() {
+        for (raw, label) in [
+            ("PRECISE", "exact"),
+            ("UPPER_BOUND", "upper_bound"),
+            ("LOWER_BOUND", "lower_bound"),
+            ("UNKNOWN", "unknown"),
+            ("SOMETHING_NEW", "unknown"),
+        ] {
+            let response = HttpResponse::new(
+                200,
+                json!({"statistics": {"totalBytesProcessed": "10", "query": {
+                    "totalBytesProcessedAccuracy": raw, "statementType": "SCRIPT"}}}),
+            );
+            let result = DryRunResult::from_response(&response);
+            assert_eq!(result.bytes_accuracy.as_deref(), Some(raw));
+            assert_eq!(result.bytes_accuracy_label(), Some(label));
+            assert_eq!(result.statement_type.as_deref(), Some("SCRIPT"));
+            assert_eq!(result.http_status, None);
+        }
+        let empty = DryRunResult::from_response(&HttpResponse::new(
+            200,
+            json!({"statistics": {"query": {"totalBytesProcessedAccuracy": "", "statementType": ""}}}),
+        ));
+        assert_eq!(empty.bytes_accuracy, None);
+        assert_eq!(empty.statement_type, None);
+        assert_eq!(empty.bytes_accuracy_label(), None);
+        assert_eq!(bytes_accuracy_label(Some("precise")), "exact");
+        assert_eq!(bytes_accuracy_label(None), "unknown");
     }
 
     #[test]
