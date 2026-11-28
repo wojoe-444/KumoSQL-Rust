@@ -920,6 +920,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "csv",
+ "indexmap",
+ "kumosql-analysis",
+ "kumosql-bq",
+ "kumosql-core",
+ "kumosql-eval",
+ "kumosql-mcp",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-refactor",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
+ "kumosql-ui",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kumosql-core"
 version = "0.1.0"
 dependencies = [

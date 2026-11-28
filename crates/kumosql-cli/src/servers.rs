@@ -1,0 +1,282 @@
+//! Long-running commands: `ui` (the local browser UI), `smoke` (its offline end-to-end check),
+//! `mcp` (the agent-facing MCP server) and `profile-mcp` (saved data profiles as MCP resources).
+
+use std::io::{BufReader, BufWriter};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::Args;
+
+use crate::common::{fail, warehouse, Outcome, GATE, OK};
+
+// ---------------------------------------------------------------------------------- ui
+
+#[derive(Args, Debug)]
+pub struct UiArgs {
+    /// Local port; 0 picks a free one (see --print-port).
+    #[arg(long, default_value_t = kumosql_ui::DEFAULT_PORT)]
+    pub port: u16,
+    /// Print `PORT <number>` as the first line of standard output once the server is bound.
+    #[arg(long)]
+    pub print_port: bool,
+    /// Stop when standard input reaches end of file, so the UI ends with the program that started it.
+    #[arg(long)]
+    pub exit_on_stdin_close: bool,
+    /// Print the URL without opening a browser.
+    #[arg(long)]
+    pub no_browser: bool,
+    /// Show every request in the console (they are always written to ui.log).
+    #[arg(long)]
+    pub verbose: bool,
+    /// Load a Dataform or SQL folder into the query graph page (read only).
+    #[arg(long, value_name = "DIR", conflicts_with = "git")]
+    pub project: Option<PathBuf>,
+    /// Load a Dataform repository through the local git CLI.
+    #[arg(long, value_name = "URL")]
+    pub git: Option<String>,
+    /// With --git: the branch to load (default: the remote's default branch).
+    #[arg(long, requires = "git")]
+    pub branch: Option<String>,
+    /// With --git: fetch the latest commit instead of reusing the cached clone.
+    #[arg(long, requires = "git")]
+    pub refresh: bool,
+    /// Load a BigQuery job-history export (JSON, JSON lines or CSV) for the cost page; needs --project or --git.
+    #[arg(long, value_name = "FILE")]
+    pub jobs: Option<PathBuf>,
+    /// Folder for state.json, caches and ui.log (default: the KumoSQL data folder).
+    #[arg(long, value_name = "DIR")]
+    pub home: Option<PathBuf>,
+    /// Never contact BigQuery or GitHub, even when a page asks.
+    #[arg(long)]
+    pub offline: bool,
+}
+
+pub fn ui(args: &UiArgs) -> Outcome {
+    if args.jobs.is_some() && args.project.is_none() && args.git.is_none() {
+        return Err(fail("--jobs needs --project or --git"));
+    }
+    let mut options = if args.offline {
+        kumosql_ui::UiOptions::with_connections(kumosql_ui::Connections::offline())
+    } else {
+        kumosql_ui::UiOptions::default()
+    };
+    options.port = args.port;
+    options.print_port = args.print_port;
+    options.exit_on_stdin_close = args.exit_on_stdin_close;
+    options.no_browser = args.no_browser;
+    options.verbose = args.verbose;
+    options.project = args.project.clone();
+    options.git = args.git.clone();
+    options.branch = args.branch.clone();
+    options.refresh = args.refresh;
+    options.jobs = args.jobs.clone();
+    options.home = args.home.clone();
+    kumosql_ui::run(options).map_err(|e| fail(format!("ui: {e}")))?;
+    Ok(OK)
+}
+
+// ---------------------------------------------------------------------------------- smoke
+
+#[derive(Args, Debug)]
+pub struct SmokeArgs {
+    /// Connect this Dataform repository (https URL or a local path) instead of the built-in fixture; needs the local git CLI. Also read from KUMOSQL_SMOKE_REPO.
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Branch to load (default: the remote's default branch).
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// Scratch folder for the data folder and the report (default: a new temporary folder).
+    #[arg(long, value_name = "DIR")]
+    pub work_dir: Option<PathBuf>,
+    /// Keep a temporary work folder instead of deleting it.
+    #[arg(long)]
+    pub keep: bool,
+    /// Seconds to wait for loading and the background analysis.
+    #[arg(long, default_value_t = 900.0, value_name = "SECONDS")]
+    pub timeout: f64,
+    /// Fail if the graph has fewer nodes than this (default: the fixture's own count).
+    #[arg(long)]
+    pub min_nodes: Option<usize>,
+    /// Fail if the graph has nodes in this dataset (empty to disable).
+    #[arg(long)]
+    pub forbid_dataset: Option<String>,
+    /// Skip restarting the server to check what must survive a restart.
+    #[arg(long)]
+    pub no_second_start: bool,
+    /// Do not print one line per step.
+    #[arg(long)]
+    pub quiet: bool,
+}
+
+pub fn smoke(args: &SmokeArgs) -> Outcome {
+    let repo = args.repo.clone().or_else(|| {
+        std::env::var("KUMOSQL_SMOKE_REPO")
+            .ok()
+            .filter(|r| !r.trim().is_empty())
+    });
+    if args.branch.is_some() && repo.is_none() {
+        return Err(fail("--branch needs --repo (or KUMOSQL_SMOKE_REPO)"));
+    }
+    let mut options = kumosql_ui::SmokeOptions {
+        work_dir: args.work_dir.clone(),
+        keep: args.keep,
+        repo,
+        branch: args.branch.clone(),
+        timeout: Duration::from_secs_f64(args.timeout.max(1.0)),
+        min_nodes: args.min_nodes,
+        second_start: !args.no_second_start,
+        print: !args.quiet,
+        ..kumosql_ui::SmokeOptions::default()
+    };
+    if let Some(dataset) = &args.forbid_dataset {
+        options.forbid_dataset = dataset.clone();
+    }
+    let report = kumosql_ui::smoke::run(&options);
+    // without --quiet the smoke test prints every step and its verdict itself
+    if args.quiet {
+        println!(
+            "SMOKE TEST {}",
+            if report.ok() { "PASSED" } else { "FAILED" }
+        );
+    }
+    for step in report.failures() {
+        eprintln!("failed: {}", step.name);
+    }
+    Ok(if report.ok() { OK } else { GATE })
+}
+
+// ---------------------------------------------------------------------------------- mcp
+
+#[derive(Args, Debug)]
+pub struct McpArgs {
+    /// Dataform project root, folder of .sql files, or compiled graph JSON (without it only saved data profiles are served).
+    pub root: Option<PathBuf>,
+    /// JSON mapping of source tables to columns, e.g. {"p.d.t": {"id": "INT64"}}.
+    #[arg(long, value_name = "FILE")]
+    pub source_schema: Option<PathBuf>,
+    /// Column types of the project's tables, one row per column in INFORMATION_SCHEMA.COLUMNS shape (CSV or JSON lines). Only read.
+    #[arg(long, value_name = "FILE")]
+    pub schema_snapshot: Option<PathBuf>,
+    /// Declare which columns identify a row of a table (TABLE=COL[,COL]); repeatable. Shown as declared, never derived.
+    #[arg(long = "assume-grain", value_name = "TABLE=COLUMN[,COLUMN]")]
+    pub assume_grain: Vec<String>,
+    /// JSON or YAML file of declared column facts (description, timezone, unit, scale). Read only.
+    #[arg(long, value_name = "FILE")]
+    pub column_attributes: Option<PathBuf>,
+    /// Folder of Markdown docs (primary keys and column descriptions); read only, repeatable.
+    #[arg(long, value_name = "DIR")]
+    pub docs: Vec<PathBuf>,
+    /// Folder of Malloy files whose source primary_key states the grain of its table; read only, repeatable.
+    #[arg(long, value_name = "DIR")]
+    pub malloy: Vec<PathBuf>,
+    /// Folder of saved data profiles (default: data-profiles in the KumoSQL data folder).
+    #[arg(long, value_name = "DIR")]
+    pub profiles: Option<PathBuf>,
+    /// Folder where the analysed index is saved so the next start is warm (default: the per-user cache folder; never inside the project).
+    #[arg(long, value_name = "DIR")]
+    pub cache_dir: Option<PathBuf>,
+    /// Do not save or read the analysed index.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Look for edited project files at most this often (0: on every call).
+    #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    pub refresh_interval: f64,
+    /// How long a call waits for the index before answering 'index warming'.
+    #[arg(long, default_value_t = kumosql_mcp::index::DEFAULT_WAIT_SECONDS, value_name = "SECONDS")]
+    pub warm_wait: f64,
+    /// Never reach BigQuery, even when a call asks for a dry run (those parts answer 'not checked').
+    #[arg(long)]
+    pub offline: bool,
+}
+
+fn mcp_warehouse(offline: bool) -> Option<Arc<kumosql_mcp::Warehouse>> {
+    if offline {
+        return None;
+    }
+    match warehouse(None) {
+        Ok(w) => Some(Arc::new(w)),
+        Err(e) => {
+            kumosql_mcp::log(&format!("{}; dry runs answer 'not checked'", e.message));
+            None
+        }
+    }
+}
+
+fn serve(server: &kumosql_mcp::Server) -> Outcome {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    kumosql_mcp::serve(
+        server,
+        BufReader::new(stdin.lock()),
+        BufWriter::new(stdout.lock()),
+    )
+    .map_err(|e| fail(format!("mcp: {e}")))?;
+    Ok(OK)
+}
+
+pub fn mcp(args: &McpArgs) -> Outcome {
+    use kumosql_mcp::{Options, Server, Session, Settings, Source};
+    let assume_grain = kumosql_mcp::parse_assumed_grain(&args.assume_grain)
+        .map_err(|e| fail(format!("--assume-grain: {e}")))?;
+    if let Some(path) = &args.schema_snapshot {
+        // fail at start, not as a silent gap in every answer
+        kumosql_types::check_schema_snapshot(path, 50)
+            .map_err(|e| fail(format!("--schema-snapshot: {e}")))?;
+    }
+    if let Some(root) = &args.root {
+        if !root.exists() {
+            return Err(fail(format!("no such project: {}", root.display())));
+        }
+    }
+    let source = args.root.as_deref().map(Source::from_path);
+    let settings = Settings {
+        root: source.as_ref().map(Source::folder),
+        profiles_dir: args
+            .profiles
+            .clone()
+            .unwrap_or_else(kumosql_mcp::default_profiles_dir),
+        assume_grain,
+        schema_snapshot: args.schema_snapshot.clone(),
+        docs: args.docs.clone(),
+        malloy: args.malloy.clone(),
+        warehouse: mcp_warehouse(args.offline),
+    };
+    let options = Options {
+        source,
+        source_schema: args.source_schema.clone(),
+        column_attributes: args.column_attributes.clone(),
+        cache_dir: args.cache_dir.clone(),
+        no_cache: args.no_cache,
+        refresh_interval: Duration::from_secs_f64(args.refresh_interval.max(0.0)),
+        warm_wait: Duration::from_secs_f64(args.warm_wait.max(0.0)),
+    };
+    let session = Session::new(settings, options);
+    let server = Server::new(session.clone());
+    // build the index in the background so `initialize` answers at once
+    session.start();
+    serve(&server)
+}
+
+// ---------------------------------------------------------------------------------- profile-mcp
+
+#[derive(Args, Debug)]
+pub struct ProfileMcpArgs {
+    /// Folder of saved profiles (default: data-profiles in the KumoSQL data folder).
+    #[arg(long, value_name = "DIR")]
+    pub profiles: Option<PathBuf>,
+}
+
+pub fn profile_mcp(args: &ProfileMcpArgs) -> Outcome {
+    use kumosql_mcp::{Options, Server, Session, Settings};
+    let settings = Settings {
+        profiles_dir: args
+            .profiles
+            .clone()
+            .unwrap_or_else(kumosql_mcp::default_profiles_dir),
+        ..Settings::default()
+    };
+    let session = Session::new(settings, Options::default());
+    let server = Server::profiles_only(session);
+    serve(&server)
+}
