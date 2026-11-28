@@ -34,4 +34,4 @@ pub use sqlx::{
     split_sqlx_sections, MaskedSqlx, RefCall, SqlxConfig, SqlxSection,
 };
 pub use token::{tokenize, tokenize_with_trivia, Span, Token, TokenKind};
-pub use validation::{quote_table_path, validate_readonly_query};
+pub use validation::{quote_table_path, validate_readonly_query, validate_readonly_query_with_max};

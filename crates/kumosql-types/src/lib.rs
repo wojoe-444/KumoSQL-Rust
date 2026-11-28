@@ -16,7 +16,9 @@
 pub mod gtype;
 pub mod infer;
 pub mod operands;
+pub mod partition_pruning;
 pub mod qualify;
+pub mod ratio_check;
 pub mod schema_snapshot;
 pub mod signatures;
 pub mod static_checks;

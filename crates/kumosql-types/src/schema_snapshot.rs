@@ -23,6 +23,7 @@
 //! | ordinal_position   | `ordinal_position`, `position` |
 //! | partitioning       | `is_partitioning_column`, `partitioning_column` |
 //! | clustering         | `clustering_ordinal_position`, `clustering_position` |
+//! | require filter     | `require_partition_filter`, `requires_partition_filter` (the table's `TABLE_OPTIONS` option, repeated on each row) |
 //! | exported at        | `exported_at`, `snapshot_timestamp`, `snapshot_time`, `export_time` (ISO 8601 or epoch seconds) |
 //!
 //! A row without a table, column or type is skipped and counted in `skipped`; a second row for the
@@ -48,7 +49,7 @@ use crate::infer::{CatalogColumn, TypeCatalog};
 /// A snapshot file larger than this is refused, not read.
 pub const MAX_BYTES: u64 = 200_000_000;
 
-const FIELDS: [(&str, &[&str]); 10] = [
+const FIELDS: [(&str, &[&str]); 11] = [
     (
         "catalog",
         &[
@@ -81,6 +82,10 @@ const FIELDS: [(&str, &[&str]); 10] = [
     (
         "clustering",
         &["clustering_ordinal_position", "clustering_position"],
+    ),
+    (
+        "require_partition_filter",
+        &["require_partition_filter", "requires_partition_filter"],
     ),
     (
         "exported_at",
@@ -120,6 +125,10 @@ pub struct SnapshotColumn {
     pub is_partitioning: Option<bool>,
     /// `clustering_ordinal_position`, or `None` when it is not a clustering column.
     pub clustering_position: Option<u32>,
+    /// The table's `require_partition_filter` option, or `None` when the file has no such column
+    /// or the cell is blank.
+    #[serde(default)]
+    pub require_partition_filter: Option<bool>,
 }
 
 impl SnapshotColumn {
@@ -696,6 +705,7 @@ impl<'k> Collector<'k> {
                     .parse::<u32>()
                     .ok()
                     .filter(|_| cluster.chars().all(|c| c.is_ascii_digit())),
+                require_partition_filter: nullable(&text("require_partition_filter")),
             },
         ));
         Ok(true)

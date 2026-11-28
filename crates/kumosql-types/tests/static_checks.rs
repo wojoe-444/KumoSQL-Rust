@@ -390,3 +390,30 @@ fn several_gaps_of_one_kind_are_counted() {
         check("SELECT 1 FROM t WHERE a NOT IN (SELECT x FROM u) AND b NOT IN (SELECT y FROM v)");
     assert_eq!(gaps(&r), ["2 NOT IN subqueries not checked"]);
 }
+
+#[test]
+fn partition_pruning_needs_the_partitioning() {
+    use kumosql_types::partition_pruning::Partitioning;
+    use kumosql_types::{run_static_checks, StaticCheckContext};
+    let sql = "SELECT * FROM p.d.events WHERE CAST(day AS STRING) = '2024-01-01'";
+    let silent = run_static_checks(sql, &StaticCheckContext::new());
+    assert!(silent.of("partition_pruning").is_empty());
+    let ctx = StaticCheckContext::new().with_partitioning(|table| {
+        (table.name == "events").then(|| Partitioning {
+            column: "day".into(),
+            column_type: Some("DATE".into()),
+            require_filter: Some(true),
+            source: "schema snapshot".into(),
+        })
+    });
+    let found = run_static_checks(sql, &ctx);
+    let errors = found.of("partition_filter_required");
+    assert_eq!(errors.len(), 1, "{found:?}");
+    assert!(errors[0].what.contains("BigQuery refuses the query"));
+    assert!(errors[0].fix.contains("day = DATE '2024-01-01'"));
+    let fine = run_static_checks(
+        "SELECT * FROM p.d.events WHERE day = DATE '2024-01-01'",
+        &ctx,
+    );
+    assert!(fine.findings.is_empty() && fine.gaps.is_empty(), "{fine:?}");
+}
