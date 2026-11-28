@@ -1,0 +1,39 @@
+[package]
+name = "kumosql-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The unified `kumosql` command line: every KumoSQL-Rust tool (proving, rewriting, pipeline reports, change reports, refactors, profiling, reconciliation, the MCP servers and the local UI) behind one binary with consistent exit codes"
+
+[[bin]]
+name = "kumosql"
+path = "src/main.rs"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+kumosql-types = { path = "../kumosql-types" }
+kumosql-eval = { path = "../kumosql-eval" }
+kumosql-prover = { path = "../kumosql-prover" }
+kumosql-pipeline = { path = "../kumosql-pipeline" }
+kumosql-rewrite = { path = "../kumosql-rewrite" }
+kumosql-analysis = { path = "../kumosql-analysis" }
+kumosql-refactor = { path = "../kumosql-refactor" }
+kumosql-mcp = { path = "../kumosql-mcp" }
+kumosql-ui = { path = "../kumosql-ui" }
+# The real HTTPS transport is compiled in, but nothing reaches BigQuery or Dataform unless a
+# command is given an explicit opt-in flag (--project, --planner-project, ...).
+kumosql-bq = { path = "../kumosql-bq", features = ["reqwest-transport"] }
+# No tokio here: the UI and smoke commands call `kumosql_ui::run` / `kumosql_ui::smoke::run`, which
+# bring their own runtime with the features that are safe on x86_64-pc-windows-gnu.
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+csv.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
