@@ -287,11 +287,14 @@ pub type Lookup<'a> = &'a dyn Fn(&TableName) -> Option<Partitioning>;
 
 // ------------------------------------------------------------------------------ entry points
 
+/// What a check finds: issues, and gaps as `(what, reason)`.
+pub type Checked = (Vec<Issue>, Vec<(String, String)>);
+
 /// [`check_query`] on SQL text; `lookup` takes the table name as spelled (lower case, dotted).
 pub fn check_sql(
     sql: &str,
     lookup: &dyn Fn(&str) -> Option<Partitioning>,
-) -> Result<(Vec<Issue>, Vec<(String, String)>), String> {
+) -> Result<Checked, String> {
     let tree = parse_query(sql).map_err(|e| e.to_string())?;
     let by_name = |t: &TableName| lookup(&t.dotted().to_lowercase());
     Ok(check_query(&tree, &by_name, &[]))
@@ -1133,7 +1136,7 @@ fn atom<'q>(node: &'q Expr, scan: &Scan<'_, '_>) -> Verdict<'q> {
         return Verdict::no_touch();
     }
     let pure_ = owned.iter().all(|o| *o != Owns::No);
-    let maybe = owned.iter().any(|o| *o == Owns::Maybe);
+    let maybe = owned.contains(&Owns::Maybe);
     let result =
         |kind: Kind, rule: Option<&'static str>, detail: String, side: Option<Side<'q>>| {
             // the column may belong to another table of the FROM: never report what is not certain

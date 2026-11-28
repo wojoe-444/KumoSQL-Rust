@@ -228,12 +228,10 @@ fn peel(node: &Expr) -> (&Expr, Vec<String>) {
             Expr::Function(f) if f.over.is_none() => {
                 let name = function_name(f);
                 let args = expr_args(f);
-                if matches!(name.as_str(), "ROUND" | "TRUNC") && !args.is_empty() {
-                    node = args[0];
-                } else if name == "COALESCE"
-                    && !args.is_empty()
-                    && args[1..].iter().all(|e| constant(e))
-                {
+                let rounds = matches!(name.as_str(), "ROUND" | "TRUNC") && !args.is_empty();
+                let defaults =
+                    name == "COALESCE" && !args.is_empty() && args[1..].iter().all(|e| constant(e));
+                if rounds || defaults {
                     node = args[0];
                 } else if name == "IF"
                     && args.len() >= 2
@@ -1097,18 +1095,15 @@ fn cte_query(tree: &Query, name: &str, columns: Option<&[String]>) -> Query {
             .collect(),
         _ => vec![SelectItem::Wildcard(Default::default())],
     };
-    let sql = format!(
-        "SELECT {} FROM {}",
-        projection
-            .iter()
-            .map(|p| match p {
-                SelectItem::Expr { expr, .. } => expr_to_sql(expr),
-                _ => "*".to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        format!("`{}`", name.replace('`', ""))
-    );
+    let shown = projection
+        .iter()
+        .map(|p| match p {
+            SelectItem::Expr { expr, .. } => expr_to_sql(expr),
+            _ => "*".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT {shown} FROM `{}`", name.replace('`', ""));
     let mut query = kumosql_sql::parse_query(&sql).unwrap_or_else(|_| tree.clone());
     query.with = tree.with.clone();
     query
@@ -1429,7 +1424,7 @@ pub struct Site {
 pub enum Judged {
     Site(Box<Site>),
     /// The argument could not be followed.
-    Unknown(Trace),
+    Unknown(Box<Trace>),
     /// Not a ratio.
     None,
 }
@@ -1597,7 +1592,7 @@ fn judge_in(
         return if trace.unknown.is_empty() {
             Judged::None
         } else {
-            Judged::Unknown(trace)
+            Judged::Unknown(Box::new(trace))
         };
     };
     let name = function_name(aggregate);
