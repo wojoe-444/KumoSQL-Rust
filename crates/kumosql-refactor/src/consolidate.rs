@@ -1,0 +1,392 @@
+//! Fold a chain of intermediate tables into the table that ends it, and prove nothing changed.
+//!
+//! [`consolidate_tables`] rewrites `target` so it reads straight from what the folded tables read:
+//! each folded table becomes a `WITH` table of the target's own query, named after the table it
+//! replaces and ordered sources first, and every reference to it points at that name. The result is
+//! a **read-only preview**: the new SQL and a verdict. `equivalent` means the pipeline prover proved
+//! the new target returns the rows the original target did; anything else is `unknown` and nothing
+//! is claimed. No file is ever written.
+//!
+//! A folded table that something outside the set still reads is never folded: the call is refused
+//! naming that reader, because dropping the table would break it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kumosql_pipeline::{ModelKind, Pipeline};
+use kumosql_prover::ProverSchema;
+use kumosql_sql::ast::*;
+use serde_json::{json, Value};
+
+use crate::pipeline_equivalence::{opaque, resolve_model};
+use crate::refactor::{check_observable, Reads};
+use crate::sqltools::{cte_names, print, query_or_error, replace_in_query};
+
+/// Kinds that can be folded.
+pub const FOLDABLE: &[ModelKind] = &[ModelKind::Table, ModelKind::View, ModelKind::Sql];
+
+/// Why a fold is refused; `readers` maps a folded table to the models outside the set that read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsolidationError {
+    pub message: String,
+    pub readers: BTreeMap<String, Vec<String>>,
+}
+
+impl ConsolidationError {
+    fn new(message: impl Into<String>) -> Self {
+        ConsolidationError {
+            message: message.into(),
+            readers: BTreeMap::new(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"status": "refused", "reason": self.message, "readers": self.readers})
+    }
+}
+
+impl std::fmt::Display for ConsolidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConsolidationError {}
+
+/// The preview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsolidationResult {
+    /// `equivalent` or `unknown`.
+    pub status: String,
+    pub reason: String,
+    pub target: String,
+    /// The tables folded away, sources first.
+    pub folded: Vec<String>,
+    /// The new SQL of the target.
+    pub sql: String,
+    pub original_sql: String,
+    pub assumptions: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+impl ConsolidationResult {
+    pub fn proven(&self) -> bool {
+        self.status == "equivalent"
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "status": self.status, "reason": self.reason, "target": self.target, "folded": self.folded,
+            "sql": self.sql, "original_sql": self.original_sql, "assumptions": self.assumptions,
+            "notes": self.notes,
+        })
+    }
+}
+
+fn check_models(
+    pipeline: &Pipeline,
+    members: &[String],
+    target: &str,
+) -> Result<(), ConsolidationError> {
+    for key in members
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(target))
+    {
+        let model = &pipeline.models[key];
+        if !FOLDABLE.contains(&model.kind) {
+            return Err(ConsolidationError::new(format!(
+                "{key} is a {}, and only tables and views can be folded",
+                model.kind.as_str()
+            )));
+        }
+        if opaque(model) {
+            return Err(ConsolidationError::new(format!(
+                "{key} could not be read as a plain query"
+            )));
+        }
+        if !model.pre_operations.is_empty() || !model.post_operations.is_empty() {
+            return Err(ConsolidationError::new(format!(
+                "{key} runs pre or post operations, which folding would drop"
+            )));
+        }
+    }
+    let readers = pipeline.downstream();
+    let mut outside: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for key in members {
+        let found: Vec<String> = readers
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|r| r.as_str() != target && !members.contains(r))
+            .cloned()
+            .collect();
+        if !found.is_empty() {
+            outside.insert(key.clone(), found);
+        }
+    }
+    if let Some((key, found)) = outside.iter().next() {
+        let total: usize = outside.values().map(Vec::len).sum();
+        let more = if total > 1 {
+            format!(" (and {} more reads elsewhere)", total - 1)
+        } else {
+            String::new()
+        };
+        return Err(ConsolidationError {
+            message: format!(
+                "{key} is still read by {}, which is not part of the fold{more}",
+                found[0]
+            ),
+            readers: outside.clone(),
+        });
+    }
+    for key in members {
+        if readers.get(key).map_or(true, BTreeSet::is_empty) {
+            return Err(ConsolidationError::new(format!(
+                "nothing reads {key}, so there is nothing to fold it into"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn unique(base: &str, taken: &mut BTreeSet<String>) -> String {
+    let mut name = base.to_string();
+    let mut count = 1;
+    while taken.contains(&name.to_lowercase()) {
+        count += 1;
+        name = format!("{base}_{count}");
+    }
+    taken.insert(name.to_lowercase());
+    name
+}
+
+/// The SQL of `target` with every table of `members` (in pipeline order) turned into a WITH table.
+pub fn fold_sql(
+    pipeline: &Pipeline,
+    members: &[String],
+    target: &str,
+) -> Result<String, ConsolidationError> {
+    let mut trees: BTreeMap<&str, Query> = BTreeMap::new();
+    for key in members
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(target))
+    {
+        let query = query_or_error(&pipeline.models[key].sql)
+            .map_err(|_| ConsolidationError::new(format!("{key} is not a single SELECT")))?;
+        if query.with.as_ref().is_some_and(|w| w.recursive) {
+            return Err(ConsolidationError::new(format!(
+                "{key} uses a recursive WITH"
+            )));
+        }
+        trees.insert(key, query);
+    }
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for tree in trees.values() {
+        taken.extend(cte_names(tree));
+        taken.extend(crate::sqltools::bare_reads(tree));
+    }
+    let names: BTreeMap<String, String> = members
+        .iter()
+        .map(|key| {
+            (
+                key.clone(),
+                unique(key.rsplit('.').next().unwrap_or(key), &mut taken),
+            )
+        })
+        .collect();
+    let resolve = |name: &str| pipeline.resolve(name);
+    let rewritten = |key: &str| -> Result<Query, ConsolidationError> {
+        let mut query = trees[key].clone();
+        let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
+            Ok(names.get(found).map(|cte| {
+                let alias = crate::sqltools::alias_of(alias, found);
+                TableFactor::table(
+                    ObjectName(vec![Ident::new(cte.clone())]),
+                    (alias != *cte).then(|| Ident::new(alias)),
+                )
+            }))
+        };
+        replace_in_query(&mut query, &resolve, &mut swap)
+            .map_err(|e| ConsolidationError::new(format!("could not rewrite {key}: {e}")))?;
+        Ok(query)
+    };
+    let mut final_query = rewritten(target)?;
+    let mut ctes: Vec<Cte> = Vec::new();
+    for key in members {
+        ctes.push(Cte {
+            name: Ident::new(names[key].clone()),
+            query: Box::new(rewritten(key)?),
+        });
+    }
+    let own = final_query.with.take().map(|w| w.ctes).unwrap_or_default();
+    ctes.extend(own);
+    final_query.with = Some(With {
+        recursive: false,
+        ctes,
+    });
+    Ok(print(&final_query))
+}
+
+/// Options of [`consolidate_tables`].
+#[derive(Debug, Clone, Default)]
+pub struct ConsolidateOptions {
+    pub schema: Option<ProverSchema>,
+    /// Accept proofs that assume a LIMIT picks the same rows from a stored or a recomputed table.
+    pub stable_selection: bool,
+}
+
+fn selection_assumption(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("limit") || lower.contains("tie")
+}
+
+/// Fold `tables` into `target` and prove the new target returns the rows the old one did.
+pub fn consolidate_tables(
+    pipeline: &Pipeline,
+    tables: &[String],
+    target: &str,
+    options: &ConsolidateOptions,
+) -> Result<ConsolidationResult, ConsolidationError> {
+    let target_key = resolve_model(pipeline, target).map_err(ConsolidationError::new)?;
+    let mut members: Vec<String> = Vec::new();
+    for name in tables {
+        let key = resolve_model(pipeline, name).map_err(ConsolidationError::new)?;
+        if key != target_key && !members.contains(&key) {
+            members.push(key);
+        }
+    }
+    if members.is_empty() {
+        return Err(ConsolidationError::new(
+            "name at least one table to fold into the target",
+        ));
+    }
+    check_models(pipeline, &members, &target_key)?;
+    let members: Vec<String> = pipeline
+        .topological_order()
+        .iter()
+        .filter(|k| members.contains(k))
+        .cloned()
+        .collect();
+    let sql = fold_sql(pipeline, &members, &target_key)?;
+    if crate::sqltools::single_query(&sql).is_none() {
+        return Err(ConsolidationError::new(format!(
+            "could not rewrite {target_key}"
+        )));
+    }
+    let original = pipeline.models[&target_key].sql.clone();
+    let mut notes = Vec::new();
+    for key in &members {
+        let model = &pipeline.models[key];
+        if !model.non_null.is_empty() || !model.unique_keys.is_empty() {
+            notes.push(format!(
+                "{key} declared assertions that are dropped with it"
+            ));
+        }
+    }
+    let mut candidate: BTreeMap<String, String> = pipeline
+        .models
+        .iter()
+        .filter(|(k, m)| m.is_query() && !members.contains(k))
+        .map(|(k, m)| (k.clone(), m.sql.clone()))
+        .collect();
+    candidate.insert(target_key.clone(), sql.clone());
+    let reads = Reads::new(pipeline);
+    let (ok, assumptions, why) = check_observable(
+        pipeline,
+        &candidate,
+        std::slice::from_ref(&target_key),
+        &reads,
+        options.schema.as_ref(),
+        None,
+        &[],
+    );
+    if ok {
+        let unstable: Vec<&String> = assumptions
+            .iter()
+            .filter(|a| selection_assumption(a))
+            .collect();
+        if let Some(first) = unstable.first() {
+            if !options.stable_selection {
+                return Ok(ConsolidationResult {
+                    status: "unknown".into(),
+                    reason: format!(
+                        "the proof assumes that {first}; folding replaces a stored table with a recomputed query, so a LIMIT can pick other rows when the physical or tie order differs (state a stable-selection contract to accept this)"
+                    ),
+                    target: target_key,
+                    folded: members,
+                    sql,
+                    original_sql: original,
+                    assumptions: Vec::new(),
+                    notes,
+                });
+            }
+            notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
+        }
+        return Ok(ConsolidationResult {
+            status: "equivalent".into(),
+            reason: "proved equal to the original by the pipeline prover".into(),
+            target: target_key,
+            folded: members,
+            sql,
+            original_sql: original,
+            assumptions,
+            notes,
+        });
+    }
+    let mut why = if why.is_empty() {
+        "not proved".to_string()
+    } else {
+        why
+    };
+    let hidden = star_without_columns(
+        pipeline,
+        members.iter().chain(std::iter::once(&target_key)),
+        options.schema.as_ref(),
+    );
+    if !hidden.is_empty() {
+        why = format!(
+            "{why}; SELECT * reads {}, whose columns are not declared (declare them or load the BigQuery catalog)",
+            hidden.join(", ")
+        );
+    }
+    Ok(ConsolidationResult {
+        status: "unknown".into(),
+        reason: why,
+        target: target_key,
+        folded: members,
+        sql,
+        original_sql: original,
+        assumptions: Vec::new(),
+        notes,
+    })
+}
+
+/// Tables read by a `SELECT *` in the given models whose columns the prover does not know.
+fn star_without_columns<'a>(
+    pipeline: &Pipeline,
+    keys: impl Iterator<Item = &'a String>,
+    schema: Option<&ProverSchema>,
+) -> Vec<String> {
+    let fallback = crate::pipeline_equivalence::prover_schema(pipeline);
+    let schema = schema.unwrap_or(&fallback);
+    let mut found: Vec<String> = Vec::new();
+    for key in keys {
+        let Some(query) = crate::sqltools::single_query(&pipeline.models[key].sql) else {
+            continue;
+        };
+        let mut star = false;
+        query.walk_selects(|s| star |= s.projection.iter().any(SelectItem::is_star));
+        if !star {
+            continue;
+        }
+        for table in crate::sqltools::physical_reads(&query) {
+            let name = pipeline.resolve(&table).unwrap_or(table);
+            let known = schema.table(&name).is_some_and(|t| !t.columns.is_empty());
+            if !known && !found.contains(&name) {
+                found.push(name);
+            }
+        }
+    }
+    found
+}

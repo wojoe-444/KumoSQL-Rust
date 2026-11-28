@@ -1,0 +1,2005 @@
+//! Reduce a Dataform project around the outputs you keep.
+//!
+//! [`reduce_project`] loads a Dataform project (or a folder of `.sql` files) and the actions whose
+//! output must stay: the **kept outputs** keep their name and their exact output (the same columns in
+//! the same order, proved to return the same rows). It returns the smallest project it can prove still
+//! produces them, **as a patch**: actions no kept output needs are dropped, single-use intermediates
+//! folded into their readers, equal tables merged, unread columns pruned, repeated queries moved into
+//! one shared table, and each remaining query simplified ([`crate::table_minimizer`]). Every step is
+//! kept only when each kept output (and each surviving table with assertions) is proved equal.
+//!
+//! The patch keeps every `config`, `js` and operations block of a changed file byte for byte and
+//! rewrites only its SQL, with `ref()` written as the project already writes it. Before it is
+//! returned, the patched project is loaded again (in memory) and every kept output re-proved.
+//!
+//! **Nothing is written**: [`ProjectReduction::apply`] is the only function that edits files, and only
+//! when the caller asks for it explicitly (and the reduction verified).
+//!
+//! Never rewritten: incremental tables, operations, models with pre or post operations, and models
+//! whose `${...}` expressions depend on the file they are written in. They stay as written and every
+//! table they read is kept and proved unchanged.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use kumosql_pipeline::{load_from_files, ModelKind, Pipeline};
+use kumosql_sql::ast::*;
+use kumosql_sql::split_sqlx_sections;
+use kumosql_sql::sqlx::SqlxSectionKind;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+
+use crate::sqltools::{cte_names, print, single_query};
+use crate::table_minimizer::{minimize_tables, verify_tables, MinimizeOptions, TableMinimization};
+
+const QUERY_KINDS: &[ModelKind] = &[ModelKind::Table, ModelKind::View, ModelKind::Sql];
+const CONTEXT: &[&str] = &[
+    "ctx",
+    "self",
+    "ref",
+    "resolve",
+    "name",
+    "schema",
+    "database",
+    "when",
+    "incremental",
+    "dataform",
+];
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("regex"))
+}
+
+fn global_token() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"__kumo_x_[0-9a-f]{12}__")
+}
+
+fn word_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"[A-Za-z_][A-Za-z0-9_]*")
+}
+
+/// The project cannot be reduced as asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReductionError(pub String);
+
+impl std::fmt::Display for ReductionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReductionError {}
+
+// ---------------------------------------------------------------------------------- patch
+
+/// One file of the patch: `add`, `modify` or `delete`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub action: String,
+    pub before: String,
+    pub after: String,
+}
+
+impl FileChange {
+    /// A unified diff of this file that `git apply` accepts.
+    pub fn diff(&self) -> String {
+        crate::util::unified_diff(
+            &self.path,
+            (self.action != "add").then_some(self.before.as_str()),
+            (self.action != "delete").then_some(self.after.as_str()),
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"path": self.path, "action": self.action, "before": self.before, "after": self.after, "diff": self.diff()})
+    }
+}
+
+/// The reduction: a patch and its proofs.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProjectReduction {
+    pub keep: Vec<String>,
+    pub files: Vec<FileChange>,
+    /// Kept output -> `{status: unchanged | proved, reason, assumptions}`.
+    pub proofs: BTreeMap<String, Value>,
+    pub removed: Vec<Value>,
+    pub changed: Vec<String>,
+    pub added: Vec<Value>,
+    pub fixed: Vec<Value>,
+    pub checks: BTreeMap<String, Value>,
+    pub dropped_assertions: Vec<Value>,
+    pub moves: Vec<String>,
+    pub rejected_moves: Vec<Value>,
+    pub tried: usize,
+    pub rejected: usize,
+    pub score_before: f64,
+    pub score_after: f64,
+    pub actions_before: usize,
+    pub actions_after: usize,
+    pub verified: bool,
+    pub stopped: String,
+    pub seconds: f64,
+    pub notes: Vec<String>,
+}
+
+impl ProjectReduction {
+    pub fn improved(&self) -> bool {
+        self.score_after < self.score_before
+    }
+
+    /// Every file change as one unified diff.
+    pub fn patch(&self) -> String {
+        self.files.iter().map(FileChange::diff).collect()
+    }
+
+    /// Write the reduced project into `root` (a copy of the original project). This is the only
+    /// function that edits files; it refuses a reduction that did not verify.
+    pub fn apply(&self, root: &Path) -> Result<(), ReductionError> {
+        if !self.verified {
+            return Err(ReductionError(
+                "the reduction did not verify; nothing was written".into(),
+            ));
+        }
+        for change in &self.files {
+            let path = root.join(
+                kumosql_core::paths::validate_relative_project_path(&change.path)
+                    .map_err(|e| ReductionError(e.to_string()))?,
+            );
+            if change.action == "delete" {
+                if path.exists() {
+                    std::fs::remove_file(&path).map_err(|e| ReductionError(e.to_string()))?;
+                }
+                continue;
+            }
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| ReductionError(e.to_string()))?;
+            }
+            std::fs::write(&path, &change.after).map_err(|e| ReductionError(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// One result per kept output (`kept`) and surviving table with assertions (`checked`).
+    pub fn check_list(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (role, results) in [("kept", &self.proofs), ("checked", &self.checks)] {
+            for (model, proof) in results {
+                let status = proof["status"].as_str().unwrap_or("");
+                let assumptions: Vec<Value> =
+                    proof["assumptions"].as_array().cloned().unwrap_or_default();
+                let label = match status {
+                    "unchanged" => "unchanged",
+                    "proved" if assumptions.is_empty() => "proven",
+                    "proved" => "proven_with_assumptions",
+                    _ => "unknown",
+                };
+                out.push(json!({"model": model, "role": role, "label": label,
+                                "reason": proof["reason"].as_str().unwrap_or(""), "assumptions": assumptions}));
+            }
+        }
+        out
+    }
+
+    /// The weakest result: `proven`, `proven_with_assumptions` or `unknown`.
+    pub fn verdict(&self) -> &'static str {
+        let labels: BTreeSet<String> = self
+            .check_list()
+            .iter()
+            .filter_map(|c| c["label"].as_str().map(str::to_string))
+            .collect();
+        if !self.verified || labels.is_empty() || labels.contains("unknown") {
+            return "unknown";
+        }
+        if labels.contains("proven_with_assumptions") {
+            "proven_with_assumptions"
+        } else {
+            "proven"
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let checks = self.check_list();
+        let assumptions = crate::util::dedup_keep_order(
+            checks
+                .iter()
+                .flat_map(|c| c["assumptions"].as_array().cloned().unwrap_or_default())
+                .filter_map(|a| a.as_str().map(str::to_string)),
+        );
+        json!({
+            "keep": self.keep, "verified": self.verified, "verdict": self.verdict(), "checks": checks,
+            "assumptions": assumptions,
+            "diagnostics": if self.verified { Vec::new() } else { self.notes.clone() },
+            "score": {"before": self.score_before, "after": self.score_after},
+            "actions": {"before": self.actions_before, "after": self.actions_after},
+            "removed": self.removed, "changed": self.changed, "added": self.added, "fixed": self.fixed,
+            "dropped_assertions": self.dropped_assertions, "moves": self.moves,
+            "rejected_moves": self.rejected_moves, "tried": self.tried, "rejected": self.rejected,
+            "files": self.files.iter().map(|f| json!({"path": f.path, "action": f.action})).collect::<Vec<_>>(),
+            "changed_files": self.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            "diff": self.patch(), "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
+            "notes": self.notes,
+            "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------- the project
+
+struct Project {
+    files: BTreeMap<String, String>,
+    pipeline: Pipeline,
+    texts: BTreeMap<String, String>,
+    sql: BTreeMap<String, String>,
+    tokens: BTreeMap<String, String>,
+    movable: BTreeMap<String, bool>,
+    reads: BTreeMap<String, BTreeSet<String>>,
+    ref_text: BTreeMap<String, String>,
+    declarations: BTreeMap<String, String>,
+    js_words: BTreeSet<String>,
+    include_words: BTreeSet<String>,
+}
+
+fn config_block(text: &str) -> String {
+    split_sqlx_sections(text)
+        .ok()
+        .and_then(|sections| {
+            sections
+                .into_iter()
+                .find(|s| s.kind == SqlxSectionKind::Config)
+                .map(|s| s.text)
+        })
+        .unwrap_or_default()
+}
+
+fn config_of(text: &str) -> kumosql_sql::SqlxConfig {
+    let block = config_block(text);
+    if block.is_empty() {
+        return kumosql_sql::SqlxConfig::default();
+    }
+    kumosql_sql::parse_sqlx_config(&block).unwrap_or_default()
+}
+
+fn js_locals(text: &str) -> BTreeSet<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let local = re(&R, r"\b(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)");
+    split_sqlx_sections(text)
+        .map(|sections| {
+            sections
+                .iter()
+                .filter(|s| s.kind == SqlxSectionKind::Js)
+                .flat_map(|s| {
+                    local
+                        .captures_iter(&s.text)
+                        .map(|c| c[1].to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn token_for(expression: &str) -> String {
+    let normal: String = expression.chars().filter(|c| !c.is_whitespace()).collect();
+    format!("__kumo_x_{}__", &crate::util::sha256_hex(&normal)[..12])
+}
+
+fn movable(expression: &str, includes: &BTreeSet<String>, local: &BTreeSet<String>) -> bool {
+    static VARS: OnceLock<Regex> = OnceLock::new();
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    if re(
+        &VARS,
+        r"^\$\{\s*dataform\.projectConfig\.vars\.[A-Za-z_$][\w$]*\s*\}$",
+    )
+    .is_match(expression)
+    {
+        return true;
+    }
+    let Some(caps) = re(
+        &PATH,
+        r"^\$\{\s*(?P<root>[A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)+\s*\}$",
+    )
+    .captures(expression) else {
+        return false;
+    };
+    if expression.contains('(') {
+        return false;
+    }
+    let root = &caps["root"];
+    includes.contains(root) && !local.contains(root) && !CONTEXT.contains(&root)
+}
+
+fn words_of(text: &str) -> BTreeSet<String> {
+    word_re()
+        .find_iter(text)
+        .map(|m| m.as_str().to_lowercase())
+        .collect()
+}
+
+fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
+    static ARG: OnceLock<Regex> = OnceLock::new();
+    let strings: Vec<String> = re(&ARG, r#""([^"\\]*)"|'([^'\\]*)'"#)
+        .captures_iter(args)
+        .map(|c| {
+            c.get(1)
+                .or(c.get(2))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    let (schema, name) = match strings.as_slice() {
+        [name] => (None, name.clone()),
+        [schema, name] => (Some(schema.clone()), name.clone()),
+        [_, schema, name] => (Some(schema.clone()), name.clone()),
+        _ => return None,
+    };
+    let candidates: Vec<String> = pipeline
+        .models
+        .iter()
+        .map(|(k, m)| (k.clone(), m.target.clone()))
+        .chain(pipeline.sources.iter().map(|(k, t)| (k.clone(), t.clone())))
+        .filter(|(_, t)| {
+            t.name.eq_ignore_ascii_case(&name)
+                && schema.as_ref().map_or(true, |s| {
+                    let effective = if t.schema.is_empty() {
+                        &pipeline.default_dataset
+                    } else {
+                        &t.schema
+                    };
+                    effective.eq_ignore_ascii_case(s)
+                })
+        })
+        .map(|(k, _)| k)
+        .collect();
+    (candidates.len() == 1).then(|| candidates[0].clone())
+}
+
+fn load_project(
+    files: BTreeMap<String, String>,
+    pipeline: Option<Pipeline>,
+) -> Result<Project, ReductionError> {
+    let pipeline = match pipeline {
+        Some(p) => p,
+        None => load_from_files(&files, None).map_err(|e| ReductionError(e.to_string()))?,
+    };
+    let includes: BTreeSet<String> = files
+        .keys()
+        .filter_map(|p| p.strip_prefix("includes/"))
+        .filter(|rest| !rest.contains('/') && rest.ends_with(".js"))
+        .map(|rest| rest.trim_end_matches(".js").to_string())
+        .collect();
+    let js_words: BTreeSet<String> = files
+        .iter()
+        .filter(|(p, _)| {
+            p.starts_with("definitions/") && p.ends_with(".js") && !p.contains("node_modules")
+        })
+        .flat_map(|(_, t)| words_of(t))
+        .collect();
+    let include_words: BTreeSet<String> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("includes/") && p.ends_with(".js"))
+        .flat_map(|(_, t)| words_of(t))
+        .collect();
+    let upstream = pipeline.upstream().clone();
+    let mut texts = BTreeMap::new();
+    let mut sql = BTreeMap::new();
+    let mut tokens = BTreeMap::new();
+    let mut movable_of = BTreeMap::new();
+    let mut reads = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let text = model
+            .path
+            .as_ref()
+            .and_then(|p| files.get(p))
+            .cloned()
+            .unwrap_or_default();
+        let local = js_locals(&text);
+        let mut body = model.sql.clone();
+        let mut ok = true;
+        for (sentinel, expression) in model.masked_tokens_pairs() {
+            if !body.contains(&sentinel) {
+                ok = false;
+                continue;
+            }
+            let token = token_for(&expression);
+            tokens.insert(token.clone(), expression.clone());
+            body = body.replace(&sentinel, &token);
+            ok = ok && movable(&expression, &includes, &local);
+        }
+        if body.contains("__sqlx_token_") {
+            ok = false;
+        }
+        texts.insert(key.clone(), text);
+        sql.insert(key.clone(), body);
+        movable_of.insert(key.clone(), ok);
+        let mut r: BTreeSet<String> = upstream
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|u| pipeline.models.contains_key(*u) && *u != key)
+            .cloned()
+            .collect();
+        r.extend(
+            model
+                .dependencies
+                .iter()
+                .map(|d| d.key())
+                .filter(|d| pipeline.models.contains_key(d) && d != key),
+        );
+        reads.insert(key.clone(), r);
+    }
+    static REF: OnceLock<Regex> = OnceLock::new();
+    let ref_re = re(&REF, r"\$\{\s*ref\(\s*(?P<args>[^)]*)\)\s*\}");
+    let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for text in texts.values() {
+        for caps in ref_re.captures_iter(text) {
+            if let Some(target) = ref_target(&caps["args"], &pipeline) {
+                *counts
+                    .entry(target)
+                    .or_default()
+                    .entry(caps[0].to_string())
+                    .or_default() += 1;
+            }
+        }
+    }
+    let ref_text: BTreeMap<String, String> = counts
+        .into_iter()
+        .filter_map(|(target, spellings)| {
+            spellings
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.len().cmp(&a.0.len())))
+                .map(|(s, _)| (target, s))
+        })
+        .collect();
+    let mut declarations = BTreeMap::new();
+    let under_definitions = files.keys().any(|p| p.starts_with("definitions/"));
+    for (path, text) in &files {
+        if !path.ends_with(".sqlx") || (under_definitions && !path.starts_with("definitions/")) {
+            continue;
+        }
+        let config = config_of(text);
+        if config.action_type.as_deref() != Some("declaration") {
+            continue;
+        }
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".sqlx")
+            .to_string();
+        let name = config.name.clone().unwrap_or(stem);
+        let schema = config
+            .schema
+            .clone()
+            .unwrap_or_else(|| pipeline.default_dataset.clone());
+        let database = config
+            .database
+            .clone()
+            .unwrap_or_else(|| pipeline.default_project.clone());
+        let key = [database, schema, name]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(".");
+        declarations.insert(key, path.clone());
+    }
+    Ok(Project {
+        files,
+        pipeline,
+        texts,
+        sql,
+        tokens,
+        movable: movable_of,
+        reads,
+        ref_text,
+        declarations,
+        js_words,
+        include_words,
+    })
+}
+
+fn resolve_keep(pipeline: &Pipeline, names: &[String]) -> Result<Vec<String>, ReductionError> {
+    let mut keys: Vec<String> = Vec::new();
+    for name in names {
+        let spelled = name.trim().trim_matches('`');
+        if spelled.is_empty() {
+            continue;
+        }
+        let found: Vec<String> = if pipeline.models.contains_key(spelled) {
+            vec![spelled.to_string()]
+        } else {
+            let lowered = spelled.to_lowercase().replace('\\', "/");
+            pipeline
+                .models
+                .iter()
+                .filter(|(k, m)| {
+                    let k = k.to_lowercase();
+                    k == lowered
+                        || k.ends_with(&format!(".{lowered}"))
+                        || m.path
+                            .as_deref()
+                            .is_some_and(|p| p.replace('\\', "/").to_lowercase() == lowered)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if found.is_empty() {
+            if pipeline
+                .sources
+                .keys()
+                .any(|k| k.to_lowercase().ends_with(&spelled.to_lowercase()))
+            {
+                return Err(ReductionError(format!(
+                    "'{spelled}' is a declaration, not an action of the project"
+                )));
+            }
+            return Err(ReductionError(format!(
+                "'{spelled}' is not an action of the project"
+            )));
+        }
+        if found.len() > 1 {
+            let mut sorted = found.clone();
+            sorted.sort();
+            return Err(ReductionError(format!(
+                "'{spelled}' names several actions: {}",
+                sorted.join(", ")
+            )));
+        }
+        crate::util::push_unique(&mut keys, found[0].clone());
+    }
+    if keys.is_empty() {
+        return Err(ReductionError("name at least one output to keep".into()));
+    }
+    Ok(keys)
+}
+
+fn value_tokens(sql: &str) -> bool {
+    match single_query(sql) {
+        None => global_token().is_match(sql),
+        Some(query) => {
+            let mut found = false;
+            query.walk_exprs(|e| {
+                if let Expr::Literal(Literal::String(s)) = e {
+                    if global_token().is_match(&s.value) {
+                        found = true;
+                    }
+                }
+            });
+            found
+        }
+    }
+}
+
+fn fixed_reason(project: &Project, key: &str) -> String {
+    let model = &project.pipeline.models[key];
+    match model.kind {
+        ModelKind::Incremental => {
+            return "incremental table: its rows depend on earlier runs".into()
+        }
+        ModelKind::Operations => return "operations script".into(),
+        kind if !QUERY_KINDS.contains(&kind) && kind != ModelKind::Assertion => {
+            return format!("{} action", kind.as_str())
+        }
+        _ => {}
+    }
+    if !model.pre_operations.is_empty() || !model.post_operations.is_empty() {
+        return "has pre or post operations".into();
+    }
+    if !project.movable[key] {
+        return "uses Dataform expressions that depend on the file they are written in".into();
+    }
+    if single_query(&project.sql[key]).is_none() {
+        return "not a single query".into();
+    }
+    if value_tokens(&project.sql[key]) {
+        return "uses a project variable or constant as a value, which the prover cannot read"
+            .into();
+    }
+    String::new()
+}
+
+// ---------------------------------------------------------------------------------- what is needed
+
+struct Effects {
+    writes: BTreeSet<String>,
+    routines: BTreeSet<String>,
+}
+
+fn name_key(project: &Project, name: &str) -> String {
+    let cleaned = name.trim_matches('`').trim_matches('"');
+    project.pipeline.resolve(cleaned).unwrap_or_else(|| {
+        cleaned
+            .split('.')
+            .map(|p| p.trim_matches('`'))
+            .collect::<Vec<_>>()
+            .join(".")
+            .to_lowercase()
+    })
+}
+
+fn effects(project: &Project, key: &str) -> Option<Effects> {
+    static LOAD: OnceLock<Regex> = OnceLock::new();
+    static DROP: OnceLock<Regex> = OnceLock::new();
+    static ROUTINE: OnceLock<Regex> = OnceLock::new();
+    let load = re(
+        &LOAD,
+        r"(?i)\bLOAD\s+DATA\s+(?:OVERWRITE|INTO)\s+(?:TEMP(?:ORARY)?\s+TABLE\s+)?([`\w.\-]+)",
+    );
+    let drop = re(
+        &DROP,
+        r"(?i)\b(?:DROP|TRUNCATE)\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|EXTERNAL\s+TABLE|SNAPSHOT\s+TABLE)?\s*(?:IF\s+EXISTS\s+)?([`\w.\-]+)",
+    );
+    let routine = re(
+        &ROUTINE,
+        r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:AGGREGATE\s+)?(?:TABLE\s+)?(?:FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`\w.\-]+)",
+    );
+    let model = &project.pipeline.models[key];
+    let texts: Vec<String> = if model.kind == ModelKind::Operations {
+        vec![project.sql[key].clone()]
+    } else {
+        model
+            .pre_operations
+            .iter()
+            .chain(&model.post_operations)
+            .cloned()
+            .collect()
+    };
+    let mut out = Effects {
+        writes: BTreeSet::new(),
+        routines: BTreeSet::new(),
+    };
+    for text in &texts {
+        let analysis = kumosql_sql::analyse_script(text);
+        if analysis
+            .statements
+            .iter()
+            .any(|s| s.disposition == kumosql_sql::scripts::Disposition::Unknown)
+        {
+            return None;
+        }
+        for write in &analysis.writes {
+            out.writes.insert(name_key(project, &write.table.dotted()));
+        }
+        for pattern in [load, drop] {
+            for caps in pattern.captures_iter(text) {
+                out.writes.insert(name_key(project, &caps[1]));
+            }
+        }
+        for caps in routine.captures_iter(text) {
+            let name = caps[1].trim_matches('`');
+            out.routines
+                .insert(name.rsplit('.').next().unwrap_or(name).to_lowercase());
+        }
+    }
+    if out
+        .writes
+        .iter()
+        .any(|w| global_token().is_match(w) || w.contains("__sqlx"))
+    {
+        return None; // a table named by a ${...} expression
+    }
+    out.writes.remove(key);
+    Some(out)
+}
+
+fn needed(project: &Project, keep: &[String]) -> (BTreeSet<String>, BTreeMap<String, String>) {
+    let pipeline = &project.pipeline;
+    let table_reads = pipeline.table_reads();
+    let side: BTreeMap<String, Option<Effects>> = pipeline
+        .models
+        .iter()
+        .filter(|(_, m)| {
+            m.kind == ModelKind::Operations
+                || !m.pre_operations.is_empty()
+                || !m.post_operations.is_empty()
+        })
+        .map(|(k, _)| (k.clone(), effects(project, k)))
+        .collect();
+    let mut needed: BTreeSet<String> = keep.iter().cloned().collect();
+    let mut why: BTreeMap<String, String> = BTreeMap::new();
+    loop {
+        let mut stack: Vec<String> = needed.iter().cloned().collect();
+        while let Some(key) = stack.pop() {
+            for read in project.reads.get(&key).into_iter().flatten() {
+                if needed.insert(read.clone()) {
+                    stack.push(read.clone());
+                }
+            }
+        }
+        let mut names: BTreeSet<String> = needed.iter().map(|k| k.to_lowercase()).collect();
+        names.extend(needed.iter().cloned());
+        for key in &needed {
+            names.extend(
+                table_reads
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .map(|r| r.to_lowercase()),
+            );
+        }
+        let words: BTreeSet<String> = needed
+            .iter()
+            .flat_map(|k| words_of(&project.sql[k]))
+            .collect();
+        let mut grew = false;
+        for (key, effects) in &side {
+            if needed.contains(key) {
+                continue;
+            }
+            let reason = match effects {
+                None => "what it writes is not known".to_string(),
+                Some(e) => {
+                    if let Some(w) = e
+                        .writes
+                        .iter()
+                        .find(|w| names.contains(*w) || names.contains(&w.to_lowercase()))
+                    {
+                        format!("writes {w}, which a kept action reads")
+                    } else if let Some(r) = e.routines.iter().find(|r| words.contains(*r)) {
+                        format!("defines {r}, which a kept action calls")
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            why.insert(key.clone(), reason);
+            needed.insert(key.clone());
+            grew = true;
+        }
+        if !grew {
+            return (needed, why);
+        }
+    }
+}
+
+fn dependency_entries(project: &Project, key: &str) -> Vec<(String, BTreeSet<String>)> {
+    let text = project.texts.get(key).cloned().unwrap_or_default();
+    if config_block(&text).is_empty() {
+        return Vec::new();
+    }
+    let config = config_of(&text);
+    let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (other, model) in &project.pipeline.models {
+        by_name
+            .entry(model.target.name.to_lowercase())
+            .or_default()
+            .push(other.clone());
+    }
+    config
+        .dependencies
+        .iter()
+        .map(|d| {
+            let (entry, name) = match d {
+                kumosql_sql::sqlx::SqlxDependency::Name(n) => {
+                    (format!("\"{n}\""), n.to_lowercase())
+                }
+                kumosql_sql::sqlx::SqlxDependency::Target(t) => (
+                    format!(
+                        "{{name: \"{}\"{}}}",
+                        t.name,
+                        t.schema
+                            .as_ref()
+                            .map(|s| format!(", schema: \"{s}\""))
+                            .unwrap_or_default()
+                    ),
+                    t.name.to_lowercase(),
+                ),
+                kumosql_sql::sqlx::SqlxDependency::Computed(c) => (c.clone(), String::new()),
+            };
+            (
+                entry,
+                by_name
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn entry_name(entry: &str) -> String {
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    if entry.trim_start().starts_with('{') {
+        return re(&NAME, r#"name\s*:\s*["'`]([^"'`]*)["'`]"#)
+            .captures(entry)
+            .map(|c| c[1].to_lowercase())
+            .unwrap_or_default();
+    }
+    entry
+        .trim_matches(|c| c == '\'' || c == '"' || c == '`')
+        .to_lowercase()
+}
+
+fn has_config_assertions(project: &Project, key: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"\bassertions\s*:").is_match(&config_block(
+        project.texts.get(key).map(String::as_str).unwrap_or(""),
+    ))
+}
+
+fn asserted_by_name<'a>(
+    project: &Project,
+    name: &str,
+    among: impl IntoIterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    among
+        .into_iter()
+        .filter(|key| {
+            let model = &project.pipeline.models[*key];
+            has_config_assertions(project, key)
+                && Regex::new(&format!(
+                    r"^(?:\w*_)?{}_assertions_\w+$",
+                    regex::escape(&model.target.name.to_lowercase())
+                ))
+                .is_ok_and(|r| r.is_match(name))
+        })
+        .cloned()
+        .collect()
+}
+
+fn inherited_dependencies(
+    project: &Project,
+    key: &str,
+    folded: &BTreeSet<String>,
+    final_keys: &BTreeSet<String>,
+) -> Vec<String> {
+    let own = dependency_entries(project, key);
+    let have: BTreeSet<String> = own.iter().flat_map(|(_, k)| k.iter().cloned()).collect();
+    let have_names: BTreeSet<String> = own.iter().map(|(e, _)| entry_name(e)).collect();
+    let mut entries: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<String> = project
+        .reads
+        .get(key)
+        .into_iter()
+        .flatten()
+        .filter(|r| folded.contains(*r))
+        .cloned()
+        .collect();
+    while let Some(table) = stack.pop() {
+        if !seen.insert(table.clone()) {
+            continue;
+        }
+        for (entry, targets) in dependency_entries(project, &table) {
+            if entries.contains(&entry) || have_names.contains(&entry_name(&entry)) {
+                continue;
+            }
+            let named_elsewhere = !targets.is_empty()
+                && targets.is_subset(final_keys)
+                && targets.is_disjoint(&have)
+                && !targets.contains(key);
+            // a name the project defines elsewhere (JavaScript): it compiled before
+            let defined_in_js = targets.is_empty()
+                && asserted_by_name(project, &entry_name(&entry), folded.iter()).is_empty();
+            if named_elsewhere || defined_in_js {
+                entries.push(entry);
+            }
+        }
+        stack.extend(
+            project
+                .reads
+                .get(&table)
+                .into_iter()
+                .flatten()
+                .filter(|r| folded.contains(*r))
+                .cloned(),
+        );
+    }
+    entries
+}
+
+// ---------------------------------------------------------------------------------- writing SQL back
+
+fn ref_for(
+    project: &Project,
+    key: &str,
+    names: &BTreeMap<String, Vec<String>>,
+    added: &BTreeSet<String>,
+) -> Option<String> {
+    if let Some(text) = project.ref_text.get(key) {
+        return Some(text.clone());
+    }
+    let model = project.pipeline.models.get(key);
+    if model.is_none()
+        && !project.pipeline.sources.contains_key(key)
+        && !project.declarations.contains_key(key)
+        && !added.contains(key)
+    {
+        return None;
+    }
+    if model
+        .and_then(|m| m.path.as_deref())
+        .is_some_and(|p| !p.ends_with(".sqlx"))
+    {
+        return None;
+    }
+    let parts: Vec<&str> = key.split('.').collect();
+    let name = parts.last().copied().unwrap_or(key);
+    if names.get(&name.to_lowercase()).map_or(0, Vec::len) <= 1 || parts.len() < 2 {
+        Some(format!("${{ref(\"{name}\")}}"))
+    } else {
+        Some(format!(
+            "${{ref(\"{}\", \"{name}\")}}",
+            parts[parts.len() - 2]
+        ))
+    }
+}
+
+fn restore_tokens(text: &str, tokens: &BTreeMap<String, String>) -> String {
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    let quoted = re(&QUOTED, r"`(__kumo_x_[0-9a-f]{12}__)`");
+    let step = quoted.replace_all(text, |c: &regex::Captures| {
+        tokens
+            .get(&c[1])
+            .cloned()
+            .unwrap_or_else(|| c[0].to_string())
+    });
+    global_token()
+        .replace_all(&step, |c: &regex::Captures| {
+            tokens
+                .get(&c[0])
+                .cloned()
+                .unwrap_or_else(|| c[0].to_string())
+        })
+        .to_string()
+}
+
+fn written_sql(
+    project: &Project,
+    sql: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+    names: &BTreeMap<String, Vec<String>>,
+    added: &BTreeSet<String>,
+) -> Result<String, String> {
+    let mut query = crate::sqltools::query_or_error(sql)?;
+    let ctes = cte_names(&query);
+    let mut markers: Vec<(String, String)> = Vec::new();
+    query.visit_tables_mut(&mut |factor, bound| {
+        if bound {
+            return;
+        }
+        let TableFactor::Table { name, .. } = factor else {
+            return;
+        };
+        let dotted = name.dotted();
+        if !dotted.contains('.') && ctes.contains(&dotted.to_lowercase()) {
+            return;
+        }
+        let reference = match resolve(&dotted).and_then(|key| ref_for(project, &key, names, added))
+        {
+            Some(r) => r,
+            None => {
+                let parts = name.parts();
+                if !parts.iter().any(|p| global_token().is_match(p)) {
+                    return;
+                }
+                format!("`{}`", parts.join("."))
+            }
+        };
+        let marker = format!("kumoref{}x", markers.len());
+        markers.push((marker.clone(), reference));
+        *name = ObjectName(vec![Ident::new(marker)]);
+    });
+    let mut text = print(&query);
+    for (marker, reference) in &markers {
+        let pattern = Regex::new(&format!(r"`?\b{marker}\b`?")).map_err(|e| e.to_string())?;
+        text = pattern
+            .replace_all(&text, regex::NoExpand(reference))
+            .to_string();
+    }
+    Ok(restore_tokens(&text, &project.tokens))
+}
+
+fn with_body(text: &str, sql: &str) -> String {
+    static LEADING: OnceLock<Regex> = OnceLock::new();
+    let leading = re(&LEADING, r"(?s)^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*");
+    let sections = split_sqlx_sections(text).unwrap_or_default();
+    let blocks = sections.iter().any(|s| s.is_block());
+    let pieces: Vec<(bool, String)> = if sections.is_empty() {
+        vec![(false, text.to_string())]
+    } else {
+        sections
+            .into_iter()
+            .map(|s| (s.is_block(), s.text))
+            .collect()
+    };
+    let mut out = String::new();
+    let mut placed = false;
+    for (is_block, piece) in pieces {
+        let lead = leading
+            .find(&piece)
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_default();
+        if is_block || lead.len() == piece.len() {
+            out.push_str(&piece);
+        } else if !placed {
+            out.push_str(&lead);
+            out.push_str(sql.trim_end());
+            out.push('\n');
+            placed = true;
+        } else {
+            out.push_str(&lead);
+        }
+    }
+    if !placed {
+        if blocks {
+            out.push_str("\n\n");
+        }
+        out.push_str(sql.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// The config text with nested braces, brackets and strings blanked (same length), so top-level keys
+/// can be found by position.
+fn top_level(block: &str) -> String {
+    let mut out = String::with_capacity(block.len());
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    for c in block.chars() {
+        let keep = match quote {
+            Some(q) => {
+                if escape {
+                    escape = false;
+                } else if c == '\\' {
+                    escape = true;
+                } else if c == q {
+                    quote = None;
+                }
+                false
+            }
+            None => match c {
+                '\'' | '"' | '`' => {
+                    quote = Some(c);
+                    depth <= 1
+                }
+                '{' | '[' => {
+                    depth += 1;
+                    depth <= 2
+                }
+                '}' | ']' => {
+                    depth -= 1;
+                    depth <= 1
+                }
+                _ => depth <= 1,
+            },
+        };
+        if keep {
+            out.push(c);
+        } else {
+            for _ in 0..c.len_utf8() {
+                out.push(' ');
+            }
+        }
+    }
+    out
+}
+
+fn add_dependencies(block: &str, entries: &[String]) -> String {
+    static DEPS: OnceLock<Regex> = OnceLock::new();
+    let top = top_level(block);
+    let added = entries.join(", ");
+    let Some(found) = re(&DEPS, r"(?:^|[^\w$.])dependencies\s*:\s*").find(&top) else {
+        let opening = block.find('{').unwrap_or(0);
+        return format!(
+            "{}\n  dependencies: [{added}],{}",
+            &block[..=opening],
+            &block[opening + 1..]
+        );
+    };
+    let start = found.end();
+    if block[start..].starts_with('[') {
+        let bytes = block.as_bytes();
+        let (mut depth, mut index, mut quote) = (0i32, start, 0u8);
+        while index < bytes.len() {
+            let c = bytes[index];
+            if quote != 0 {
+                if c == b'\\' {
+                    index += 1;
+                } else if c == quote {
+                    quote = 0;
+                }
+            } else if matches!(c, b'\'' | b'"' | b'`') {
+                quote = c;
+            } else if c == b'[' {
+                depth += 1;
+            } else if c == b']' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            index += 1;
+        }
+        let inner = block[start + 1..index].trim_end();
+        let separator = if inner.trim().is_empty() {
+            ""
+        } else if inner.ends_with(',') {
+            " "
+        } else {
+            ", "
+        };
+        return format!(
+            "{}{inner}{separator}{added}{}",
+            &block[..=start],
+            &block[index..]
+        );
+    }
+    let mut end = start;
+    let top_bytes = top.as_bytes();
+    while end < top_bytes.len() && !matches!(top_bytes[end], b',' | b'\n' | b'}') {
+        end += 1;
+    }
+    format!(
+        "{}[{}, {added}]{}",
+        &block[..start],
+        block[start..end].trim(),
+        &block[end..]
+    )
+}
+
+fn raw_config_value(config: &str, key: &str) -> Option<String> {
+    let top = top_level(config);
+    let pattern = Regex::new(&format!(r"(?:^|[^\w$.]){key}\s*:\s*")).ok()?;
+    let found = pattern.find(&top)?;
+    let mut end = found.end();
+    let bytes = top.as_bytes();
+    while end < bytes.len() && !matches!(bytes[end], b',' | b'\n' | b'}') {
+        end += 1;
+    }
+    let value = config[found.end()..end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn new_file(
+    project: &Project,
+    name: &str,
+    sql: &str,
+    readers: &[String],
+    table_type: &str,
+) -> (String, String) {
+    let first = readers.first().and_then(|r| project.pipeline.models.get(r));
+    let first_path = first
+        .and_then(|m| m.path.clone())
+        .unwrap_or_else(|| "definitions/x.sqlx".into());
+    let directory = first_path
+        .rsplit_once('/')
+        .map(|(d, _)| d.to_string())
+        .unwrap_or_default();
+    let suffix = if first_path.ends_with(".sqlx") {
+        ".sqlx"
+    } else {
+        ".sql"
+    };
+    let join = |file: String| {
+        if directory.is_empty() {
+            file
+        } else {
+            format!("{directory}/{file}")
+        }
+    };
+    let mut path = join(format!("{name}{suffix}"));
+    let mut n = 2;
+    while project.files.contains_key(&path) {
+        path = join(format!("{name}_{n}{suffix}"));
+        n += 1;
+    }
+    if suffix == ".sql" {
+        return (path, format!("{}\n", sql.trim_end()));
+    }
+    let config = readers
+        .first()
+        .map(|r| config_block(project.texts.get(r).map(String::as_str).unwrap_or("")))
+        .unwrap_or_default();
+    let mut lines = vec![format!("  type: \"{table_type}\"")];
+    for key in ["database", "schema"] {
+        if let Some(value) = (!config.is_empty())
+            .then(|| raw_config_value(&config, key))
+            .flatten()
+        {
+            lines.push(format!("  {key}: {value}"));
+        }
+    }
+    let mut tags: Vec<String> = Vec::new();
+    for reader in readers {
+        for tag in &project.pipeline.models[reader].tags {
+            crate::util::push_unique(&mut tags, tag.clone());
+        }
+    }
+    if !tags.is_empty() {
+        lines.push(format!(
+            "  tags: [{}]",
+            tags.iter()
+                .map(|t| format!("\"{}\"", t.replace('"', "\\\"")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    (
+        path,
+        format!(
+            "config {{\n{}\n}}\n\n{}\n",
+            lines.join(",\n"),
+            sql.trim_end()
+        ),
+    )
+}
+
+/// Complexity of a whole project: the structural score of every action's SQL, plus one per action.
+pub fn project_score(pipeline: &Pipeline) -> f64 {
+    let sum: f64 = pipeline
+        .models
+        .values()
+        .map(|m| {
+            kumosql_sql::complexity(&m.sql)
+                .map(|c| c.score)
+                .unwrap_or_else(|_| crate::util::round_to(m.sql.len() as f64 / 40.0, 1))
+        })
+        .sum();
+    crate::util::round_to(sum + pipeline.models.len() as f64, 2)
+}
+
+fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Value> {
+    let pipeline = &project.pipeline;
+    let mut out = Map::new();
+    for key in pipeline.sources.keys() {
+        if let Some(columns) = pipeline.source_schema.get(key).filter(|c| !c.is_empty()) {
+            out.insert(key.clone(), json!({"columns": columns}));
+        }
+    }
+    for (key, columns) in &pipeline.source_schema {
+        if !pipeline.models.contains_key(key) && !columns.is_empty() {
+            out.entry(key.clone())
+                .or_insert_with(|| json!({"columns": columns}));
+        }
+    }
+    for (key, spec) in extra {
+        out.insert(key.clone(), spec.clone());
+    }
+    out.into_iter()
+        .filter(|(k, _)| !pipeline.models.contains_key(k))
+        .collect()
+}
+
+fn columns_of(project: &Project, key: &str) -> Option<Vec<String>> {
+    let columns = project.pipeline.output_columns(key);
+    (!columns.is_empty()).then_some(columns)
+}
+
+// ---------------------------------------------------------------------------------- the reduction
+
+/// Options of [`reduce_project`].
+#[derive(Clone)]
+pub struct ReduceOptions {
+    /// Keep every assertion over needed tables, proved unchanged.
+    pub keep_assertions: bool,
+    /// Every surviving table must stay proved equal on the columns it keeps.
+    pub strict: bool,
+    /// `false`: only delete what the kept outputs do not need.
+    pub rewrite: bool,
+    /// Move repeated queries into a shared table.
+    pub factor: bool,
+    /// `view` or `table` for a new shared table.
+    pub new_table_type: String,
+    /// Columns (and keys) of declared sources, as the minimizer takes them.
+    pub source_columns: Map<String, Value>,
+    pub max_seconds: f64,
+    pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+}
+
+impl Default for ReduceOptions {
+    fn default() -> Self {
+        ReduceOptions {
+            keep_assertions: false,
+            strict: false,
+            rewrite: true,
+            factor: true,
+            new_table_type: "view".into(),
+            source_columns: Map::new(),
+            max_seconds: 300.0,
+            progress: None,
+        }
+    }
+}
+
+struct Plan {
+    kept: Vec<String>,
+    needed: BTreeSet<String>,
+    protected: Vec<String>,
+    fixed_why: BTreeMap<String, String>,
+    operation_why: BTreeMap<String, String>,
+    dropped_assertions: Vec<Value>,
+    tables: Vec<(String, String)>,
+    fixed: BTreeMap<String, Option<Vec<String>>>,
+    checked: Vec<String>,
+    keep_columns: BTreeMap<String, Vec<String>>,
+    sources: Map<String, Value>,
+}
+
+/// The smallest project found that still produces every kept output, as a proved patch. Reads the
+/// project folder; writes nothing.
+pub fn reduce_project(
+    root: &Path,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<ProjectReduction, ReductionError> {
+    let files = crate::shared_models::read_project_files(root);
+    if files.is_empty() {
+        return Err(ReductionError(format!(
+            "no Dataform files in {}",
+            root.display()
+        )));
+    }
+    reduce_files(files, keep, options)
+}
+
+/// [`reduce_project`] on the project's files held in memory.
+pub fn reduce_files(
+    files: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<ProjectReduction, ReductionError> {
+    let started = Instant::now();
+    let project = load_project(files, None)?;
+    let plan = plan(&project, keep, options)?;
+    if let Some(progress) = &options.progress {
+        progress(&format!(
+            "{} of {} actions are needed; {} stay as written",
+            plan.needed.len(),
+            project.pipeline.models.len(),
+            plan.fixed.len()
+        ));
+    }
+    let mut notes = Vec::new();
+    let mut minimized: Option<TableMinimization> = None;
+    if options.rewrite {
+        let minimize = MinimizeOptions {
+            sources: plan.sources.clone(),
+            fixed: plan.fixed.clone(),
+            checked: plan.checked.clone(),
+            keep_columns: plan.keep_columns.clone(),
+            factor: options.factor,
+            lower_score_only: true,
+            max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
+            progress: options.progress.clone(),
+            ..MinimizeOptions::default()
+        };
+        match minimize_tables(&plan.tables, &plan.protected, &minimize) {
+            Ok(m) => minimized = Some(m),
+            Err(error) => notes.push(format!("queries were not rewritten: {error}")),
+        }
+    }
+    let mut result = build(
+        &project,
+        &plan,
+        minimized.as_ref(),
+        &options.new_table_type,
+        &notes,
+    );
+    verify(&project, &mut result, &plan);
+    if !result.verified && minimized.as_ref().is_some_and(|m| !m.moves.is_empty()) {
+        notes.push("the rewritten queries did not re-prove after writing them back; only unneeded actions were removed".into());
+        result = build(&project, &plan, None, &options.new_table_type, &notes);
+        verify(&project, &mut result, &plan);
+    }
+    result.seconds = started.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+fn plan(
+    project: &Project,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<Plan, ReductionError> {
+    let models = &project.pipeline.models;
+    let kept = resolve_keep(&project.pipeline, keep)?;
+    let (mut needed, operation_why) = needed(project, &kept);
+    let mut fixed_why: BTreeMap<String, String> = needed
+        .iter()
+        .map(|k| (k.clone(), fixed_reason(project, k)))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let mut dropped_assertions = Vec::new();
+    let mut protected: Vec<String> = kept
+        .iter()
+        .filter(|k| !fixed_why.contains_key(*k))
+        .cloned()
+        .collect();
+    let stable: BTreeSet<String> = kept
+        .iter()
+        .cloned()
+        .chain(
+            needed
+                .iter()
+                .filter(|k| fixed_why.contains_key(*k))
+                .cloned(),
+        )
+        .collect();
+    let mut assertions_kept: BTreeMap<String, &str> = BTreeMap::new();
+    for (key, model) in models {
+        if model.kind != ModelKind::Assertion || kept.contains(key) {
+            continue;
+        }
+        let reads = project.reads.get(key).cloned().unwrap_or_default();
+        if needed.contains(key) {
+            assertions_kept.insert(
+                key.clone(),
+                if fixed_why.contains_key(key) {
+                    "unchanged"
+                } else {
+                    "protected"
+                },
+            );
+        } else if !reads.is_empty()
+            && reads.is_subset(&needed)
+            && (options.keep_assertions || reads.is_subset(&stable))
+        {
+            let how = if options.keep_assertions && !reads.is_subset(&stable) {
+                "protected"
+            } else {
+                "unchanged"
+            };
+            assertions_kept.insert(key.clone(), how);
+            needed.insert(key.clone());
+        } else {
+            let gone: Vec<&String> = reads.iter().filter(|r| !needed.contains(*r)).collect();
+            let changing: Vec<&String> = reads.iter().filter(|r| !stable.contains(*r)).collect();
+            let why = if let Some(g) = gone.first() {
+                format!("reads {g}, which is no longer in the project")
+            } else if let Some(c) = changing.first() {
+                format!("reads {c}, which the reduction may rewrite")
+            } else {
+                "reads nothing the kept outputs need".to_string()
+            };
+            dropped_assertions.push(json!({"model": key, "path": model.path, "why": why}));
+            needed.remove(key);
+        }
+    }
+    for (key, how) in assertions_kept {
+        let reason = fixed_reason(project, &key);
+        if !reason.is_empty() {
+            fixed_why.insert(key, reason);
+        } else if how == "protected" && !protected.contains(&key) {
+            protected.push(key);
+        } else if how == "unchanged" {
+            fixed_why.insert(key, "assertion over actions that stay as they are".into());
+        }
+    }
+    // actions read from JavaScript stay as they are
+    for key in needed.iter() {
+        if project
+            .js_words
+            .contains(&models[key].target.name.to_lowercase())
+            && !protected.contains(key)
+            && !fixed_why.contains_key(key)
+        {
+            protected.push(key.clone());
+        }
+    }
+    // surviving actions keep the actions their config lists in dependencies
+    for key in needed.clone() {
+        for (entry, targets) in dependency_entries(project, &key) {
+            let targets = if targets.is_empty() {
+                asserted_by_name(project, &entry_name(&entry), needed.iter())
+            } else {
+                targets
+            };
+            for dep in targets {
+                if needed.contains(&dep)
+                    && !protected.contains(&dep)
+                    && !fixed_why.contains_key(&dep)
+                {
+                    protected.push(dep);
+                }
+            }
+        }
+    }
+    let mut tables = Vec::new();
+    let mut fixed: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+    let mut checked = Vec::new();
+    let mut keep_columns = BTreeMap::new();
+    for key in &needed {
+        tables.push((key.clone(), project.sql[key].clone()));
+        if fixed_why.contains_key(key) {
+            fixed.insert(key.clone(), columns_of(project, key));
+            continue;
+        }
+        let config = config_block(project.texts.get(key).map(String::as_str).unwrap_or(""));
+        let columns = columns_of(project, key).unwrap_or_default();
+        if !config.is_empty() {
+            let words = words_of(&config);
+            let named: Vec<String> = columns
+                .iter()
+                .filter(|c| words.contains(&c.to_lowercase()))
+                .cloned()
+                .collect();
+            if !named.is_empty() {
+                keep_columns.insert(key.clone(), named);
+            }
+            if has_config_assertions(project, key) {
+                checked.push(key.clone());
+            }
+        }
+        if options.strict && !protected.contains(key) && !checked.contains(key) {
+            checked.push(key.clone());
+        }
+    }
+    Ok(Plan {
+        kept,
+        needed,
+        protected,
+        fixed_why,
+        operation_why,
+        dropped_assertions,
+        tables,
+        fixed,
+        checked,
+        keep_columns,
+        sources: sources_of(project, &options.source_columns),
+    })
+}
+
+fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let pattern = re(
+        &R,
+        r"^(fold|merge|drop) (\S+)(?: into (.+?))?(?: \(unsimplified\))?$",
+    );
+    let mut out = BTreeMap::new();
+    for m in moves {
+        let Some(caps) = pattern.captures(m) else {
+            continue;
+        };
+        let table = caps[2].to_string();
+        let into = caps
+            .get(3)
+            .map(|c| c.as_str().to_string())
+            .unwrap_or_default();
+        let why = match &caps[1] {
+            "fold" => format!("folded into {into}"),
+            "merge" => format!("merged into {into}, which returns the same rows"),
+            _ => "no longer read".to_string(),
+        };
+        out.insert(table, why);
+    }
+    out
+}
+
+fn build(
+    project: &Project,
+    plan: &Plan,
+    minimized: Option<&TableMinimization>,
+    table_type: &str,
+    notes: &[String],
+) -> ProjectReduction {
+    let models = &project.pipeline.models;
+    let mut final_sql: BTreeMap<String, String> = plan
+        .needed
+        .iter()
+        .map(|k| (k.clone(), project.sql[k].clone()))
+        .collect();
+    let mut added: BTreeMap<String, String> = BTreeMap::new();
+    let mut result = ProjectReduction {
+        keep: plan.kept.clone(),
+        notes: notes.to_vec(),
+        score_before: project_score(&project.pipeline),
+        actions_before: models.len(),
+        ..ProjectReduction::default()
+    };
+    if let Some(m) = minimized {
+        final_sql = m
+            .tables
+            .iter()
+            .filter(|(k, _)| plan.needed.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        added = m
+            .tables
+            .iter()
+            .filter(|(k, _)| m.added.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        result.moves = m.moves.clone();
+        result.rejected_moves = m.rejected_moves.clone();
+        result.stopped = m.stopped.clone();
+        result.tried = m.tried;
+        result.rejected = m.rejected;
+    }
+    let reasons = removal_reasons(&result.moves);
+    let mut removed: Vec<Value> = Vec::new();
+    let dropped_models: BTreeSet<String> = plan
+        .dropped_assertions
+        .iter()
+        .filter_map(|a| a["model"].as_str().map(str::to_string))
+        .collect();
+    for (key, model) in models {
+        if final_sql.contains_key(key) {
+            continue;
+        }
+        let why = if plan.needed.contains(key) {
+            reasons
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "folded into its readers".into())
+        } else if dropped_models.contains(key) {
+            continue;
+        } else {
+            "not needed by any kept output".into()
+        };
+        removed.push(
+            json!({"model": key, "path": model.path, "kind": model.kind.as_str(), "why": why}),
+        );
+    }
+    let added_keys: BTreeSet<String> = added.keys().cloned().collect();
+    let mut known: BTreeMap<String, String> = models
+        .keys()
+        .map(|k| (k.to_lowercase(), k.clone()))
+        .collect();
+    known.extend(added.keys().map(|k| (k.to_lowercase(), k.clone())));
+    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for key in models
+        .keys()
+        .chain(project.pipeline.sources.keys())
+        .chain(added.keys())
+    {
+        names
+            .entry(key.rsplit('.').next().unwrap_or(key).to_lowercase())
+            .or_default()
+            .push(key.clone());
+    }
+    let resolve = |name: &str| -> Option<String> {
+        known
+            .get(&name.to_lowercase())
+            .cloned()
+            .or_else(|| project.pipeline.resolve(name))
+    };
+    let mut files: Vec<FileChange> = Vec::new();
+    let folded: BTreeSet<String> = plan
+        .needed
+        .iter()
+        .filter(|k| !final_sql.contains_key(*k))
+        .cloned()
+        .collect();
+    let final_keys: BTreeSet<String> = final_sql.keys().cloned().collect();
+    for (key, sql) in &final_sql {
+        if *sql == project.sql[key] {
+            continue;
+        }
+        let model = &models[key];
+        let text = project.texts.get(key).cloned().unwrap_or_default();
+        let Ok(body) = written_sql(project, sql, &resolve, &names, &added_keys) else {
+            result.notes.push(format!(
+                "{key}: the rewritten query could not be written back"
+            ));
+            continue;
+        };
+        let mut new_text = with_body(&text, &body);
+        let inherited = inherited_dependencies(project, key, &folded, &final_keys);
+        let config = config_block(&new_text);
+        if !inherited.is_empty() && !config.is_empty() {
+            new_text = new_text.replacen(&config, &add_dependencies(&config, &inherited), 1);
+        }
+        if let Some(path) = &model.path {
+            files.push(FileChange {
+                path: path.clone(),
+                action: "modify".into(),
+                before: text,
+                after: new_text,
+            });
+            result.changed.push(key.clone());
+        }
+    }
+    for (key, sql) in &added {
+        let short = key.rsplit('.').next().unwrap_or(key).to_lowercase();
+        let mut readers: Vec<String> = final_sql
+            .iter()
+            .filter(|(_, s)| s.to_lowercase().contains(&short))
+            .map(|(k, _)| k.clone())
+            .filter(|k| models.get(k).is_some_and(|m| m.path.is_some()))
+            .collect();
+        if readers.is_empty() {
+            readers = final_sql
+                .keys()
+                .filter(|k| models.get(*k).is_some_and(|m| m.path.is_some()))
+                .take(1)
+                .cloned()
+                .collect();
+        }
+        let Ok(body) = written_sql(project, sql, &resolve, &names, &added_keys) else {
+            continue;
+        };
+        let (path, text) = new_file(
+            project,
+            key.rsplit('.').next().unwrap_or(key),
+            &body,
+            &readers,
+            table_type,
+        );
+        files.push(FileChange {
+            path: path.clone(),
+            action: "add".into(),
+            before: String::new(),
+            after: text,
+        });
+        result
+            .added
+            .push(json!({"model": key, "path": path, "readers": readers}));
+    }
+    let mut dropped = plan.dropped_assertions.clone();
+    for entry in &removed {
+        let model = entry["model"].as_str().unwrap_or("");
+        if has_config_assertions(project, model) {
+            let why = entry["why"].as_str().unwrap_or("");
+            let text = if why.starts_with("not needed") {
+                "its table is not needed by any kept output".to_string()
+            } else {
+                format!("its table was {why}")
+            };
+            dropped.push(json!({"model": model, "path": null, "config": true, "why": format!("config assertions: {text}")}));
+        }
+    }
+    for entry in removed.iter().chain(dropped.iter()) {
+        if let Some(path) = entry["path"].as_str() {
+            let model = entry["model"].as_str().unwrap_or("");
+            files.push(FileChange {
+                path: path.to_string(),
+                action: "delete".into(),
+                before: project.texts.get(model).cloned().unwrap_or_default(),
+                after: String::new(),
+            });
+        }
+    }
+    // a declaration stays while anything that stays may name it
+    let surviving: String = final_sql
+        .values()
+        .chain(added.values())
+        .cloned()
+        .chain(
+            final_sql
+                .keys()
+                .filter_map(|k| project.texts.get(k).cloned()),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    for (key, path) in &project.declarations {
+        let name = key.rsplit('.').next().unwrap_or(key).to_lowercase();
+        let named = Regex::new(&format!(r"(?:^|[^\w]){}(?:[^\w]|$)", regex::escape(&name)))
+            .is_ok_and(|r| r.is_match(&surviving));
+        if project.js_words.contains(&name) || project.include_words.contains(&name) || named {
+            continue;
+        }
+        let Some(before) = project.files.get(path) else {
+            continue;
+        };
+        files.push(FileChange {
+            path: path.clone(),
+            action: "delete".into(),
+            before: before.clone(),
+            after: String::new(),
+        });
+        removed.push(json!({"model": key, "path": path, "kind": "declaration", "why": "no action that stays reads it"}));
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path).then(a.action.cmp(&b.action)));
+    files.dedup_by(|a, b| a.path == b.path && a.action == b.action);
+    let mut fixed: Vec<Value> = plan
+        .fixed_why
+        .iter()
+        .map(|(k, v)| json!({"model": k, "why": plan.operation_why.get(k).map(|o| format!("kept: {o}")).unwrap_or_else(|| v.clone())}))
+        .collect();
+    fixed.extend(
+        plan.operation_why
+            .iter()
+            .filter(|(k, _)| !plan.fixed_why.contains_key(*k))
+            .map(|(k, v)| json!({"model": k, "why": format!("kept: {v}")})),
+    );
+    let mut proofs: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(m) = minimized {
+        for (name, proof) in &m.proofs {
+            proofs.insert(name.clone(), proof.to_json());
+        }
+    }
+    for key in &plan.kept {
+        proofs.entry(key.clone()).or_insert_with(|| {
+            json!({"table": key, "status": "unchanged", "reason": "its SQL and every table it reads are as given", "assumptions": []})
+        });
+    }
+    result.proofs = proofs
+        .into_iter()
+        .filter(|(k, _)| plan.kept.contains(k))
+        .collect();
+    removed.sort_by(|a, b| a["model"].as_str().cmp(&b["model"].as_str()));
+    result.removed = removed;
+    result.changed.sort();
+    result.fixed = fixed;
+    result.dropped_assertions = dropped;
+    result.files = files;
+    result
+}
+
+/// Apply the patch in memory, load the project again and re-prove every kept output.
+fn verify(project: &Project, result: &mut ProjectReduction, plan: &Plan) {
+    let mut files = project.files.clone();
+    for change in &result.files {
+        if change.action == "delete" {
+            files.remove(&change.path);
+        } else {
+            files.insert(change.path.clone(), change.after.clone());
+        }
+    }
+    let reloaded = match load_project(files, None) {
+        Ok(p) => p,
+        Err(error) => {
+            result
+                .notes
+                .push(format!("the patched project does not load: {error}"));
+            result.verified = false;
+            return;
+        }
+    };
+    let before_codes: BTreeSet<(String, String)> = project
+        .pipeline
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.clone(), d.model.clone()))
+        .collect();
+    let new_codes: Vec<&kumosql_pipeline::PipelineDiagnostic> = reloaded
+        .pipeline
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            !before_codes.contains(&(d.code.clone(), d.model.clone()))
+                && d.code != "duplicate_model"
+        })
+        .collect();
+    result.score_after = project_score(&reloaded.pipeline);
+    result.actions_after = reloaded.pipeline.models.len();
+    if let Some(d) = new_codes.first() {
+        result.notes.push(format!(
+            "the patched project has new load problems: {} in {}",
+            d.code, d.model
+        ));
+        result.verified = false;
+        return;
+    }
+    let missing: Vec<&String> = result
+        .keep
+        .iter()
+        .filter(|k| !reloaded.pipeline.models.contains_key(*k))
+        .collect();
+    if !missing.is_empty() {
+        result.notes.push(format!(
+            "kept outputs missing from the patched project: {}",
+            missing
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        result.verified = false;
+        return;
+    }
+    let after: Vec<(String, String)> = reloaded
+        .pipeline
+        .models
+        .keys()
+        .map(|k| (k.clone(), reloaded.sql[k].clone()))
+        .collect();
+    let after_keys: BTreeSet<&String> = reloaded.pipeline.models.keys().collect();
+    let options = MinimizeOptions {
+        sources: plan.sources.clone(),
+        fixed: plan
+            .fixed
+            .iter()
+            .filter(|(k, _)| after_keys.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        checked: plan
+            .checked
+            .iter()
+            .filter(|c| after_keys.contains(c))
+            .cloned()
+            .collect(),
+        ..MinimizeOptions::default()
+    };
+    let verdicts = match verify_tables(&plan.tables, &after, &plan.protected, &options) {
+        Ok(v) => v,
+        Err(error) => {
+            result
+                .notes
+                .push(format!("the patched project could not be checked: {error}"));
+            result.verified = false;
+            return;
+        }
+    };
+    let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
+    let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
+    let mut ok = true;
+    for name in result.keep.clone() {
+        match verdicts.get(&name) {
+            None => {
+                if !(plan.fixed.contains_key(&name) && after_map.get(&name) == tables.get(&name)) {
+                    ok = false;
+                }
+            }
+            Some(v) if !v.holds() => {
+                ok = false;
+                result.notes.push(
+                    format!("{name} did not re-prove: {}", v.reason)
+                        .chars()
+                        .take(300)
+                        .collect(),
+                );
+            }
+            Some(v) => {
+                result.proofs.insert(name.clone(), v.to_json());
+            }
+        }
+    }
+    for name in &plan.checked {
+        if after_map.contains_key(name)
+            && tables.contains_key(name)
+            && !plan.protected.contains(name)
+        {
+            match verdicts.get(name) {
+                Some(v) if v.holds() => {
+                    result.checks.insert(name.clone(), v.to_json());
+                }
+                _ => {
+                    ok = false;
+                    result
+                        .notes
+                        .push(format!("{name} has assertions and did not re-prove"));
+                }
+            }
+        }
+    }
+    for (name, verdict) in &verdicts {
+        if !result.keep.contains(name) && !plan.checked.contains(name) && !verdict.holds() {
+            ok = false;
+            result.notes.push(
+                format!(
+                    "{name}, which an action kept as written reads, did not re-prove: {}",
+                    verdict.reason
+                )
+                .chars()
+                .take(300)
+                .collect(),
+            );
+        }
+    }
+    result.verified = ok;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_helpers() {
+        let block = "config {\n  type: \"table\",\n  dependencies: [\"a\"]\n}";
+        assert_eq!(
+            add_dependencies(block, &["\"b\"".into()]),
+            "config {\n  type: \"table\",\n  dependencies: [\"a\", \"b\"]\n}"
+        );
+        let plain = "config {\n  type: \"table\"\n}";
+        assert!(add_dependencies(plain, &["\"b\"".into()]).contains("dependencies: [\"b\"],"));
+        assert_eq!(
+            raw_config_value("config { schema: \"x\", type: \"view\" }", "schema").as_deref(),
+            Some("\"x\"")
+        );
+        let text = "config { type: \"view\" }\n-- note\nSELECT 1 AS x\n";
+        assert_eq!(
+            with_body(text, "SELECT 2 AS x"),
+            "config { type: \"view\" }\n-- note\nSELECT 2 AS x\n"
+        );
+    }
+}

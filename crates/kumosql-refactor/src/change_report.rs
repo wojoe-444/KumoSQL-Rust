@@ -1,0 +1,550 @@
+//! Semantic change report: behavior, cost and blast radius side by side.
+//!
+//! Two project snapshots (base and head) are compared model by model. Each changed model carries:
+//!
+//! * `verification`: the rewrite verifier's evidence label, on the raw file text where it exists;
+//!   a model whose text is unchanged but whose resolved output contract moved (a source schema
+//!   changed under a `SELECT *`) is `unproven`, never `unchanged`;
+//! * `cost`: caller-supplied figures only (`unavailable` when none are given);
+//! * `consumers`: transitive readers from the query graph, `complete: false` whenever the graph has
+//!   gaps;
+//! * `overlaps` (advisory): existing tables that already provide the same attributes.
+//!
+//! Nothing here needs credentials or network access, and a failure in one model becomes a
+//! diagnostic, not a failed report.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
+use kumosql_pipeline::{build_query_graph, Confidence, GraphOptions, Model, Pipeline};
+use kumosql_rewrite::verify_rewrite;
+use serde_json::{json, Map, Value};
+
+use crate::catalogs::Owned;
+
+pub const COST_BASES: &[&str] = &["measured", "estimate", "upper_bound"];
+pub const PARSE_CODES: &[&str] = &[
+    "parse_error",
+    "no_query",
+    "qualify_error",
+    "sqlx_parse_error",
+    "unsupported_ref",
+];
+/// Only the first changed models are compared for overlaps.
+pub const MAX_COMPARED_MODELS: usize = 25;
+
+fn display(model: &Model) -> String {
+    let t = &model.target;
+    let short = [&t.schema, &t.name]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    if !short.is_empty() {
+        return short;
+    }
+    let key = model.key();
+    if !key.is_empty() {
+        return key;
+    }
+    model.path.clone().unwrap_or_default()
+}
+
+fn raw_text(root: Option<&Path>, model: &Model) -> String {
+    if let (Some(root), Some(path)) = (root, &model.path) {
+        if let Ok(text) = std::fs::read_to_string(root.join(path)) {
+            return text;
+        }
+    }
+    model.sql.clone()
+}
+
+/// Parts of a model other than its query whose change can alter what it materializes.
+pub fn definition_changes(old: &Model, new: &Model) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    if old.kind != new.kind {
+        changed.push("kind");
+    }
+    let trimmed = |items: &[String]| {
+        items
+            .iter()
+            .map(|t| t.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    if trimmed(&old.pre_operations) != trimmed(&new.pre_operations) {
+        changed.push("pre_operations");
+    }
+    if trimmed(&old.post_operations) != trimmed(&new.post_operations) {
+        changed.push("post_operations");
+    }
+    let deps = |m: &Model| {
+        m.dependencies
+            .iter()
+            .map(|d| d.key())
+            .collect::<BTreeSet<_>>()
+    };
+    if deps(old) != deps(new) {
+        changed.push("dependencies");
+    }
+    let constraints = |m: &Model| {
+        (
+            m.non_null.iter().cloned().collect::<BTreeSet<_>>(),
+            m.unique_keys.iter().cloned().collect::<BTreeSet<_>>(),
+        )
+    };
+    if constraints(old) != constraints(new) {
+        changed.push("constraints");
+    }
+    changed
+}
+
+/// Validate one caller-supplied cost entry; absent input reads as unavailable.
+pub fn normalize_cost(entry: Option<&Value>) -> Result<Value, String> {
+    let Some(entry) = entry.filter(|e| crate::util::truthy(e)) else {
+        return Ok(json!({"basis": "unavailable"}));
+    };
+    let basis = entry.get("basis").and_then(Value::as_str);
+    let Some(basis) = basis.filter(|b| COST_BASES.contains(b)) else {
+        return Err(format!(
+            "cost basis must be one of {}, got {}",
+            COST_BASES.join(", "),
+            entry
+                .get("basis")
+                .map(Value::to_string)
+                .unwrap_or_else(|| "None".into())
+        ));
+    };
+    let mut out = Map::new();
+    out.insert("basis".into(), json!(basis));
+    for key in ["before", "after"] {
+        match entry.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Number(n)) => {
+                out.insert(key.into(), Value::Number(n.clone()));
+            }
+            Some(_) => return Err(format!("cost {key} must be a number")),
+        }
+    }
+    if !out.contains_key("before") && !out.contains_key("after") {
+        return Ok(json!({"basis": "unavailable"}));
+    }
+    Ok(Value::Object(out))
+}
+
+/// Reader closure over one pipeline's query graph.
+struct Consumers {
+    ids: BTreeMap<String, String>,
+    names: BTreeMap<String, String>,
+    readers: BTreeMap<String, BTreeSet<String>>,
+    low: BTreeSet<String>,
+    gap: bool,
+}
+
+impl Consumers {
+    fn new(pipeline: &Pipeline) -> Self {
+        let graph = build_query_graph(pipeline, &[], &GraphOptions::default());
+        let mut ids = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        for (key, model) in &pipeline.models {
+            let id = key.to_lowercase();
+            names.insert(id.clone(), display(model));
+            ids.insert(key.clone(), id);
+        }
+        let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut low = BTreeSet::new();
+        for edge in &graph.edges {
+            readers
+                .entry(edge.upstream.clone())
+                .or_default()
+                .insert(edge.downstream.clone());
+            if edge.confidence == Confidence::Low {
+                low.insert(edge.downstream.clone());
+            }
+        }
+        let gap = !pipeline.completeness().view("impact")
+            || pipeline
+                .all_diagnostics()
+                .iter()
+                .any(|d| PARSE_CODES.contains(&d.code.as_str()))
+            || graph.unresolved_observation_count > 0
+            || graph.unattributed_observation_count > 0;
+        Consumers {
+            ids,
+            names,
+            readers,
+            low,
+            gap,
+        }
+    }
+
+    fn of(&self, key: &str) -> Value {
+        let start = self.ids.get(key);
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut stack: Vec<String> = start.into_iter().cloned().collect();
+        while let Some(node) = stack.pop() {
+            for next in self.readers.get(&node).into_iter().flatten() {
+                if seen.insert(next.clone()) {
+                    stack.push(next.clone());
+                }
+            }
+        }
+        let complete = start.is_some() && !self.gap && seen.is_disjoint(&self.low);
+        let mut models: Vec<String> = seen
+            .iter()
+            .map(|s| self.names.get(s).cloned().unwrap_or_else(|| s.clone()))
+            .collect();
+        models.sort();
+        json!({"models": models, "complete": complete})
+    }
+}
+
+/// A model's resolved output contract: columns, one-hop lineage and tables read.
+fn contract(pipeline: &Pipeline, key: &str) -> Value {
+    let mut lineage = Map::new();
+    for (column, record) in pipeline.explain_lineage() {
+        if column.table != key {
+            continue;
+        }
+        let sources: BTreeSet<String> = record
+            .sources
+            .iter()
+            .map(|s| format!("{}.{}", s.table, s.dotted()))
+            .collect();
+        let status = serde_json::to_value(record.status).unwrap_or(Value::Null);
+        lineage.insert(column.dotted(), json!([status, sources]));
+    }
+    let reads: Vec<String> = pipeline
+        .table_reads()
+        .get(key)
+        .map(|r| r.iter().cloned().collect())
+        .unwrap_or_default();
+    json!({"columns": pipeline.output_columns(key), "lineage": lineage, "reads": reads})
+}
+
+/// What differs between two models' resolved contracts; empty when nothing does.
+pub fn contract_delta(old: &Value, new: &Value) -> Map<String, Value> {
+    let mut delta = Map::new();
+    let list = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (old_cols, new_cols) = (list(&old["columns"]), list(&new["columns"]));
+    if old_cols != new_cols {
+        let added: Vec<&String> = new_cols.iter().filter(|c| !old_cols.contains(c)).collect();
+        let removed: Vec<&String> = old_cols.iter().filter(|c| !new_cols.contains(c)).collect();
+        if added.is_empty() && removed.is_empty() {
+            delta.insert("columns_reordered".into(), json!(true));
+        }
+        delta.insert("columns_added".into(), json!(added));
+        delta.insert("columns_removed".into(), json!(removed));
+    }
+    let empty = Map::new();
+    let old_lin = old["lineage"].as_object().unwrap_or(&empty);
+    let new_lin = new["lineage"].as_object().unwrap_or(&empty);
+    let moved: Vec<&String> = old_lin
+        .iter()
+        .filter(|(c, v)| new_lin.get(*c).is_some_and(|n| n != *v))
+        .map(|(c, _)| c)
+        .collect();
+    if !moved.is_empty() {
+        delta.insert("lineage_changed".into(), json!(moved));
+    }
+    let (old_reads, new_reads): (BTreeSet<String>, BTreeSet<String>) = (
+        list(&old["reads"]).into_iter().collect(),
+        list(&new["reads"]).into_iter().collect(),
+    );
+    if old_reads != new_reads {
+        delta.insert(
+            "reads_added".into(),
+            json!(new_reads.difference(&old_reads).collect::<Vec<_>>()),
+        );
+        delta.insert(
+            "reads_removed".into(),
+            json!(old_reads.difference(&new_reads).collect::<Vec<_>>()),
+        );
+    }
+    delta
+}
+
+fn delta_reason(delta: &Map<String, Value>) -> String {
+    let mut parts = Vec::new();
+    for (key, text) in [
+        ("columns_added", "output columns added"),
+        ("columns_removed", "output columns removed"),
+        ("lineage_changed", "column lineage changed for"),
+        ("reads_added", "now reads"),
+        ("reads_removed", "no longer reads"),
+    ] {
+        if let Some(items) = delta
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            let names: Vec<String> = items.iter().map(crate::util::py_str).collect();
+            parts.push(format!("{text} {}", names.join(", ")));
+        }
+    }
+    if delta.get("columns_reordered") == Some(&json!(true)) {
+        parts.push("output column order changed".into());
+    }
+    parts.join("; ")
+}
+
+fn unchanged_text_reason(delta: &Map<String, Value>, definition: &[&str]) -> String {
+    let mut parts = Vec::new();
+    if !delta.is_empty() {
+        parts.push(format!(
+            "its resolved output changed: {}",
+            delta_reason(delta)
+        ));
+    }
+    if !definition.is_empty() {
+        parts.push(format!(
+            "{} changed; the effect is not verified",
+            definition.join(", ")
+        ));
+    }
+    format!("model text is unchanged but {}", parts.join("; "))
+}
+
+/// Options of [`build_change_report`].
+#[derive(Debug, Clone, Default)]
+pub struct ReportOptions<'a> {
+    pub base_root: Option<&'a Path>,
+    pub head_root: Option<&'a Path>,
+    /// `schema.name` -> `{basis, before?, after?}`.
+    pub costs: BTreeMap<String, Value>,
+    pub title: Option<String>,
+    pub base_label: Option<String>,
+    pub head_label: Option<String>,
+    pub generated_at: Option<String>,
+    /// Model keys the overlap comparison may consider (a scope's models).
+    pub scope: Option<BTreeSet<String>>,
+    /// `(base, head)` ownership by the active catalogs.
+    pub owned: Option<(Owned, Owned)>,
+    /// Attach the advisory "already done elsewhere" section (default on).
+    pub skip_overlaps: bool,
+    /// Add `except_when` to unproven query rewrites (runs a search per model).
+    pub explain_differences: bool,
+}
+
+/// Compare two pipelines and return the `report` payload. Models are matched by key, so a rename is
+/// a removal plus an addition.
+pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOptions<'_>) -> Value {
+    let mut diagnostics: Vec<Value> = Vec::new();
+    let mut changes: Vec<Value> = Vec::new();
+    let mut consumers: BTreeMap<&str, Consumers> = BTreeMap::new();
+    let mut compare: Vec<(usize, String)> = Vec::new();
+    let keys: BTreeSet<&String> = base.models.keys().chain(head.models.keys()).collect();
+    for key in keys {
+        let old = base.models.get(key);
+        let new = head.models.get(key);
+        let name = display(new.or(old).expect("in one snapshot"));
+        let mut kind = "modified";
+        let mut delta = Map::new();
+        let mut texts: Option<(String, String)> = None;
+        let verification: Value;
+        let readers: Value;
+        match (old, new) {
+            (Some(old), Some(new)) => {
+                let before = raw_text(options.base_root, old);
+                let after = raw_text(options.head_root, new);
+                delta = contract_delta(&contract(base, key), &contract(head, key));
+                let definition = definition_changes(old, new);
+                if before == after && delta.is_empty() && definition.is_empty() {
+                    continue;
+                }
+                let mut v = if before == after {
+                    json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition), "checks": []})
+                } else if old.is_query() && new.is_query() {
+                    let result = verify_rewrite(&before, &after, None);
+                    let mut v = json!({
+                        "label": result.status.as_str(), "reason": result.reason,
+                        "checks": result.checks.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                    });
+                    if !definition.is_empty() && result.status.as_str() == "proven" {
+                        v["label"] = json!("unproven");
+                        v["reason"] = json!(format!(
+                            "query rewrite proven, but {} changed; the effect is not verified",
+                            definition.join(", ")
+                        ));
+                    }
+                    v
+                } else {
+                    json!({"label": "unproven", "reason": "not analyzed: not a query model", "checks": []})
+                };
+                let label = v["label"].as_str().unwrap_or("").to_string();
+                if !delta.is_empty()
+                    && before != after
+                    && (label == "proven" || label == "planner_checked")
+                {
+                    // the proof compares the texts over one schema; here the schema moved too
+                    v["label"] = json!("unproven");
+                    v["reason"] = json!(format!(
+                        "resolved output changed between the snapshots: {}",
+                        delta_reason(&delta)
+                    ));
+                }
+                if before != after && old.is_query() && new.is_query() {
+                    texts = Some((before, after));
+                }
+                verification = v;
+                readers = consumers
+                    .entry("head")
+                    .or_insert_with(|| Consumers::new(head))
+                    .of(key);
+            }
+            (None, Some(_)) => {
+                kind = "added";
+                verification = json!({"label": "unproven", "reason": "new model; no baseline to compare", "checks": []});
+                readers = consumers
+                    .entry("head")
+                    .or_insert_with(|| Consumers::new(head))
+                    .of(key);
+            }
+            _ => {
+                kind = "removed";
+                verification = json!({"label": "unproven", "reason": "model removed; its readers may break", "checks": []});
+                readers = consumers
+                    .entry("base")
+                    .or_insert_with(|| Consumers::new(base))
+                    .of(key);
+            }
+        }
+        let cost = match normalize_cost(options.costs.get(&name)) {
+            Ok(cost) => cost,
+            Err(error) => {
+                diagnostics.push(json!({"asset": name, "message": format!("ValueError: {error}")}));
+                json!({"basis": "unavailable"})
+            }
+        };
+        let mut change = json!({
+            "model": name, "kind": kind, "verification": verification, "cost": cost, "consumers": readers,
+        });
+        if !delta.is_empty() {
+            change["contract"] = Value::Object(delta);
+        }
+        if options.explain_differences
+            && kind == "modified"
+            && change["verification"]["label"] == "unproven"
+        {
+            if let Some((before, after)) = &texts {
+                if let Some(found) = kumosql_prover::find_difference_surface(
+                    before,
+                    after,
+                    &kumosql_prover::ProveOptions::default(),
+                )
+                .filter(|s| s.verified)
+                {
+                    change["except_when"] = json!({
+                        "sql": found.predicate_sql, "tables": found.tables, "exact": found.exact,
+                        "description": found.description,
+                    });
+                }
+            }
+        }
+        if let Some((base_owned, head_owned)) = &options.owned {
+            let owner = if kind == "removed" {
+                base_owned
+            } else {
+                head_owned
+            };
+            change["owned"] = json!(owner.contains(key));
+        }
+        if kind == "added" || kind == "modified" {
+            compare.push((changes.len(), key.clone()));
+        }
+        changes.push(change);
+    }
+    if !options.skip_overlaps {
+        attach_overlaps(&mut changes, &compare, head, options.scope.as_ref());
+    }
+    for (side, pipeline) in [("base", base), ("head", head)] {
+        for d in pipeline.all_diagnostics() {
+            if PARSE_CODES.contains(&d.code.as_str()) {
+                diagnostics
+                    .push(json!({"asset": d.model, "message": format!("{side}: {}", d.message)}));
+            }
+        }
+    }
+    json!({
+        "title": options.title.clone().unwrap_or_else(|| "Change report".into()),
+        "base": options.base_label.clone().unwrap_or_else(|| "base".into()),
+        "head": options.head_label.clone().unwrap_or_else(|| "head".into()),
+        "generated_at": options.generated_at.clone().unwrap_or_else(|| crate::util::iso_z_micros(&chrono::Utc::now())),
+        "changes": changes,
+        "diagnostics": diagnostics,
+    })
+}
+
+fn unavailable_section(reason: &str) -> Value {
+    json!({"status": "unavailable", "reason": reason, "summary": "", "matches": [], "unknown": []})
+}
+
+fn attach_overlaps(
+    changes: &mut [Value],
+    compare: &[(usize, String)],
+    head: &Pipeline,
+    scope: Option<&BTreeSet<String>>,
+) {
+    let changed: BTreeSet<String> = compare.iter().map(|(_, k)| k.to_lowercase()).collect();
+    for (position, (index, key)) in compare.iter().enumerate() {
+        if position >= MAX_COMPARED_MODELS {
+            changes[*index]["overlaps"] = unavailable_section(&format!(
+                "limit_exceeded: only the first {MAX_COMPARED_MODELS} changed models are compared"
+            ));
+            continue;
+        }
+        let options = OverlapOptions {
+            scope,
+            ..OverlapOptions::default()
+        };
+        let section = match find_overlaps(head, OverlapTarget::Model(key), &options) {
+            Err(error) => unavailable_section(&format!("compare_error: {error}")),
+            Ok(result) => {
+                let matches: Vec<Value> = result
+                    .matches
+                    .iter()
+                    .filter(|m| m.kind != "unknown")
+                    .map(|m| {
+                        let mut v = m.to_json();
+                        v["in_this_change"] = json!(changed.contains(&m.table.to_lowercase()));
+                        v
+                    })
+                    .collect();
+                let unknown: Vec<Value> = result
+                    .matches
+                    .iter()
+                    .filter(|m| m.kind == "unknown")
+                    .map(|m| json!({"table": m.table, "reason": m.reason}))
+                    .collect();
+                json!({"status": "ok", "summary": result.summary(), "matches": matches, "unknown": unknown,
+                       "compared": result.compared})
+            }
+        };
+        changes[*index]["overlaps"] = section;
+    }
+}
+
+/// Load a project folder or compiled graph file; also return the raw-text root.
+pub fn load_snapshot(
+    root: &Path,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+) -> Result<(Pipeline, Option<std::path::PathBuf>), String> {
+    if root.is_file() {
+        return kumosql_pipeline::load_compiled_graph(root, source_schema)
+            .map(|p| (p, None))
+            .map_err(|e| e.to_string());
+    }
+    kumosql_pipeline::load_sqlx_project(root, source_schema)
+        .map(|p| (p, Some(root.to_path_buf())))
+        .map_err(|e| e.to_string())
+}

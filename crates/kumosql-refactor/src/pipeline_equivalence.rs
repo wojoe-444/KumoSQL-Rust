@@ -1,0 +1,584 @@
+//! Prove two tables of a Dataform pipeline equivalent, layer by layer.
+//!
+//! Comparing `E` (A -> B -> C -> D -> E) with `E2` (A -> G -> H -> I -> E2) does not need the
+//! pipelines flattened first. Models are visited from the sources upward; each model's SQL is read
+//! with every table already shown equal to another replaced by that table (declared equivalences
+//! and layer lemmas alike), and it is compared only with models that now read the same tables. Each
+//! match is one prover call and becomes a lemma for the layers above.
+//!
+//! When layer matching cannot connect the two, the fallback inlines every upstream model as a
+//! derived table and proves the flat queries, within a size limit. A verdict of `equivalent` needs
+//! every step proven; anything else is `unknown` (or `conditional`, which is never counted as
+//! proven), never wrong.
+//!
+//! A model is read as its query only when its stored rows are what that query returns: an
+//! incremental model, one with pre or post operations, a script, or one whose values change from run
+//! to run (a clock, RAND, a UUID) is never matched with another model nor inlined into a reader. Two
+//! models with the same SQL are matched without the prover only when nothing in it depends on row
+//! order or ties.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kumosql_pipeline::{Model, ModelKind, Pipeline};
+use kumosql_prover::{
+    prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+};
+use kumosql_sql::ast::*;
+use serde_json::{json, Value};
+
+use crate::sqltools::{
+    bare_reads, cte_names, nondeterministic, print, query_or_error, replace_in_query,
+    run_dependent, single_query, table_for, ReplaceError,
+};
+
+pub const MAX_INLINE_CHARS: usize = 400_000;
+pub const MAX_SOLVER_CALLS: usize = 300;
+
+/// The verdict of [`prove_models`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineResult {
+    /// `equivalent`, `conditional` or `unknown`.
+    pub status: String,
+    pub reason: String,
+    /// `same`, `layers` or `inlined`.
+    pub method: String,
+    pub lemmas: Vec<String>,
+    pub equivalences: Vec<String>,
+    pub assumptions: Vec<String>,
+    /// The bounded check of the two flat queries, when nothing was proven.
+    pub bounded: Option<Value>,
+    /// The facts a `conditional` verdict holds under.
+    pub conditions: Vec<Value>,
+}
+
+impl PipelineResult {
+    fn unknown(reason: impl Into<String>) -> Self {
+        PipelineResult {
+            status: "unknown".into(),
+            reason: reason.into(),
+            method: String::new(),
+            lemmas: Vec::new(),
+            equivalences: Vec::new(),
+            assumptions: Vec::new(),
+            bounded: None,
+            conditions: Vec::new(),
+        }
+    }
+
+    pub fn proven(&self) -> bool {
+        self.status == "equivalent"
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
+            "status": self.status, "reason": self.reason, "method": self.method,
+            "lemmas": self.lemmas, "equivalences": self.equivalences, "assumptions": self.assumptions,
+        });
+        if let Some(bounded) = &self.bounded {
+            out["bounded"] = bounded.clone();
+        }
+        if !self.conditions.is_empty() {
+            out["conditions"] = json!(self.conditions);
+        }
+        out
+    }
+}
+
+/// A declared fact: two tables hold the same rows with the same column names. Proofs that use it
+/// list it in their assumptions.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Equivalence {
+    /// The table reads are rewritten to (lower case).
+    pub representative: String,
+    /// The table whose reads are rewritten (lower case).
+    pub member: String,
+}
+
+impl Equivalence {
+    pub fn new(representative: &str, member: &str) -> Self {
+        Equivalence {
+            representative: representative.to_lowercase(),
+            member: member.to_lowercase(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        format!("{} ≡ {}", self.member, self.representative)
+    }
+}
+
+/// Options of [`prove_models`].
+#[derive(Clone, Default)]
+pub struct ProveModelsOptions {
+    pub declared: Vec<Equivalence>,
+    /// Facts the prover may use (default: what the pipeline declares).
+    pub schema: Option<ProverSchema>,
+    /// `second` is `first` with its SQL edited and run the same way (the refactor check), so an
+    /// incremental or operations model may be compared with it.
+    pub edited_copy: bool,
+    /// Try facts taken from the queries when nothing is proven outright (`conditional`).
+    pub conditional: bool,
+    /// Run when nothing was proven; its JSON is kept as its own evidence level.
+    pub bounded_check: Option<std::sync::Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>>,
+}
+
+/// The text is not one query the prover can read.
+pub fn opaque(model: &Model) -> bool {
+    !model.is_query()
+        || model.sql.contains("__sqlx_token_")
+        || model.sql.contains("${")
+        || single_query(&model.sql).is_none()
+}
+
+/// Why the table a model writes may hold other rows than its query returns, or `""`.
+pub fn stored_rows_differ(model: &Model) -> &'static str {
+    match model.kind {
+        ModelKind::Incremental => "is incremental, so its rows depend on its run history",
+        ModelKind::Unknown => {
+            "has a config type that cannot be read without running the project, so it may be incremental"
+        }
+        _ if !model.pre_operations.is_empty() || !model.post_operations.is_empty() => {
+            "runs pre or post operations, which can change its rows"
+        }
+        _ => "",
+    }
+}
+
+/// The model `name` names: its exact key (ignoring case), or the one key ending with `.name`.
+pub fn resolve_model(pipeline: &Pipeline, name: &str) -> Result<String, String> {
+    let wanted = name.trim_matches('`').to_lowercase();
+    if let Some(key) = pipeline.models.keys().find(|k| k.to_lowercase() == wanted) {
+        return Ok(key.clone());
+    }
+    let matches: Vec<&String> = pipeline
+        .models
+        .keys()
+        .filter(|k| k.to_lowercase().ends_with(&format!(".{wanted}")))
+        .collect();
+    if matches.len() == 1 {
+        return Ok(matches[0].clone());
+    }
+    Err(format!("{wanted} is not a model of the loaded project"))
+}
+
+/// The prover facts a pipeline declares: source columns and types, model output columns, and the
+/// NOT NULL columns and unique keys of assertions and declarations.
+pub fn prover_schema(pipeline: &Pipeline) -> ProverSchema {
+    let mut schema = ProverSchema::new();
+    for (key, columns) in &pipeline.source_schema {
+        let table = TableSchema::new(columns.keys().map(|c| c.to_lowercase())).with_types(
+            columns
+                .iter()
+                .filter(|(_, t)| !t.is_empty())
+                .map(|(c, t)| (c.to_lowercase(), t.to_uppercase())),
+        );
+        schema.add_table(key, table);
+    }
+    for (key, keys) in &pipeline.source_unique_keys {
+        let mut table = TableSchema::default();
+        for k in keys {
+            table = table.with_unique_key(k.iter().map(|c| c.to_lowercase()));
+        }
+        schema.add_table(key, table);
+    }
+    for (key, model) in &pipeline.models {
+        let columns = pipeline.output_columns(key);
+        let mut table = TableSchema::new(columns.iter().map(|c| c.to_lowercase()));
+        table = table.with_not_null(model.non_null.iter().map(|c| c.to_lowercase()));
+        for k in &model.unique_keys {
+            table = table.with_unique_key(k.iter().map(|c| c.to_lowercase()));
+        }
+        if !table.columns.is_empty() || !table.unique_keys.is_empty() || !table.not_null.is_empty()
+        {
+            schema.add_table(key, table);
+        }
+    }
+    schema
+}
+
+/// One prover call: columns compared by position, no counterexample search.
+pub fn prove_pair(
+    left: &str,
+    right: &str,
+    schema: &ProverSchema,
+    conditional: bool,
+) -> kumosql_prover::EquivalenceResult {
+    let options = ProveOptions {
+        compare_names: false,
+        schema: Some(schema.clone()),
+        counterexamples: false,
+        conditional,
+        ..ProveOptions::default()
+    };
+    prove_equivalent(left, right, &options)
+}
+
+fn resolver(pipeline: &Pipeline) -> impl Fn(&str) -> Option<String> + '_ {
+    move |name: &str| pipeline.resolve(name)
+}
+
+/// `query` with every read of a rewritten table pointed at its representative; the rules used.
+fn rewrite_reads(
+    pipeline: &Pipeline,
+    query: &mut Query,
+    rules: &[Equivalence],
+) -> Vec<Equivalence> {
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    let mut used = Vec::new();
+    let resolve = resolver(pipeline);
+    let resolve_any = |name: &str| resolve(name).or_else(|| Some(name.to_lowercase()));
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
+        let lower = key.to_lowercase();
+        match rules.iter().find(|r| r.member == lower) {
+            Some(rule) => {
+                if !used.contains(rule) {
+                    used.push(rule.clone());
+                }
+                let target = pipeline
+                    .models
+                    .keys()
+                    .chain(pipeline.sources.keys())
+                    .find(|k| k.to_lowercase() == rule.representative)
+                    .cloned()
+                    .unwrap_or_else(|| rule.representative.clone());
+                Ok(Some(table_for(
+                    &target,
+                    &crate::sqltools::alias_of(alias, key),
+                )))
+            }
+            None => Ok(None),
+        }
+    };
+    let _ = replace_in_query(query, &resolve_any, &mut swap);
+    used
+}
+
+fn reads_of(pipeline: &Pipeline, query: &Query) -> BTreeSet<String> {
+    crate::sqltools::physical_reads(query)
+        .iter()
+        .map(|r| pipeline.resolve(r).unwrap_or_else(|| r.to_lowercase()))
+        .collect()
+}
+
+/// Prove two models of `pipeline` return the same rows (columns compared by position).
+pub fn prove_models(
+    pipeline: &Pipeline,
+    first: &str,
+    second: &str,
+    options: &ProveModelsOptions,
+) -> Result<PipelineResult, String> {
+    let a = resolve_model(pipeline, first)?;
+    let b = resolve_model(pipeline, second)?;
+    if a == b {
+        let mut same = PipelineResult::unknown("the same table");
+        same.status = "equivalent".into();
+        same.method = "same".into();
+        return Ok(same);
+    }
+    for key in [&a, &b] {
+        if opaque(&pipeline.models[key]) {
+            return Ok(PipelineResult::unknown(format!(
+                "{key} could not be read as a plain query"
+            )));
+        }
+    }
+    if !options.edited_copy {
+        for key in [&a, &b] {
+            let why = stored_rows_differ(&pipeline.models[key]);
+            if !why.is_empty() {
+                return Ok(PipelineResult::unknown(format!("{key} {why}")));
+            }
+        }
+    }
+    let schema = options
+        .schema
+        .clone()
+        .unwrap_or_else(|| prover_schema(pipeline));
+    let mut calls = 0usize;
+
+    // upstream of both targets, sources first
+    let upstream = pipeline.upstream();
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    let mut todo = vec![a.clone(), b.clone()];
+    while let Some(key) = todo.pop() {
+        if !pipeline.models.contains_key(&key) || !needed.insert(key.clone()) {
+            continue;
+        }
+        todo.extend(upstream.get(&key).into_iter().flatten().cloned());
+    }
+    let order: Vec<String> = pipeline
+        .topological_order()
+        .iter()
+        .filter(|k| needed.contains(*k))
+        .cloned()
+        .collect();
+
+    let mut lemmas: Vec<Equivalence> = Vec::new();
+    let mut used_declared: Vec<Equivalence> = Vec::new();
+    let mut processed: Vec<(String, String, BTreeSet<String>, Vec<String>)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut lemma_assumptions: Vec<String> = Vec::new();
+
+    let substituted = |key: &str,
+                       lemmas: &[Equivalence],
+                       used: &mut Vec<Equivalence>|
+     -> Result<(String, BTreeSet<String>), String> {
+        let mut query = query_or_error(&pipeline.models[key].sql)?;
+        for rule in rewrite_reads(pipeline, &mut query, &options.declared) {
+            crate::util::push_unique(used, rule);
+        }
+        rewrite_reads(pipeline, &mut query, lemmas);
+        let reads = reads_of(pipeline, &query);
+        Ok((print(&query), reads))
+    };
+
+    for key in &order {
+        let model = &pipeline.models[key];
+        if *key == a || *key == b || opaque(model) || !stored_rows_differ(model).is_empty() {
+            continue;
+        }
+        let Ok((sql, reads)) = substituted(key, &lemmas, &mut used_declared) else {
+            continue;
+        };
+        let Some(parsed) = single_query(&sql) else {
+            continue;
+        };
+        if !run_dependent(&parsed).is_empty() {
+            continue; // two runs of it differ, even when another model has the same SQL
+        }
+        let shortcut = nondeterministic(&parsed).is_empty();
+        let Some(names) = parsed.output_names() else {
+            continue; // a model with unknown columns stays out of the lemma search
+        };
+        let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let mut matched_with: Option<String> = None;
+        for (other, other_sql, other_reads, other_names) in &processed {
+            if *other_reads != reads || calls >= MAX_SOLVER_CALLS || *other_names != names {
+                continue;
+            }
+            let mut matched = shortcut && sql == *other_sql;
+            if !matched {
+                calls += 1;
+                let proof = prove_pair(&sql, other_sql, &schema, false);
+                matched = proof.status == EquivalenceStatus::Proven;
+                if matched {
+                    lemma_assumptions.extend(proof.assumptions);
+                }
+            }
+            if matched {
+                matched_with = Some(other.clone());
+                break;
+            }
+        }
+        match matched_with {
+            Some(other) => {
+                lemmas.push(Equivalence::new(&other, key));
+                notes.push(format!("{key} ≡ {other}"));
+            }
+            None => processed.push((key.clone(), sql, reads, names)),
+        }
+    }
+
+    let (left_sql, _) =
+        substituted(&a, &lemmas, &mut used_declared).map_err(|e| format!("parse error: {e}"))?;
+    let (right_sql, _) = match substituted(&b, &lemmas, &mut used_declared) {
+        Ok(x) => x,
+        Err(e) => return Ok(PipelineResult::unknown(format!("parse error: {e}"))),
+    };
+
+    let finish = |method: &str,
+                  result: &kumosql_prover::EquivalenceResult,
+                  used: &[Equivalence],
+                  extra_lemmas: &[String]| {
+        let mut extra: Vec<String> = schema.notes();
+        if method == "layers" {
+            extra.extend(extra_lemmas.iter().cloned());
+        }
+        if !used.is_empty() {
+            extra.push(format!(
+                "declared equivalences hold in the data: {}",
+                used.iter()
+                    .map(Equivalence::label)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        extra.extend(result.assumptions.iter().cloned());
+        PipelineResult {
+            status: "equivalent".into(),
+            reason: result.reason.clone(),
+            method: method.into(),
+            lemmas: notes.clone(),
+            equivalences: used.iter().map(Equivalence::label).collect(),
+            assumptions: crate::util::dedup_keep_order(extra),
+            bounded: None,
+            conditions: Vec::new(),
+        }
+    };
+
+    let layered = prove_pair(&left_sql, &right_sql, &schema, false);
+    if layered.status == EquivalenceStatus::Proven {
+        return Ok(finish(
+            "layers",
+            &layered,
+            &used_declared,
+            &lemma_assumptions,
+        ));
+    }
+    let flat_a = inlined(pipeline, &a, &options.declared);
+    let flat_b = inlined(pipeline, &b, &options.declared);
+    let mut direct_reason = None;
+    if let (Some((fa, ua)), Some((fb, ub))) = (&flat_a, &flat_b) {
+        let direct = prove_pair(fa, fb, &schema, false);
+        if direct.status == EquivalenceStatus::Proven {
+            let used: Vec<Equivalence> =
+                crate::util::dedup_keep_order(ua.iter().chain(ub).cloned());
+            return Ok(finish("inlined", &direct, &used, &[]));
+        }
+        direct_reason = Some(direct.reason);
+    }
+    if options.conditional {
+        let mut pairs: Vec<(&str, String, String)> =
+            vec![("layers", left_sql.clone(), right_sql.clone())];
+        if let (Some((fa, _)), Some((fb, _))) = (&flat_a, &flat_b) {
+            pairs.push(("inlined", fa.clone(), fb.clone()));
+        }
+        for (method, left, right) in pairs {
+            let attempt = prove_pair(&left, &right, &schema, true);
+            if attempt.status == EquivalenceStatus::Unknown && !attempt.conditions.is_empty() {
+                let mut extra = schema.notes();
+                extra.extend(attempt.assumptions.iter().cloned());
+                return Ok(PipelineResult {
+                    status: "conditional".into(),
+                    reason: attempt.reason.clone(),
+                    method: method.into(),
+                    lemmas: notes.clone(),
+                    equivalences: if method == "layers" {
+                        used_declared.iter().map(Equivalence::label).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    assumptions: crate::util::dedup_keep_order(extra),
+                    bounded: None,
+                    conditions: attempt
+                        .conditions
+                        .iter()
+                        .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+                        .collect(),
+                });
+            }
+        }
+    }
+    let mut outcome = PipelineResult::unknown(direct_reason.unwrap_or(layered.reason));
+    outcome.lemmas = notes;
+    if let Some(check) = &options.bounded_check {
+        let (left, right) = match (&flat_a, &flat_b) {
+            (Some((fa, _)), Some((fb, _))) => (fa.clone(), fb.clone()),
+            _ => (left_sql, right_sql),
+        };
+        outcome.bounded = check(&left, &right);
+    }
+    Ok(outcome)
+}
+
+/// `(sql, declarations used)` with every upstream model inlined as a derived table, or `None`.
+pub fn inlined(
+    pipeline: &Pipeline,
+    key: &str,
+    declared: &[Equivalence],
+) -> Option<(String, Vec<Equivalence>)> {
+    let mut used = Vec::new();
+    let query = expand(pipeline, key, &[], declared, &mut used)?;
+    let sql = print(&query);
+    (sql.len() <= MAX_INLINE_CHARS).then_some((sql, used))
+}
+
+fn expand(
+    pipeline: &Pipeline,
+    key: &str,
+    trail: &[String],
+    declared: &[Equivalence],
+    used: &mut Vec<Equivalence>,
+) -> Option<Query> {
+    let model = pipeline.models.get(key)?;
+    if opaque(model) || trail.iter().any(|t| t == key) {
+        return None;
+    }
+    let mut query = single_query(&model.sql)?;
+    if !trail.is_empty()
+        && (!stored_rows_differ(model).is_empty() || !run_dependent(&query).is_empty())
+    {
+        return None; // its stored rows are not what a fresh run of its query returns
+    }
+    let ctes = cte_names(&query);
+    let mut deeper = trail.to_vec();
+    deeper.push(key.to_string());
+    let resolve = |name: &str| -> Option<String> {
+        let found = pipeline.resolve(name)?;
+        (pipeline.models.contains_key(&found) && name.contains('.')).then_some(found)
+    };
+    let mut failed = false;
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
+        let Some(body) = expand(pipeline, found, &deeper, declared, used) else {
+            failed = true;
+            return Err(ReplaceError::Parse("cannot inline".into()));
+        };
+        if !ctes.is_disjoint(&bare_reads(&body)) {
+            failed = true;
+            return Err(ReplaceError::Captured(found.to_string()));
+        }
+        Ok(Some(TableFactor::Derived {
+            subquery: Box::new(body),
+            alias: Some(Ident::new(crate::sqltools::alias_of(alias, found))),
+            sample: None,
+        }))
+    };
+    if replace_in_query(&mut query, &resolve, &mut swap).is_err() || failed {
+        return None;
+    }
+    if print(&query).len() > MAX_INLINE_CHARS {
+        return None;
+    }
+    for rule in rewrite_reads(pipeline, &mut query, declared) {
+        crate::util::push_unique(used, rule);
+    }
+    Some(query)
+}
+
+/// Prove two pasted queries return the same rows, with the pipeline's declared facts.
+pub fn prove_queries(
+    left: &str,
+    right: &str,
+    schema: Option<&ProverSchema>,
+) -> Result<Value, String> {
+    if left.trim().is_empty() || right.trim().is_empty() {
+        return Err("paste both queries".into());
+    }
+    let options = ProveOptions {
+        schema: schema.cloned(),
+        ..ProveOptions::default()
+    };
+    let result = prove_equivalent(left, right, &options);
+    let status = match result.status {
+        EquivalenceStatus::Proven => "proven_equivalent",
+        EquivalenceStatus::NotEquivalent => "not_equivalent",
+        EquivalenceStatus::Unknown if !result.conditions.is_empty() => "proven_conditionally",
+        EquivalenceStatus::Unknown => "unknown",
+    };
+    let mut data =
+        json!({"status": status, "reason": result.reason, "assumptions": result.assumptions});
+    if status == "proven_conditionally" {
+        data["conditions"] = serde_json::to_value(&result.conditions).unwrap_or(Value::Null);
+    }
+    if let Some(example) = &result.counterexample {
+        data["counterexample"] = serde_json::to_value(example).unwrap_or(Value::Null);
+    }
+    Ok(data)
+}
+
+/// The models of a pipeline by key (for building copies).
+pub fn model_map(pipeline: &Pipeline) -> BTreeMap<String, Model> {
+    pipeline.models.clone()
+}

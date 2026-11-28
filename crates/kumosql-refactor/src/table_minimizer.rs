@@ -1,0 +1,2502 @@
+//! Minimize a set of tables while some must stay: the simplest SQL that keeps every protected table.
+//!
+//! [`minimize_tables`] takes table definitions (name to one SELECT; a name a query reads that is not
+//! a table is a source) and the names of the **protected** tables. It returns a new set of tables in
+//! which every protected table still exists under the same name, with the same output columns in the
+//! same order, and is **proved** to return the same rows as before (agreement on test data never
+//! counts), and the total complexity is as low as the search could make it.
+//!
+//! Unprotected tables may be dropped, folded into their readers, merged into an equal table, pruned
+//! of columns no reader uses, or rewritten. Each step is kept only when every protected table of the
+//! whole new set is proved equal to the original; anything unknown is rejected, so the worst outcome
+//! is the input unchanged. Nothing is written anywhere: the result is the new set of SQL texts.
+//!
+//! Only the BigQuery dialect is read (another dialect is refused rather than guessed).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use kumosql_prover::{EquivalenceStatus, ProverSchema, TableSchema};
+use kumosql_sql::ast::*;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+
+use crate::minimizer_identity::{ambiguous, fresh_catalogs, internal_name};
+use crate::pipeline_equivalence::prove_pair;
+use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
+
+pub const MAX_SQL_CHARS: usize = 200_000;
+
+/// The input cannot be minimized as given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MinimizationError(pub String);
+
+impl std::fmt::Display for MinimizationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MinimizationError {}
+
+fn err(message: impl Into<String>) -> MinimizationError {
+    MinimizationError(message.into())
+}
+
+// ---------------------------------------------------------------------------------- score
+
+fn structural(sql: &str, unscored: Option<&RefCell<usize>>) -> f64 {
+    match kumosql_sql::complexity(sql) {
+        Ok(c) => c.score,
+        Err(_) => {
+            if let Some(u) = unscored {
+                *u.borrow_mut() += 1;
+            }
+            crate::util::round_to(sql.len() as f64 / 40.0, 1)
+        }
+    }
+}
+
+/// Total complexity of a set of tables: the structural score of each, plus one per table.
+pub fn pipeline_score(tables: &BTreeMap<String, String>) -> f64 {
+    crate::util::round_to(
+        tables.values().map(|s| structural(s, None)).sum::<f64>() + tables.len() as f64,
+        2,
+    )
+}
+
+// ---------------------------------------------------------------------------------- names
+
+fn parts_of(name: &str) -> Result<Vec<String>, MinimizationError> {
+    let parts: Vec<String> = name
+        .trim()
+        .trim_matches('`')
+        .split('.')
+        .map(|p| p.trim_matches('`').trim().to_string())
+        .collect();
+    if parts.iter().any(String::is_empty) || parts.len() > 3 {
+        return Err(err(format!("'{name}' is not a table name")));
+    }
+    Ok(parts)
+}
+
+fn key_of(parts: &[String]) -> String {
+    parts.join(".")
+}
+
+// ---------------------------------------------------------------------------------- result
+
+/// How one protected table is known to be unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedProof {
+    pub table: String,
+    /// `unchanged`, `proved`, `missing` or `unknown`.
+    pub status: String,
+    pub reason: String,
+    pub assumptions: Vec<String>,
+}
+
+impl ProtectedProof {
+    fn new(table: &str, status: &str, reason: impl Into<String>, assumptions: Vec<String>) -> Self {
+        ProtectedProof {
+            table: table.into(),
+            status: status.into(),
+            reason: reason.into(),
+            assumptions,
+        }
+    }
+
+    pub fn holds(&self) -> bool {
+        self.status == "unchanged" || self.status == "proved"
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"table": self.table, "status": self.status, "reason": self.reason, "assumptions": self.assumptions})
+    }
+}
+
+/// The minimization result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableMinimization {
+    /// The new set: name -> SQL.
+    pub tables: BTreeMap<String, String>,
+    /// The input names in input order, then factored tables.
+    pub order: Vec<String>,
+    pub original: BTreeMap<String, String>,
+    pub protected: Vec<String>,
+    pub proofs: BTreeMap<String, ProtectedProof>,
+    pub score: f64,
+    pub original_score: f64,
+    pub moves: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+    /// Shared tables factored out of repeated queries.
+    pub added: Vec<String>,
+    pub tried: usize,
+    pub rejected: usize,
+    pub rejected_moves: Vec<Value>,
+    pub stopped: String,
+    pub seconds: f64,
+    pub unscored: usize,
+}
+
+impl TableMinimization {
+    pub fn improved(&self) -> bool {
+        self.score < self.original_score
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "tables": self.tables, "protected": self.protected,
+            "proofs": self.proofs.iter().map(|(k, v)| (k.clone(), v.to_json())).collect::<Map<_, _>>(),
+            "score": self.score, "original_score": self.original_score, "moves": self.moves,
+            "removed": self.removed, "changed": self.changed, "added": self.added,
+            "tried": self.tried, "rejected": self.rejected, "rejected_moves": self.rejected_moves,
+            "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
+            "complexity_unscored_tables": self.unscored,
+            "evidence": "proof: every changed protected table is proved equal to its original by the prover",
+        })
+    }
+}
+
+/// Options of [`minimize_tables`] and [`verify_tables`].
+#[derive(Clone, Default)]
+pub struct MinimizeOptions {
+    /// `{name: {"columns": {col: type}, "key": [...], "not_null": [...]}}`, `{col: type}` or a
+    /// list of columns. Keys and NOT NULL columns are facts the prover may assume.
+    pub sources: Map<String, Value>,
+    /// Only `bigquery` (the default) is read.
+    pub dialect: Option<String>,
+    pub max_seconds: Option<f64>,
+    pub max_steps: Option<usize>,
+    /// Tables kept exactly as given (with their columns, when known).
+    pub fixed: BTreeMap<String, Option<Vec<String>>>,
+    /// Tables whose rows depend on earlier runs: fixed.
+    pub incremental: Vec<String>,
+    /// Tables that may go but, while they exist, must stay proved equal on the columns they keep.
+    pub checked: Vec<String>,
+    /// Columns of a table that are never pruned.
+    pub keep_columns: BTreeMap<String, Vec<String>>,
+    /// Move a query repeated in several tables into a table of its own.
+    pub factor: bool,
+    /// A step must lower the score (shorter text at the same score does not count).
+    pub lower_score_only: bool,
+    pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+}
+
+// ---------------------------------------------------------------------------------- setup
+
+type Facts = (
+    String,
+    Vec<String>,
+    Vec<String>,
+    Vec<Vec<String>>,
+    Vec<(String, String)>,
+);
+
+fn source_facts(
+    spec: &Value,
+) -> Result<(Vec<(String, String)>, Vec<String>, Vec<String>), MinimizationError> {
+    let typed = |columns: &Value| -> Vec<(String, String)> {
+        match columns {
+            Value::Object(map) => map
+                .iter()
+                .map(|(c, t)| (c.clone(), t.as_str().unwrap_or("").to_string()))
+                .collect(),
+            Value::Array(items) => items
+                .iter()
+                .map(|c| (crate::util::py_str(c), String::new()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let names = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|a| a.iter().map(crate::util::py_str).collect())
+            .unwrap_or_default()
+    };
+    match spec {
+        Value::Null => Ok((Vec::new(), Vec::new(), Vec::new())),
+        Value::Object(map) if map.contains_key("columns") => Ok((
+            typed(&map["columns"]),
+            names(map.get("key")),
+            names(map.get("not_null")),
+        )),
+        Value::Object(_) | Value::Array(_) => Ok((typed(spec), Vec::new(), Vec::new())),
+        _ => Err(err("a source is described by its columns")),
+    }
+}
+
+struct Setup {
+    original: BTreeMap<String, String>,
+    protected: Vec<String>,
+    opaque: BTreeSet<String>,
+    pinned: BTreeSet<String>,
+    fixed: BTreeSet<String>,
+    tables: RefCell<BTreeSet<String>>,
+    known: RefCell<BTreeSet<String>>,
+    source_columns: BTreeMap<String, Vec<String>>,
+    facts: Vec<Facts>,
+    back: RefCell<BTreeMap<String, Vec<String>>>,
+    names: BTreeMap<Vec<String>, String>,
+    catalogs: (String, String),
+    ambiguous: BTreeSet<String>,
+    touching: BTreeSet<String>,
+    protected_opaque: Vec<String>,
+    checked: BTreeSet<String>,
+    keep_columns: BTreeMap<String, BTreeSet<String>>,
+    factor: bool,
+    opaque_text: BTreeMap<String, String>,
+    unscored: RefCell<usize>,
+    scores: RefCell<BTreeMap<String, f64>>,
+    proofs: RefCell<BTreeMap<(String, String), (bool, Vec<String>, String)>>,
+    forms: RefCell<BTreeMap<String, Vec<String>>>,
+    reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
+    new_tables: RefCell<BTreeMap<String, String>>,
+}
+
+impl Setup {
+    fn resolve(&self, name: &str) -> Option<String> {
+        let known = self.known.borrow();
+        if known.contains(name) {
+            return Some(name.to_string());
+        }
+        let lower = name.to_lowercase();
+        let matches: Vec<&String> = known.iter().filter(|k| k.to_lowercase() == lower).collect();
+        (matches.len() == 1).then(|| matches[0].clone())
+    }
+
+    fn score(&self, sql: &str) -> f64 {
+        if let Some(hit) = self.scores.borrow().get(sql) {
+            return *hit;
+        }
+        let value = structural(sql, Some(&self.unscored));
+        self.scores.borrow_mut().insert(sql.to_string(), value);
+        value
+    }
+
+    fn cost(&self, state: &BTreeMap<String, String>) -> (f64, usize) {
+        (
+            crate::util::round_to(
+                state.values().map(|s| self.score(s)).sum::<f64>() + state.len() as f64,
+                2,
+            ),
+            state.values().map(String::len).sum(),
+        )
+    }
+
+    /// `(tables read, tables and sources read)` of a query (WITH tables aside).
+    fn reads_both(&self, sql: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+        if let Some(hit) = self.reads_cache.borrow().get(sql) {
+            return hit.clone();
+        }
+        let mut all = BTreeSet::new();
+        if let Some(q) = single_query(sql) {
+            for name in crate::sqltools::physical_reads(&q) {
+                if let Some(key) = self.resolve(&name) {
+                    all.insert(key);
+                }
+            }
+        }
+        let tables = self.tables.borrow();
+        let models: BTreeSet<String> = all
+            .iter()
+            .filter(|k| tables.contains(*k))
+            .cloned()
+            .collect();
+        let out = (models, all);
+        self.reads_cache
+            .borrow_mut()
+            .insert(sql.to_string(), out.clone());
+        out
+    }
+
+    fn reads(&self, sql: &str) -> BTreeSet<String> {
+        self.reads_both(sql).0
+    }
+
+    fn all_reads(&self, sql: &str) -> BTreeSet<String> {
+        self.reads_both(sql).1
+    }
+
+    fn user_name(&self, key: &str) -> String {
+        let back = self.back.borrow();
+        let parts = back
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.split('.').map(str::to_string).collect());
+        self.names
+            .get(&parts)
+            .cloned()
+            .unwrap_or_else(|| key_of(&parts))
+    }
+
+    fn label(&self, text: &str) -> String {
+        let back = self.back.borrow();
+        let mut pairs: Vec<(&String, &Vec<String>)> = back.iter().collect();
+        pairs.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+        let mut out = text.to_string();
+        for (internal, parts) in pairs {
+            let user = self
+                .names
+                .get(parts)
+                .cloned()
+                .unwrap_or_else(|| key_of(parts));
+            out = out.replace(internal.as_str(), &user);
+        }
+        out
+    }
+
+    fn closure(&self, state: &BTreeMap<String, String>, key: &str) -> Vec<(String, String)> {
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        let mut todo = vec![key.to_string()];
+        while let Some(model) = todo.pop() {
+            if seen.contains_key(&model) {
+                continue;
+            }
+            let Some(sql) = state.get(&model) else {
+                continue;
+            };
+            seen.insert(model.clone(), sql.clone());
+            todo.extend(self.reads(sql));
+        }
+        seen.into_iter().collect()
+    }
+
+    fn unchanged(&self, state: &BTreeMap<String, String>, key: &str) -> bool {
+        state.get(key) == self.original.get(key)
+            && self.closure(state, key) == self.closure(&self.original, key)
+    }
+}
+
+fn rename_reads(query: &mut Query, map: &dyn Fn(&[String]) -> Option<Vec<String>>) {
+    query.visit_tables_mut(&mut |factor, bound| {
+        if bound {
+            return;
+        }
+        if let TableFactor::Table { name, .. } = factor {
+            if let Some(new) = map(&name.parts()) {
+                *name = ObjectName(new.into_iter().map(Ident::new).collect());
+            }
+        }
+    });
+}
+
+struct Prepared {
+    setup: Setup,
+    order: Vec<String>,
+}
+
+fn prepare(
+    tables: &[(String, String)],
+    protected: &[String],
+    options: &MinimizeOptions,
+    extra_texts: &[&str],
+) -> Result<Prepared, MinimizationError> {
+    if tables.is_empty() {
+        return Err(err("give at least one table"));
+    }
+    let dialect = options.dialect.as_deref().unwrap_or("bigquery");
+    if !dialect.eq_ignore_ascii_case("bigquery") {
+        return Err(err(format!(
+            "only the bigquery dialect is read, not {dialect}"
+        )));
+    }
+    let mut names: BTreeMap<Vec<String>, String> = BTreeMap::new();
+    let mut order = Vec::new();
+    let mut texts: BTreeMap<Vec<String>, String> = BTreeMap::new();
+    for (name, sql) in tables {
+        let parts = parts_of(name)?;
+        if names.contains_key(&parts) {
+            return Err(err(format!("'{name}' is given twice")));
+        }
+        names.insert(parts.clone(), name.clone());
+        texts.insert(parts, sql.clone());
+        order.push(name.clone());
+    }
+    let mut source_specs: BTreeMap<Vec<String>, Value> = BTreeMap::new();
+    for (name, spec) in &options.sources {
+        let parts = parts_of(name)?;
+        if names.contains_key(&parts) {
+            return Err(err(format!("'{name}' is both a source and a table")));
+        }
+        source_specs.insert(parts, spec.clone());
+    }
+    let mut haystack: Vec<&str> = tables
+        .iter()
+        .flat_map(|(n, s)| [n.as_str(), s.as_str()])
+        .collect();
+    haystack.extend(options.sources.keys().map(String::as_str));
+    haystack.extend(extra_texts.iter().copied());
+    let catalogs = fresh_catalogs(haystack);
+    let mut mapping: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+    let mut back: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for parts in names.keys().chain(source_specs.keys()) {
+        let internal = internal_name(parts, &catalogs);
+        back.insert(key_of(&internal), parts.clone());
+        mapping.insert(parts.clone(), internal);
+    }
+    let mut fixed_specs: BTreeMap<Vec<String>, Option<Vec<String>>> = BTreeMap::new();
+    for (name, columns) in options
+        .fixed
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .chain(options.incremental.iter().map(|n| (n.clone(), None)))
+    {
+        let parts = parts_of(&name)?;
+        if !names.contains_key(&parts) {
+            return Err(err(format!(
+                "fixed table '{name}' is not one of the tables"
+            )));
+        }
+        fixed_specs.entry(parts).or_insert(columns);
+    }
+    let mut parsed: BTreeMap<Vec<String>, Option<Query>> = BTreeMap::new();
+    for (parts, sql) in &texts {
+        let tree = if fixed_specs.contains_key(parts) {
+            None
+        } else {
+            single_query(sql)
+        };
+        if let Some(q) = &tree {
+            for read in q.referenced_tables() {
+                let ref_parts: Vec<String> = [
+                    read.project.clone(),
+                    read.dataset.clone(),
+                    Some(read.name.clone()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if !mapping.contains_key(&ref_parts) && ref_parts.len() <= 3 {
+                    let internal = internal_name(&ref_parts, &catalogs);
+                    back.insert(key_of(&internal), ref_parts.clone());
+                    mapping.insert(ref_parts, internal);
+                }
+            }
+        }
+        parsed.insert(parts.clone(), tree);
+    }
+    let mut protected_keys: Vec<String> = Vec::new();
+    for name in protected {
+        let parts = parts_of(name)?;
+        if !names.contains_key(&parts) {
+            return Err(err(format!(
+                "protected table '{name}' is not one of the tables"
+            )));
+        }
+        crate::util::push_unique(&mut protected_keys, key_of(&mapping[&parts]));
+    }
+    let map = |parts: &[String]| mapping.get(parts).cloned();
+    let mut original: BTreeMap<String, String> = BTreeMap::new();
+    let mut opaque: BTreeSet<String> = BTreeSet::new();
+    let mut opaque_text: BTreeMap<String, String> = BTreeMap::new();
+    let mut table_keys: BTreeSet<String> = BTreeSet::new();
+    for (parts, tree) in &parsed {
+        let key = key_of(&mapping[parts]);
+        table_keys.insert(key.clone());
+        match tree {
+            None => {
+                opaque.insert(key.clone());
+                opaque_text.insert(key, texts[parts].clone());
+            }
+            Some(q) => {
+                let mut q = q.clone();
+                rename_reads(&mut q, &map);
+                original.insert(key, print(&q));
+            }
+        }
+    }
+    let mut source_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut facts: Vec<Facts> = Vec::new();
+    for (parts, spec) in &source_specs {
+        let key = key_of(&mapping[parts]);
+        let (typed, key_cols, not_null) = source_facts(spec)?;
+        if !typed.is_empty() {
+            source_columns.insert(
+                key.clone(),
+                typed.iter().map(|(c, _)| c.to_lowercase()).collect(),
+            );
+        }
+        let mut nn = not_null.clone();
+        nn.extend(key_cols.iter().cloned());
+        facts.push((
+            key,
+            typed.iter().map(|(c, _)| c.clone()).collect(),
+            nn,
+            if key_cols.is_empty() {
+                Vec::new()
+            } else {
+                vec![key_cols]
+            },
+            typed.into_iter().filter(|(_, t)| !t.is_empty()).collect(),
+        ));
+    }
+    for (parts, columns) in &fixed_specs {
+        if let Some(columns) = columns {
+            source_columns.insert(
+                key_of(&mapping[parts]),
+                columns.iter().map(|c| c.to_lowercase()).collect(),
+            );
+        }
+    }
+    let known: BTreeSet<String> = back.keys().cloned().collect();
+    let protected_opaque: Vec<String> = protected_keys
+        .iter()
+        .filter(|k| opaque.contains(*k))
+        .cloned()
+        .collect();
+    protected_keys.retain(|k| !opaque.contains(k));
+    let setup = Setup {
+        original,
+        protected: protected_keys,
+        opaque: opaque.clone(),
+        pinned: BTreeSet::new(),
+        fixed: BTreeSet::new(),
+        tables: RefCell::new(table_keys),
+        known: RefCell::new(known),
+        source_columns,
+        facts,
+        back: RefCell::new(back),
+        names: names.clone(),
+        catalogs,
+        ambiguous: BTreeSet::new(),
+        touching: BTreeSet::new(),
+        protected_opaque,
+        checked: BTreeSet::new(),
+        keep_columns: BTreeMap::new(),
+        factor: options.factor,
+        opaque_text,
+        unscored: RefCell::new(0),
+        scores: RefCell::default(),
+        proofs: RefCell::default(),
+        forms: RefCell::default(),
+        reads_cache: RefCell::default(),
+        new_tables: RefCell::default(),
+    };
+    // cycles
+    let keys: Vec<String> = setup.original.keys().cloned().collect();
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    for start in &keys {
+        let mut stack: Vec<(String, Vec<String>)> = vec![(
+            start.clone(),
+            setup.reads(&setup.original[start]).into_iter().collect(),
+        )];
+        let mut path: BTreeSet<String> = BTreeSet::from([start.clone()]);
+        while let Some((node, children)) = stack.last_mut() {
+            match children.pop() {
+                None => {
+                    path.remove(node.as_str());
+                    done.insert(node.clone());
+                    stack.pop();
+                }
+                Some(child) if path.contains(&child) => {
+                    return Err(err("the tables read each other in a cycle"));
+                }
+                Some(child) => {
+                    if let (false, Some(sql)) = (done.contains(&child), setup.original.get(&child))
+                    {
+                        path.insert(child.clone());
+                        let next: Vec<String> = setup.reads(sql).into_iter().collect();
+                        stack.push((child, next));
+                    }
+                }
+            }
+        }
+    }
+    let mut setup = setup;
+    // an unreadable table's text is not renamed: any table whose name it mentions counts as read
+    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("regex");
+    let words: BTreeSet<String> = setup
+        .opaque_text
+        .values()
+        .flat_map(|t| {
+            word.find_iter(t)
+                .map(|m| m.as_str().to_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mentioned: BTreeSet<String> = setup
+        .original
+        .keys()
+        .filter(|k| words.contains(&k.rsplit('.').next().unwrap_or(k).to_lowercase()))
+        .cloned()
+        .collect();
+    let back_parts: Vec<Vec<String>> = setup.back.borrow().values().cloned().collect();
+    let clash: BTreeSet<String> = ambiguous(back_parts.iter())
+        .iter()
+        .map(|parts| key_of(&mapping.get(parts).cloned().unwrap_or_else(|| parts.clone())))
+        .collect();
+    let touching: BTreeSet<String> = setup
+        .original
+        .iter()
+        .filter(|(k, sql)| clash.contains(*k) || !setup.all_reads(sql).is_disjoint(&clash))
+        .map(|(k, _)| k.clone())
+        .collect();
+    let pinned: BTreeSet<String> = mentioned
+        .iter()
+        .chain(touching.iter())
+        .filter(|r| setup.original.contains_key(*r) && !setup.protected.contains(r))
+        .cloned()
+        .collect();
+    let mut fixed: BTreeSet<String> = setup.opaque.clone();
+    fixed.extend(touching.iter().cloned());
+    fixed.extend(
+        setup
+            .original
+            .iter()
+            .filter(|(_, sql)| volatile(sql))
+            .map(|(k, _)| k.clone()),
+    );
+    setup.pinned = pinned;
+    setup.fixed = fixed;
+    setup.ambiguous = clash;
+    setup.touching = touching;
+    for name in &options.checked {
+        let parts = parts_of(name)?;
+        if !names.contains_key(&parts) {
+            return Err(err(format!(
+                "checked table '{name}' is not one of the tables"
+            )));
+        }
+        let key = key_of(&mapping[&parts]);
+        if setup.original.contains_key(&key)
+            && !setup.protected.contains(&key)
+            && !setup.pinned.contains(&key)
+        {
+            setup.checked.insert(key);
+        }
+    }
+    for (name, columns) in &options.keep_columns {
+        if let Ok(parts) = parts_of(name) {
+            if let Some(internal) = mapping.get(&parts) {
+                setup.keep_columns.insert(
+                    key_of(internal),
+                    columns.iter().map(|c| c.to_lowercase()).collect(),
+                );
+            }
+        }
+    }
+    Ok(Prepared { setup, order })
+}
+
+// ---------------------------------------------------------------------------------- columns
+
+fn factor_columns(
+    factor: &TableFactor,
+    columns: &BTreeMap<String, Vec<String>>,
+    ctes: &BTreeMap<String, Vec<String>>,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    match factor {
+        TableFactor::Table { name, .. } => {
+            let dotted = name.dotted();
+            if !dotted.contains('.') {
+                if let Some(c) = ctes.get(&dotted.to_lowercase()) {
+                    return Some(c.clone());
+                }
+            }
+            columns.get(&resolve(&dotted)?).cloned()
+        }
+        TableFactor::Derived { subquery, .. } => output_names(subquery, columns, resolve),
+        _ => None,
+    }
+}
+
+fn factor_label(factor: &TableFactor) -> Option<String> {
+    match factor {
+        TableFactor::Table { name, alias, .. } => Some(
+            alias
+                .as_ref()
+                .map(|a| a.value.clone())
+                .unwrap_or_else(|| name.base_name()),
+        ),
+        other => other.alias().map(|a| a.value.clone()),
+    }
+}
+
+/// Output column names of a query, expanding stars from known columns; `None` when unknown.
+fn output_names(
+    query: &Query,
+    columns: &BTreeMap<String, Vec<String>>,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    if let Some(names) = query.output_names() {
+        return Some(names.iter().map(|n| n.to_lowercase()).collect());
+    }
+    if !query.pipes.is_empty() {
+        return None;
+    }
+    let mut ctes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(with) = &query.with {
+        if with.recursive {
+            return None;
+        }
+        for cte in &with.ctes {
+            if let Some(names) = output_names(&cte.query, columns, resolve) {
+                ctes.insert(cte.name.value.to_lowercase(), names);
+            }
+        }
+    }
+    let mut body = &query.body;
+    let select = loop {
+        match body {
+            SetExpr::Select(s) => break s,
+            SetExpr::SetOperation { left, .. } => body = left,
+            SetExpr::Query(q) => return output_names(q, columns, resolve),
+            SetExpr::From(_) => return None,
+        }
+    };
+    let mut factors: Vec<&TableFactor> = Vec::new();
+    for twj in &select.from {
+        factors.push(&twj.relation);
+        for join in &twj.joins {
+            if matches!(join.constraint, JoinConstraint::Using(_)) || join.natural {
+                return None;
+            }
+            factors.push(&join.relation);
+        }
+    }
+    let mut out = Vec::new();
+    for item in &select.projection {
+        match item {
+            SelectItem::Expr { .. } => out.push(item.output_name()?.to_lowercase()),
+            SelectItem::Wildcard(options) => {
+                if !options.replace.is_empty() && options.except.is_empty() {
+                    // REPLACE keeps the names
+                }
+                let except: BTreeSet<String> = options
+                    .except
+                    .iter()
+                    .map(|e| e.value.to_lowercase())
+                    .collect();
+                for factor in &factors {
+                    for c in factor_columns(factor, columns, &ctes, resolve)? {
+                        if !except.contains(&c) {
+                            out.push(c);
+                        }
+                    }
+                }
+            }
+            SelectItem::QualifiedWildcard { qualifier, options } => {
+                let parts = kumosql_analysis::sqlutil::column_parts(qualifier)?;
+                if parts.len() != 1 {
+                    return None;
+                }
+                let factor = factors
+                    .iter()
+                    .find(|f| factor_label(f).is_some_and(|l| l.eq_ignore_ascii_case(&parts[0])))?;
+                let except: BTreeSet<String> = options
+                    .except
+                    .iter()
+                    .map(|e| e.value.to_lowercase())
+                    .collect();
+                for c in factor_columns(factor, columns, &ctes, resolve)? {
+                    if !except.contains(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn state_columns(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
+    let mut columns = setup.source_columns.clone();
+    let mut pending: BTreeMap<String, String> = state.clone();
+    let resolve = |n: &str| setup.resolve(n);
+    for _ in 0..=pending.len() {
+        let ready: Vec<String> = pending
+            .iter()
+            .filter(|(k, sql)| {
+                !setup
+                    .reads(sql)
+                    .iter()
+                    .any(|r| r != *k && pending.contains_key(r))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        for key in ready {
+            let sql = pending.remove(&key).expect("pending");
+            if let Some(names) =
+                single_query(&sql).and_then(|q| output_names(&q, &columns, &resolve))
+            {
+                if !names.is_empty() {
+                    columns.insert(key, names);
+                }
+            }
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    columns
+}
+
+fn schema_for(setup: &Setup, columns: &BTreeMap<String, Vec<String>>) -> ProverSchema {
+    let mut schema = ProverSchema::new();
+    for (key, cols, not_null, keys, types) in &setup.facts {
+        let mut table = TableSchema::new(cols.iter().map(|c| c.to_lowercase()))
+            .with_types(
+                types
+                    .iter()
+                    .map(|(c, t)| (c.to_lowercase(), t.to_uppercase())),
+            )
+            .with_not_null(not_null.iter().map(|c| c.to_lowercase()));
+        for k in keys {
+            table = table.with_unique_key(k.iter().map(|c| c.to_lowercase()));
+        }
+        schema.add_table(key, table);
+    }
+    for (key, cols) in columns {
+        schema.add_table(key, TableSchema::new(cols.iter().cloned()));
+    }
+    schema
+}
+
+// ---------------------------------------------------------------------------------- proofs
+
+fn expanded(
+    setup: &Setup,
+    sqls: &BTreeMap<String, String>,
+    key: &str,
+    stop: &BTreeSet<String>,
+    trail: &[String],
+) -> Result<Query, String> {
+    let mut query = crate::sqltools::query_or_error(&sqls[key])?;
+    let mut deeper = trail.to_vec();
+    deeper.push(key.to_string());
+    let resolve = |n: &str| setup.resolve(n);
+    let mut failure: Option<String> = None;
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
+        if stop.contains(found) || !sqls.contains_key(found) || deeper.iter().any(|t| t == found) {
+            return Ok(None);
+        }
+        match expanded(setup, sqls, found, stop, &deeper) {
+            Ok(body) => Ok(Some(TableFactor::Derived {
+                subquery: Box::new(body),
+                alias: Some(Ident::new(alias_of(alias, found))),
+                sample: None,
+            })),
+            Err(e) => {
+                failure = Some(e.clone());
+                Err(ReplaceError::Parse(e))
+            }
+        }
+    };
+    crate::sqltools::replace_in_query(&mut query, &resolve, &mut swap)
+        .map_err(|e| failure.clone().unwrap_or_else(|| e.to_string()))?;
+    Ok(query)
+}
+
+fn shared(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeSet<String> {
+    fn same(
+        setup: &Setup,
+        state: &BTreeMap<String, String>,
+        key: &str,
+        trail: &mut Vec<String>,
+        memo: &mut BTreeMap<String, bool>,
+    ) -> bool {
+        if let Some(v) = memo.get(key) {
+            return *v;
+        }
+        if trail.iter().any(|t| t == key) || state.get(key) != setup.original.get(key) {
+            return false;
+        }
+        trail.push(key.to_string());
+        let result = setup
+            .reads(&state[key])
+            .iter()
+            .filter(|r| setup.original.contains_key(*r))
+            .all(|r| same(setup, state, r, trail, memo));
+        trail.pop();
+        memo.insert(key.to_string(), result);
+        result
+    }
+    let mut memo = BTreeMap::new();
+    state
+        .keys()
+        .filter(|k| {
+            setup.original.contains_key(*k) && same(setup, state, k, &mut Vec::new(), &mut memo)
+        })
+        .cloned()
+        .collect()
+}
+
+fn projected(query: Query, columns: &[String]) -> Query {
+    let projection = columns
+        .iter()
+        .map(|c| SelectItem::Expr {
+            expr: Expr::Identifier(Ident::new(c.clone())),
+            alias: None,
+        })
+        .collect();
+    let mut select = Select::new(projection);
+    select.from = vec![TableWithJoins {
+        relation: TableFactor::Derived {
+            subquery: Box::new(query),
+            alias: Some(Ident::new("kumo_kept")),
+            sample: None,
+        },
+        joins: Vec::new(),
+    }];
+    Query::from_select(select)
+}
+
+fn prove_expanded(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    key: &str,
+    before: &BTreeMap<String, Vec<String>>,
+    stop: &BTreeSet<String>,
+    narrowed: Option<&[String]>,
+) -> (bool, Vec<String>, String) {
+    let left = match expanded(setup, &setup.original, key, stop, &[]) {
+        Ok(q) => q,
+        Err(e) => return (false, Vec::new(), format!("{key}: {e}")),
+    };
+    let left = match narrowed {
+        Some(columns) => projected(left, columns),
+        None => left,
+    };
+    let right = match expanded(setup, state, key, stop, &[]) {
+        Ok(q) => q,
+        Err(e) => return (false, Vec::new(), format!("{key}: {e}")),
+    };
+    let (left, right) = (print(&left), print(&right));
+    if left.len().max(right.len()) > MAX_SQL_CHARS {
+        return (false, Vec::new(), format!("{key}: the SQL grew too large"));
+    }
+    let signature = (left.clone(), right.clone());
+    if let Some(hit) = setup.proofs.borrow().get(&signature) {
+        return hit.clone();
+    }
+    let columns: BTreeMap<String, Vec<String>> = before
+        .iter()
+        .filter(|(k, _)| stop.contains(*k) || setup.source_columns.contains_key(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let schema = schema_for(setup, &columns);
+    let result = prove_pair(&left, &right, &schema, false);
+    let outcome = if result.status == EquivalenceStatus::Proven {
+        let mut assumptions = schema.notes();
+        assumptions.extend(result.assumptions);
+        (
+            true,
+            crate::util::dedup_keep_order(assumptions),
+            format!("{key}: {}", result.reason),
+        )
+    } else {
+        (false, Vec::new(), format!("{key}: {}", result.reason))
+    };
+    setup.proofs.borrow_mut().insert(signature, outcome.clone());
+    outcome
+}
+
+fn kept_in_order(kept: Option<&Vec<String>>, original: Option<&Vec<String>>) -> bool {
+    let (Some(kept), Some(original)) = (kept, original) else {
+        return false;
+    };
+    if kept.is_empty() || original.is_empty() {
+        return false;
+    }
+    let mut remaining = original.iter();
+    kept.iter().all(|name| remaining.any(|o| o == name))
+}
+
+fn captured(setup: &Setup, sql: &str) -> Option<String> {
+    let query = single_query(sql)?;
+    let ctes = cte_names(&query);
+    if ctes.is_empty() {
+        return None;
+    }
+    let back = setup.back.borrow();
+    for read in crate::sqltools::physical_reads(&query) {
+        if let Some(given) = setup.resolve(&read).and_then(|k| back.get(&k).cloned()) {
+            if given.len() == 1 && ctes.contains(&given[0].to_lowercase()) {
+                return Some(given[0].clone());
+            }
+        }
+    }
+    None
+}
+
+fn dangling(setup: &Setup, state: &BTreeMap<String, String>, keys: &[String]) -> Option<String> {
+    let mut todo: Vec<String> = keys.to_vec();
+    let mut seen = BTreeSet::new();
+    while let Some(key) = todo.pop() {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(sql) = state.get(&key) else {
+            continue;
+        };
+        for read in setup.reads(sql) {
+            if !state.contains_key(&read) && !setup.opaque.contains(&read) {
+                return Some(read);
+            }
+            todo.push(read);
+        }
+    }
+    None
+}
+
+fn default_keys(setup: &Setup, state: &BTreeMap<String, String>) -> Vec<String> {
+    let mut keys = setup.protected.clone();
+    keys.extend(setup.pinned.iter().cloned());
+    keys.extend(
+        setup
+            .checked
+            .iter()
+            .filter(|k| state.contains_key(*k))
+            .cloned(),
+    );
+    keys
+}
+
+/// Every protected table (or `keys`) of `state` keeps its output names and is proved equal.
+fn check(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    keys: Option<&[String]>,
+) -> (bool, Vec<String>, String) {
+    let keys: Vec<String> = match keys {
+        Some(k) => k.to_vec(),
+        None => default_keys(setup, state),
+    };
+    if state.values().any(|s| s.len() > MAX_SQL_CHARS) {
+        return (false, Vec::new(), "the SQL grew too large".into());
+    }
+    if let Some(key) = keys.iter().find(|k| !state.contains_key(*k)) {
+        return (false, Vec::new(), format!("{key} no longer exists"));
+    }
+    if let Some(missing) = dangling(setup, state, &keys) {
+        let who = if keys.len() == 1 {
+            keys[0].clone()
+        } else {
+            "a protected table".into()
+        };
+        return (
+            false,
+            Vec::new(),
+            format!("{who} reads {missing}, which no longer exists"),
+        );
+    }
+    let before = state_columns(setup, &setup.original);
+    let after = state_columns(setup, state);
+    for key in &keys {
+        if setup.unchanged(state, key) {
+            continue;
+        }
+        if after.get(key).map_or(true, Vec::is_empty) || after.get(key) != before.get(key) {
+            if setup.checked.contains(key) && kept_in_order(after.get(key), before.get(key)) {
+                continue;
+            }
+            return (
+                false,
+                Vec::new(),
+                format!("{key}: output columns are not known to be the same"),
+            );
+        }
+    }
+    for (key, sql) in state {
+        if setup.original.get(key) != Some(sql) {
+            if let Some(name) = captured(setup, sql) {
+                return (
+                    false,
+                    Vec::new(),
+                    format!("{key}: a WITH table named {name} would hide the table of that name"),
+                );
+            }
+        }
+    }
+    let mut assumptions = Vec::new();
+    for key in &keys {
+        if setup.unchanged(state, key) {
+            continue;
+        }
+        let narrowed: Option<Vec<String>> =
+            (after.get(key) != before.get(key)).then(|| after[key].clone());
+        let common = shared(setup, state);
+        let mut outcome = (false, Vec::new(), format!("{key}: not proved"));
+        let stops: Vec<BTreeSet<String>> = if common.is_empty() {
+            vec![BTreeSet::new()]
+        } else {
+            vec![common, BTreeSet::new()]
+        };
+        for stop in stops {
+            outcome = prove_expanded(setup, state, key, &before, &stop, narrowed.as_deref());
+            if outcome.0 {
+                break;
+            }
+        }
+        if !outcome.0 {
+            return (false, Vec::new(), outcome.2);
+        }
+        for a in outcome.1 {
+            crate::util::push_unique(&mut assumptions, a);
+        }
+    }
+    (true, assumptions, String::new())
+}
+
+// ---------------------------------------------------------------------------------- moves
+
+fn simplified(setup: &Setup, sql: &str, columns: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let reads = setup.all_reads(sql);
+    let signature = format!(
+        "{sql}\u{1f}{}",
+        reads
+            .iter()
+            .map(|r| format!(
+                "{r}:{}",
+                columns.get(r).map(|c| c.join(",")).unwrap_or_default()
+            ))
+            .collect::<Vec<_>>()
+            .join(";")
+    );
+    if let Some(hit) = setup.forms.borrow().get(&signature) {
+        return hit.clone();
+    }
+    let known: kumosql_rewrite::sql_simplify::Columns = reads
+        .iter()
+        .filter_map(|r| columns.get(r).map(|c| (r.clone(), c.clone())))
+        .collect();
+    let forms = kumosql_rewrite::simpler_forms(sql, Some(&known));
+    setup.forms.borrow_mut().insert(signature, forms.clone());
+    forms
+}
+
+fn best(setup: &Setup, sql: &str, columns: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut forms = vec![sql.to_string()];
+    forms.extend(simplified(setup, sql, columns));
+    let mut forms = crate::util::dedup_keep_order(forms);
+    forms.sort_by(|a, b| {
+        setup
+            .score(a)
+            .total_cmp(&setup.score(b))
+            .then(a.len().cmp(&b.len()))
+    });
+    forms
+}
+
+fn readers(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> =
+        state.keys().map(|k| (k.clone(), BTreeSet::new())).collect();
+    for (key, sql) in state {
+        for read in setup.reads(sql) {
+            if read != *key {
+                if let Some(slot) = out.get_mut(&read) {
+                    slot.insert(key.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn used_columns(setup: &Setup, sql: &str, table_key: &str) -> Option<BTreeSet<String>> {
+    let query = single_query(sql)?;
+    let mut aliases: BTreeSet<String> = BTreeSet::new();
+    let mut q = query.clone();
+    q.visit_tables_mut(&mut |factor, bound| {
+        if bound {
+            return;
+        }
+        if let TableFactor::Table { name, alias, .. } = factor {
+            if setup.resolve(&name.dotted()).as_deref() == Some(table_key) {
+                aliases.insert(alias_of(alias.as_ref(), &name.dotted()).to_lowercase());
+            }
+        }
+    });
+    let mut star = false;
+    query.walk_selects(|s| {
+        for item in &s.projection {
+            match item {
+                SelectItem::Wildcard(_) => star = true,
+                SelectItem::QualifiedWildcard { qualifier, .. } => {
+                    let first = kumosql_analysis::sqlutil::column_parts(qualifier)
+                        .and_then(|p| p.first().cloned())
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    if aliases.contains(&first) {
+                        star = true;
+                    }
+                }
+                SelectItem::Expr { .. } => {}
+            }
+        }
+    });
+    if star {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    query.walk_exprs(|e| match e {
+        Expr::Identifier(i) => {
+            names.insert(i.value.to_lowercase());
+        }
+        Expr::CompoundIdentifier(parts) => {
+            for p in parts {
+                names.insert(p.value.to_lowercase());
+            }
+        }
+        _ => {}
+    });
+    Some(names)
+}
+
+fn prune(sql: &str, keep: &BTreeSet<String>) -> Option<String> {
+    let mut query = single_query(sql)?;
+    let SetExpr::Select(select) = &mut query.body else {
+        return None;
+    };
+    if select.distinct || select.projection.iter().any(SelectItem::is_star) {
+        return None;
+    }
+    let total = select.projection.len();
+    let kept: Vec<SelectItem> = select
+        .projection
+        .iter()
+        .filter(|i| {
+            i.output_name()
+                .is_some_and(|n| keep.contains(&n.to_lowercase()))
+        })
+        .cloned()
+        .collect();
+    if kept.is_empty() || kept.len() == total {
+        return None;
+    }
+    select.projection = kept;
+    Some(print(&query))
+}
+
+fn depends_on(setup: &Setup, state: &BTreeMap<String, String>, model: &str, target: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![model.to_string()];
+    while let Some(key) = todo.pop() {
+        if key == target {
+            return true;
+        }
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(sql) = state.get(&key) {
+            todo.extend(setup.reads(sql));
+        }
+    }
+    false
+}
+
+fn moves(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    columns: &BTreeMap<String, Vec<String>>,
+) -> Vec<(String, BTreeMap<String, String>)> {
+    let resolve = |n: &str| setup.resolve(n);
+    let readers = readers(setup, state);
+    let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
+    let editable: Vec<&String> = state.keys().filter(|k| !protected.contains(k)).collect();
+    let mut out = Vec::new();
+    for key in &editable {
+        let users = &readers[*key];
+        if users.is_empty() {
+            let mut next = state.clone();
+            next.remove(*key);
+            out.push((format!("drop {key}"), next));
+            continue;
+        }
+        if setup.fixed.contains(*key) || users.iter().any(|u| setup.fixed.contains(u)) {
+            continue;
+        }
+        let raw: Result<BTreeMap<String, String>, _> = users
+            .iter()
+            .map(|u| {
+                crate::sqltools::inline_into(&state[u], key, &state[*key], &resolve)
+                    .map(|s| (u.clone(), s))
+            })
+            .collect();
+        let Ok(raw) = raw else {
+            continue;
+        };
+        let mut rest = state.clone();
+        rest.remove(*key);
+        let users_text = users.iter().cloned().collect::<Vec<_>>().join(", ");
+        let mut simple = rest.clone();
+        for (u, sql) in &raw {
+            simple.insert(u.clone(), best(setup, sql, columns).remove(0));
+        }
+        let mut plain = rest;
+        plain.extend(raw);
+        let differs = plain != simple;
+        out.push((format!("fold {key} into {users_text}"), simple));
+        if differs {
+            out.push((
+                format!("fold {key} into {users_text} (unsimplified)"),
+                plain,
+            ));
+        }
+    }
+    // merge a table into another that returns the same columns from the same tables
+    let mut groups: BTreeMap<(Vec<String>, BTreeSet<String>), Vec<String>> = BTreeMap::new();
+    for (key, sql) in state {
+        if let Some(names) = columns.get(key).filter(|n| !n.is_empty()) {
+            if !setup.fixed.contains(key) {
+                groups
+                    .entry((names.clone(), setup.reads(sql)))
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
+    }
+    for members in groups.values() {
+        for key in members {
+            if protected.contains(key) {
+                continue;
+            }
+            let mut others = members.clone();
+            others.sort_by_key(|k| (!protected.contains(k), state[k] != state[key], k.clone()));
+            for other in others {
+                if other == *key || depends_on(setup, state, &other, key) {
+                    continue;
+                }
+                let users = &readers[key];
+                if users.iter().any(|u| setup.fixed.contains(u)) {
+                    break;
+                }
+                let changed: Result<BTreeMap<String, String>, _> = users
+                    .iter()
+                    .map(|u| {
+                        crate::sqltools::redirect(&state[u], key, &other, &resolve)
+                            .map(|s| (u.clone(), s))
+                    })
+                    .collect();
+                let Ok(changed) = changed else {
+                    break;
+                };
+                let mut next = state.clone();
+                next.remove(key);
+                next.extend(changed);
+                out.push((format!("merge {key} into {other}"), next));
+                break;
+            }
+        }
+    }
+    // columns no reader uses
+    for key in &editable {
+        let users = &readers[*key];
+        if users.is_empty() || setup.fixed.contains(*key) {
+            continue;
+        }
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut known = true;
+        for user in users {
+            match used_columns(setup, &state[user], key) {
+                Some(found) => used.extend(found),
+                None => {
+                    known = false;
+                    break;
+                }
+            }
+        }
+        if !known || used.is_empty() {
+            continue;
+        }
+        used.extend(setup.keep_columns.get(*key).cloned().unwrap_or_default());
+        if let Some(pruned) = prune(&state[*key], &used) {
+            let mut next = state.clone();
+            next.insert((*key).clone(), best(setup, &pruned, columns).remove(0));
+            out.push((format!("prune unused columns of {key}"), next));
+        }
+    }
+    // simpler SQL for one table
+    for (key, sql) in state {
+        if setup.fixed.contains(key) {
+            continue;
+        }
+        for form in simplified(setup, sql, columns).into_iter().take(2) {
+            let mut next = state.clone();
+            next.insert(key.clone(), form);
+            out.push((format!("simplify {key}"), next));
+        }
+    }
+    if setup.factor {
+        out.extend(factor_moves(setup, state, columns));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------- shared tables
+
+fn generic_alias() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:[a-z]{1,3}\d*|t\w{0,2}|sub\w*|sq\w*|dt\w*|tmp\w*|temp\w*|base\d*|inner\w*|q\d*|x\d*)$").expect("regex")
+    })
+}
+
+#[derive(Debug, Clone)]
+struct Occurrence {
+    key: String,
+    /// `derived`, `cte` or `table`.
+    kind: &'static str,
+    name: String,
+    sql: String,
+}
+
+/// `(sql, fingerprint)` when `body` can be its own table: it reads only tables and sources, has
+/// unique named outputs and gives the same rows wherever it runs.
+fn standalone(
+    setup: &Setup,
+    body: &Query,
+    outer_ctes: &BTreeSet<String>,
+) -> Option<(String, String)> {
+    let sql = print(body);
+    if volatile(&sql) || crate::sqltools::has_recursive_with(body) {
+        return None;
+    }
+    let own = cte_names(body);
+    for read in body.referenced_tables() {
+        if read.project.is_none() && read.dataset.is_none() {
+            let name = read.name.to_lowercase();
+            if own.contains(&name) {
+                continue;
+            }
+            if outer_ctes.contains(&name) {
+                return None;
+            }
+        }
+        setup.resolve(&read.dotted())?;
+    }
+    let names: Vec<String> = body
+        .output_names()?
+        .iter()
+        .map(|n| n.to_lowercase())
+        .collect();
+    if names.is_empty() || names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+        return None;
+    }
+    let fingerprint = format!(
+        "{}|{}",
+        crate::util::short_digest(&sql, 16),
+        names.join(",")
+    );
+    Some((sql, fingerprint))
+}
+
+fn top_select_mut(query: &mut Query) -> Option<&mut Select> {
+    match &mut query.body {
+        SetExpr::Select(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn occurrences(setup: &Setup, key: &str, sql: &str) -> Vec<(String, Occurrence)> {
+    let Some(query) = single_query(sql) else {
+        return Vec::new();
+    };
+    let ctes = cte_names(&query);
+    let mut found = Vec::new();
+    if let Some((text, fp)) = standalone(setup, &query, &BTreeSet::new()) {
+        found.push((
+            fp,
+            Occurrence {
+                key: key.into(),
+                kind: "table",
+                name: String::new(),
+                sql: text,
+            },
+        ));
+    }
+    if let SetExpr::Select(select) = &query.body {
+        for twj in &select.from {
+            let factors =
+                std::iter::once(&twj.relation).chain(twj.joins.iter().map(|j| &j.relation));
+            for factor in factors {
+                if let TableFactor::Derived {
+                    subquery,
+                    alias: Some(alias),
+                    sample: None,
+                } = factor
+                {
+                    if let Some((text, fp)) = standalone(setup, subquery, &ctes) {
+                        found.push((
+                            fp,
+                            Occurrence {
+                                key: key.into(),
+                                kind: "derived",
+                                name: alias.value.to_lowercase(),
+                                sql: text,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(with) = query.with.as_ref().filter(|w| !w.recursive) {
+        for cte in &with.ctes {
+            if let Some((text, fp)) = standalone(setup, &cte.query, &ctes) {
+                found.push((
+                    fp,
+                    Occurrence {
+                        key: key.into(),
+                        kind: "cte",
+                        name: cte.name.value.to_lowercase(),
+                        sql: text,
+                    },
+                ));
+            }
+        }
+    }
+    found
+}
+
+fn replace_occurrences(
+    setup: &Setup,
+    sql: &str,
+    fingerprint: &str,
+    target: &str,
+) -> Option<String> {
+    let mut query = single_query(sql)?;
+    let ctes = cte_names(&query);
+    let mut changed = false;
+    if let Some(select) = top_select_mut(&mut query) {
+        for twj in &mut select.from {
+            let factors = std::iter::once(&mut twj.relation)
+                .chain(twj.joins.iter_mut().map(|j| &mut j.relation));
+            for factor in factors {
+                let replace = match factor {
+                    TableFactor::Derived {
+                        subquery,
+                        alias: Some(alias),
+                        sample: None,
+                    } => standalone(setup, subquery, &ctes)
+                        .filter(|(_, fp)| fp == fingerprint)
+                        .map(|_| alias.value.clone()),
+                    _ => None,
+                };
+                if let Some(alias) = replace {
+                    *factor = crate::sqltools::table_for(target, &alias);
+                    changed = true;
+                }
+            }
+        }
+    }
+    let mut removed: Vec<String> = Vec::new();
+    if let Some(with) = query.with.as_mut().filter(|w| !w.recursive) {
+        let before = with.ctes.len();
+        let mut keep = Vec::new();
+        for cte in with.ctes.drain(..) {
+            let hit = standalone(setup, &cte.query, &ctes).is_some_and(|(_, fp)| fp == fingerprint);
+            if hit {
+                removed.push(cte.name.value.to_lowercase());
+            } else {
+                keep.push(cte);
+            }
+        }
+        with.ctes = keep;
+        if with.ctes.len() != before {
+            changed = true;
+        }
+    }
+    if query.with.as_ref().is_some_and(|w| w.ctes.is_empty()) {
+        query.with = None;
+    }
+    if !removed.is_empty() {
+        // a WITH table defined again inside would make the references ambiguous: refuse
+        let mut nested = query.clone();
+        nested.with = None;
+        if !cte_names(&nested).is_disjoint(&removed.iter().cloned().collect()) {
+            return None;
+        }
+        let mut target_reads = 0;
+        query.visit_tables_mut(&mut |factor, _bound| {
+            if let TableFactor::Table { name, alias, .. } = factor {
+                let dotted = name.dotted();
+                if !dotted.contains('.') && removed.contains(&dotted.to_lowercase()) {
+                    let alias = alias_of(alias.as_ref(), &dotted);
+                    *factor = crate::sqltools::table_for(target, &alias);
+                    target_reads += 1;
+                }
+            }
+        });
+        let _ = target_reads;
+    }
+    changed.then(|| print(&query))
+}
+
+fn fresh_name(
+    setup: &Setup,
+    hints: &[String],
+    reader: &str,
+    state: &BTreeMap<String, String>,
+) -> String {
+    let back = setup.back.borrow();
+    let tables: BTreeSet<String> = back
+        .values()
+        .filter_map(|p| p.last().map(|s| s.to_lowercase()))
+        .collect();
+    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("regex");
+    let words: BTreeSet<String> = state
+        .values()
+        .flat_map(|s| {
+            word.find_iter(s)
+                .map(|m| m.as_str().to_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let cleaner = Regex::new(r"[^a-z0-9_]").expect("regex");
+    let mut base = String::new();
+    for hint in hints {
+        let hint = cleaner
+            .replace_all(&hint.to_lowercase(), "_")
+            .trim_matches('_')
+            .to_string();
+        if !hint.is_empty() && !generic_alias().is_match(&hint) && !tables.contains(&hint) {
+            base = hint;
+            break;
+        }
+    }
+    if base.is_empty() {
+        base = format!("{reader}_shared");
+    }
+    let mut taken = tables.clone();
+    taken.extend(words.into_iter().filter(|w| *w != base));
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken.contains(&name) {
+        n += 1;
+        name = if n == 2 {
+            format!("{base}_shared")
+        } else {
+            format!("{base}_{}", n - 1)
+        };
+    }
+    name
+}
+
+fn new_table(
+    setup: &Setup,
+    fingerprint: &str,
+    occurrences: &[Occurrence],
+    state: &BTreeMap<String, String>,
+) -> String {
+    if let Some(key) = setup.new_tables.borrow().get(fingerprint) {
+        return key.clone();
+    }
+    let first = &occurrences[0];
+    let reader_parts: Vec<String> = setup
+        .back
+        .borrow()
+        .get(&first.key)
+        .cloned()
+        .unwrap_or_else(|| first.key.split('.').map(str::to_string).collect());
+    let mut hints: Vec<String> = occurrences
+        .iter()
+        .filter(|o| o.kind == "cte")
+        .map(|o| o.name.clone())
+        .collect();
+    hints.extend(
+        occurrences
+            .iter()
+            .filter(|o| o.kind == "derived")
+            .map(|o| o.name.clone()),
+    );
+    let name = fresh_name(
+        setup,
+        &hints,
+        reader_parts.last().map(String::as_str).unwrap_or("table"),
+        state,
+    );
+    let mut parts = reader_parts[..reader_parts.len() - 1].to_vec();
+    parts.push(name);
+    let internal = internal_name(&parts, &setup.catalogs);
+    let key = key_of(&internal);
+    setup.back.borrow_mut().insert(key.clone(), parts);
+    setup.known.borrow_mut().insert(key.clone());
+    setup.tables.borrow_mut().insert(key.clone());
+    setup.reads_cache.borrow_mut().clear();
+    setup
+        .new_tables
+        .borrow_mut()
+        .insert(fingerprint.to_string(), key.clone());
+    key
+}
+
+fn factor_moves(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    columns: &BTreeMap<String, Vec<String>>,
+) -> Vec<(String, BTreeMap<String, String>)> {
+    let mut groups: BTreeMap<String, Vec<Occurrence>> = BTreeMap::new();
+    for (key, sql) in state {
+        if setup.fixed.contains(key) {
+            continue;
+        }
+        for (fp, occurrence) in occurrences(setup, key, sql) {
+            groups.entry(fp).or_default().push(occurrence);
+        }
+    }
+    let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
+    let mut out = Vec::new();
+    for (fingerprint, members) in groups {
+        let inner: Vec<Occurrence> = members
+            .iter()
+            .filter(|m| m.kind != "table")
+            .cloned()
+            .collect();
+        let mut tables: Vec<String> = members
+            .iter()
+            .filter(|m| m.kind == "table")
+            .map(|m| m.key.clone())
+            .collect();
+        tables.sort_by_key(|k| (!protected.contains(k), k.clone()));
+        if inner.is_empty() || (tables.is_empty() && inner.len() < 2) {
+            continue;
+        }
+        let (target, label) = match tables.first() {
+            Some(t) => (t.clone(), format!("reuse {t} in")),
+            None => {
+                let t = new_table(setup, &fingerprint, &inner, state);
+                let label = format!("factor {t} out of");
+                (t, label)
+            }
+        };
+        let readers: Vec<String> = inner
+            .iter()
+            .map(|m| m.key.clone())
+            .filter(|k| *k != target)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if readers.is_empty() || readers.iter().any(|r| depends_on(setup, state, &target, r)) {
+            continue;
+        }
+        let changed: Option<BTreeMap<String, String>> = readers
+            .iter()
+            .map(|r| {
+                replace_occurrences(setup, &state[r], &fingerprint, &target).map(|s| (r.clone(), s))
+            })
+            .collect();
+        let Some(changed) = changed else {
+            continue;
+        };
+        let mut raw = state.clone();
+        if tables.is_empty() {
+            raw.insert(target.clone(), inner[0].sql.clone());
+        }
+        raw.extend(changed.clone());
+        out.push((format!("{label} {}", readers.join(", ")), raw.clone()));
+        let after = state_columns(setup, &raw);
+        let mut simple = raw.clone();
+        for (r, sql) in &changed {
+            simple.insert(r.clone(), best(setup, sql, &after).remove(0));
+        }
+        if simple != raw {
+            out.push((
+                format!("{label} {} (simplified)", readers.join(", ")),
+                simple,
+            ));
+        }
+        let _ = columns;
+    }
+    out
+}
+
+fn fold_all(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+) -> Option<(String, BTreeMap<String, String>)> {
+    let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
+    let mut current = state.clone();
+    let resolve = |n: &str| setup.resolve(n);
+    // sources first: a table before its readers
+    let mut order: Vec<String> = Vec::new();
+    let mut placed: BTreeSet<String> = BTreeSet::new();
+    while order.len() < current.len() {
+        let before = order.len();
+        for (key, sql) in &current {
+            if placed.contains(key) {
+                continue;
+            }
+            if setup
+                .reads(sql)
+                .iter()
+                .all(|r| placed.contains(r) || !current.contains_key(r) || r == key)
+            {
+                order.push(key.clone());
+                placed.insert(key.clone());
+            }
+        }
+        if order.len() == before {
+            return None;
+        }
+    }
+    for key in order {
+        if protected.contains(&key) || setup.fixed.contains(&key) {
+            continue;
+        }
+        let users = readers(setup, &current)[&key].clone();
+        if users.iter().any(|u| setup.fixed.contains(u)) {
+            continue;
+        }
+        for user in &users {
+            let sql = crate::sqltools::inline_into(&current[user], &key, &current[&key], &resolve)
+                .ok()?;
+            current.insert(user.clone(), sql);
+        }
+        current.remove(&key);
+    }
+    let columns = state_columns(setup, &current);
+    let keys: Vec<String> = current.keys().cloned().collect();
+    for key in keys {
+        if !setup.fixed.contains(&key) {
+            let form = best(setup, &current[&key], &columns).remove(0);
+            current.insert(key, form);
+        }
+    }
+    (current != *state).then(|| {
+        (
+            "fold every unprotected table into its readers".to_string(),
+            current,
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------------- search
+
+fn render(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    tables: &BTreeMap<String, String>,
+    order: &[String],
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let back = setup.back.borrow().clone();
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (key, sql) in state {
+        let user = setup.user_name(key);
+        if setup.original.get(key) == Some(sql) {
+            out.insert(user.clone(), tables[&user].clone());
+            continue;
+        }
+        let text = match single_query(sql) {
+            Some(mut q) => {
+                rename_reads(&mut q, &|parts: &[String]| {
+                    back.get(&key_of(parts)).cloned()
+                });
+                kumosql_rewrite::tidy(&print(&q), None)
+            }
+            None => sql.clone(),
+        };
+        out.insert(user, text);
+    }
+    for key in &setup.opaque {
+        let user = setup.user_name(key);
+        out.entry(user.clone())
+            .or_insert_with(|| tables[&user].clone());
+    }
+    let mut ordered: Vec<String> = order
+        .iter()
+        .filter(|n| out.contains_key(*n))
+        .cloned()
+        .collect();
+    let extra: Vec<String> = out
+        .keys()
+        .filter(|n| !ordered.contains(n))
+        .cloned()
+        .collect();
+    ordered.extend(extra);
+    (out, ordered)
+}
+
+fn holds_together(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    out: &BTreeMap<String, String>,
+) -> bool {
+    let back = setup.back.borrow();
+    let known: BTreeSet<Vec<String>> = back.values().cloned().collect();
+    let gone: BTreeSet<Vec<String>> = setup
+        .original
+        .keys()
+        .filter(|k| !state.contains_key(*k))
+        .filter_map(|k| back.get(k).cloned())
+        .collect();
+    let kept_as_given: BTreeSet<String> = setup.opaque.iter().map(|k| setup.user_name(k)).collect();
+    for (user, sql) in out {
+        if kept_as_given.contains(user) {
+            continue;
+        }
+        let Some(query) = single_query(sql) else {
+            continue;
+        };
+        for read in query.referenced_tables() {
+            let parts: Vec<String> = [
+                read.project.clone(),
+                read.dataset.clone(),
+                Some(read.name.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !known.contains(&parts) || gone.contains(&parts) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn case_assumptions(setup: &Setup) -> Vec<String> {
+    if setup.ambiguous.is_empty() {
+        return Vec::new();
+    }
+    let back = setup.back.borrow();
+    let shown: Vec<String> = setup
+        .ambiguous
+        .iter()
+        .map(|k| back.get(k).map(|p| key_of(p)).unwrap_or_else(|| k.clone()))
+        .collect();
+    vec![format!(
+        "table names are case-sensitive; names that differ only by case ({}) are kept as written",
+        shown.join(", ")
+    )]
+}
+
+fn answer_proofs(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, ProtectedProof>> {
+    let mut proofs = BTreeMap::new();
+    for key in &setup.protected_opaque {
+        let user = setup.user_name(key);
+        proofs.insert(
+            user.clone(),
+            ProtectedProof::new(
+                &user,
+                "unchanged",
+                "not a single query: returned exactly as given",
+                Vec::new(),
+            ),
+        );
+    }
+    for key in &setup.protected {
+        let user = setup.user_name(key);
+        if setup.unchanged(state, key) {
+            proofs.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "unchanged",
+                    "its SQL and every table it reads are as given",
+                    Vec::new(),
+                ),
+            );
+            continue;
+        }
+        let (ok, assumptions, _) = check(setup, state, Some(std::slice::from_ref(key)));
+        if !ok {
+            return None;
+        }
+        let mut all = assumptions;
+        all.extend(case_assumptions(setup));
+        proofs.insert(
+            user.clone(),
+            ProtectedProof::new(
+                &user,
+                "proved",
+                "proved equal to the original by the prover",
+                all,
+            ),
+        );
+    }
+    Some(proofs)
+}
+
+/// The lowest-complexity set of tables found that keeps every protected table, with its proofs.
+/// `tables` are `(name, SQL)` pairs in input order.
+pub fn minimize_tables(
+    tables: &[(String, String)],
+    protected: &[String],
+    options: &MinimizeOptions,
+) -> Result<TableMinimization, MinimizationError> {
+    let started = Instant::now();
+    let Prepared { setup, order } = prepare(tables, protected, options, &[])?;
+    let table_map: BTreeMap<String, String> = tables.iter().cloned().collect();
+    let max_seconds = options.max_seconds.unwrap_or(120.0);
+    let max_steps = options.max_steps.unwrap_or(200);
+    let start = setup.original.clone();
+    let mut tried = 0usize;
+    let mut rejected = 0usize;
+    let mut rejected_moves: Vec<Value> = Vec::new();
+    let mut steps = 0usize;
+    let mut stop = String::new();
+    let better = |a: (f64, usize), b: (f64, usize)| {
+        if options.lower_score_only {
+            a.0 < b.0
+        } else {
+            a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+        }
+    };
+    let mut attempt = |label: &str,
+                       candidate: &BTreeMap<String, String>,
+                       tried: &mut usize,
+                       rejected: &mut usize|
+     -> bool {
+        *tried += 1;
+        let (ok, _, why) = check(&setup, candidate, None);
+        if !ok {
+            *rejected += 1;
+            if rejected_moves.len() < 20 && !rejected_moves.iter().any(|m| m["move"] == label) {
+                rejected_moves
+                    .push(json!({"move": label, "why": why.chars().take(200).collect::<String>()}));
+            }
+        }
+        ok
+    };
+    let mut descend = |state: BTreeMap<String, String>,
+                       path: Vec<String>,
+                       stop: &mut String,
+                       steps: &mut usize,
+                       tried: &mut usize,
+                       rejected: &mut usize| {
+        let mut state = state;
+        let mut path = path;
+        loop {
+            if stop.is_empty() {
+                if started.elapsed().as_secs_f64() > max_seconds {
+                    *stop = "time limit".into();
+                } else if *steps >= max_steps {
+                    *stop = "step limit".into();
+                }
+            }
+            if !stop.is_empty() {
+                return (state, path);
+            }
+            let current = setup.cost(&state);
+            let columns = state_columns(&setup, &state);
+            let mut seen: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
+            let mut candidates: Vec<((f64, usize), String, BTreeMap<String, String>)> = Vec::new();
+            for (label, candidate) in moves(&setup, &state, &columns) {
+                let signature: Vec<(String, String)> = candidate
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !seen.insert(signature) {
+                    continue;
+                }
+                let cost = setup.cost(&candidate);
+                if better(cost, current) {
+                    candidates.push((cost, label, candidate));
+                }
+            }
+            candidates.sort_by(|a, b| {
+                a.0 .0
+                    .total_cmp(&b.0 .0)
+                    .then(a.0 .1.cmp(&b.0 .1))
+                    .then(a.1.cmp(&b.1))
+            });
+            let mut moved = false;
+            for (cost, label, candidate) in candidates {
+                if started.elapsed().as_secs_f64() > max_seconds {
+                    *stop = "time limit".into();
+                    return (state, path);
+                }
+                if attempt(&label, &candidate, tried, rejected) {
+                    *steps += 1;
+                    if let Some(progress) = &options.progress {
+                        progress(&format!(
+                            "{}: proved (score {})",
+                            setup.label(&label),
+                            cost.0
+                        ));
+                    }
+                    state = candidate;
+                    path.push(label);
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved {
+                return (state, path);
+            }
+        }
+    };
+    let (mut best_state, mut best_path) = descend(
+        start.clone(),
+        Vec::new(),
+        &mut stop,
+        &mut steps,
+        &mut tried,
+        &mut rejected,
+    );
+    if stop.is_empty() {
+        if let Some((label, folded)) = fold_all(&setup, &start) {
+            tried += 1;
+            let (ok, _, why) = check(&setup, &folded, None);
+            if ok {
+                let (other_state, other_path) = descend(
+                    folded,
+                    vec![label],
+                    &mut stop,
+                    &mut steps,
+                    &mut tried,
+                    &mut rejected,
+                );
+                if better(setup.cost(&other_state), setup.cost(&best_state)) {
+                    best_state = other_state;
+                    best_path = other_path;
+                }
+            } else {
+                rejected += 1;
+                let _ = why;
+            }
+        }
+    }
+    let mut result_state = best_state;
+    let mut moves_taken = best_path;
+    let mut proofs = match answer_proofs(&setup, &result_state) {
+        Some(p) => p,
+        None => {
+            // cannot happen for a state the search accepted; never return an unproved answer
+            result_state = start.clone();
+            moves_taken.clear();
+            answer_proofs(&setup, &start).unwrap_or_default()
+        }
+    };
+    let (mut out, mut out_order) = render(&setup, &result_state, &table_map, &order);
+    if result_state != start && !holds_together(&setup, &result_state, &out) {
+        result_state = start.clone();
+        moves_taken.clear();
+        proofs = answer_proofs(&setup, &start).unwrap_or_default();
+        let rendered = render(&setup, &start, &table_map, &order);
+        out = rendered.0;
+        out_order = rendered.1;
+    }
+    let (start_out, _) = render(&setup, &start, &table_map, &order);
+    let original_score = pipeline_score(&start_out);
+    let mut removed: Vec<String> = setup
+        .original
+        .keys()
+        .filter(|k| !result_state.contains_key(*k))
+        .map(|k| setup.user_name(k))
+        .collect();
+    removed.sort();
+    let mut changed: Vec<String> = result_state
+        .iter()
+        .filter(|(k, v)| setup.original.get(*k).is_some_and(|o| o != *v))
+        .map(|(k, _)| setup.user_name(k))
+        .collect();
+    changed.sort();
+    let mut added: Vec<String> = result_state
+        .keys()
+        .filter(|k| !setup.original.contains_key(*k))
+        .map(|k| setup.user_name(k))
+        .collect();
+    added.sort();
+    let protected_names: Vec<String> = crate::util::dedup_keep_order(protected.iter().cloned())
+        .iter()
+        .filter_map(|p| parts_of(p).ok())
+        .filter_map(|parts| setup.names.get(&parts).cloned())
+        .collect();
+    let unscored = *setup.unscored.borrow();
+    Ok(TableMinimization {
+        score: pipeline_score(&out),
+        tables: out,
+        order: out_order,
+        original: table_map,
+        protected: protected_names,
+        proofs,
+        original_score,
+        moves: moves_taken.iter().map(|m| setup.label(m)).collect(),
+        removed,
+        changed,
+        added,
+        tried,
+        rejected,
+        rejected_moves: rejected_moves
+            .iter()
+            .map(|m| json!({"move": setup.label(m["move"].as_str().unwrap_or("")), "why": setup.label(m["why"].as_str().unwrap_or(""))}))
+            .collect(),
+        stopped: stop,
+        seconds: started.elapsed().as_secs_f64(),
+        unscored,
+    })
+}
+
+/// Check a proposed set of tables against the original: one result per protected table (and per
+/// table a fixed or unreadable table reads, and per checked table the candidate still has).
+pub fn verify_tables(
+    original: &[(String, String)],
+    candidate: &[(String, String)],
+    protected: &[String],
+    options: &MinimizeOptions,
+) -> Result<BTreeMap<String, ProtectedProof>, MinimizationError> {
+    let original_parts: BTreeSet<Vec<String>> = original
+        .iter()
+        .filter_map(|(n, _)| parts_of(n).ok())
+        .collect();
+    let added: Vec<(String, String)> = candidate
+        .iter()
+        .filter(|(n, _)| parts_of(n).is_ok_and(|p| !original_parts.contains(&p)))
+        .cloned()
+        .collect();
+    let mut all = original.to_vec();
+    all.extend(added);
+    let checked: Vec<String> = options
+        .checked
+        .iter()
+        .filter(|c| candidate.iter().any(|(n, _)| n == *c) && !protected.contains(c))
+        .cloned()
+        .collect();
+    let mut options = options.clone();
+    options.checked = checked;
+    let extra: Vec<&str> = candidate.iter().map(|(_, s)| s.as_str()).collect();
+    let Prepared { setup, .. } = prepare(&all, protected, &options, &extra)?;
+    let original_map: BTreeMap<String, String> = original.iter().cloned().collect();
+    let by_parts: BTreeMap<Vec<String>, String> = candidate
+        .iter()
+        .filter_map(|(n, s)| parts_of(n).ok().map(|p| (p, s.clone())))
+        .collect();
+    let back = setup.back.borrow().clone();
+    let mapping: BTreeMap<Vec<String>, Vec<String>> = back
+        .iter()
+        .map(|(k, p)| (p.clone(), k.split('.').map(str::to_string).collect()))
+        .collect();
+    for key in &setup.opaque {
+        let user = setup.user_name(key);
+        let parts = back.get(key).cloned().unwrap_or_default();
+        if original_map.contains_key(&user) && by_parts.get(&parts) != original_map.get(&user) {
+            let why = format!("{user} is kept as written but the candidate changed or removed it");
+            let mut out = BTreeMap::new();
+            for k in setup
+                .protected_opaque
+                .iter()
+                .chain(setup.protected.iter())
+                .chain(setup.checked.iter())
+            {
+                let name = setup.user_name(k);
+                out.insert(
+                    name.clone(),
+                    ProtectedProof::new(&name, "unknown", why.clone(), Vec::new()),
+                );
+            }
+            return Ok(out);
+        }
+    }
+    let mut state: BTreeMap<String, String> = BTreeMap::new();
+    let mut unreadable: BTreeSet<String> = BTreeSet::new();
+    for (parts, user) in &setup.names {
+        let Some(sql) = by_parts.get(parts) else {
+            continue;
+        };
+        let Some(internal) = mapping.get(parts) else {
+            continue;
+        };
+        let key = key_of(internal);
+        if setup.opaque.contains(&key) {
+            continue;
+        }
+        if original_map.get(user) == Some(sql) {
+            if let Some(o) = setup.original.get(&key) {
+                state.insert(key, o.clone());
+                continue;
+            }
+        }
+        match single_query(sql) {
+            None => {
+                state.insert(key.clone(), sql.clone());
+                unreadable.insert(key);
+            }
+            Some(mut q) => {
+                for read in q.referenced_tables() {
+                    let ref_parts: Vec<String> = [
+                        read.project.clone(),
+                        read.dataset.clone(),
+                        Some(read.name.clone()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    if !back.values().any(|p| *p == ref_parts) && ref_parts.len() <= 3 {
+                        let internal = internal_name(&ref_parts, &setup.catalogs);
+                        setup
+                            .back
+                            .borrow_mut()
+                            .insert(key_of(&internal), ref_parts.clone());
+                        setup.known.borrow_mut().insert(key_of(&internal));
+                    }
+                }
+                let map_now = setup.back.borrow().clone();
+                let lookup: BTreeMap<Vec<String>, Vec<String>> = map_now
+                    .iter()
+                    .map(|(k, p)| (p.clone(), k.split('.').map(str::to_string).collect()))
+                    .collect();
+                rename_reads(&mut q, &|parts: &[String]| lookup.get(parts).cloned());
+                state.insert(key, print(&q));
+            }
+        }
+    }
+    setup.reads_cache.borrow_mut().clear();
+    let mut results = BTreeMap::new();
+    for key in &setup.protected_opaque {
+        let user = setup.user_name(key);
+        results.insert(
+            user.clone(),
+            ProtectedProof::new(
+                &user,
+                "unchanged",
+                "not a single query: the candidate has it exactly as given",
+                Vec::new(),
+            ),
+        );
+    }
+    let mut keys: Vec<String> = setup.protected.clone();
+    keys.extend(
+        setup
+            .pinned
+            .iter()
+            .filter(|k| !setup.protected.contains(k))
+            .cloned(),
+    );
+    keys.extend(
+        setup
+            .checked
+            .iter()
+            .filter(|k| state.contains_key(*k))
+            .cloned(),
+    );
+    for key in keys {
+        let user = setup.user_name(&key);
+        if !state.contains_key(&key) {
+            results.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "missing",
+                    "the table is not in the candidate",
+                    Vec::new(),
+                ),
+            );
+            continue;
+        }
+        if let Some(blocked) = reaches(&setup, &state, &key, &unreadable) {
+            results.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "unknown",
+                    format!("{} is not a single query", setup.label(&blocked)),
+                    Vec::new(),
+                ),
+            );
+            continue;
+        }
+        if setup.touching.contains(&key)
+            && setup.ambiguous.iter().any(|m| {
+                setup
+                    .original
+                    .get(m)
+                    .is_some_and(|o| state.get(m) != Some(o))
+            })
+        {
+            results.insert(user.clone(), ProtectedProof::new(&user, "unknown", "table names that differ only by case may be one table, and one of them was changed", Vec::new()));
+            continue;
+        }
+        if setup.unchanged(&state, &key) {
+            results.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "unchanged",
+                    "its SQL and every table it reads are as given",
+                    Vec::new(),
+                ),
+            );
+            continue;
+        }
+        let (ok, assumptions, why) = check(&setup, &state, Some(std::slice::from_ref(&key)));
+        let proof = if ok {
+            let mut all = assumptions;
+            all.extend(case_assumptions(&setup));
+            ProtectedProof::new(&user, "proved", "proved equal to the original", all)
+        } else {
+            ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
+        };
+        results.insert(user, proof);
+    }
+    Ok(results)
+}
+
+fn reaches(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    key: &str,
+    targets: &BTreeSet<String>,
+) -> Option<String> {
+    let mut todo = vec![key.to_string()];
+    let mut seen = BTreeSet::new();
+    while let Some(node) = todo.pop() {
+        if !seen.insert(node.clone()) || !state.contains_key(&node) {
+            continue;
+        }
+        if targets.contains(&node) {
+            return Some(node);
+        }
+        todo.extend(setup.reads(&state[&node]));
+    }
+    None
+}
+
+/// Eval harness entry point: `{tables, protected, sources?, dialect?, incremental?, max_seconds?}`
+/// to the new `{name: SQL}`.
+pub fn minimize_case(case: &Value) -> Result<BTreeMap<String, String>, MinimizationError> {
+    let tables: Vec<(String, String)> = case["tables"]
+        .as_object()
+        .ok_or_else(|| err("tables must be an object"))?
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+        .collect();
+    let protected: Vec<String> = case["protected"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let options = MinimizeOptions {
+        sources: case
+            .get("sources")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        dialect: case
+            .get("dialect")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        max_seconds: case
+            .get("max_seconds")
+            .and_then(Value::as_f64)
+            .or(Some(60.0)),
+        incremental: case
+            .get("incremental")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..MinimizeOptions::default()
+    };
+    Ok(minimize_tables(&tables, &protected, &options)?.tables)
+}
