@@ -1,0 +1,1966 @@
+//! Exact and near-duplicate SELECT logic across a pipeline.
+//!
+//! **Exact duplicates** ([`find_duplicates`]) are SELECT subtrees whose canonical text (the
+//! prover's canonicalizer: aliases by position, CTEs inlined, operands ordered) is the same,
+//! together with the bodies of the outside CTEs they read. Only maximal duplicates are reported:
+//! a group is dropped when every copy sits inside one larger duplicate.
+//!
+//! **Near duplicates** ([`find_near_duplicates`]) are copies that drifted: one gained a filter,
+//! another an extra column, a third a different constant.
+//!
+//! 1. every SELECT is taken one query level at a time (each nested query collapses to a token
+//!    naming its fingerprint); levels of at least `min_nodes` nodes become a multiset of tree
+//!    shingles (node labels plus parent/child and grandparent/parent/child label paths, with
+//!    literal values kept as separate tokens so a changed constant costs little);
+//! 2. candidate pairs come from MinHash signatures with locality-sensitive banding (or from all
+//!    pairs, for small pipelines), and every candidate is confirmed with the exact multiset
+//!    Jaccard similarity;
+//! 3. confirmed pairs are clustered around centres, and each cluster is compared clause by clause
+//!    against its centre;
+//! 4. when the differences have a shape a shared model can absorb, the cluster carries a
+//!    suggested shared SELECT (`literal_parameters`, `extra_filters`, `extra_columns`,
+//!    `extra_columns_and_filters`); anything else is `mixed`, with its differences but no SQL.
+//!
+//! Suggestions are candidates, not proven rewrites: check them with the prover.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
+
+use kumosql_pipeline::Pipeline;
+use kumosql_prover::{canonicalize_query, CanonOptions};
+use kumosql_sql::ast::*;
+use kumosql_sql::printer::expr_to_sql;
+use rand::{Rng, SeedableRng};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::sqlutil::{self, digest16, select_sites, SelectSite, Vars};
+
+// ------------------------------------------------------------------ results
+
+/// One place a duplicated SELECT occurs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DuplicateOccurrence {
+    pub model: String,
+    /// `query`, `cte:<name>`, `subquery:<alias>` or `nested:<kind>`.
+    pub location: String,
+}
+
+/// SELECTs that are the same after normalization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub fingerprint: String,
+    pub node_count: usize,
+    pub sql: String,
+    pub occurrences: Vec<DuplicateOccurrence>,
+}
+
+impl DuplicateGroup {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "fingerprint": self.fingerprint,
+            "node_count": self.node_count,
+            "sql": self.sql,
+            "occurrences": self.occurrences.iter().map(|o| json!({"model": o.model, "location": o.location})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// One clause-level difference between a variant and its cluster's representative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClauseDifference {
+    /// `columns`, `where`, `having`, `qualify`, `from`, `joins`, `group`, `distinct`, `order`, `limit`.
+    pub clause: String,
+    /// `added`, `removed` or `changed`.
+    pub change: String,
+    pub representative: Option<String>,
+    pub variant: Option<String>,
+}
+
+/// A constant that differs between the variants of a `literal_parameters` cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryParameter {
+    pub name: String,
+    pub r#type: String,
+    /// The constant each variant uses, keyed by variant fingerprint.
+    pub values: BTreeMap<String, String>,
+}
+
+/// One distinct SELECT (up to normalization) and everywhere it occurs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearDuplicateVariant {
+    pub fingerprint: String,
+    pub sql: String,
+    pub node_count: usize,
+    /// `(model, location)`.
+    pub occurrences: Vec<(String, String)>,
+    /// Multiset Jaccard similarity to the representative.
+    pub similarity: f64,
+    pub differences: Vec<ClauseDifference>,
+    /// Filters this variant applies on top of the shared model, if suggested.
+    pub residual_filters: Vec<String>,
+}
+
+/// Variants clustered around a representative (listed first).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearDuplicateCluster {
+    pub kind: String,
+    pub representative: NearDuplicateVariant,
+    pub variants: Vec<NearDuplicateVariant>,
+    pub shared_sql: Option<String>,
+    pub parameters: Vec<QueryParameter>,
+}
+
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+impl NearDuplicateCluster {
+    pub fn min_similarity(&self) -> f64 {
+        self.variants
+            .iter()
+            .map(|v| v.similarity)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "kind": self.kind,
+            "min_similarity": round3(self.min_similarity()),
+            "variants": self.variants.iter().map(|v| {
+                let mut row = json!({
+                    "fingerprint": v.fingerprint,
+                    "node_count": v.node_count,
+                    "similarity": round3(v.similarity),
+                    "occurrences": v.occurrences.iter().map(|(m, l)| format!("{m} ({l})")).collect::<Vec<_>>(),
+                    "sql": v.sql,
+                    "differences": v.differences.iter().map(|d| json!({
+                        "clause": d.clause, "change": d.change,
+                        "representative": d.representative, "variant": d.variant,
+                    })).collect::<Vec<_>>(),
+                });
+                if !v.residual_filters.is_empty() {
+                    row["residual_filters"] = json!(v.residual_filters);
+                }
+                row
+            }).collect::<Vec<_>>(),
+            "shared_sql": self.shared_sql,
+            "parameters": self.parameters.iter().map(|p| json!({"name": p.name, "type": p.r#type, "values": p.values})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+// ----------------------------------------------------------------- units
+
+/// A SELECT with the `ORDER BY` / `LIMIT` of the query it is the body of (sqlglot keeps them on
+/// the select).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Unit {
+    pub select: Select,
+    pub with: Option<With>,
+    pub order_by: Vec<OrderByExpr>,
+    pub limit: Option<Limit>,
+}
+
+impl Unit {
+    pub(crate) fn of(site: &SelectSite<'_>) -> Unit {
+        Unit {
+            select: site.select.clone(),
+            with: site.with.cloned(),
+            order_by: site.query.map(|q| q.order_by.clone()).unwrap_or_default(),
+            limit: site.query.and_then(|q| q.limit.clone()),
+        }
+    }
+
+    pub(crate) fn query(&self) -> Query {
+        Query {
+            with: self.with.clone(),
+            body: SetExpr::Select(Box::new(self.select.clone())),
+            order_by: self.order_by.clone(),
+            limit: self.limit.clone(),
+            pipes: Vec::new(),
+        }
+    }
+
+    /// The unit's expressions, mutably, in clause order.
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out: Vec<&mut Expr> = Vec::new();
+        let s = &mut self.select;
+        for item in &mut s.projection {
+            match item {
+                SelectItem::Expr { expr, .. } => out.push(expr),
+                SelectItem::QualifiedWildcard { qualifier, options } => {
+                    out.push(qualifier);
+                    for r in &mut options.replace {
+                        out.push(&mut r.expr);
+                    }
+                }
+                SelectItem::Wildcard(options) => {
+                    for r in &mut options.replace {
+                        out.push(&mut r.expr);
+                    }
+                }
+            }
+        }
+        for t in &mut s.from {
+            for j in &mut t.joins {
+                if let JoinConstraint::On(e) = &mut j.constraint {
+                    out.push(e);
+                }
+            }
+        }
+        if let Some(e) = &mut s.where_clause {
+            out.push(e);
+        }
+        if let Some(GroupBy::Items(items)) = &mut s.group_by {
+            for item in items {
+                if let GroupByItem::Expr(e) = item {
+                    out.push(e);
+                }
+            }
+        }
+        if let Some(e) = &mut s.having {
+            out.push(e);
+        }
+        if let Some(e) = &mut s.qualify {
+            out.push(e);
+        }
+        for o in &mut self.order_by {
+            out.push(&mut o.expr);
+        }
+        if let Some(l) = &mut self.limit {
+            out.push(&mut l.count);
+            if let Some(o) = &mut l.offset {
+                out.push(o);
+            }
+        }
+        out
+    }
+}
+
+/// Normalized text of a query: function names upper case, unquoted column names lower case.
+pub(crate) fn plain(q: &Query) -> String {
+    sqlutil::plain_query_sql(q)
+}
+
+fn canonical_text(q: &Query) -> Option<String> {
+    canonicalize_query(q, &CanonOptions::default())
+        .ok()
+        .map(|c| c.text)
+}
+
+/// The outside CTE bodies a select reads, so the same text over two different CTEs is not one
+/// logic.
+fn scope_key(site: &SelectSite<'_>, unit_query: &Query) -> String {
+    let own: BTreeSet<String> = site
+        .with
+        .map(|w| w.ctes.iter().map(|c| c.name.value.to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    collect_single_part_tables(unit_query, &mut names);
+    let mut out = String::new();
+    for name in names {
+        if own.contains(&name) {
+            continue;
+        }
+        if let Some(body) = site.cte_bodies.get(&name) {
+            out.push_str(&format!("|{name}={}", plain(body)));
+        }
+    }
+    out
+}
+
+fn collect_single_part_tables(q: &Query, out: &mut BTreeSet<String>) {
+    let mut copy = q.clone();
+    copy.visit_tables_mut(&mut |factor, bound| {
+        if bound {
+            return;
+        }
+        if let TableFactor::Table { name, .. } = factor {
+            let parts = name.parts();
+            if parts.len() == 1 {
+                out.insert(parts[0].to_lowercase());
+            }
+        }
+    });
+}
+
+/// `(fingerprint, own text)` of a select site.
+pub(crate) fn fingerprint(site: &SelectSite<'_>) -> (String, String) {
+    let unit = Unit::of(site);
+    let q = unit.query();
+    let text = plain(&q);
+    let canonical = canonical_text(&q).unwrap_or_else(|| text.clone()) + &scope_key(site, &q);
+    (digest16(&canonical), text)
+}
+
+pub(crate) fn query_fingerprint(q: &Query) -> String {
+    digest16(&canonical_text(q).unwrap_or_else(|| plain(q)))
+}
+
+/// Nodes of a select, as sqlglot counts its tree (the `WITH` it carries included).
+pub(crate) fn site_nodes(site: &SelectSite<'_>) -> usize {
+    let mut n = sqlutil::select_node_count(site.select);
+    if let Some(with) = site.with {
+        for cte in &with.ctes {
+            n += 2 + sqlutil::query_nodes(&cte.query);
+        }
+    }
+    if let Some(q) = site.query {
+        n += q
+            .order_by
+            .iter()
+            .map(|o| 2 + sqlutil::query_expr_nodes(&o.expr))
+            .sum::<usize>();
+        if let Some(l) = &q.limit {
+            n += 1 + sqlutil::query_expr_nodes(&l.count);
+        }
+    }
+    n
+}
+
+fn token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"__sqlx_token_(\d+)__").expect("valid regex"))
+}
+
+/// The Dataform expressions behind the loader's placeholders in a select's text.
+fn masked_suffix(text: &str, masked: &[String]) -> String {
+    token_re()
+        .captures_iter(text)
+        .map(|c| {
+            let n: usize = c[1].parse().unwrap_or(usize::MAX);
+            masked
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| format!("?{}", &c[1]))
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// A select site of one model with its size, fingerprint and own text.
+pub(crate) struct Fingerprinted<'a> {
+    pub site: SelectSite<'a>,
+    pub size: usize,
+    pub fingerprint: String,
+    pub sql: String,
+}
+
+/// The sites of one model at least `min_nodes` large, fingerprinted. A select whose fingerprint
+/// equals that of a select nested in it (a thin wrapper the canonicalizer merges into what it
+/// wraps) is left out: the nested select holds the logic.
+pub(crate) fn fingerprinted_sites(query: &Query, min_nodes: usize) -> Vec<Fingerprinted<'_>> {
+    let mut found: Vec<Fingerprinted<'_>> = Vec::new();
+    for site in select_sites(query) {
+        let size = site_nodes(&site);
+        if size < min_nodes {
+            continue;
+        }
+        let (fingerprint, sql) = fingerprint(&site);
+        found.push(Fingerprinted {
+            site,
+            size,
+            fingerprint,
+            sql,
+        });
+    }
+    let wrappers: BTreeSet<usize> = found
+        .iter()
+        .flat_map(|inner| {
+            found
+                .iter()
+                .filter(|outer| {
+                    outer.fingerprint == inner.fingerprint
+                        && inner
+                            .site
+                            .ancestors
+                            .contains(&sqlutil::addr(outer.site.select))
+                })
+                .map(|outer| sqlutil::addr(outer.site.select))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    found.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
+    found
+}
+
+// --------------------------------------------------------------- exact
+
+/// Exact duplicate selects of parsed queries (model key -> query). `masked` gives each model's
+/// masked Dataform expressions (placeholders `__sqlx_token_N__`).
+pub fn find_duplicates(
+    parsed: &BTreeMap<String, Query>,
+    min_nodes: usize,
+    masked: &BTreeMap<String, Vec<String>>,
+) -> Vec<DuplicateGroup> {
+    let mut groups: BTreeMap<String, Vec<(String, String, usize, Vec<usize>)>> = BTreeMap::new();
+    let mut sql_of: HashMap<String, String> = HashMap::new();
+    let mut size_of: HashMap<String, usize> = HashMap::new();
+    let mut fingerprint_of: HashMap<usize, String> = HashMap::new();
+    for (key, query) in parsed {
+        for Fingerprinted {
+            site,
+            size,
+            fingerprint: mut fp,
+            sql,
+        } in fingerprinted_sites(query, min_nodes)
+        {
+            let suffix = masked_suffix(&sql, masked.get(key).map(Vec::as_slice).unwrap_or(&[]));
+            if !suffix.is_empty() {
+                fp = digest16(&format!("{fp}|{suffix}"));
+            }
+            let address = sqlutil::addr(site.select);
+            groups.entry(fp.clone()).or_default().push((
+                key.clone(),
+                site.location.clone(),
+                address,
+                site.ancestors.clone(),
+            ));
+            sql_of.insert(fp.clone(), sql);
+            size_of.insert(fp.clone(), size);
+            fingerprint_of.insert(address, fp);
+        }
+    }
+    let duplicated: BTreeSet<&String> = groups
+        .iter()
+        .filter(|(_, m)| m.len() > 1)
+        .map(|(fp, _)| fp)
+        .collect();
+    let mut result = Vec::new();
+    for fp in &duplicated {
+        let members = &groups[*fp];
+        let enclosing: Vec<BTreeSet<&String>> = members
+            .iter()
+            .map(|(_, _, _, ancestors)| {
+                ancestors
+                    .iter()
+                    .filter_map(|a| fingerprint_of.get(a))
+                    .filter(|f| duplicated.contains(f))
+                    .collect()
+            })
+            .collect();
+        let mut common = enclosing[0].clone();
+        for e in &enclosing[1..] {
+            common = common.intersection(e).cloned().collect();
+        }
+        if !common.is_empty() {
+            continue;
+        }
+        result.push(DuplicateGroup {
+            fingerprint: (*fp).clone(),
+            node_count: size_of[*fp],
+            sql: sql_of[*fp].clone(),
+            occurrences: members
+                .iter()
+                .map(|(m, l, _, _)| DuplicateOccurrence {
+                    model: m.clone(),
+                    location: l.clone(),
+                })
+                .collect(),
+        });
+    }
+    result.sort_by(|a, b| {
+        b.node_count
+            .cmp(&a.node_count)
+            .then(a.fingerprint.cmp(&b.fingerprint))
+    });
+    result
+}
+
+/// Exact duplicate selects of a pipeline's parsed models.
+pub fn duplicate_selects(pipeline: &Pipeline, min_nodes: usize) -> Vec<DuplicateGroup> {
+    let masked: BTreeMap<String, Vec<String>> = pipeline
+        .models
+        .iter()
+        .map(|(k, m)| (k.clone(), m.masked_expressions.clone()))
+        .collect();
+    find_duplicates(pipeline.parsed_queries(), min_nodes, &masked)
+}
+
+/// Near-duplicate selects of a pipeline's parsed models.
+pub fn near_duplicate_selects(
+    pipeline: &Pipeline,
+    min_nodes: usize,
+    threshold: f64,
+) -> Vec<NearDuplicateCluster> {
+    find_near_duplicates(
+        pipeline.parsed_queries(),
+        &NearOptions {
+            min_nodes,
+            threshold,
+            ..NearOptions::default()
+        },
+    )
+}
+
+// --------------------------------------------------------------- near
+
+/// Options of [`find_near_duplicates`].
+#[derive(Debug, Clone)]
+pub struct NearOptions {
+    pub min_nodes: usize,
+    pub threshold: f64,
+    pub num_perm: usize,
+    pub bands: usize,
+    /// With at most this many distinct selects every pair is compared exactly.
+    pub exhaustive_limit: usize,
+    pub seed: u64,
+}
+
+impl Default for NearOptions {
+    fn default() -> Self {
+        NearOptions {
+            min_nodes: 12,
+            threshold: 0.7,
+            num_perm: 64,
+            bands: 16,
+            exhaustive_limit: 200,
+            seed: 1,
+        }
+    }
+}
+
+struct Variant {
+    fingerprint: String,
+    sql: String,
+    node_count: usize,
+    unit: Unit,
+    canonical_layer: Unit,
+    selects: Vec<(String, usize, BTreeSet<usize>)>,
+    occurrences: Vec<(String, String)>,
+    shingles: BTreeSet<(String, usize)>,
+    sources: (BTreeSet<String>, String),
+}
+
+/// Cluster SELECT subtrees whose normalized shingle multisets are similar.
+pub fn find_near_duplicates(
+    parsed: &BTreeMap<String, Query>,
+    options: &NearOptions,
+) -> Vec<NearDuplicateCluster> {
+    let bands = options.bands.max(1);
+    let num_perm = if options.num_perm % bands == 0 {
+        options.num_perm
+    } else {
+        bands * (options.num_perm / bands).max(1)
+    };
+    let variants = collect_variants(parsed, options.min_nodes);
+    if variants.len() < 2 {
+        return Vec::new();
+    }
+    let candidates: BTreeSet<(usize, usize)> = if variants.len() <= options.exhaustive_limit {
+        (0..variants.len())
+            .flat_map(|i| (i + 1..variants.len()).map(move |j| (i, j)))
+            .collect()
+    } else {
+        lsh_candidates(&variants, num_perm, bands, options.seed)
+    };
+    let mut similarity: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for (i, j) in candidates {
+        let (a, b) = (&variants[i], &variants[j]);
+        let (small, large) = if a.shingles.len() <= b.shingles.len() {
+            (a.shingles.len(), b.shingles.len())
+        } else {
+            (b.shingles.len(), a.shingles.len())
+        };
+        if (small as f64) < options.threshold * large as f64 {
+            continue;
+        }
+        if a.sources != b.sources {
+            continue;
+        }
+        let score = jaccard(&a.shingles, &b.shingles);
+        if score >= options.threshold && has_unnested_pair(a, b) {
+            similarity.insert((i, j), score);
+        }
+    }
+    let clusters = star_clusters(&variants, &similarity);
+    let mut result = Vec::new();
+    for members in clusters {
+        let layers: BTreeSet<String> = members
+            .iter()
+            .map(|m| {
+                query_token_re()
+                    .replace_all(&render_unit(&variants[*m].canonical_layer), "<query>")
+                    .into_owned()
+            })
+            .collect();
+        if layers.len() == 1 {
+            continue;
+        }
+        result.push(describe_cluster(&variants, &members, &similarity));
+    }
+    result.sort_by(|a, b| {
+        let ma = a.variants.iter().map(|v| v.node_count).max().unwrap_or(0);
+        let mb = b.variants.iter().map(|v| v.node_count).max().unwrap_or(0);
+        mb.cmp(&ma).then(
+            a.representative
+                .fingerprint
+                .cmp(&b.representative.fingerprint),
+        )
+    });
+    result
+}
+
+fn query_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"__query_[0-9a-f]+__").expect("valid regex"))
+}
+
+fn collect_variants(parsed: &BTreeMap<String, Query>, min_nodes: usize) -> Vec<Variant> {
+    let mut by_fp: BTreeMap<String, Variant> = BTreeMap::new();
+    for (key, query) in parsed {
+        for Fingerprinted {
+            site,
+            size,
+            fingerprint: fp,
+            sql,
+        } in fingerprinted_sites(query, min_nodes)
+        {
+            if !by_fp.contains_key(&fp) {
+                let unit = Unit::of(&site);
+                let layer = layer_of(&unit);
+                if unit_nodes(&layer) < min_nodes {
+                    continue;
+                }
+                let canonical_layer = canonical_unit(&layer);
+                let shingles: BTreeSet<(String, usize)> = shingles(&canonical_layer)
+                    .into_iter()
+                    .flat_map(|(k, n)| (0..n).map(move |i| (k.clone(), i)))
+                    .collect();
+                let tables: BTreeSet<String> = layer_tables(&canonical_layer);
+                let q = unit.query();
+                let sources = (tables, scope_key(&site, &q));
+                by_fp.insert(
+                    fp.clone(),
+                    Variant {
+                        fingerprint: fp.clone(),
+                        sql,
+                        node_count: size,
+                        unit,
+                        canonical_layer,
+                        selects: Vec::new(),
+                        occurrences: Vec::new(),
+                        shingles,
+                        sources,
+                    },
+                );
+            }
+            let variant = by_fp.get_mut(&fp).expect("present");
+            variant.selects.push((
+                key.clone(),
+                sqlutil::addr(site.select),
+                site.ancestors.iter().copied().collect(),
+            ));
+            variant
+                .occurrences
+                .push((key.clone(), site.location.clone()));
+        }
+    }
+    by_fp.into_values().collect()
+}
+
+fn unit_nodes(unit: &Unit) -> usize {
+    let mut n = sqlutil::select_node_count(&unit.select);
+    n += unit
+        .order_by
+        .iter()
+        .map(|o| 2 + sqlutil::query_expr_nodes(&o.expr))
+        .sum::<usize>();
+    if let Some(l) = &unit.limit {
+        n += 1 + sqlutil::query_expr_nodes(&l.count);
+    }
+    n
+}
+
+fn token(q: &Query) -> String {
+    format!("__query_{}__", &query_fingerprint(q)[..8])
+}
+
+/// A copy of one query level, with each nested query replaced by a token naming its fingerprint.
+fn layer_of(unit: &Unit) -> Unit {
+    let mut copy = unit.clone();
+    copy.with = None;
+    for t in &mut copy.select.from {
+        layer_factor(&mut t.relation);
+        for j in &mut t.joins {
+            layer_factor(&mut j.relation);
+        }
+    }
+    for e in copy.exprs_mut() {
+        layer_expr(e);
+    }
+    copy
+}
+
+fn layer_factor(f: &mut TableFactor) {
+    match f {
+        TableFactor::Derived {
+            subquery, alias, ..
+        } => {
+            let name = token(subquery);
+            *f = TableFactor::Table {
+                name: ObjectName::new([name.as_str()]),
+                alias: alias.clone(),
+                system_time: None,
+                sample: None,
+            };
+        }
+        TableFactor::NestedJoin { table, .. } => {
+            layer_factor(&mut table.relation);
+            for j in &mut table.joins {
+                layer_factor(&mut j.relation);
+                if let JoinConstraint::On(e) = &mut j.constraint {
+                    layer_expr(e);
+                }
+            }
+        }
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            layer_factor(table)
+        }
+        TableFactor::Unnest { array, .. } => layer_expr(array),
+        _ => {}
+    }
+}
+
+fn layer_expr(e: &mut Expr) {
+    sqlutil::transform_top_down(e, &mut |x| match x {
+        Expr::Subquery(q) => {
+            *x = Expr::ident(&token(q));
+            true
+        }
+        Expr::Exists(q) => {
+            *x = Expr::function("EXISTS", vec![Expr::ident(&token(q))]);
+            true
+        }
+        Expr::ArraySubquery(q) => {
+            *x = Expr::function("ARRAY", vec![Expr::ident(&token(q))]);
+            true
+        }
+        Expr::InSubquery {
+            expr,
+            subquery,
+            negated,
+        } => {
+            let mut inner = (**expr).clone();
+            layer_expr(&mut inner);
+            *x = Expr::InList {
+                expr: Box::new(inner),
+                list: vec![Expr::ident(&token(subquery))],
+                negated: *negated,
+            };
+            true
+        }
+        Expr::LikeQuantified {
+            patterns: LikePatterns::Subquery(q),
+            ..
+        } => {
+            let t = token(q);
+            if let Expr::LikeQuantified { patterns, .. } = x {
+                *patterns = LikePatterns::List(vec![Expr::ident(&t)]);
+            }
+            false
+        }
+        _ => false,
+    });
+}
+
+/// The aliases of a unit's sources, in FROM order (alias, or the table's last name part).
+pub(crate) fn source_names(unit: &Unit) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in &unit.select.from {
+        out.push(factor_name(&t.relation));
+        for j in &t.joins {
+            out.push(factor_name(&j.relation));
+        }
+    }
+    out
+}
+
+fn factor_name(f: &TableFactor) -> String {
+    match f {
+        TableFactor::Table { name, alias, .. } => alias
+            .as_ref()
+            .map(|a| a.value.clone())
+            .unwrap_or_else(|| name.parts().last().cloned().unwrap_or_default())
+            .to_lowercase(),
+        other => other
+            .alias()
+            .map(|a| a.value.to_lowercase())
+            .unwrap_or_default(),
+    }
+}
+
+/// Rename a unit's source aliases positionally to `names` (and the column qualifiers that use
+/// them), so copies written with different aliases read alike.
+pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
+    let mut copy = unit.clone();
+    let current = source_names(&copy);
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (old, new) in current.iter().zip(names.iter()) {
+        if !old.is_empty() && !new.is_empty() {
+            map.insert(old.clone(), new.clone());
+        }
+    }
+    if map.is_empty() {
+        return copy;
+    }
+    let mut index = 0usize;
+    let rename_factor = |f: &mut TableFactor, index: &mut usize| {
+        let new = names.get(*index).cloned();
+        *index += 1;
+        let Some(new) = new else { return };
+        if new.is_empty() {
+            return;
+        }
+        match f {
+            TableFactor::Table { name, alias, .. } => {
+                let last = name
+                    .parts()
+                    .last()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if alias.is_some() || last != new {
+                    *alias = Some(Ident::new(new));
+                }
+            }
+            other => {
+                if other.alias().is_some() {
+                    other.set_alias(Some(Ident::new(new)));
+                }
+            }
+        }
+    };
+    for t in &mut copy.select.from {
+        rename_factor(&mut t.relation, &mut index);
+        for j in &mut t.joins {
+            rename_factor(&mut j.relation, &mut index);
+        }
+    }
+    for e in copy.exprs_mut() {
+        sqlutil::transform_bottom_up(e, &mut |x| {
+            if let Expr::CompoundIdentifier(parts) = x {
+                if parts.len() >= 2 {
+                    if let Some(new) = map.get(&parts[0].value.to_lowercase()) {
+                        parts[0] = Ident::new(new.clone());
+                    }
+                }
+            }
+        });
+    }
+    copy
+}
+
+/// Normalize a unit's expressions: lower-case column names, upper-case functions, canonical
+/// operand order.
+fn normalize_unit(unit: &mut Unit) {
+    let vars = Vars::new();
+    for e in unit.exprs_mut() {
+        canonicalize_expr_in_place(e, &vars);
+    }
+}
+
+fn canonicalize_expr_in_place(e: &mut Expr, vars: &Vars) {
+    sqlutil::transform_bottom_up(e, &mut |x| match x {
+        Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
+        Expr::CompoundIdentifier(parts) => {
+            for p in parts.iter_mut().filter(|p| !p.quoted) {
+                p.value = p.value.to_lowercase();
+            }
+        }
+        Expr::Function(f) => {
+            for part in &mut f.name.0 {
+                if !part.quoted {
+                    part.value = part.value.to_ascii_uppercase();
+                }
+            }
+        }
+        _ => {}
+    });
+    for _ in 0..4 {
+        let before = expr_to_sql(e);
+        sqlutil::transform_bottom_up(e, &mut |x| sqlutil::canon_pass(x, vars));
+        if expr_to_sql(e) == before {
+            break;
+        }
+    }
+}
+
+/// The canonical form of a unit: sources renamed by position, expressions normalized.
+fn canonical_unit(unit: &Unit) -> Unit {
+    let names: Vec<String> = (0..source_names(unit).len())
+        .map(|i| format!("t{i}"))
+        .collect();
+    let mut copy = rename_sources(unit, &names);
+    normalize_unit(&mut copy);
+    copy
+}
+
+fn layer_tables(unit: &Unit) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    fn walk(f: &TableFactor, out: &mut BTreeSet<String>) {
+        match f {
+            TableFactor::Table { name, .. } => {
+                let text = name.parts().join(".").to_lowercase();
+                if !text.starts_with("__query_") {
+                    out.insert(text);
+                }
+            }
+            TableFactor::NestedJoin { table, .. } => {
+                walk(&table.relation, out);
+                for j in &table.joins {
+                    walk(&j.relation, out);
+                }
+            }
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                walk(table, out)
+            }
+            _ => {}
+        }
+    }
+    for t in &unit.select.from {
+        walk(&t.relation, &mut out);
+        for j in &t.joins {
+            walk(&j.relation, &mut out);
+        }
+    }
+    out
+}
+
+fn render_unit(unit: &Unit) -> String {
+    plain(&unit.query())
+}
+
+// ------------------------------------------------------------- shingles
+
+struct LNode {
+    label: String,
+    value: Option<String>,
+    children: Vec<LNode>,
+}
+
+fn leaf(label: impl Into<String>) -> LNode {
+    LNode {
+        label: label.into(),
+        value: None,
+        children: Vec::new(),
+    }
+}
+
+fn node(label: impl Into<String>, children: Vec<LNode>) -> LNode {
+    LNode {
+        label: label.into(),
+        value: None,
+        children,
+    }
+}
+
+fn ident_node(name: &str) -> LNode {
+    leaf(format!("id:{}", name.to_lowercase()))
+}
+
+fn expr_tree(e: &Expr) -> LNode {
+    match e {
+        Expr::Identifier(i) => node("Column", vec![ident_node(&i.value)]),
+        Expr::CompoundIdentifier(parts) => node(
+            "Column",
+            parts.iter().map(|p| ident_node(&p.value)).collect(),
+        ),
+        Expr::Literal(l) => {
+            let (label, value) = match l {
+                Literal::Null => ("Null".to_string(), None),
+                Literal::Bool(b) => (format!("bool:{b}"), None),
+                Literal::Int(t) | Literal::Float(t) => ("lit:num".to_string(), Some(t.clone())),
+                Literal::Numeric(t) | Literal::BigNumeric(t) => {
+                    ("lit:num".to_string(), Some(t.clone()))
+                }
+                Literal::String(s) => ("lit:str".to_string(), Some(s.value.clone())),
+                Literal::Date(t)
+                | Literal::Datetime(t)
+                | Literal::Time(t)
+                | Literal::Timestamp(t)
+                | Literal::Json(t) => ("lit:str".to_string(), Some(t.clone())),
+                Literal::Bytes(_) => ("lit:bytes".to_string(), None),
+                Literal::Interval(i) => {
+                    return node(
+                        format!("Interval:{}", i.leading.to_uppercase()),
+                        vec![expr_tree(&i.value)],
+                    );
+                }
+                Literal::Range { value, .. } => ("lit:range".to_string(), Some(value.clone())),
+            };
+            LNode {
+                label,
+                value,
+                children: Vec::new(),
+            }
+        }
+        Expr::Function(f) => {
+            let mut children: Vec<LNode> =
+                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            if f.distinct {
+                children.insert(0, leaf("Distinct"));
+            }
+            if f.args.iter().any(|a| matches!(a, FunctionArg::Wildcard)) {
+                children.push(leaf("Star"));
+            }
+            let label = format!("fn:{}", f.upper_name());
+            if f.over.is_some() {
+                node("Window", vec![node(label, children)])
+            } else {
+                node(label, children)
+            }
+        }
+        Expr::BinaryOp { op, .. } => node(
+            format!("{op:?}"),
+            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+        ),
+        Expr::UnaryOp { op, .. } => node(
+            format!("{op:?}"),
+            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+        ),
+        Expr::Cast {
+            data_type, safe, ..
+        } => {
+            let mut children: Vec<LNode> =
+                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            children.push(leaf(format!(
+                "type:{}",
+                kumosql_sql::printer::data_type_to_sql(data_type)
+            )));
+            node(if *safe { "SafeCast" } else { "Cast" }, children)
+        }
+        other => {
+            let name = format!("{other:?}");
+            let label: String = name.chars().take_while(|c| c.is_alphanumeric()).collect();
+            node(
+                label,
+                sqlutil::children(other)
+                    .into_iter()
+                    .map(expr_tree)
+                    .collect(),
+            )
+        }
+    }
+}
+
+fn factor_tree(f: &TableFactor) -> LNode {
+    match f {
+        TableFactor::Table { name, alias, .. } => {
+            let mut children: Vec<LNode> = name.parts().iter().map(|p| ident_node(p)).collect();
+            if let Some(a) = alias {
+                children.push(node("TableAlias", vec![ident_node(&a.value)]));
+            }
+            node("Table", children)
+        }
+        TableFactor::Unnest { array, alias, .. } => {
+            let mut children = vec![expr_tree(array)];
+            if let Some(a) = alias {
+                children.push(node("TableAlias", vec![ident_node(&a.value)]));
+            }
+            node("Unnest", children)
+        }
+        TableFactor::NestedJoin { table, .. } => node("Paren", twj_tree(table)),
+        other => leaf(
+            format!("{:?}", std::mem::discriminant(other))
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>(),
+        ),
+    }
+}
+
+fn twj_tree(t: &TableWithJoins) -> Vec<LNode> {
+    let mut out = vec![node("From", vec![factor_tree(&t.relation)])];
+    for j in &t.joins {
+        let mut children = vec![leaf(format!("side:{:?}", j.kind)), factor_tree(&j.relation)];
+        match &j.constraint {
+            JoinConstraint::On(e) => children.push(expr_tree(e)),
+            JoinConstraint::Using(cols) => {
+                children.extend(cols.iter().map(|c| ident_node(&c.value)))
+            }
+            JoinConstraint::None => {}
+        }
+        out.push(node("Join", children));
+    }
+    out
+}
+
+fn unit_tree(unit: &Unit) -> LNode {
+    let s = &unit.select;
+    let mut children = Vec::new();
+    if s.distinct {
+        children.push(leaf("Distinct"));
+    }
+    for item in &s.projection {
+        children.push(match item {
+            SelectItem::Expr {
+                expr,
+                alias: Some(a),
+            } => node("Alias", vec![expr_tree(expr), ident_node(&a.value)]),
+            SelectItem::Expr { expr, alias: None } => expr_tree(expr),
+            SelectItem::Wildcard(o) => node(
+                "Star",
+                o.except.iter().map(|c| ident_node(&c.value)).collect(),
+            ),
+            SelectItem::QualifiedWildcard { qualifier, .. } => {
+                node("Column", vec![expr_tree(qualifier), leaf("Star")])
+            }
+        });
+    }
+    for t in &s.from {
+        children.extend(twj_tree(t));
+    }
+    if let Some(w) = &s.where_clause {
+        children.push(node("Where", vec![expr_tree(w)]));
+    }
+    match &s.group_by {
+        Some(GroupBy::Items(items)) => children.push(node(
+            "Group",
+            items
+                .iter()
+                .map(|i| match i {
+                    GroupByItem::Expr(e) => expr_tree(e),
+                    _ => leaf("GroupingSet"),
+                })
+                .collect(),
+        )),
+        Some(GroupBy::All) => children.push(node("Group", vec![leaf("All")])),
+        None => {}
+    }
+    if let Some(h) = &s.having {
+        children.push(node("Having", vec![expr_tree(h)]));
+    }
+    if let Some(q) = &s.qualify {
+        children.push(node("Qualify", vec![expr_tree(q)]));
+    }
+    if !unit.order_by.is_empty() {
+        children.push(node(
+            "Order",
+            unit.order_by
+                .iter()
+                .map(|o| {
+                    node(
+                        if o.asc == Some(false) {
+                            "Ordered:desc"
+                        } else {
+                            "Ordered"
+                        },
+                        vec![expr_tree(&o.expr)],
+                    )
+                })
+                .collect(),
+        ));
+    }
+    if let Some(l) = &unit.limit {
+        children.push(node("Limit", vec![expr_tree(&l.count)]));
+    }
+    node("Select", children)
+}
+
+/// Node labels and 2- and 3-node downward label paths, as a multiset.
+fn shingles(unit: &Unit) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    fn visit(n: &LNode, path: &[String], out: &mut BTreeMap<String, usize>) {
+        *out.entry(n.label.clone()).or_default() += 1;
+        if let Some(v) = &n.value {
+            *out.entry(format!("val:{v}")).or_default() += 1;
+        }
+        if let Some(parent) = path.last() {
+            *out.entry(format!("{parent}>{}", n.label)).or_default() += 1;
+        }
+        if path.len() >= 2 {
+            *out.entry(format!(
+                "{}>{}>{}",
+                path[path.len() - 2],
+                path[path.len() - 1],
+                n.label
+            ))
+            .or_default() += 1;
+        }
+        let mut child_path: Vec<String> = path.last().cloned().into_iter().collect();
+        child_path.push(n.label.clone());
+        for c in &n.children {
+            visit(c, &child_path, out);
+        }
+    }
+    visit(&unit_tree(unit), &[], &mut out);
+    out
+}
+
+fn jaccard(a: &BTreeSet<(String, usize)>, b: &BTreeSet<(String, usize)>) -> f64 {
+    let inter = a.intersection(b).count();
+    let union = a.len() + b.len() - inter;
+    if union == 0 {
+        1.0
+    } else {
+        inter as f64 / union as f64
+    }
+}
+
+const MERSENNE: u128 = (1u128 << 61) - 1;
+
+fn lsh_candidates(
+    variants: &[Variant],
+    num_perm: usize,
+    bands: usize,
+    seed: u64,
+) -> BTreeSet<(usize, usize)> {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let perms: Vec<(u128, u128)> = (0..num_perm)
+        .map(|_| {
+            (
+                rng.gen_range(1..MERSENNE as u64) as u128,
+                rng.gen_range(0..MERSENNE as u64) as u128,
+            )
+        })
+        .collect();
+    let rows = num_perm / bands;
+    let mut buckets: BTreeMap<(usize, Vec<u64>), Vec<usize>> = BTreeMap::new();
+    let mut permuted: HashMap<(String, usize), Vec<u64>> = HashMap::new();
+    for (index, v) in variants.iter().enumerate() {
+        let mut signature = vec![u64::MAX; num_perm];
+        for shingle in &v.shingles {
+            let values = permuted.entry(shingle.clone()).or_insert_with(|| {
+                let d = Sha256::digest(format!("{}#{}", shingle.0, shingle.1).as_bytes());
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&d[..8]);
+                let h = u64::from_be_bytes(bytes) as u128;
+                perms
+                    .iter()
+                    .map(|(a, b)| ((a * h + b) % MERSENNE) as u64)
+                    .collect()
+            });
+            for (s, value) in signature.iter_mut().zip(values.iter()) {
+                *s = (*s).min(*value);
+            }
+        }
+        if v.shingles.is_empty() {
+            signature = vec![0; num_perm];
+        }
+        for band in 0..bands {
+            buckets
+                .entry((band, signature[band * rows..(band + 1) * rows].to_vec()))
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut pairs = BTreeSet::new();
+    for members in buckets.values() {
+        for x in 0..members.len() {
+            for y in x + 1..members.len() {
+                pairs.insert((members[x].min(members[y]), members[x].max(members[y])));
+            }
+        }
+    }
+    pairs
+}
+
+/// A SELECT and a thin wrapper around it are not duplicates of each other.
+fn has_unnested_pair(a: &Variant, b: &Variant) -> bool {
+    a.selects.iter().any(|(ma, xa, anc_a)| {
+        b.selects.iter().any(|(mb, xb, anc_b)| {
+            let a_in_b = ma == mb && anc_b.contains(xa);
+            let b_in_a = ma == mb && anc_a.contains(xb);
+            !a_in_b && !b_in_a
+        })
+    })
+}
+
+/// Group variants around centres, each member similar to its centre (not single linkage).
+fn star_clusters(variants: &[Variant], edges: &BTreeMap<(usize, usize), f64>) -> Vec<Vec<usize>> {
+    let mut neighbours: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
+    for (&(i, j), &score) in edges {
+        neighbours.entry(i).or_default().insert(j, score);
+        neighbours.entry(j).or_default().insert(i, score);
+    }
+    let mut assigned: BTreeSet<usize> = BTreeSet::new();
+    let mut clusters = Vec::new();
+    loop {
+        let mut best: Option<((usize, f64, usize, i64, i64), usize, BTreeMap<usize, f64>)> = None;
+        for (&index, near) in &neighbours {
+            if assigned.contains(&index) {
+                continue;
+            }
+            let free: BTreeMap<usize, f64> = near
+                .iter()
+                .filter(|(o, _)| !assigned.contains(*o))
+                .map(|(o, s)| (*o, *s))
+                .collect();
+            if free.is_empty() {
+                continue;
+            }
+            let key = (
+                free.len(),
+                free.values().sum::<f64>(),
+                variants[index].occurrences.len(),
+                -(variants[index].node_count as i64),
+                -(index as i64),
+            );
+            let better = match &best {
+                None => true,
+                Some((b, _, _)) => {
+                    key.0
+                        .cmp(&b.0)
+                        .then(key.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                        .then(key.2.cmp(&b.2))
+                        .then(key.3.cmp(&b.3))
+                        .then(key.4.cmp(&b.4))
+                        == std::cmp::Ordering::Greater
+                }
+            };
+            if better {
+                best = Some((key, index, free));
+            }
+        }
+        let Some((_, centre, free)) = best else {
+            return clusters;
+        };
+        let mut members: Vec<usize> = free.keys().copied().collect();
+        members.sort_by(|a, b| {
+            free[b]
+                .partial_cmp(&free[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(variants[*a].fingerprint.cmp(&variants[*b].fingerprint))
+        });
+        let mut cluster = vec![centre];
+        cluster.extend(members);
+        assigned.extend(cluster.iter().copied());
+        clusters.push(cluster);
+    }
+}
+
+// ------------------------------------------------------------ differences
+
+fn render_expr(e: &Expr) -> String {
+    let mut copy = e.clone();
+    canonicalize_expr_in_place(&mut copy, &Vars::new());
+    expr_to_sql(&copy)
+}
+
+fn render_item(item: &SelectItem) -> String {
+    match item {
+        SelectItem::Expr { expr, alias } => {
+            let text = render_expr(expr);
+            match alias {
+                Some(a)
+                    if expr
+                        .implicit_name()
+                        .map_or(true, |n| !n.eq_ignore_ascii_case(&a.value)) =>
+                {
+                    format!("{text} AS {}", a.value.to_lowercase())
+                }
+                _ => text,
+            }
+        }
+        SelectItem::Wildcard(_) => "*".into(),
+        SelectItem::QualifiedWildcard { qualifier, .. } => format!("{}.*", render_expr(qualifier)),
+    }
+}
+
+struct Clauses {
+    /// output name -> (sql, item), in order.
+    columns: Vec<(String, String, SelectItem)>,
+    /// clause -> [(sql, node)].
+    conjuncts: BTreeMap<&'static str, Vec<(String, Expr)>>,
+    other: BTreeMap<String, String>,
+}
+
+impl Clauses {
+    fn column(&self, name: &str) -> Option<&(String, String, SelectItem)> {
+        self.columns.iter().find(|(n, _, _)| n == name)
+    }
+}
+
+const CONJUNCT_CLAUSES: [&str; 3] = ["where", "having", "qualify"];
+
+fn clauses(unit: &Unit) -> Clauses {
+    let s = &unit.select;
+    let mut columns: Vec<(String, String, SelectItem)> = Vec::new();
+    for (index, item) in s.projection.iter().enumerate() {
+        let name = item
+            .output_name()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| {
+                if item.is_star() {
+                    "*".into()
+                } else {
+                    format!("_col{index}")
+                }
+            })
+            .to_lowercase();
+        if !columns.iter().any(|(n, _, _)| *n == name) {
+            columns.push((name, render_item(item), item.clone()));
+        }
+    }
+    let mut conjuncts = BTreeMap::new();
+    for (clause, e) in [
+        ("where", &s.where_clause),
+        ("having", &s.having),
+        ("qualify", &s.qualify),
+    ] {
+        let mut list: Vec<(String, Expr)> = Vec::new();
+        for c in sqlutil::split_and_opt(e.as_ref()) {
+            let text = render_expr(c);
+            if !list.iter().any(|(t, _)| *t == text) {
+                list.push((text, c.clone()));
+            }
+        }
+        conjuncts.insert(clause, list);
+    }
+    let mut other = BTreeMap::new();
+    if s.distinct {
+        other.insert("distinct".to_string(), "DISTINCT".to_string());
+    }
+    if let Some(first) = s.from.first() {
+        other.insert(
+            "from".to_string(),
+            kumosql_sql::printer::table_factor_to_sql(&normalized_factor(&first.relation)),
+        );
+    }
+    let mut joins: Vec<String> = Vec::new();
+    for (i, t) in s.from.iter().enumerate() {
+        if i > 0 {
+            joins.push(format!(
+                ", {}",
+                kumosql_sql::printer::table_factor_to_sql(&normalized_factor(&t.relation))
+            ));
+        }
+        for j in &t.joins {
+            let mut text = format!(
+                "{:?} JOIN {}",
+                j.kind,
+                kumosql_sql::printer::table_factor_to_sql(&normalized_factor(&j.relation))
+            )
+            .to_uppercase();
+            match &j.constraint {
+                JoinConstraint::On(e) => text.push_str(&format!(" ON {}", render_expr(e))),
+                JoinConstraint::Using(cols) => text.push_str(&format!(
+                    " USING ({})",
+                    cols.iter()
+                        .map(|c| c.value.to_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                JoinConstraint::None => {}
+            }
+            joins.push(text);
+        }
+    }
+    if !joins.is_empty() {
+        other.insert("joins".to_string(), joins.join(", "));
+    }
+    match &s.group_by {
+        Some(GroupBy::Items(items)) => {
+            other.insert(
+                "group".to_string(),
+                items
+                    .iter()
+                    .map(|i| match i {
+                        GroupByItem::Expr(e) => render_expr(e),
+                        other => format!("{other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        Some(GroupBy::All) => {
+            other.insert("group".to_string(), "ALL".to_string());
+        }
+        None => {}
+    }
+    if !unit.order_by.is_empty() {
+        other.insert(
+            "order".to_string(),
+            unit.order_by
+                .iter()
+                .map(|o| {
+                    format!(
+                        "{}{}",
+                        render_expr(&o.expr),
+                        if o.asc == Some(false) { " DESC" } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    if let Some(l) = &unit.limit {
+        other.insert("limit".to_string(), render_expr(&l.count));
+    }
+    Clauses {
+        columns,
+        conjuncts,
+        other,
+    }
+}
+
+fn normalized_factor(f: &TableFactor) -> TableFactor {
+    let mut copy = f.clone();
+    if let Some(a) = copy.alias().cloned() {
+        copy.set_alias(Some(Ident::new(a.value.to_lowercase())));
+    }
+    copy
+}
+
+fn differences(rep: &Clauses, var: &Clauses) -> Vec<ClauseDifference> {
+    let mut diffs = Vec::new();
+    let mut names: Vec<&String> = rep.columns.iter().map(|(n, _, _)| n).collect();
+    for (n, _, _) in &var.columns {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    for name in names {
+        let left = rep.column(name).map(|c| c.1.clone());
+        let right = var.column(name).map(|c| c.1.clone());
+        if left == right {
+            continue;
+        }
+        let change = if left.is_none() {
+            "added"
+        } else if right.is_none() {
+            "removed"
+        } else {
+            "changed"
+        };
+        diffs.push(ClauseDifference {
+            clause: "columns".into(),
+            change: change.into(),
+            representative: left,
+            variant: right,
+        });
+    }
+    for clause in CONJUNCT_CLAUSES {
+        let left = &rep.conjuncts[clause];
+        let right = &var.conjuncts[clause];
+        for (sql, _) in left {
+            if !right.iter().any(|(s, _)| s == sql) {
+                diffs.push(ClauseDifference {
+                    clause: clause.into(),
+                    change: "removed".into(),
+                    representative: Some(sql.clone()),
+                    variant: None,
+                });
+            }
+        }
+        for (sql, _) in right {
+            if !left.iter().any(|(s, _)| s == sql) {
+                diffs.push(ClauseDifference {
+                    clause: clause.into(),
+                    change: "added".into(),
+                    representative: None,
+                    variant: Some(sql.clone()),
+                });
+            }
+        }
+    }
+    let keys: BTreeSet<&String> = rep.other.keys().chain(var.other.keys()).collect();
+    for clause in keys {
+        let left = rep.other.get(clause).cloned();
+        let right = var.other.get(clause).cloned();
+        if left != right {
+            let change = if left.is_none() {
+                "added"
+            } else if right.is_none() {
+                "removed"
+            } else {
+                "changed"
+            };
+            diffs.push(ClauseDifference {
+                clause: clause.clone(),
+                change: change.into(),
+                representative: left,
+                variant: right,
+            });
+        }
+    }
+    diffs
+}
+
+// ------------------------------------------------------------ suggestions
+
+/// Literal slots of a unit, in a fixed order, with a parameter name hint for each.
+fn literal_slots(unit: &mut Unit) -> Vec<(&mut Expr, String)> {
+    let mut out: Vec<(&mut Expr, String)> = Vec::new();
+    let limit_index = unit.select_expr_count();
+    for (index, e) in unit.exprs_mut().into_iter().enumerate() {
+        let hint = if index >= limit_index {
+            "limit".to_string()
+        } else {
+            "p".to_string()
+        };
+        collect_literals(e, &hint, &mut out);
+    }
+    out
+}
+
+impl Unit {
+    /// How many of [`Unit::exprs_mut`]'s expressions come before the `LIMIT` ones.
+    fn select_expr_count(&mut self) -> usize {
+        let limit = self
+            .limit
+            .as_ref()
+            .map_or(0, |l| 1 + usize::from(l.offset.is_some()));
+        self.exprs_mut().len() - limit
+    }
+}
+
+fn collect_literals<'e>(e: &'e mut Expr, hint: &str, out: &mut Vec<(&'e mut Expr, String)>) {
+    let here = match &*e {
+        Expr::BinaryOp { left, right, .. } => column_hint(left).or_else(|| column_hint(right)),
+        Expr::InList { expr, .. } | Expr::Between { expr, .. } | Expr::Like { expr, .. } => {
+            column_hint(expr)
+        }
+        _ => None,
+    };
+    if matches!(e, Expr::Literal(l) if !matches!(l, Literal::Null | Literal::Interval(_))) {
+        out.push((e, hint.to_string()));
+        return;
+    }
+    let child_hint = match &*e {
+        Expr::Nested(_) | Expr::UnaryOp { .. } | Expr::Cast { .. } | Expr::Tuple(_) => {
+            hint.to_string()
+        }
+        _ => here.unwrap_or_else(|| {
+            if hint == "limit" {
+                "limit".into()
+            } else {
+                "p".into()
+            }
+        }),
+    };
+    for child in sqlutil::children_mut(e) {
+        collect_literals(child, &child_hint, out);
+    }
+}
+
+fn column_hint(e: &Expr) -> Option<String> {
+    let mut found = None;
+    sqlutil::visit_columns(e, &mut |c| {
+        if found.is_none() {
+            found = sqlutil::column_parts(c)
+                .and_then(|p| p.last().cloned())
+                .map(|n| n.to_lowercase());
+        }
+    });
+    found
+}
+
+fn literal_type(e: &Expr) -> &'static str {
+    match e {
+        Expr::Literal(Literal::String(_)) => "STRING",
+        Expr::Literal(Literal::Int(t)) if !t.contains(['.', 'e', 'E']) => "INT64",
+        Expr::Literal(Literal::Int(_)) | Expr::Literal(Literal::Float(_)) => "FLOAT64",
+        Expr::Literal(Literal::Numeric(_)) => "NUMERIC",
+        Expr::Literal(Literal::BigNumeric(_)) => "BIGNUMERIC",
+        Expr::Literal(Literal::Bool(_)) => "BOOL",
+        Expr::Literal(Literal::Date(_)) => "DATE",
+        Expr::Literal(Literal::Datetime(_)) => "DATETIME",
+        Expr::Literal(Literal::Timestamp(_)) => "TIMESTAMP",
+        Expr::Literal(Literal::Time(_)) => "TIME",
+        _ => "STRING",
+    }
+}
+
+fn literal_shape(unit: &Unit) -> (String, Vec<(String, &'static str)>) {
+    let mut shape = unit.clone();
+    let mut literals = Vec::new();
+    for (slot, _) in literal_slots(&mut shape) {
+        literals.push((expr_to_sql(slot), literal_type(slot)));
+        *slot = Expr::Parameter(Parameter::Positional);
+    }
+    (render_unit(&shape), literals)
+}
+
+fn literal_parameters(variants: &[&Variant]) -> Option<(String, Vec<QueryParameter>)> {
+    let sizes: BTreeSet<usize> = variants.iter().map(|v| v.node_count).collect();
+    if sizes.len() != 1 {
+        return None;
+    }
+    let shapes: Vec<(String, Vec<(String, &'static str)>)> =
+        variants.iter().map(|v| literal_shape(&v.unit)).collect();
+    let texts: BTreeSet<&String> = shapes.iter().map(|(s, _)| s).collect();
+    if texts.len() != 1 {
+        return None;
+    }
+    let count = shapes[0].1.len();
+    if shapes.iter().any(|(_, l)| l.len() != count) {
+        return None;
+    }
+    let mut rep = variants[0].unit.clone();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut parameters = Vec::new();
+    {
+        let slots = literal_slots(&mut rep);
+        for (position, (slot, hint)) in slots.into_iter().enumerate() {
+            let values: BTreeMap<String, String> = variants
+                .iter()
+                .zip(shapes.iter())
+                .map(|(v, (_, lits))| (v.fingerprint.clone(), lits[position].0.clone()))
+                .collect();
+            let distinct: BTreeSet<&String> = values.values().collect();
+            if distinct.len() == 1 {
+                continue;
+            }
+            let types: BTreeSet<&str> = shapes.iter().map(|(_, l)| l[position].1).collect();
+            let kind = if types.len() == 1 {
+                types.into_iter().next().unwrap_or("STRING")
+            } else if types.iter().all(|t| *t == "INT64" || *t == "FLOAT64") {
+                "FLOAT64"
+            } else {
+                "STRING"
+            };
+            let mut name = hint.clone();
+            let mut n = 2;
+            while used.contains(&name) {
+                name = format!("{hint}_{n}");
+                n += 1;
+            }
+            used.insert(name.clone());
+            parameters.push(QueryParameter {
+                name: name.clone(),
+                r#type: kind.to_string(),
+                values,
+            });
+            *slot = Expr::Parameter(Parameter::Named(name));
+        }
+    }
+    if parameters.is_empty() {
+        return None;
+    }
+    let sql = render_unit(&rep);
+    parameters.sort_by_key(|p| {
+        Regex::new(&format!(r"@{}\b", regex::escape(&p.name)))
+            .ok()
+            .and_then(|re| re.find(&sql).map(|m| m.start()))
+            .unwrap_or(usize::MAX)
+    });
+    Some((sql, parameters))
+}
+
+/// Whether a WHERE conjunct commutes with the rest of this SELECT.
+fn filters_safe_downstream(unit: &Unit) -> bool {
+    let s = &unit.select;
+    if s.group_by.is_some()
+        || s.having.is_some()
+        || s.qualify.is_some()
+        || s.distinct
+        || unit.limit.is_some()
+    {
+        return false;
+    }
+    !s.projection.iter().any(|item| match item {
+        SelectItem::Expr { expr, .. } => sqlutil::has_aggregate(expr) || sqlutil::has_window(expr),
+        _ => false,
+    })
+}
+
+fn describe_cluster(
+    variants: &[Variant],
+    members: &[usize],
+    similarity: &BTreeMap<(usize, usize), f64>,
+) -> NearDuplicateCluster {
+    let ordered: Vec<&Variant> = members.iter().map(|m| &variants[*m]).collect();
+    let names = source_names(&ordered[0].unit);
+    let layers: Vec<Clauses> = ordered
+        .iter()
+        .map(|v| clauses(&rename_sources(&v.canonical_layer, &names)))
+        .collect();
+    let diffs: Vec<Vec<ClauseDifference>> =
+        layers.iter().map(|c| differences(&layers[0], c)).collect();
+    let changed: BTreeSet<String> = diffs.iter().flatten().map(|d| d.clause.clone()).collect();
+
+    let mut kind = "mixed".to_string();
+    let mut shared_sql = None;
+    let mut parameters = Vec::new();
+    let mut residuals: Vec<Vec<String>> = vec![Vec::new(); ordered.len()];
+
+    if let Some((sql, params)) = literal_parameters(&ordered) {
+        kind = "literal_parameters".into();
+        shared_sql = Some(sql);
+        parameters = params;
+    } else if !changed.is_empty() && changed.iter().all(|c| c == "columns" || c == "where") {
+        let full: Vec<Clauses> = ordered
+            .iter()
+            .map(|v| clauses(&rename_sources(&canonical_unit(&v.unit), &names)))
+            .collect();
+        if let Some((sql, r)) = merge_columns_and_filters(&ordered, &full, &changed) {
+            shared_sql = Some(sql);
+            residuals = r;
+            kind = if changed.len() == 2 {
+                "extra_columns_and_filters".into()
+            } else if changed.contains("columns") {
+                "extra_columns".into()
+            } else {
+                "extra_filters".into()
+            };
+        }
+    }
+    let described: Vec<NearDuplicateVariant> = ordered
+        .iter()
+        .zip(members.iter())
+        .zip(diffs)
+        .zip(residuals)
+        .map(|(((v, index), diff), residual)| {
+            let key = (members[0].min(*index), members[0].max(*index));
+            NearDuplicateVariant {
+                fingerprint: v.fingerprint.clone(),
+                sql: v.sql.clone(),
+                node_count: v.node_count,
+                occurrences: v.occurrences.clone(),
+                similarity: *similarity.get(&key).unwrap_or(&1.0),
+                differences: diff,
+                residual_filters: residual,
+            }
+        })
+        .collect();
+    NearDuplicateCluster {
+        kind,
+        representative: described[0].clone(),
+        variants: described,
+        shared_sql,
+        parameters,
+    }
+}
+
+/// A shared SELECT with the union of columns and the common filters.
+fn merge_columns_and_filters(
+    variants: &[&Variant],
+    clauses: &[Clauses],
+    changed: &BTreeSet<String>,
+) -> Option<(String, Vec<Vec<String>>)> {
+    let rep = &variants[0].unit;
+    let mut columns: Vec<(String, String, SelectItem)> = Vec::new();
+    for clause in clauses {
+        for (name, sql, item) in &clause.columns {
+            if let Some((_, existing, _)) = columns.iter().find(|(n, _, _)| n == name) {
+                if existing != sql {
+                    return None;
+                }
+                continue;
+            }
+            columns.push((name.clone(), sql.clone(), item.clone()));
+        }
+    }
+    if changed.contains("columns") && rep.select.distinct {
+        return None;
+    }
+    let mut residuals: Vec<Vec<String>> = vec![Vec::new(); variants.len()];
+    let mut common: Vec<Expr> = clauses[0].conjuncts["where"]
+        .iter()
+        .map(|(_, n)| n.clone())
+        .collect();
+    if changed.contains("where") {
+        if !filters_safe_downstream(rep) {
+            return None;
+        }
+        let mut shared: BTreeSet<String> = clauses[0].conjuncts["where"]
+            .iter()
+            .map(|(s, _)| s.clone())
+            .collect();
+        for c in &clauses[1..] {
+            let mine: BTreeSet<String> = c.conjuncts["where"]
+                .iter()
+                .map(|(s, _)| s.clone())
+                .collect();
+            shared = shared.intersection(&mine).cloned().collect();
+        }
+        common = clauses[0].conjuncts["where"]
+            .iter()
+            .filter(|(s, _)| shared.contains(s))
+            .map(|(_, n)| n.clone())
+            .collect();
+        for (position, clause) in clauses.iter().enumerate() {
+            let extra: Vec<&Expr> = clause.conjuncts["where"]
+                .iter()
+                .filter(|(s, _)| !shared.contains(s))
+                .map(|(_, n)| n)
+                .collect();
+            for node in &extra {
+                for column in sqlutil::columns_of(node) {
+                    let parts = sqlutil::column_parts(column)?;
+                    let name = parts.last()?.to_lowercase();
+                    let qualifier = if parts.len() >= 2 {
+                        Some(parts[parts.len() - 2].to_lowercase())
+                    } else {
+                        None
+                    };
+                    match columns.iter().find(|(n, _, _)| *n == name) {
+                        None => {
+                            let expr = match &qualifier {
+                                Some(q) => Expr::CompoundIdentifier(vec![
+                                    Ident::new(q.clone()),
+                                    Ident::new(name.clone()),
+                                ]),
+                                None => Expr::ident(&name),
+                            };
+                            columns.push((
+                                name.clone(),
+                                render_expr(&expr),
+                                SelectItem::Expr { expr, alias: None },
+                            ));
+                        }
+                        Some((_, _, item)) => {
+                            let SelectItem::Expr { expr: output, .. } = item else {
+                                return None;
+                            };
+                            let out_parts = sqlutil::column_parts(output.unnested())?;
+                            let out_name = out_parts.last()?.to_lowercase();
+                            let out_q = if out_parts.len() >= 2 {
+                                Some(out_parts[out_parts.len() - 2].to_lowercase())
+                            } else {
+                                None
+                            };
+                            if out_name != name {
+                                return None;
+                            }
+                            if let (Some(a), Some(b)) = (&out_q, &qualifier) {
+                                if a != b {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            residuals[position] = extra.iter().map(|n| render_expr(&unqualify(n))).collect();
+        }
+    }
+    let mut shared_unit = rep.clone();
+    shared_unit.with = None;
+    shared_unit.select.projection = columns.into_iter().map(|(_, _, item)| item).collect();
+    shared_unit.select.where_clause = sqlutil::and_all(common);
+    Some((render_unit(&shared_unit), residuals))
+}
+
+fn unqualify(e: &Expr) -> Expr {
+    let mut copy = e.clone();
+    sqlutil::transform_bottom_up(&mut copy, &mut |x| {
+        if let Expr::CompoundIdentifier(parts) = x {
+            if parts.len() == 2 {
+                *x = Expr::Identifier(parts[1].clone());
+            }
+        }
+    });
+    copy
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_sources_rewrites_aliases_and_qualifiers() {
+        let q =
+            kumosql_sql::parse_query("SELECT x.a FROM t AS x JOIN u AS k ON x.id = k.id").unwrap();
+        let site = &select_sites(&q)[0];
+        let unit = Unit::of(site);
+        let renamed = rename_sources(&unit, &["o".to_string(), "c".to_string()]);
+        let text = render_unit(&renamed);
+        assert!(text.contains("o.a") && text.contains("AS c"), "{text}");
+    }
+}
