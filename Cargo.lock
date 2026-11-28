@@ -685,6 +685,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-analysis"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "csv",
+ "hex",
+ "indexmap",
+ "kumosql-bq",
+ "kumosql-core",
+ "kumosql-eval",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-sql",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-bq"
 version = "0.1.0"
 dependencies = [

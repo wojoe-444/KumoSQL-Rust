@@ -322,6 +322,23 @@ impl Pipeline {
             .unwrap_or_default()
     }
 
+    /// A model's own parsed query (its final statement, temporary tables spliced in as CTEs,
+    /// `INSERT`/`MERGE` turned into the values they write). `None` when it could not be read.
+    pub fn model_query(&self, model: &str) -> Option<&kumosql_sql::ast::Query> {
+        self.analysis().queries.get(model)
+    }
+
+    /// Every model whose query was read, with that query (see [`Self::model_query`]).
+    pub fn parsed_queries(&self) -> &BTreeMap<String, kumosql_sql::ast::Query> {
+        &self.analysis().queries
+    }
+
+    /// Why a column with no lineage record is unknown (`unexpanded_star`, `unknown_column`,
+    /// `unparsed_model`), or `None` when it is a column of a source table.
+    pub fn untraced_reason(&self, column: &ColumnRef) -> Option<String> {
+        self.analysis().untraced_reason(column, &self.models)
+    }
+
     /// Direct lineage: each model output column to the columns it is built from.
     pub fn column_lineage(&self) -> &BTreeMap<ColumnRef, BTreeSet<ColumnRef>> {
         &self.analysis().lineage
