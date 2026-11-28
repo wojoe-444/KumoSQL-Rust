@@ -1,0 +1,23 @@
+[package]
+name = "kumosql-types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GoogleSQL type system, built-in function signatures, conservative type inference (pipe syntax included), operand checks, the eight BigQuery static checks, column qualification and offline schema snapshots for KumoSQL-Rust"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+kumosql-bq = { path = "../kumosql-bq", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+csv.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
