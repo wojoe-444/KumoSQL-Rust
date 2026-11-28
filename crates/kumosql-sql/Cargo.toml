@@ -1,0 +1,19 @@
+[package]
+name = "kumosql-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "BigQuery/GoogleSQL lexer, parser, AST, printer, formatter, complexity scoring, read-only validation, Dataform SQLX handling and script analysis for KumoSQL-Rust"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+encoding_rs.workspace = true
+sha2.workspace = true
+hex.workspace = true
