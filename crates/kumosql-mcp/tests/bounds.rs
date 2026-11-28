@@ -1,0 +1,298 @@
+//! Bounded answers (`max_bytes`, `offset`, `_shown`, `more`) and the opt-in BigQuery paths, which
+//! are tested against `kumosql_bq::MockTransport` only: no test reaches the network.
+
+mod common;
+
+use std::sync::Arc;
+
+use kumosql_bq::transport::HttpMethod;
+use kumosql_bq::{MockTransport, TokenProvider};
+use kumosql_mcp::{Project, Warehouse};
+use serde_json::{json, Value};
+
+/// The fixture plus a model with 300 columns.
+fn wide() -> (common::Fixture, Project) {
+    let f = common::fixture();
+    let columns: Vec<String> = (0..300)
+        .map(|i| format!("amount * {i} AS a_fairly_long_column_name_{i:03}"))
+        .collect();
+    common::write(
+        f.root(),
+        "definitions/marts/wide.sqlx",
+        &format!(
+            "config {{ type: \"table\" }}\nSELECT order_id, {} FROM ${{ref(\"stg_orders\")}}\n",
+            columns.join(", ")
+        ),
+    );
+    let p = common::project(&f, false);
+    (f, p)
+}
+
+#[test]
+fn every_answer_fits_the_default_bound() {
+    let (_f, p) = wide();
+    let mut asked = 0;
+    for key in p.tables().clone() {
+        for (tool, args) in [
+            ("describe_table", json!({"table": key})),
+            ("impact", json!({"table": key})),
+            ("find_tables", json!({"need": key})),
+            ("profile_table", json!({"table": key})),
+            (
+                "check_query",
+                json!({"sql": format!("SELECT * FROM `{key}`")}),
+            ),
+        ] {
+            let (answer, _) = common::call(&p, tool, args);
+            assert!(
+                common::size(&answer) <= 2000,
+                "{tool} {key}: {} bytes",
+                common::size(&answer)
+            );
+            asked += 1;
+        }
+        for column in p.columns_of(&key).into_iter().take(5) {
+            let (answer, _) =
+                common::call(&p, "trace_column", json!({"table": key, "column": column}));
+            assert!(common::size(&answer) <= 2000, "trace_column {key}.{column}");
+        }
+    }
+    for tool in ["list_tables", "project_checks"] {
+        let (answer, _) = common::call(&p, tool, json!({}));
+        assert!(common::size(&answer) <= 2000, "{tool}");
+    }
+    assert!(asked > 50);
+}
+
+#[test]
+fn a_cut_list_says_what_it_showed_and_how_to_get_more() {
+    let (_f, p) = wide();
+    let a = common::ask(&p, "describe_table", json!({"table": "wide"}));
+    assert!(common::size(&a) <= 2000);
+    let shown = a["columns_shown"].as_str().unwrap();
+    assert!(
+        shown.starts_with("1-") && shown.ends_with("of 301"),
+        "{shown}"
+    );
+    let more = a["more"].as_str().unwrap();
+    assert!(
+        more.contains("offset=") && more.contains("max_bytes="),
+        "{more}"
+    );
+    assert!(
+        a["unknown"].is_array() || a["next"].is_array(),
+        "unknown and next are kept"
+    );
+    // the next page starts where the first stopped
+    let first: usize = shown
+        .trim_start_matches("1-")
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let page = common::ask(
+        &p,
+        "describe_table",
+        json!({"table": "wide", "offset": first}),
+    );
+    assert!(page["columns_shown"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{}-", first + 1)));
+    // a larger bound shows more
+    let big = common::ask(
+        &p,
+        "describe_table",
+        json!({"table": "wide", "max_bytes": 20000}),
+    );
+    assert!(common::size(&big) <= 20000);
+    assert!(big["columns"].as_array().unwrap().len() > a["columns"].as_array().unwrap().len());
+    // below the minimum the bound is 1,000 bytes
+    let small = common::ask(
+        &p,
+        "describe_table",
+        json!({"table": "wide", "max_bytes": 10}),
+    );
+    assert!(common::size(&small) <= 1000 && common::size(&small) > 200);
+}
+
+#[test]
+fn list_tables_pages_with_offset() {
+    let f = common::fixture();
+    for i in 0..120 {
+        common::write(
+            f.root(),
+            &format!("definitions/many/m_{i:03}.sqlx"),
+            "config { type: \"view\" }\nSELECT order_id FROM ${ref(\"stg_orders\")}\n",
+        );
+    }
+    let p = common::project(&f, false);
+    let first = common::ask(&p, "list_tables", json!({"folder": "definitions/many"}));
+    assert_eq!(first["counts"]["matches"], 120);
+    let shown = first["tables_shown"].as_str().unwrap();
+    assert!(shown.starts_with("1-"), "{shown}");
+    let n: usize = shown
+        .trim_start_matches("1-")
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let next = common::ask(
+        &p,
+        "list_tables",
+        json!({"folder": "definitions/many", "offset": n}),
+    );
+    assert_eq!(
+        next["tables"][0]
+            .as_str()
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap(),
+        format!("core.m_{n:03}")
+    );
+}
+
+fn warehouse(mock: Arc<MockTransport>, cap: u64) -> Arc<Warehouse> {
+    let token: Arc<dyn TokenProvider> = Arc::new("test-token".to_string());
+    Arc::new(Warehouse::new(mock, token, cap))
+}
+
+fn with_warehouse(f: &common::Fixture, warehouse: Arc<Warehouse>) -> Project {
+    let pipeline = kumosql_mcp::index::load(&common::options(f), &[]).unwrap();
+    let mut settings = common::settings(f, false);
+    settings.warehouse = Some(warehouse);
+    Project::new(pipeline, Arc::new(settings))
+}
+
+fn planned(bytes: u64) -> Value {
+    json!({
+        "statistics": {"totalBytesProcessed": bytes.to_string(), "query": {"statementType": "SELECT", "schema": {"fields": [
+            {"name": "order_id", "type": "INTEGER", "mode": "NULLABLE"},
+            {"name": "status", "type": "STRING", "mode": "NULLABLE"},
+        ]}}},
+    })
+}
+
+#[test]
+fn the_dry_run_happens_only_when_asked_and_respects_the_cap() {
+    let f = common::fixture();
+    let mock = Arc::new(MockTransport::new());
+    mock.on(HttpMethod::Post, "/jobs", 200, planned(5_000));
+    let p = with_warehouse(&f, warehouse(mock.clone(), 1_000_000));
+    // no dry_run: no request at all
+    common::ask(
+        &p,
+        "check_query",
+        json!({"sql": "SELECT order_id FROM core.stg_orders"}),
+    );
+    common::ask(&p, "profile_table", json!({"table": "stg_orders"}));
+    common::ask(
+        &p,
+        "join_profile",
+        json!({"left": "stg_orders", "right": "stg_customers", "keys": "customer_id"}),
+    );
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "nothing reaches BigQuery unless a call asks"
+    );
+
+    let a = common::ask(
+        &p,
+        "check_query",
+        json!({"sql": "SELECT order_id, status FROM core.stg_orders", "dry_run": true, "project": "billing"}),
+    );
+    assert_eq!(a["dry_run"]["estimated_bytes"], 5000, "{a}");
+    assert_eq!(a["dry_run"]["byte_cap"], 1_000_000);
+    assert_eq!(a["column_types_from"], "BigQuery dry run");
+    assert!(a["checked"].as_array().unwrap().contains(&json!("dry_run")));
+    assert_eq!(mock.request_count(), 1);
+    assert!(
+        mock.requests()[0].path().contains("/projects/billing/jobs"),
+        "the job runs in the billing project"
+    );
+
+    let profile = common::ask(
+        &p,
+        "profile_table",
+        json!({"table": "stg_orders", "project": "billing"}),
+    );
+    assert_eq!(profile["mode"], "dry_run", "{profile}");
+    assert!(profile["scan"]["estimated_bytes"].as_u64().unwrap() >= 5000);
+    let join = common::ask(
+        &p,
+        "join_profile",
+        json!({"left": "stg_orders", "right": "stg_customers", "keys": "customer_id", "project": "billing"}),
+    );
+    assert_eq!(join["mode"], "dry_run", "{join}");
+}
+
+#[test]
+fn over_the_cap_is_a_finding_or_a_refusal() {
+    let f = common::fixture();
+    let mock = Arc::new(MockTransport::new());
+    mock.on(HttpMethod::Post, "/jobs", 200, planned(50_000_000_000));
+    let p = with_warehouse(&f, warehouse(mock, 1_000_000));
+    let a = common::ask(
+        &p,
+        "check_query",
+        json!({"sql": "SELECT order_id FROM core.stg_orders", "dry_run": true, "project": "billing"}),
+    );
+    assert_eq!(a["findings"][0]["check"], "dry_run", "{a}");
+    assert!(a["findings"][0]["what"]
+        .as_str()
+        .unwrap()
+        .contains("over the byte cap"));
+    let profile = common::ask(
+        &p,
+        "profile_table",
+        json!({"table": "stg_orders", "project": "billing", "run": true}),
+    );
+    assert_eq!(profile["mode"], "refused", "{profile}");
+    let join = common::ask(
+        &p,
+        "join_profile",
+        json!({"left": "stg_orders", "right": "stg_customers", "keys": "customer_id", "project": "billing", "run": true}),
+    );
+    assert_eq!(join["mode"], "refused", "{join}");
+}
+
+#[test]
+fn bigquery_errors_are_findings_and_an_unreachable_bigquery_is_not_checked() {
+    let f = common::fixture();
+    let mock = Arc::new(MockTransport::new());
+    mock.on(
+        HttpMethod::Post,
+        "/jobs",
+        403,
+        json!({"error": {"code": 403, "message": "Access Denied: Table acme:core.stg_orders", "errors": [{"reason": "accessDenied"}]}}),
+    );
+    let p = with_warehouse(&f, warehouse(mock, 1_000_000));
+    let a = common::ask(
+        &p,
+        "check_query",
+        json!({"sql": "SELECT order_id FROM core.stg_orders", "dry_run": true, "project": "billing"}),
+    );
+    assert_eq!(a["findings"][0]["check"], "access", "{a}");
+    // no route at all: the transport cannot connect
+    let silent = with_warehouse(&f, warehouse(Arc::new(MockTransport::new()), 1_000_000));
+    let b = common::ask(
+        &silent,
+        "check_query",
+        json!({"sql": "SELECT order_id FROM core.stg_orders", "dry_run": true, "project": "billing"}),
+    );
+    assert!(common::text(&b).contains("not checked"), "{b}");
+    assert!(
+        b["checked"].as_array().unwrap().contains(&json!("types")),
+        "the offline checks still answer"
+    );
+    let c = common::ask(
+        &silent,
+        "profile_table",
+        json!({"table": "stg_orders", "project": "billing"}),
+    );
+    assert_eq!(c["mode"], "not_run");
+}

@@ -1,0 +1,40 @@
+[package]
+name = "kumosql-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Agent-facing stdio MCP server for KumoSQL: 14 bounded analyst tools over one loaded Dataform project, plus saved data profiles as resources"
+
+[features]
+default = ["bigquery"]
+# The real HTTPS transport for the opt-in BigQuery dry runs and capped profile runs. Without it the
+# server still answers every offline question and says "not checked" for anything that needs BigQuery.
+bigquery = ["kumosql-bq/reqwest-transport"]
+
+[[bin]]
+name = "kumosql-mcp"
+path = "src/main.rs"
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+kumosql-types = { path = "../kumosql-types" }
+kumosql-prover = { path = "../kumosql-prover" }
+kumosql-pipeline = { path = "../kumosql-pipeline" }
+kumosql-analysis = { path = "../kumosql-analysis" }
+kumosql-rewrite = { path = "../kumosql-rewrite" }
+kumosql-bq = { path = "../kumosql-bq", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+hex.workspace = true
+similar.workspace = true
+chrono.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

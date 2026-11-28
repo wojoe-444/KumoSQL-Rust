@@ -1,0 +1,547 @@
+//! Bounded answers.
+//!
+//! An agent pays for every byte it reads, so an answer is small by construction. A tool builds an
+//! [`Answer`]: a one-sentence summary, a few core fields, counts, lists, the things it could not
+//! determine (each with a reason) and the next step. [`render`] turns it into one JSON object that
+//! fits `max_bytes` (about 2 KB by default): when it does not fit, the longest lists are cut and
+//! the answer says how many items it showed (`columns_shown: "1-6 of 7"`), and `more` names the
+//! argument that asks for the rest (`offset=6`, or `max_bytes=2129`). `unknown` and `next` are cut
+//! last and always keep one entry.
+
+use indexmap::IndexMap;
+
+use crate::json::J;
+
+pub const DEFAULT_BYTES: usize = 2000;
+pub const MIN_BYTES: usize = 1000;
+pub const MAX_BYTES: usize = 20000;
+pub const MAX_CLIP: usize = 160;
+
+/// Which lists may lose an item in one round of cutting.
+type Tier = dyn Fn(&Listing, usize) -> bool;
+
+/// `item -> (shown, all)`: how many underlying things one item holds.
+pub type Unit = Box<dyn Fn(&J) -> (usize, usize) + Send + Sync>;
+
+/// A question the tool cannot answer as asked. The answer says why and what to do instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolError {
+    pub message: String,
+    pub next: Vec<String>,
+    pub extra: IndexMap<String, J>,
+}
+
+impl ToolError {
+    pub fn new(message: impl Into<String>) -> Self {
+        ToolError {
+            message: message.into(),
+            next: Vec::new(),
+            extra: IndexMap::new(),
+        }
+    }
+
+    pub fn with_next(mut self, step: impl Into<String>) -> Self {
+        self.next.push(step.into());
+        self
+    }
+
+    pub fn with(mut self, key: &str, value: impl Into<J>) -> Self {
+        self.extra.insert(key.to_string(), value.into());
+        self
+    }
+
+    /// The error answer: `{"error": ..., extra..., "next": [...]}`, strings clipped.
+    pub fn body(&self) -> J {
+        let mut out = J::map().with("error", self.message.as_str());
+        for (k, v) in &self.extra {
+            out.insert(k, v.clone());
+        }
+        if !self.next.is_empty() {
+            out.insert("next", self.next.clone());
+        }
+        clip_strings(&out, 300)
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// A list inside an answer: `items` is the page shown from `offset`, `total` counts all of them.
+pub struct Listing {
+    pub items: Vec<J>,
+    pub total: usize,
+    pub offset: usize,
+    /// The list that `offset` pages.
+    pub primary: bool,
+    /// The fewest items kept when the answer must shrink.
+    pub keep: usize,
+    pub unit: Option<Unit>,
+    pub unit_name: String,
+    /// Extra detail the answer is complete without: cut before every other list, and when cut to
+    /// nothing left out with no `_shown` note.
+    pub optional: bool,
+    /// Detail that gives way to the other lists, but always with its `_shown` note.
+    pub cut_first: bool,
+}
+
+impl Listing {
+    pub fn new<T: Into<J>>(items: Vec<T>) -> Self {
+        let items: Vec<J> = items.into_iter().map(Into::into).collect();
+        Listing {
+            total: items.len(),
+            items,
+            offset: 0,
+            primary: false,
+            keep: 0,
+            unit: None,
+            unit_name: "items".into(),
+            optional: false,
+            cut_first: false,
+        }
+    }
+
+    /// A page of `all`: the items from `offset`, at most `page` of them.
+    pub fn page<T: Into<J> + Clone>(all: &[T], offset: usize, page: usize) -> Self {
+        let items: Vec<J> = all
+            .iter()
+            .skip(offset)
+            .take(page)
+            .cloned()
+            .map(Into::into)
+            .collect();
+        let mut listing = Listing::new(items);
+        listing.total = all.len();
+        listing.offset = offset.min(all.len());
+        listing
+    }
+
+    pub fn total(mut self, total: usize) -> Self {
+        self.total = total;
+        self
+    }
+
+    pub fn offset(mut self, offset: usize) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    pub fn keep(mut self, keep: usize) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
+
+    pub fn cut_first(mut self) -> Self {
+        self.cut_first = true;
+        self
+    }
+
+    pub fn unit(mut self, unit: Unit, name: &str) -> Self {
+        self.unit = Some(unit);
+        self.unit_name = name.to_string();
+        self
+    }
+}
+
+/// What a tool returns; [`render`] bounds it.
+pub struct Answer {
+    pub summary: String,
+    pub fields: IndexMap<String, J>,
+    pub counts: IndexMap<String, J>,
+    pub lists: IndexMap<String, Listing>,
+}
+
+impl Answer {
+    pub fn new(summary: impl Into<String>) -> Self {
+        Answer {
+            summary: summary.into(),
+            fields: IndexMap::new(),
+            counts: IndexMap::new(),
+            lists: IndexMap::new(),
+        }
+    }
+
+    pub fn field(&mut self, key: &str, value: impl Into<J>) {
+        self.fields.insert(key.to_string(), value.into());
+    }
+
+    pub fn count(&mut self, key: &str, value: impl Into<J>) {
+        self.counts.insert(key.to_string(), value.into());
+    }
+
+    /// Add a list (left out when it has no items and no total).
+    pub fn list(&mut self, name: &str, listing: Listing) {
+        if !listing.items.is_empty() || listing.total > 0 {
+            self.lists.insert(name.to_string(), listing);
+        }
+    }
+
+    /// Something the tool could not determine. It stays in the answer, with its reason.
+    pub fn unknown(&mut self, what: impl Into<String>, reason: impl Into<String>) {
+        let entry = crate::obj! {"what" => what.into(), "reason" => reason.into()};
+        self.push_kept("unknown", entry);
+    }
+
+    pub fn next(&mut self, step: impl Into<String>) {
+        self.push_kept("next", J::Str(step.into()));
+    }
+
+    fn push_kept(&mut self, name: &str, item: J) {
+        let listing = self
+            .lists
+            .entry(name.to_string())
+            .or_insert_with(|| Listing::new(Vec::<J>::new()).keep(1));
+        listing.items.push(item);
+        listing.total = listing.items.len();
+    }
+
+    pub fn has_unknown(&self) -> bool {
+        self.lists.contains_key("unknown")
+    }
+}
+
+/// Collapse whitespace and cut `text` to `limit` characters (with `...`).
+pub fn clip(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= limit {
+        return flat;
+    }
+    let keep = limit.saturating_sub(3).max(1);
+    let mut out: String = flat.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+/// Every string inside `value`, clipped.
+pub fn clip_strings(value: &J, limit: usize) -> J {
+    match value {
+        J::Str(s) => J::Str(clip(s, limit)),
+        J::List(items) => J::List(items.iter().map(|i| clip_strings(i, limit)).collect()),
+        J::Map(map) => J::Map(
+            map.iter()
+                .map(|(k, v)| (k.clone(), clip_strings(v, limit)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn list_size(items: &[J]) -> usize {
+    J::List(items.to_vec()).size()
+}
+
+fn put(out: &mut J, name: &str, listing: &Listing, count: usize) {
+    if (listing.items.is_empty() && listing.total == 0) || (listing.optional && count == 0) {
+        return;
+    }
+    if count > 0 {
+        out.insert(name, J::List(listing.items[..count].to_vec()));
+    }
+    let complete = count == listing.items.len()
+        && listing.total == listing.offset + listing.items.len()
+        && listing.offset == 0;
+    if !complete {
+        let mut text = if count > 0 {
+            format!(
+                "{}-{} of {}",
+                listing.offset + 1,
+                listing.offset + count,
+                listing.total
+            )
+        } else {
+            format!("0 of {}", listing.total)
+        };
+        if let Some(unit) = &listing.unit {
+            if count < listing.items.len() {
+                let seen: usize = listing.items[..count].iter().map(|i| unit(i).0).sum();
+                let every: usize = listing.items.iter().map(|i| unit(i).1).sum();
+                text.push_str(&format!(" ({seen} of {every} {})", listing.unit_name));
+            }
+        }
+        out.insert(&format!("{name}_shown"), text);
+    }
+}
+
+fn more(answer: &Answer, shown: &IndexMap<String, usize>, full: usize, max_bytes: usize) -> String {
+    let mut parts = Vec::new();
+    for (name, listing) in &answer.lists {
+        let count = shown[name];
+        if listing.primary
+            && listing.offset + count < listing.total
+            && (count > 0 || listing.offset > 0)
+        {
+            parts.push(format!(
+                "offset={} for the next {name}",
+                listing.offset + count
+            ));
+        }
+    }
+    let cut = answer.lists.iter().any(|(name, listing)| {
+        let count = shown[name];
+        count < listing.items.len() && !(listing.optional && count == 0)
+    });
+    if cut {
+        parts.push(format!(
+            "max_bytes={} for everything on this page",
+            MAX_BYTES.min((full + 100).max(max_bytes + 1))
+        ));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("Ask again with {}.", parts.join(", or "))
+}
+
+fn build(answer: &Answer, shown: &IndexMap<String, usize>, more_text: Option<&str>) -> J {
+    let mut out = J::map().with("answer", answer.summary.as_str());
+    for (k, v) in &answer.fields {
+        out.insert(k, v.clone());
+    }
+    if !answer.counts.is_empty() {
+        out.insert("counts", J::Map(answer.counts.clone()));
+    }
+    for (name, listing) in &answer.lists {
+        if name != "unknown" && name != "next" {
+            put(&mut out, name, listing, shown[name]);
+        }
+    }
+    for name in ["unknown", "next"] {
+        if let Some(listing) = answer.lists.get(name) {
+            put(&mut out, name, listing, shown[name]);
+        }
+    }
+    if let Some(text) = more_text {
+        if !text.is_empty() {
+            out.insert("more", text);
+        }
+    }
+    out
+}
+
+/// The answer as one JSON object of at most about `max_bytes` bytes, saying what it left out.
+pub fn render(answer: &Answer, max_bytes: usize) -> J {
+    let mut shown: IndexMap<String, usize> = answer
+        .lists
+        .iter()
+        .map(|(name, listing)| (name.clone(), listing.items.len()))
+        .collect();
+    let full = build(answer, &shown, None).size();
+    let with_more = |shown: &IndexMap<String, usize>| {
+        let text = more(answer, shown, full, max_bytes);
+        build(answer, shown, Some(&text))
+    };
+    while with_more(&shown).size() > max_bytes {
+        // cut the plain lists first; unknowns and next steps go only when nothing else is left to cut
+        let tiers: [&Tier; 4] = [
+            &|l: &Listing, n: usize| n > 0 && l.optional,
+            &|l: &Listing, n: usize| n > 0 && l.cut_first && l.keep == 0,
+            &|l: &Listing, n: usize| n > 0 && l.keep == 0,
+            &|l: &Listing, n: usize| n > l.keep,
+        ];
+        let mut candidates: Vec<&String> = Vec::new();
+        for tier in tiers {
+            candidates = answer
+                .lists
+                .iter()
+                .filter(|(name, listing)| tier(listing, shown[*name]))
+                .map(|(name, _)| name)
+                .collect();
+            if !candidates.is_empty() {
+                break;
+            }
+        }
+        let Some(name) = candidates
+            .into_iter()
+            .max_by_key(|name| {
+                (
+                    list_size(&answer.lists[*name].items[..shown[*name]]),
+                    (*name).clone(),
+                )
+            })
+            .cloned()
+        else {
+            break;
+        };
+        if let Some(count) = shown.get_mut(&name) {
+            *count -= 1;
+        }
+    }
+    let mut out = with_more(&shown);
+    if out.size() > max_bytes {
+        out = clip_strings(&out, 100);
+    }
+    if out.size() > max_bytes {
+        let kept: IndexMap<String, J> = match &out {
+            J::Map(map) => map
+                .iter()
+                .filter(|(k, _)| {
+                    matches!(
+                        k.as_str(),
+                        "answer" | "counts" | "unknown" | "next" | "more"
+                    ) || k.ends_with("_shown")
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            _ => IndexMap::new(),
+        };
+        out = clip_strings(&J::Map(kept), 60);
+    }
+    out
+}
+
+/// `max_bytes` of the arguments, within the bounds.
+pub fn bytes_wanted(value: Option<i64>) -> usize {
+    let wanted = value.unwrap_or(DEFAULT_BYTES as i64);
+    (wanted.max(MIN_BYTES as i64).min(MAX_BYTES as i64)) as usize
+}
+
+/// Group `(item, reason)` pairs: one unknown per reason with up to three examples, the most common reason first.
+pub fn group_unknown(answer: &mut Answer, pairs: &[(String, String)], what: &str) {
+    let mut by_reason: IndexMap<String, Vec<String>> = IndexMap::new();
+    for (item, reason) in pairs {
+        by_reason
+            .entry(reason.clone())
+            .or_default()
+            .push(item.clone());
+    }
+    let mut groups: Vec<(String, Vec<String>)> = by_reason.into_iter().collect();
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    for (reason, items) in groups {
+        let mut examples = items.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if items.len() > 3 {
+            examples.push_str(", ...");
+        }
+        answer.unknown(
+            format!("{} {what}{}: {examples}", items.len(), plural(items.len())),
+            crate::reasons::explain(&reason),
+        );
+    }
+}
+
+/// `"s"` unless `n == 1`.
+pub fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long_answer(n: usize) -> Answer {
+        let mut answer = Answer::new("summary");
+        let items: Vec<String> = (0..n)
+            .map(|i| format!("column_{i:03} = something long enough"))
+            .collect();
+        answer.list("columns", Listing::page(&items, 0, 200).primary());
+        answer.unknown("grain", "unknown because");
+        answer.next("describe_table table=x");
+        answer
+    }
+
+    #[test]
+    fn fits_the_bound_and_says_what_it_cut() {
+        let answer = long_answer(150);
+        let out = render(&answer, DEFAULT_BYTES);
+        assert!(out.size() <= DEFAULT_BYTES, "{}", out.size());
+        let shown = out.get("columns_shown").and_then(J::as_str).unwrap();
+        assert!(
+            shown.starts_with("1-") && shown.ends_with("of 150"),
+            "{shown}"
+        );
+        let more = out.get("more").and_then(J::as_str).unwrap();
+        assert!(
+            more.contains("offset=") && more.contains("max_bytes="),
+            "{more}"
+        );
+        assert!(out.get("unknown").is_some() && out.get("next").is_some());
+    }
+
+    #[test]
+    fn a_small_answer_is_whole() {
+        let answer = long_answer(3);
+        let out = render(&answer, DEFAULT_BYTES);
+        assert!(out.get("columns_shown").is_none());
+        assert!(out.get("more").is_none());
+        assert_eq!(out.dump().find("\"answer\""), Some(1));
+    }
+
+    #[test]
+    fn offset_pages_say_where_they_start() {
+        let items: Vec<String> = (0..10).map(|i| format!("t{i}")).collect();
+        let mut answer = Answer::new("x");
+        answer.list("tables", Listing::page(&items, 4, 3).primary());
+        let out = render(&answer, DEFAULT_BYTES);
+        assert_eq!(
+            out.get("tables_shown").and_then(J::as_str),
+            Some("5-7 of 10")
+        );
+        assert!(out
+            .get("more")
+            .and_then(J::as_str)
+            .unwrap()
+            .contains("offset=7"));
+    }
+
+    #[test]
+    fn optional_lists_go_first_and_silently() {
+        let mut answer = Answer::new("x");
+        let facts: Vec<String> = (0..60)
+            .map(|i| format!("never NULL: column_{i} (inferred)"))
+            .collect();
+        answer.list("facts", Listing::new(facts).optional());
+        let findings: Vec<String> = (0..20)
+            .map(|i| format!("finding {i} with some text"))
+            .collect();
+        answer.list("findings", Listing::new(findings).primary().keep(1));
+        let out = render(&answer, 1000);
+        assert!(out.size() <= 1000);
+        // the optional list gives way first: every finding stays
+        assert!(out.get("findings_shown").is_none(), "{}", out.dump());
+        assert_eq!(
+            out.get("findings").and_then(J::as_list).map(|l| l.len()),
+            Some(20)
+        );
+        // cut to nothing, an optional list leaves no trace
+        let mut small = Answer::new("x");
+        small.list("facts", Listing::new(vec!["a".repeat(1200)]).optional());
+        let out = render(&small, 1000);
+        assert!(
+            out.get("facts").is_none()
+                && out.get("facts_shown").is_none()
+                && out.get("more").is_none(),
+            "{}",
+            out.dump()
+        );
+    }
+
+    #[test]
+    fn clip_collapses_and_cuts() {
+        assert_eq!(clip("a   b\n c", 10), "a b c");
+        assert_eq!(clip("abcdefghijkl", 8), "abcde...");
+    }
+
+    #[test]
+    fn bytes_are_bounded() {
+        assert_eq!(bytes_wanted(None), 2000);
+        assert_eq!(bytes_wanted(Some(5)), 1000);
+        assert_eq!(bytes_wanted(Some(99_999)), 20000);
+    }
+}
