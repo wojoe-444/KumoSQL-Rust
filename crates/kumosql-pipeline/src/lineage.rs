@@ -238,7 +238,7 @@ pub fn trace_query(
 
 const MAX_DEPTH: usize = 120;
 
-const AGGREGATES: &[&str] = &[
+pub(crate) const AGGREGATES: &[&str] = &[
     "ANY_VALUE",
     "APPROX_COUNT_DISTINCT",
     "APPROX_QUANTILES",

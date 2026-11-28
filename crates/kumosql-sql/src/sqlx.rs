@@ -1246,6 +1246,17 @@ pub fn parse_sqlx_config(config_block: &str) -> Result<SqlxConfig> {
             }
         }
     }
+    // @dataform/core 3.0.71 rejects a declaration's assertions block with anything in it (even
+    // `{nonNull: []}`); `assertions: {}` passes. The keys in it are still read as the claim.
+    if type_is_known && config.effective_type() == "declaration" {
+        if let Some(JsValue::Object(block)) = map.get("assertions") {
+            if !block.is_empty() {
+                config.problems.push(
+                    "config key 'assertions' must be empty ({}) for type 'declaration'".to_string(),
+                );
+            }
+        }
+    }
     config.computed = unique(computed);
     config.raw = map;
     Ok(config)

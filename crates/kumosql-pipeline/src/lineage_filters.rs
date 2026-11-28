@@ -326,7 +326,7 @@ fn source_effects(
     (by_source, on)
 }
 
-fn restore(condition: &str, masked: &[(String, String)]) -> String {
+pub(crate) fn restore(condition: &str, masked: &[(String, String)]) -> String {
     if masked.is_empty() || !condition.contains("__sqlx_token_") {
         return condition.to_string();
     }

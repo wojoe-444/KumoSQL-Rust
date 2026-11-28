@@ -20,28 +20,46 @@
 //! * [`boundary`], [`docs_keys`], [`malloy`], [`column_docs`]: what lives outside the repository:
 //!   outside producers and consumers, keys stated in Markdown or Malloy, declared column facts and
 //!   a lint of drafts against them.
+//! * [`lineage_logic`]: how each column is computed and at what grain (the `expression`,
+//!   `aggregation_keys`, `partition_keys` and `steps` of every lineage record and trace hop).
+//! * [`job_sql`] and [`view_definitions`]: scheduled-job SQL loaded beside a project, and views
+//!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in).
+//! * [`sqlx_config`] (with [`js_tokens`]): a span-preserving reader and editor of `config {}`
+//!   blocks that writes only when a plan is applied.
+//! * [`malloy_check`] and [`definition_conflicts`]: Malloy keys, joins, columns and ratio measures
+//!   against the evidence held, and one business term defined several ways.
+//! * [`ratios`]: the loaded project as the ratio check of `kumosql-types` sees it.
 //!
-//! Everything is offline and read-only.
+//! Everything is offline and read-only, except [`sqlx_config::apply_plan`], which writes the
+//! files a plan names, and [`view_definitions::attach`], which asks BigQuery only when told to.
 
 pub(crate) mod analysis;
 pub mod boundary;
 pub mod column_docs;
 pub mod coverage;
+pub mod definition_conflicts;
 pub mod docs_keys;
 pub mod error;
 pub mod git_repo;
 pub mod graph;
 pub mod impact;
+pub mod job_sql;
 pub mod js_project;
+pub mod js_tokens;
 pub mod lineage;
 pub mod lineage_filters;
+pub mod lineage_logic;
 pub mod loader;
 pub mod malloy;
+pub mod malloy_check;
 pub mod pipeline;
 pub mod project_checks;
+pub mod ratios;
 pub mod schema_change;
+pub mod sqlx_config;
 pub mod templates;
 pub mod types;
+pub mod view_definitions;
 pub mod workflow_configs;
 
 pub use boundary::{
