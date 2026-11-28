@@ -1,0 +1,554 @@
+//! Which calls make a query's result nondeterministic.
+//!
+//! * per-row volatile (`RAND()`, `GENERATE_UUID()`): a fresh value at every evaluation, so no
+//!   proof may rest on a query holding one;
+//! * stable per query (`CURRENT_DATE`, `CURRENT_TIMESTAMP()`, `SESSION_USER()`): one value per
+//!   query run. Proofs treat them as a parameter shared by both queries and say so;
+//! * order dependent aggregates (`ANY_VALUE`, `ARRAY_AGG`/`STRING_AGG` without an ordering that
+//!   decides the result, `MAX_BY`/`MIN_BY`) and approximate aggregates (`APPROX_*`);
+//! * positional window functions (`ROW_NUMBER`, `LAG`, `FIRST_VALUE`, ...), which depend on how
+//!   ties fall unless the window's ordering is total;
+//! * `TABLESAMPLE`;
+//! * calls of user-defined routines, assumed deterministic (and listed as an assumption).
+
+use kumosql_sql::ast::*;
+
+/// How a function behaves across evaluations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Volatility {
+    Deterministic,
+    StablePerQuery,
+    PerRow,
+    OrderDependent,
+    Approximate,
+    Routine,
+}
+
+const PER_ROW: &[&str] = &["RAND", "GENERATE_UUID", "NEWID", "UUID"];
+const STABLE: &[&str] = &[
+    "CURRENT_DATE",
+    "CURRENT_DATETIME",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "SESSION_USER",
+    "CURRENT_USER",
+];
+const ORDER_DEPENDENT: &[&str] = &[
+    "ANY_VALUE",
+    "ARRAY_AGG",
+    "STRING_AGG",
+    "ARRAY_CONCAT_AGG",
+    "MAX_BY",
+    "MIN_BY",
+];
+const APPROXIMATE: &[&str] = &[
+    "APPROX_COUNT_DISTINCT",
+    "APPROX_QUANTILES",
+    "APPROX_TOP_COUNT",
+    "APPROX_TOP_SUM",
+    "HLL_COUNT.MERGE",
+    "HLL_COUNT.EXTRACT",
+    "HLL_COUNT.INIT",
+    "HLL_COUNT.MERGE_PARTIAL",
+];
+
+/// Window functions whose value depends on a row's position among its peers.
+pub const POSITIONAL_WINDOWS: &[&str] = &[
+    "ROW_NUMBER",
+    "NTILE",
+    "LAG",
+    "LEAD",
+    "FIRST_VALUE",
+    "LAST_VALUE",
+    "NTH_VALUE",
+    "ANY_VALUE",
+];
+
+/// Window functions that give every peer the same value.
+pub const PEER_STABLE_WINDOWS: &[&str] = &["RANK", "DENSE_RANK", "PERCENT_RANK", "CUME_DIST"];
+
+/// Aggregates the prover and evaluator understand.
+pub const AGGREGATES: &[&str] = &[
+    "COUNT",
+    "SUM",
+    "MIN",
+    "MAX",
+    "AVG",
+    "COUNTIF",
+    "LOGICAL_AND",
+    "LOGICAL_OR",
+    "BIT_AND",
+    "BIT_OR",
+    "BIT_XOR",
+    "ANY_VALUE",
+    "ARRAY_AGG",
+    "STRING_AGG",
+    "ARRAY_CONCAT_AGG",
+    "MAX_BY",
+    "MIN_BY",
+    "STDDEV",
+    "STDDEV_POP",
+    "STDDEV_SAMP",
+    "VARIANCE",
+    "VAR_POP",
+    "VAR_SAMP",
+    "CORR",
+    "COVAR_POP",
+    "COVAR_SAMP",
+    "APPROX_COUNT_DISTINCT",
+    "APPROX_QUANTILES",
+    "APPROX_TOP_COUNT",
+    "APPROX_TOP_SUM",
+    "GROUPING",
+];
+
+/// Built-in scalar functions known to be deterministic (a subset; anything unknown is treated
+/// as a routine call).
+const DETERMINISTIC_BUILTINS: &[&str] = &[
+    "ABS",
+    "ACOS",
+    "ASIN",
+    "ATAN",
+    "ATAN2",
+    "CEIL",
+    "CEILING",
+    "COS",
+    "COSH",
+    "DIV",
+    "EXP",
+    "FLOOR",
+    "GREATEST",
+    "LEAST",
+    "LN",
+    "LOG",
+    "LOG10",
+    "MOD",
+    "POW",
+    "POWER",
+    "ROUND",
+    "SAFE_DIVIDE",
+    "SAFE_MULTIPLY",
+    "SAFE_ADD",
+    "SAFE_SUBTRACT",
+    "SAFE_NEGATE",
+    "SIGN",
+    "SIN",
+    "SINH",
+    "SQRT",
+    "TAN",
+    "TANH",
+    "TRUNC",
+    "IEEE_DIVIDE",
+    "IS_INF",
+    "IS_NAN",
+    "COALESCE",
+    "IFNULL",
+    "IF",
+    "NULLIF",
+    "NULLIFZERO",
+    "ZEROIFNULL",
+    "CONCAT",
+    "LENGTH",
+    "CHAR_LENGTH",
+    "CHARACTER_LENGTH",
+    "BYTE_LENGTH",
+    "LOWER",
+    "UPPER",
+    "LTRIM",
+    "RTRIM",
+    "TRIM",
+    "LPAD",
+    "RPAD",
+    "REPLACE",
+    "REPEAT",
+    "REVERSE",
+    "SUBSTR",
+    "SUBSTRING",
+    "STRPOS",
+    "STARTS_WITH",
+    "ENDS_WITH",
+    "CONTAINS_SUBSTR",
+    "INSTR",
+    "LEFT",
+    "RIGHT",
+    "SPLIT",
+    "REGEXP_CONTAINS",
+    "REGEXP_EXTRACT",
+    "REGEXP_EXTRACT_ALL",
+    "REGEXP_REPLACE",
+    "REGEXP_INSTR",
+    "FORMAT",
+    "INITCAP",
+    "ASCII",
+    "CHR",
+    "CODE_POINTS_TO_STRING",
+    "TO_CODE_POINTS",
+    "TO_BASE64",
+    "FROM_BASE64",
+    "TO_HEX",
+    "FROM_HEX",
+    "MD5",
+    "SHA1",
+    "SHA256",
+    "SHA512",
+    "FARM_FINGERPRINT",
+    "NORMALIZE",
+    "NORMALIZE_AND_CASEFOLD",
+    "SOUNDEX",
+    "TRANSLATE",
+    "UNICODE",
+    "COLLATE",
+    "DATE",
+    "DATETIME",
+    "TIME",
+    "TIMESTAMP",
+    "DATE_ADD",
+    "DATE_SUB",
+    "DATE_DIFF",
+    "DATE_TRUNC",
+    "DATETIME_ADD",
+    "DATETIME_SUB",
+    "DATETIME_DIFF",
+    "DATETIME_TRUNC",
+    "TIMESTAMP_ADD",
+    "TIMESTAMP_SUB",
+    "TIMESTAMP_DIFF",
+    "TIMESTAMP_TRUNC",
+    "TIME_ADD",
+    "TIME_SUB",
+    "TIME_DIFF",
+    "TIME_TRUNC",
+    "FORMAT_DATE",
+    "FORMAT_DATETIME",
+    "FORMAT_TIMESTAMP",
+    "FORMAT_TIME",
+    "PARSE_DATE",
+    "PARSE_DATETIME",
+    "PARSE_TIMESTAMP",
+    "PARSE_TIME",
+    "UNIX_DATE",
+    "UNIX_SECONDS",
+    "UNIX_MILLIS",
+    "UNIX_MICROS",
+    "DATE_FROM_UNIX_DATE",
+    "TIMESTAMP_SECONDS",
+    "TIMESTAMP_MILLIS",
+    "TIMESTAMP_MICROS",
+    "LAST_DAY",
+    "EXTRACT",
+    "GENERATE_ARRAY",
+    "GENERATE_DATE_ARRAY",
+    "GENERATE_TIMESTAMP_ARRAY",
+    "ARRAY_LENGTH",
+    "ARRAY_TO_STRING",
+    "ARRAY_REVERSE",
+    "ARRAY_CONCAT",
+    "ARRAY_FIRST",
+    "ARRAY_LAST",
+    "ARRAY_SLICE",
+    "ARRAY_INCLUDES",
+    "OFFSET",
+    "ORDINAL",
+    "SAFE_OFFSET",
+    "SAFE_ORDINAL",
+    "TO_JSON",
+    "TO_JSON_STRING",
+    "JSON_EXTRACT",
+    "JSON_EXTRACT_SCALAR",
+    "JSON_QUERY",
+    "JSON_VALUE",
+    "JSON_EXTRACT_ARRAY",
+    "JSON_QUERY_ARRAY",
+    "JSON_VALUE_ARRAY",
+    "PARSE_JSON",
+    "JSON_TYPE",
+    "INT64",
+    "FLOAT64",
+    "BOOL",
+    "STRING",
+    "LAX_INT64",
+    "LAX_FLOAT64",
+    "LAX_BOOL",
+    "LAX_STRING",
+    "ST_GEOGPOINT",
+    "ST_DISTANCE",
+    "ST_CONTAINS",
+    "ST_INTERSECTS",
+    "ST_ASTEXT",
+    "ST_GEOGFROMTEXT",
+    "NET.HOST",
+    "NET.REG_DOMAIN",
+    "NET.PUBLIC_SUFFIX",
+    "BIT_COUNT",
+    "RANGE",
+    "RANGE_START",
+    "RANGE_END",
+    "STRUCT",
+    "ARRAY",
+    "CAST",
+    "SAFE_CAST",
+    "FORMAT_NUMBER",
+    "DATE_BUCKET",
+    "DATETIME_BUCKET",
+    "TIMESTAMP_BUCKET",
+    "JUSTIFY_DAYS",
+    "JUSTIFY_HOURS",
+    "JUSTIFY_INTERVAL",
+    "MAKE_INTERVAL",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "PERCENT_RANK",
+    "CUME_DIST",
+    "NTILE",
+    "LAG",
+    "LEAD",
+    "FIRST_VALUE",
+    "LAST_VALUE",
+    "NTH_VALUE",
+    "PERCENTILE_CONT",
+    "PERCENTILE_DISC",
+    "EDIT_DISTANCE",
+    "ERROR",
+    "KEYS.NEW_KEYSET",
+];
+
+/// Strip a `SAFE.` prefix: `SAFE.DIVIDE` behaves like `DIVIDE` apart from errors.
+pub fn base_name(upper: &str) -> &str {
+    upper.strip_prefix("SAFE.").unwrap_or(upper)
+}
+
+/// The volatility class of an upper-cased function name.
+pub fn classify(upper: &str) -> Volatility {
+    let name = base_name(upper);
+    if PER_ROW.contains(&name) {
+        Volatility::PerRow
+    } else if STABLE.contains(&name) {
+        Volatility::StablePerQuery
+    } else if ORDER_DEPENDENT.contains(&name) {
+        Volatility::OrderDependent
+    } else if APPROXIMATE.contains(&name)
+        || name.starts_with("APPROX_")
+        || name.starts_with("HLL_COUNT.")
+    {
+        Volatility::Approximate
+    } else if AGGREGATES.contains(&name) || DETERMINISTIC_BUILTINS.contains(&name) {
+        Volatility::Deterministic
+    } else {
+        Volatility::Routine
+    }
+}
+
+pub fn is_aggregate_name(upper: &str) -> bool {
+    AGGREGATES.contains(&base_name(upper))
+}
+
+/// Whether a call is an aggregate (not a window call).
+pub fn is_aggregate_call(f: &Function) -> bool {
+    f.over.is_none() && is_aggregate_name(&f.upper_name())
+}
+
+/// What a scan of a query found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Nondeterminism {
+    /// Per-row volatile calls (`RAND()`).
+    pub per_row: Vec<String>,
+    /// Calls with one value per query run (`CURRENT_DATE`).
+    pub stable: Vec<String>,
+    /// Aggregates whose value depends on row order or ties.
+    pub order_dependent: Vec<String>,
+    /// Approximate aggregates.
+    pub approximate: Vec<String>,
+    /// Positional window calls (`ROW_NUMBER() OVER (...)`).
+    pub positional_windows: Vec<String>,
+    /// Aggregate windows over a `ROWS` frame with an ordering.
+    pub row_frames: Vec<String>,
+    /// `TABLESAMPLE` clauses.
+    pub sampling: bool,
+    /// Calls of user-defined (or unknown) routines.
+    pub routines: Vec<String>,
+    /// `LIMIT`/`OFFSET` clauses inside the query (not at its root).
+    pub inner_limits: usize,
+}
+
+impl Nondeterminism {
+    /// Calls that block every proof: per-row volatility, approximations, sampling.
+    pub fn blocking(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.extend(self.per_row.iter().map(|s| format!("volatile call {s}")));
+        out.extend(
+            self.approximate
+                .iter()
+                .map(|s| format!("approximate aggregate {s}")),
+        );
+        out.extend(
+            self.order_dependent
+                .iter()
+                .map(|s| format!("order-dependent aggregate {s}")),
+        );
+        if self.sampling {
+            out.push("TABLESAMPLE picks random rows".to_string());
+        }
+        out
+    }
+}
+
+/// Whether an order-dependent aggregate is decided anyway: `ARRAY_AGG(x ORDER BY x)` orders by
+/// every value it collects, so ties hold identical values.
+fn order_decides(f: &Function) -> bool {
+    let name = f.upper_name();
+    if !matches!(
+        name.as_str(),
+        "ARRAY_AGG" | "STRING_AGG" | "ARRAY_CONCAT_AGG"
+    ) || f.order_by.is_empty()
+    {
+        return false;
+    }
+    let first = match f.args.first() {
+        Some(FunctionArg::Expr(e)) => e.unnested(),
+        _ => return false,
+    };
+    f.order_by.iter().any(|o| o.expr.unnested() == first)
+}
+
+struct Scanner<'a> {
+    found: &'a mut Nondeterminism,
+}
+
+impl Visitor for Scanner<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        let Expr::Function(f) = expr else { return };
+        let name = f.upper_name();
+        let text = kumosql_sql::expr_to_sql(expr);
+        if f.over.is_some() {
+            let base = base_name(&name);
+            if POSITIONAL_WINDOWS.contains(&base) {
+                self.found.positional_windows.push(text);
+                return;
+            }
+            if let Some(WindowType::Spec(spec)) = &f.over {
+                if spec
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.units == FrameUnits::Rows)
+                    && !spec.order_by.is_empty()
+                {
+                    self.found.row_frames.push(text);
+                    return;
+                }
+            }
+            if matches!(f.over, Some(WindowType::Named(_))) {
+                // a named window could hide any frame: treat as positional
+                self.found.positional_windows.push(text);
+                return;
+            }
+        }
+        match classify(&name) {
+            Volatility::PerRow => self.found.per_row.push(text),
+            Volatility::StablePerQuery => self.found.stable.push(text),
+            Volatility::OrderDependent => {
+                if !order_decides(f) {
+                    self.found.order_dependent.push(text)
+                }
+            }
+            Volatility::Approximate => self.found.approximate.push(text),
+            Volatility::Routine => self.found.routines.push(name),
+            Volatility::Deterministic => {}
+        }
+    }
+
+    fn visit_table_factor(&mut self, factor: &TableFactor) {
+        if let TableFactor::Table {
+            sample: Some(_), ..
+        }
+        | TableFactor::Derived {
+            sample: Some(_), ..
+        } = factor
+        {
+            self.found.sampling = true;
+        }
+    }
+
+    fn visit_query(&mut self, query: &Query) {
+        for pipe in &query.pipes {
+            if matches!(pipe, PipeOperator::TableSample(_)) {
+                self.found.sampling = true;
+            }
+        }
+    }
+}
+
+/// Scan a whole query (subqueries and CTEs included).
+pub fn scan_query(query: &Query) -> Nondeterminism {
+    let mut found = Nondeterminism::default();
+    walk_query(query, &mut Scanner { found: &mut found });
+    found.inner_limits = count_inner_limits(query, true);
+    found
+}
+
+/// Scan one expression.
+pub fn scan_expr(expr: &Expr) -> Nondeterminism {
+    let mut found = Nondeterminism::default();
+    walk_expr(expr, &mut Scanner { found: &mut found });
+    found
+}
+
+fn count_inner_limits(query: &Query, root: bool) -> usize {
+    struct Limits(usize, bool);
+    impl Visitor for Limits {
+        fn visit_query(&mut self, query: &Query) {
+            if self.1 {
+                self.1 = false;
+                return;
+            }
+            if query.limit.is_some()
+                || query
+                    .pipes
+                    .iter()
+                    .any(|p| matches!(p, PipeOperator::Limit(_)))
+            {
+                self.0 += 1;
+            }
+        }
+    }
+    let mut v = Limits(0, root);
+    walk_query(query, &mut v);
+    v.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumosql_sql::parse_query;
+
+    #[test]
+    fn classifies_calls() {
+        let q = parse_query(
+            "SELECT RAND(), CURRENT_DATE, ANY_VALUE(x), ARRAY_AGG(x ORDER BY x), APPROX_COUNT_DISTINCT(y), my_ds.f(x), ROW_NUMBER() OVER (ORDER BY x) FROM t TABLESAMPLE SYSTEM (10 PERCENT)",
+        )
+        .unwrap();
+        let n = scan_query(&q);
+        assert_eq!(n.per_row.len(), 1);
+        assert_eq!(n.stable.len(), 1);
+        assert_eq!(n.order_dependent, vec!["ANY_VALUE(x)".to_string()]);
+        assert_eq!(n.approximate.len(), 1);
+        assert_eq!(n.routines, vec!["MY_DS.F".to_string()]);
+        assert_eq!(n.positional_windows.len(), 1);
+        assert!(n.sampling);
+        assert!(!n.blocking().is_empty());
+    }
+
+    #[test]
+    fn deterministic_query_is_clear() {
+        let q = parse_query("SELECT a, COUNT(*), SUM(b) FROM t WHERE c > 1 GROUP BY a").unwrap();
+        let n = scan_query(&q);
+        assert!(n.blocking().is_empty());
+        assert!(n.routines.is_empty());
+    }
+
+    #[test]
+    fn inner_limits_are_counted() {
+        let q = parse_query("SELECT * FROM (SELECT a FROM t LIMIT 5) LIMIT 3").unwrap();
+        assert_eq!(scan_query(&q).inner_limits, 1);
+    }
+}
