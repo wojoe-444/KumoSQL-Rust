@@ -293,9 +293,11 @@ fn completeness_and_report() {
     assert!(report["graph"]["edges"].as_array().unwrap().len() >= 6);
     assert!(report["coverage"]["statements_total"].as_u64().unwrap() >= 6);
     let completeness = p.completeness();
-    for gap in completeness.blocking() {
-        panic!("unexpected blocking gap: {gap:?}");
-    }
+    let blocking: Vec<_> = completeness.blocking().collect();
+    assert!(
+        blocking.is_empty(),
+        "unexpected blocking gaps: {blocking:?}"
+    );
     assert!(completeness.complete);
 }
 
