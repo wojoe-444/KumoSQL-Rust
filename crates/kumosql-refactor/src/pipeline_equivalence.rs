@@ -582,3 +582,127 @@ pub fn prove_queries(
 pub fn model_map(pipeline: &Pipeline) -> BTreeMap<String, Model> {
     pipeline.models.clone()
 }
+
+// ------------------------------------------------------------------ saved equivalences and the crosswalk
+
+/// The saved `equal` declarations (in the data folder `dir`, as
+/// [`kumosql_analysis::equivalences`] keeps them) that a layer proof can assume, and why each
+/// other one is left out.
+///
+/// A [`Equivalence`] says two tables hold the same rows under the same column names, so only a
+/// whole-table declaration whose listed pairs keep their names (or that lists none) becomes one:
+/// its `left` is the representative, and reads of `right` are rewritten to it. A declaration of
+/// renamed or of only some columns needs a column-level rewrite this prover does not do, so it is
+/// left out (the proof may stay unknown, never wrong). `differs` and `missing` records are never
+/// read: [`kumosql_analysis::equivalences::load`] returns `equal` entries only.
+pub fn saved_declarations(dir: &std::path::Path) -> (Vec<Equivalence>, Vec<String>) {
+    let mut usable = Vec::new();
+    let mut skipped = Vec::new();
+    for item in kumosql_analysis::equivalences::load(dir) {
+        let (Some(left), Some(right)) = (&item.left, &item.right) else {
+            continue;
+        };
+        let same_names = item.columns.iter().all(|(a, b)| a == b);
+        if item.whole && same_names {
+            usable.push(Equivalence::new(left, right));
+        } else {
+            skipped.push(format!(
+                "{} is not assumed by layer proofs: only a whole-table declaration with unchanged column names is",
+                item.label()
+            ));
+        }
+    }
+    (usable, skipped)
+}
+
+/// `equivalence list`: the saved entries as JSON, each with its `label`; with `table` or `column`
+/// the matching entries as [`kumosql_analysis::equivalences::lookup`] lists them.
+pub fn equivalence_list(
+    dir: &std::path::Path,
+    status: Option<&str>,
+    table: Option<&str>,
+    column: Option<&str>,
+) -> Result<Value, String> {
+    use kumosql_analysis::equivalences as saved;
+    if table.is_some() || column.is_some() {
+        return saved::lookup_saved(dir, table, column, status)
+            .map(Value::Array)
+            .map_err(|e| e.to_string());
+    }
+    if let Some(s) = status {
+        saved::status(&json!(s)).map_err(|e| e.to_string())?;
+    }
+    Ok(Value::Array(
+        saved::load_all(dir)
+            .iter()
+            .filter(|e| status.map_or(true, |s| e.status.eq_ignore_ascii_case(s)))
+            .map(|e| {
+                let mut v = e.to_json();
+                v["label"] = json!(e.label());
+                v
+            })
+            .collect(),
+    ))
+}
+
+/// `equivalence add LEFT RIGHT [LEFTCOL=RIGHTCOL ...]`: save one entry. `-` names no table (with
+/// `status` `missing`), and `LEFTCOL=` or `=RIGHTCOL` a column with no counterpart.
+#[allow(clippy::too_many_arguments)]
+pub fn equivalence_add(
+    dir: &std::path::Path,
+    left: &str,
+    right: &str,
+    columns: &[String],
+    whole: bool,
+    status: &str,
+    explanation: Option<&str>,
+    evidence: Option<&str>,
+    verified_at: Option<&str>,
+) -> Result<kumosql_analysis::equivalences::Equivalence, String> {
+    let mut pairs = Vec::new();
+    for pair in columns {
+        let (a, b) = pair
+            .split_once('=')
+            .ok_or("write column pairs as LEFTCOL=RIGHTCOL")?;
+        pairs.push(json!([a.trim(), b.trim()]));
+    }
+    let item = json!({
+        "left": left, "right": right, "columns": pairs, "whole": whole, "status": status,
+        "explanation": explanation, "evidence": evidence, "verified_at": verified_at,
+    });
+    kumosql_analysis::equivalences::add(dir, &item).map_err(|e| e.to_string())
+}
+
+/// `equivalence remove RIGHT [--left LEFT] [--status S]`: without `status`, every status.
+pub fn equivalence_remove(
+    dir: &std::path::Path,
+    right: &str,
+    left: Option<&str>,
+    status: Option<&str>,
+) -> Result<bool, String> {
+    kumosql_analysis::equivalences::remove(dir, right, left, status).map_err(|e| e.to_string())
+}
+
+/// `equivalence suggest --left SPEC --right SPEC`: ranked crosswalk candidates between two sets
+/// of tables of `pipeline`, with how each spec was matched (`selection`). Reads only: nothing is
+/// saved, and the saved entries of `dir` only inform the meanings and `already_declared`.
+pub fn equivalence_suggest(
+    pipeline: &Pipeline,
+    left_specs: &[String],
+    right_specs: &[String],
+    dir: &std::path::Path,
+    top: Option<usize>,
+    min_score: f64,
+) -> Result<Value, String> {
+    use kumosql_analysis::crosswalk;
+    let (lefts, left_how) = crosswalk::select_tables(pipeline, left_specs)?;
+    let (rights, right_how) = crosswalk::select_tables(pipeline, right_specs)?;
+    let options = crosswalk::SuggestOptions {
+        top,
+        min_score,
+        ..crosswalk::SuggestOptions::saved(dir)
+    };
+    let mut result = crosswalk::suggest_crosswalk(pipeline, &lefts, &rights, &options)?;
+    result["selection"] = json!({"left": left_how, "right": right_how});
+    Ok(result)
+}

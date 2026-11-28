@@ -24,7 +24,7 @@
 //! says how to narrow it, never sent unchecked.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumosql_sql::ast::*;
@@ -88,9 +88,15 @@ fn q(name: &str) -> String {
 }
 
 fn readonly(sql: &str, what: &str) -> Result<(), ReconcileError> {
+    readonly_with(sql, what, NARROW)
+}
+
+/// The check every query KumoSQL runs passes, with its length limit stated plainly (and `narrow`,
+/// how to shorten the query) when that is what fails.
+pub(crate) fn readonly_with(sql: &str, what: &str, narrow: &str) -> Result<(), ReconcileError> {
     if sql.chars().count() > kumosql_sql::validation::MAX_READONLY_QUERY_CHARS {
         return Err(invalid(format!(
-            "{what} would be {} characters, over the 20,000-character limit for a read-only query. {NARROW}",
+            "{what} would be {} characters, over the 20,000-character limit for a read-only query. {narrow}",
             sql.chars().count()
         )));
     }
@@ -335,7 +341,16 @@ pub fn resolve_input(
     executor: &dyn Executor,
     side: &str,
 ) -> Result<Input, ReconcileError> {
-    let flag = format!("--{side}");
+    resolve_input_as(spec, executor, &format!("--{side}"))
+}
+
+/// [`resolve_input`], naming the input `flag` in messages (`TABLE`, `--join`, ...).
+pub fn resolve_input_as(
+    spec: &str,
+    executor: &dyn Executor,
+    flag: &str,
+) -> Result<Input, ReconcileError> {
+    let flag = flag.to_string();
     let text = spec.trim();
     if text.is_empty() {
         return Err(invalid(format!(
@@ -400,6 +415,20 @@ pub struct Crosswalk {
     pub source: String,
     pub links: Vec<Link>,
     pub notes: Vec<String>,
+    /// What to read again once the two sides' table names are known ([`plan_reconcile`] does):
+    /// a crosswalk read before the tables were named, or `saved`.
+    #[serde(skip)]
+    pub pending: Option<PendingCrosswalk>,
+}
+
+/// A crosswalk [`plan_reconcile`] finishes reading with the two sides' table names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingCrosswalk {
+    /// Crosswalk data whose entries name tables: entries for other tables are skipped and entries
+    /// for the two tables the other way round are reversed.
+    Data(Json),
+    /// Every saved entry for the two tables, in this data folder.
+    Saved(PathBuf),
 }
 
 fn table_parts(name: &str) -> Vec<String> {
@@ -412,6 +441,7 @@ fn table_parts(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `orders` matches `proj.ds.orders`: the shorter name is a suffix of the longer one.
 fn tables_match(a: &str, b: &str) -> bool {
     let (pa, pb) = (table_parts(a), table_parts(b));
     if pa.is_empty() || pb.is_empty() {
@@ -421,95 +451,378 @@ fn tables_match(a: &str, b: &str) -> bool {
     pa[pa.len() - n..] == pb[pb.len() - n..]
 }
 
-/// A crosswalk from data: a list of `{left, right, status?, explanation?}` links, or a mapping
-/// with `links` (and optional `left_table` / `right_table`, checked against the sides).
+fn column_name(value: Option<&Json>, place: &str) -> Result<Option<String>, ReconcileError> {
+    match value {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(s)) if !s.trim().is_empty() => {
+            Ok(Some(s.trim().trim_matches('`').to_string()))
+        }
+        _ => Err(invalid(format!("{place}: a column must be a name or null"))),
+    }
+}
+
+fn entry_text(
+    entry: &serde_json::Map<String, Json>,
+    key: &str,
+    place: &str,
+) -> Result<String, ReconcileError> {
+    match entry.get(key) {
+        None | Some(Json::Null) => Ok(String::new()),
+        Some(Json::String(s)) => Ok(s.clone()),
+        Some(_) => Err(invalid(format!(
+            "{place}: status and explanation must be text"
+        ))),
+    }
+}
+
+fn link_of(
+    item: &Json,
+    place: &str,
+    status: &str,
+    explanation: &str,
+) -> Result<Link, ReconcileError> {
+    let (left, right, own_status, own_explanation) = match item {
+        Json::Array(pair) if (1..=2).contains(&pair.len()) => (
+            column_name(pair.first(), place)?,
+            column_name(pair.get(1), place)?,
+            String::new(),
+            String::new(),
+        ),
+        Json::Object(map) => {
+            let pick = |a: &str, b: &str| map.get(a).or_else(|| map.get(b));
+            (
+                column_name(pick("left", "left_column"), place)?,
+                column_name(pick("right", "right_column"), place)?,
+                entry_text(map, "status", place)?,
+                entry_text(map, "explanation", place)?,
+            )
+        }
+        _ => {
+            return Err(invalid(format!(
+                "{place}: a column pair is [left, right] or {{left: ..., right: ...}}"
+            )))
+        }
+    };
+    if left.is_none() && right.is_none() {
+        return Err(invalid(format!("{place}: a column pair names no column")));
+    }
+    let status = if own_status.is_empty() {
+        status
+    } else {
+        &own_status
+    };
+    let explanation = if own_explanation.is_empty() {
+        explanation
+    } else {
+        &own_explanation
+    };
+    Ok(Link {
+        left,
+        right,
+        status: status.trim().to_string(),
+        explanation: explanation.trim().to_string(),
+    })
+}
+
+/// A crosswalk from data already read.
+///
+/// The data is a list of entries `{left: table, right: table, columns: [[left_col, right_col],
+/// ...], status, explanation}` (an entry for other tables is skipped; one for the tables the other
+/// way round is reversed), a list of column links `{left: col, right: col, status, explanation}`,
+/// a mapping with a `crosswalk` list of entries or a `columns` list (one entry), or a plain
+/// `{left_col: right_col}` mapping. A column whose status is `missing`, or whose partner is null,
+/// is skipped, not compared. The JSON that `equivalence list` prints is such a list. A mapping
+/// with a `links` list (and optional `left_table` / `right_table`) is read too.
+///
+/// Read before the two tables are known (`left_table` and `right_table` `None`), entries that
+/// name tables apply unchecked; the crosswalk keeps its data, so [`plan_reconcile`] reads it again
+/// with the sides' table names.
 pub fn crosswalk_from_data(
     data: &Json,
     source: &str,
     left_table: Option<&str>,
     right_table: Option<&str>,
 ) -> Result<Crosswalk, ReconcileError> {
+    let shape = || {
+        invalid(format!(
+            "crosswalk {source}: expected a list of entries or a {{left column: right column}} mapping"
+        ))
+    };
     let mut notes = Vec::new();
-    let items = match data {
+    let entries: Vec<Json> = match data {
         Json::Array(items) => items.clone(),
         Json::Object(map) => {
-            for (key, given) in [("left_table", left_table), ("right_table", right_table)] {
-                if let (Some(Json::String(declared)), Some(given)) = (map.get(key), given) {
-                    if !tables_match(declared, given) {
-                        notes.push(format!(
-                            "the crosswalk is for {key} {declared}, not {given}"
-                        ));
+            if let Some(Json::Array(items)) = map.get("crosswalk") {
+                items.clone()
+            } else if let Some(Json::Array(links)) = map.get("links") {
+                for (key, given) in [("left_table", left_table), ("right_table", right_table)] {
+                    if let (Some(Json::String(declared)), Some(given)) = (map.get(key), given) {
+                        if !tables_match(declared, given) {
+                            notes.push(format!(
+                                "the crosswalk is for {key} {declared}, not {given}"
+                            ));
+                        }
                     }
                 }
-            }
-            match map.get("links").or_else(|| map.get("columns")) {
-                Some(Json::Array(items)) => items.clone(),
-                _ => {
-                    return Err(invalid(
-                        "a crosswalk is a list of links or a mapping with a `links` list",
-                    ))
-                }
+                links.clone()
+            } else if matches!(map.get("columns"), Some(Json::Array(_))) {
+                vec![data.clone()]
+            } else if map.values().all(|v| v.is_null() || v.is_string()) {
+                vec![json!({"columns": map.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()})]
+            } else {
+                return Err(shape());
             }
         }
-        _ => {
-            return Err(invalid(
-                "a crosswalk is a list of links or a mapping with a `links` list",
-            ))
-        }
+        _ => return Err(shape()),
     };
     let mut links = Vec::new();
-    for (i, item) in items.iter().enumerate() {
-        let Json::Object(m) = item else {
-            return Err(invalid(format!(
-                "crosswalk link {} must be a mapping with left and right",
-                i + 1
-            )));
+    let (mut skipped, mut unchecked) = (0usize, 0usize);
+    for (index, entry) in entries.iter().enumerate() {
+        let place = format!("crosswalk {source}, entry {}", index + 1);
+        let Json::Object(map) = entry else {
+            return Err(invalid(format!("{place} must be a mapping")));
         };
-        let text = |k: &str| {
-            m.get(k)
+        let Some(Json::Array(columns)) = map.get("columns") else {
+            // A column link on its own: {left: col, right: col}.
+            links.push(link_of(entry, &place, "", "")?);
+            continue;
+        };
+        let status = entry_text(map, "status", &place)?;
+        let explanation = entry_text(map, "explanation", &place)?;
+        let named = |k: &str| {
+            map.get(k)
                 .and_then(Json::as_str)
-                .map(|s| s.trim().trim_matches('`').to_string())
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.trim().is_empty())
         };
-        links.push(Link {
-            left: text("left"),
-            right: text("right"),
-            status: text("status").unwrap_or_default(),
-            explanation: text("explanation").unwrap_or_default(),
-        });
+        let mut swap = false;
+        if let (Some(a), Some(b)) = (named("left"), named("right")) {
+            match (left_table, right_table) {
+                (Some(l), Some(r)) => {
+                    if tables_match(a, l) && tables_match(b, r) {
+                        swap = false;
+                    } else if tables_match(a, r) && tables_match(b, l) {
+                        swap = true;
+                    } else {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+                _ => unchecked += 1,
+            }
+        }
+        for (number, item) in columns.iter().enumerate() {
+            let link = link_of(
+                item,
+                &format!("{place}, column {}", number + 1),
+                &status,
+                &explanation,
+            )?;
+            links.push(if swap {
+                Link {
+                    left: link.right,
+                    right: link.left,
+                    ..link
+                }
+            } else {
+                link
+            });
+        }
     }
+    if skipped > 0 {
+        notes.push(format!(
+            "{skipped} crosswalk entr{} for other tables did not apply",
+            if skipped == 1 { "y" } else { "ies" }
+        ));
+    }
+    if unchecked > 0 {
+        notes.push("the crosswalk names tables, but --left or --right is a query: its column pairs were applied without checking the table names".into());
+    }
+    let pending = (unchecked > 0 && left_table.is_none() && right_table.is_none())
+        .then(|| PendingCrosswalk::Data(data.clone()));
     Ok(Crosswalk {
         source: source.into(),
         links,
         notes,
+        pending,
     })
 }
 
-/// A crosswalk from a `.json` / `.yml` / `.yaml` file.
+/// Every saved entry for these two tables ([`crate::equivalences::load_all`] in the data folder
+/// `dir`), read as a crosswalk file reads its entries.
+///
+/// `equal` and `differs` pairs are compared under their mapped names, a `differs` or `missing`
+/// entry's `explanation` names the rule for its columns, and `missing` columns are skipped. An
+/// entry saved the other way round is reversed. Nothing here changes what a proof reads: proofs
+/// take `equal` declarations only. A short name that matches saved entries for more than one
+/// pair of tables is an error, never a guess.
+pub fn saved_crosswalk(
+    dir: &Path,
+    left_table: Option<&str>,
+    right_table: Option<&str>,
+) -> Result<Crosswalk, ReconcileError> {
+    let (Some(left_table), Some(right_table)) = (left_table, right_table) else {
+        return Ok(Crosswalk {
+            source: "saved".into(),
+            notes: vec![
+                "saved equivalences name tables; --left or --right is a query, so none applied"
+                    .into(),
+            ],
+            ..Crosswalk::default()
+        });
+    };
+    let mut links = Vec::new();
+    let mut notes = Vec::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for item in crate::equivalences::load_all(dir) {
+        if item.lonely() {
+            // A table recorded as having no counterpart: nothing to map, but worth saying.
+            let named = item.left.clone().or(item.right.clone()).unwrap_or_default();
+            if tables_match(&named, left_table) || tables_match(&named, right_table) {
+                notes.push(format!(
+                    "the saved crosswalk records {named} as having no counterpart"
+                ));
+            }
+            continue;
+        }
+        let (a, b) = (
+            item.left.clone().unwrap_or_default(),
+            item.right.clone().unwrap_or_default(),
+        );
+        let swap = if tables_match(&a, left_table) && tables_match(&b, right_table) {
+            false
+        } else if tables_match(&a, right_table) && tables_match(&b, left_table) {
+            true
+        } else {
+            continue;
+        };
+        let pair = if swap { (b, a) } else { (a, b) };
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+        let explanation = item.explanation.clone().unwrap_or_default();
+        for (x, y) in &item.columns {
+            let (left, right) = if swap {
+                (y.clone(), x.clone())
+            } else {
+                (x.clone(), y.clone())
+            };
+            links.push(Link {
+                left,
+                right,
+                status: item.status.clone(),
+                explanation: explanation.clone(),
+            });
+        }
+        let label = item.label();
+        notes.push(match item.status.as_str() {
+            "equal" => format!("columns mapped by the saved equivalence {label}"),
+            "missing" => format!("columns skipped by the saved crosswalk record {label}"),
+            _ if !item.columns.is_empty() => {
+                format!("columns mapped by the saved crosswalk record {label}")
+            }
+            _ => format!("the saved crosswalk record {label} says the tables correspond but hold different rows"),
+        });
+    }
+    if pairs.len() > 1 {
+        let named = pairs
+            .iter()
+            .map(|(a, b)| format!("{a} and {b}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(invalid(format!(
+            "--map saved: {left_table} and {right_table} match saved entries for more than one pair of tables ({named}); give --left and --right as full project.dataset.table names"
+        )));
+    }
+    if pairs.is_empty() {
+        notes.push("no saved equivalence or crosswalk record links these two tables; columns are matched by name".into());
+    }
+    Ok(Crosswalk {
+        source: "saved".into(),
+        links,
+        notes,
+        pending: None,
+    })
+}
+
+/// A crosswalk from a `.json` / `.yml` / `.yaml` file, or `saved` (every saved entry for the two
+/// tables in KumoSQL's data folder, `KUMOSQL_HOME`; see [`saved_crosswalk`]).
+///
+/// Without the table names, `saved` (and a file whose entries name tables) is finished by
+/// [`plan_reconcile`] once the sides are resolved.
 pub fn load_crosswalk(
     path: &Path,
     left_table: Option<&str>,
     right_table: Option<&str>,
 ) -> Result<Crosswalk, ReconcileError> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
-        invalid(format!(
-            "the crosswalk {} cannot be read ({e})",
-            path.display()
-        ))
-    })?;
+    load_crosswalk_spec(
+        &path.to_string_lossy(),
+        &kumosql_core::paths::data_dir(),
+        left_table,
+        right_table,
+    )
+}
+
+/// [`load_crosswalk`] with the data folder `saved` reads from given explicitly.
+pub fn load_crosswalk_spec(
+    spec: &str,
+    data_dir: &Path,
+    left_table: Option<&str>,
+    right_table: Option<&str>,
+) -> Result<Crosswalk, ReconcileError> {
+    let text = spec.trim();
+    if text.eq_ignore_ascii_case("saved") {
+        if left_table.is_none() && right_table.is_none() {
+            return Ok(Crosswalk {
+                source: "saved".into(),
+                pending: Some(PendingCrosswalk::Saved(data_dir.to_path_buf())),
+                ..Crosswalk::default()
+            });
+        }
+        return saved_crosswalk(data_dir, left_table, right_table);
+    }
+    let path = Path::new(text);
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
+    if !matches!(ext.as_str(), "json" | "yml" | "yaml") {
+        return Err(invalid(
+            "--map takes a .yml, .yaml or .json crosswalk file, or `saved`",
+        ));
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| invalid(format!("the crosswalk {text} cannot be read ({e})")))?;
+    let raw = raw.trim_start_matches('\u{feff}');
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| text.to_string());
     let data: Json = if ext == "json" {
-        serde_json::from_str(&text).map_err(|_| invalid("the crosswalk is not valid JSON"))?
+        serde_json::from_str(raw)
+            .map_err(|_| invalid(format!("the crosswalk {file_name} is not valid JSON")))?
     } else {
-        let y: serde_yaml::Value =
-            serde_yaml::from_str(&text).map_err(|_| invalid("the crosswalk is not valid YAML"))?;
-        serde_json::to_value(y).map_err(|_| invalid("the crosswalk is not valid YAML"))?
+        let y: serde_yaml::Value = serde_yaml::from_str(raw)
+            .map_err(|_| invalid(format!("the crosswalk {file_name} is not valid YAML")))?;
+        serde_json::to_value(y)
+            .map_err(|_| invalid(format!("the crosswalk {file_name} is not valid YAML")))?
     };
-    crosswalk_from_data(&data, &path.display().to_string(), left_table, right_table)
+    crosswalk_from_data(&data, &file_name, left_table, right_table)
+}
+
+/// `walk` finished with the two sides' table names (see [`Crosswalk::pending`]).
+pub fn resolve_crosswalk(
+    walk: &Crosswalk,
+    left_table: Option<&str>,
+    right_table: Option<&str>,
+) -> Result<Crosswalk, ReconcileError> {
+    match &walk.pending {
+        Some(PendingCrosswalk::Saved(dir)) => saved_crosswalk(dir, left_table, right_table),
+        Some(PendingCrosswalk::Data(data)) if left_table.is_some() || right_table.is_some() => {
+            crosswalk_from_data(data, &walk.source, left_table, right_table)
+        }
+        _ => Ok(walk.clone()),
+    }
 }
 
 // ------------------------------------------------------------------ the plan
@@ -952,7 +1265,7 @@ fn rule_sql(
     })
 }
 
-fn listed(columns: &[Column]) -> String {
+pub(crate) fn listed(columns: &[Column]) -> String {
     let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).take(30).collect();
     if names.is_empty() {
         "no columns".into()
@@ -1150,18 +1463,15 @@ pub fn plan_reconcile(
     let lin = resolve_input(left, executor.as_executor(), "left")?;
     let rin = resolve_input(right, executor.as_executor(), "right")?;
     let key_specs = key_specs(keys)?;
+    let walk = options
+        .crosswalk
+        .as_ref()
+        .map(|w| resolve_crosswalk(w, lin.table.as_deref(), rin.table.as_deref()))
+        .transpose()?;
     let lcols = executor.columns(&lin.source)?;
     let rcols = executor.columns(&rin.source)?;
-    let mut notes: Vec<String> = options
-        .crosswalk
-        .as_ref()
-        .map(|w| w.notes.clone())
-        .unwrap_or_default();
-    let links: Vec<Link> = options
-        .crosswalk
-        .as_ref()
-        .map(|w| w.links.clone())
-        .unwrap_or_default();
+    let mut notes: Vec<String> = walk.as_ref().map(|w| w.notes.clone()).unwrap_or_default();
+    let links: Vec<Link> = walk.as_ref().map(|w| w.links.clone()).unwrap_or_default();
     let mut mapping: BTreeMap<String, String> = BTreeMap::new();
     for link in links.iter().filter(|l| !l.missing()) {
         let (l, r) = (
@@ -1487,7 +1797,7 @@ pub fn plan_reconcile(
         include_samples: options.include_samples,
         sample_limit: options.sample_limit,
         standalone: options.standalone,
-        crosswalk: options.crosswalk.as_ref().map(|w| w.source.clone()),
+        crosswalk: walk.as_ref().map(|w| w.source.clone()),
         sql: String::new(),
         differs,
         comparisons,
@@ -1547,6 +1857,10 @@ pub struct ReconcileResult {
     pub estimated_bytes: Option<u64>,
     pub bytes_billed: Option<u64>,
     pub notes: Vec<String>,
+    /// Timestamp columns that look like load times ([`crate::audit_columns`]): `--ignore`
+    /// candidates, never applied.
+    #[serde(default)]
+    pub audit_column_suggestions: Vec<Json>,
 }
 
 impl ReconcileResult {
@@ -1567,7 +1881,7 @@ impl ReconcileResult {
     }
 }
 
-fn int(v: Option<&Json>) -> u64 {
+pub(crate) fn int(v: Option<&Json>) -> u64 {
     match v {
         Some(Json::Number(n)) => n
             .as_u64()
@@ -1578,7 +1892,7 @@ fn int(v: Option<&Json>) -> u64 {
     }
 }
 
-fn keys_of(v: Option<&Json>) -> Json {
+pub(crate) fn keys_of(v: Option<&Json>) -> Json {
     match v {
         Some(Json::String(s)) => serde_json::from_str::<Json>(s)
             .ok()
@@ -1607,6 +1921,25 @@ fn result_of(
         .enumerate()
         .map(|(i, (a, _))| (a.name.clone(), n(&format!("c{i}"))))
         .collect();
+    let audit_column_suggestions = crate::audit_columns::propose_from_reconcile(
+        &plan
+            .compared
+            .iter()
+            .map(|(a, b)| {
+                let kind = if a.r#type.is_empty() {
+                    &b.r#type
+                } else {
+                    &a.r#type
+                };
+                (a.name.clone(), kind.clone())
+            })
+            .collect::<Vec<_>>(),
+        &column_counts.iter().cloned().collect(),
+        n("both_sides"),
+        crate::audit_columns::DEFAULT_SHARE,
+        crate::audit_columns::MIN_ROWS,
+    )
+    .unwrap_or_default();
     let unexplained_counts: Vec<(String, u64)> = plan
         .compared
         .iter()
@@ -1712,6 +2045,7 @@ fn result_of(
         estimated_bytes: executor.estimated_bytes(),
         bytes_billed: executor.bytes_billed(),
         notes,
+        audit_column_suggestions,
     }
 }
 

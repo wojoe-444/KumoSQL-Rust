@@ -24,7 +24,13 @@
 //!   CSV/TSV/JSON profiling, saved profiles and key observations), [`fingerprint`] (cheap
 //!   before/after output comparison SQL), [`reconcile`] and [`reconcile_rules`] (one keyed
 //!   `FULL OUTER JOIN` reconciliation with tolerances, nested-value comparison and named
-//!   known-difference rules, including rules emitted from the prover's difference surface).
+//!   known-difference rules, including rules emitted from the prover's difference surface),
+//!   [`join_sql`] and [`key_check`] (is this a key, and how far does a proposed join fan out, in
+//!   one grouped query), and [`audit_columns`] (load timestamps proposed from snapshots,
+//!   fingerprint comparisons and reconcile counts; never applied).
+//! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
+//!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
+//!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
 //!
 //! Engineering rules, as everywhere in KumoSQL: unknown is preferred to wrong (every unknown
 //! carries its reason), every generated warehouse query is one read-only SELECT checked by
@@ -33,12 +39,17 @@
 
 #![allow(clippy::type_complexity)]
 
+pub mod audit_columns;
+pub mod crosswalk;
 pub mod data_profile;
 pub mod duplicates;
+pub mod equivalences;
 pub mod expression_search;
 pub mod fingerprint;
 pub mod incremental;
+pub mod join_sql;
 pub mod joinorder;
+pub mod key_check;
 pub mod model_reuse;
 pub mod overlap;
 pub mod reconcile;

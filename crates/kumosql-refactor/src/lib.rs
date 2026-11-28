@@ -15,6 +15,8 @@
 //!   [`opportunities`], [`proposal_readiness`], [`live_insights`]): measured cost attributed to graph
 //!   nodes (measured and estimated figures never mixed, a missing measurement never read as zero),
 //!   a calibrated cost model, view selection over proven candidates only, and a savings ledger.
+//!   [`incremental_fit`] advises which full-refresh tables could become incremental (a pattern per
+//!   parent, or named blockers), with cost figures in the savings ledger's terms.
 //! * **Change reports** ([`change_report`], [`ci_check`], [`query_sources`]): two snapshots compared
 //!   model by model with the rewrite verifier's evidence label, and a conservative CI conclusion.
 //! * **Verified refactors** ([`pipeline_equivalence`], [`refactor`], [`consolidate`],
@@ -59,6 +61,7 @@ pub mod change_report;
 pub mod ci_check;
 pub mod cost_model;
 pub mod costs;
+pub mod incremental_fit;
 pub mod live_insights;
 pub mod materialization;
 pub mod observed_usage;
