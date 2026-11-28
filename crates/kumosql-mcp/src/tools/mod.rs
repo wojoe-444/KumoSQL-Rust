@@ -1,9 +1,10 @@
-//! The 14 questions, in the order `tools/list` gives them.
+//! The 24 questions, in the order `tools/list` gives them.
 //!
 //! Each tool is one function that takes the loaded [`Project`] and the checked [`Args`] and
 //! returns an [`Answer`]; the registry bounds its size. A tool never writes into the project and
 //! never reaches a database unless its arguments ask for it. What it cannot determine goes under
-//! `unknown` with the reason, and the last thing in an answer is a next step.
+//! `unknown` with the reason, and the last thing in an answer is a next step. The asset-index
+//! questions ([`assets`]) can also answer from an index file alone, with no project loaded.
 //!
 //! [`Project`]: crate::project::Project
 //! [`Args`]: crate::registry::Args
@@ -14,6 +15,7 @@ use kumosql_pipeline::{ColumnFilter, FilterEffect, FilterKind};
 use crate::answer::clip;
 use crate::registry::Tool;
 
+pub mod assets;
 pub mod check_query;
 pub mod clean;
 pub mod compare;
@@ -24,17 +26,19 @@ pub mod find_tables;
 pub mod impact;
 pub mod join_profile;
 pub mod list;
+pub mod malloy;
 pub mod profile;
 pub mod project_checks;
+pub mod reconcile;
 pub mod rows;
 pub mod trace;
 
 /// Most items one call hands to the size bound.
 pub const PAGE: usize = 200;
 
-/// Every tool, in `tools/list` order.
+/// Every tool, in `tools/list` order (the order of the reference's `TOOL_MODULES`).
 pub fn all() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         describe::tool(),
         trace::tool(),
         impact::tool(),
@@ -49,7 +53,11 @@ pub fn all() -> Vec<Tool> {
         join_profile::tool(),
         rows::tool(),
         deployed::tool(),
-    ]
+    ];
+    tools.extend(assets::tools());
+    tools.push(malloy::tool());
+    tools.extend(reconcile::tools());
+    tools
 }
 
 pub fn kind_name(kind: FilterKind) -> &'static str {

@@ -55,6 +55,7 @@ outside the project, so check_query judges later joins of these tables from it. 
         required: &["left", "right", "keys"],
         open_world: true,
         run,
+        assets: None,
     }
 }
 

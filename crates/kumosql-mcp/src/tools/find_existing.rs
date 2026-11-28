@@ -31,7 +31,8 @@ pub fn tool() -> Tool {
         description: "Does a table for this already exist, or one I can roll up? Compares what a table of the project (or a proposed query) \
 means, at which grain and over which rows, with every other table. When nothing can be compared it says so in a few lines and names \
 what blocks the comparison. With expression=... it instead finds every model that computes a SQL expression or CASE ladder, as copies \
-grouped into variants with what differs.",
+grouped into variants with what differs. With term=... it lists every definition of one column name (a business term such as revenue) \
+across models and Malloy fields, and how they differ.",
         properties: vec![
             ("table", string("A table of the project to look for duplicates and roll-up sources of.")),
             ("sql", string("Or a proposed SELECT query, written against the project's tables.")),
@@ -39,22 +40,36 @@ grouped into variants with what differs.",
                 "expression",
                 string("Or one SQL expression or CASE ladder: which models compute it, grouped into variants with what differs (alias, qualifier, spacing and, where order cannot matter, branch order are ignored)."),
             ),
+            (
+                "term",
+                string("Or one column name, such as revenue: each distinct definition of it (meaning, row filters, grain, tables) and what differs between them, for example only a WHERE filter or a constant."),
+            ),
         ],
         required: &[],
         open_world: false,
         run,
+        assets: None,
     }
 }
 
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let (table, sql, expression) = (args.str("table"), args.str("sql"), args.str("expression"));
+    if let Some(term) = args.str("term") {
+        if table.is_some() || sql.is_some() || expression.is_some() {
+            return Err(
+                ToolError::new("give exactly one of table, sql, expression and term")
+                    .with_next("term: one column name to compare the definitions of."),
+            );
+        }
+        return term_answer(p, term, args);
+    }
     let given = [table.is_some(), sql.is_some(), expression.is_some()]
         .iter()
         .filter(|b| **b)
         .count();
     if given != 1 {
-        return Err(ToolError::new("give exactly one of table, sql and expression")
-            .with_next("table: a table of the project; sql: a proposed query; expression: a SQL expression or CASE ladder."));
+        return Err(ToolError::new("give exactly one of table, sql, expression and term")
+            .with_next("table: a table of the project; sql: a proposed query; expression: a SQL expression or CASE ladder; term: a column name."));
     }
     if let Some(text) = expression {
         return find_expression(p, text, args);
@@ -540,6 +555,194 @@ fn find_expression(p: &Project, text: &str, args: &Args) -> Result<Answer, ToolE
         answer.next(
             "Nothing computes it yet; find_tables need=... looks for a table by what it holds.",
         );
+    }
+    Ok(answer)
+}
+
+// ------------------------------------------------------------------ term=...
+
+/// `find_existing term=revenue`: every definition of one column name across the models and the
+/// `--malloy` fields, how they differ, and the saved equivalences that concern them
+/// ([`kumosql_pipeline::definition_conflicts`]).
+fn term_answer(p: &Project, text: &str, args: &Args) -> Result<Answer, ToolError> {
+    use kumosql_pipeline::definition_conflicts::{self as dc, entry_line, short, show};
+    let raw = text.trim().trim_matches('`').trim();
+    let valid = !raw.is_empty()
+        && raw.len() <= 200
+        && raw
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(
+            ToolError::new("term must be one column name, such as revenue")
+                .with_next("find_tables query=... searches table and column names by words."),
+        );
+    }
+    let found = crate::context::definitions(p);
+    let options = dc::Options {
+        equivalences: crate::context::saved_equivalences(p).to_vec(),
+        only: Some(vec![raw.to_string()]),
+        ..Default::default()
+    };
+    let report = dc::find_conflicts(found.0.clone(), &options, found.1.clone());
+    let mut answer = Answer::new("");
+    answer.field("term", raw);
+    let term = report
+        .terms
+        .get(&dc::term_of(raw, false))
+        .filter(|t| !t.definitions.is_empty() || !t.unknown.is_empty());
+    let Some(term) = term else {
+        answer.field("verdict", "not_found");
+        let malloy = if p.settings.malloy.is_empty() {
+            ""
+        } else {
+            " or Malloy field"
+        };
+        answer.summary = format!("No model{malloy} outputs a column named {raw}.");
+        answer.next(format!(
+            "find_tables query={raw} searches names and descriptions for close words."
+        ));
+        return Ok(answer);
+    };
+    let offset = args.offset();
+    let lines: Vec<String> = term
+        .definitions
+        .iter()
+        .map(|entry| clip(&entry_line(entry, dc::TABLES_SHOWN, 120), 300))
+        .collect();
+    answer.field(
+        "verdict",
+        if term.conflict() {
+            "conflict"
+        } else if !term.definitions.is_empty() {
+            "one_definition"
+        } else {
+            "unknown"
+        },
+    );
+    if let Some(tier) = term.tier() {
+        answer.field("tier", tier);
+    }
+    answer.count("definitions", term.definitions.len());
+    answer.count("tables", term.tables());
+    if !term.unknown.is_empty() {
+        answer.count("meaning_unknown", term.unknown.len());
+    }
+    answer.list("definitions", Listing::page(&lines, offset, PAGE).primary());
+    let differences: Vec<String> = term
+        .differences
+        .iter()
+        .map(|d| {
+            clip(
+                &format!(
+                    "{} vs {}: {}",
+                    d["between"][0],
+                    d["between"][1],
+                    d["text"].as_str().unwrap_or("")
+                ),
+                220,
+            )
+        })
+        .collect();
+    answer.list("differences", Listing::new(differences));
+    let declared: Vec<String> = term
+        .declared
+        .iter()
+        .map(|d| clip(d["text"].as_str().unwrap_or(""), 220))
+        .collect();
+    answer.list("saved_equivalences", Listing::new(declared));
+    let mut by_reason: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for member in &term.unknown {
+        by_reason
+            .entry(member.reason.clone().unwrap_or_else(|| "unknown".into()))
+            .or_default()
+            .push(short(&member.table));
+    }
+    let mut reasons: Vec<(String, Vec<String>)> = by_reason.into_iter().collect();
+    reasons.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    for (reason, tables) in reasons.iter().take(3) {
+        let mut names = tables
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if tables.len() > 3 {
+            names.push_str(", ...");
+        }
+        answer.unknown(
+            format!(
+                "{} definition{}: {names}",
+                tables.len(),
+                plural(tables.len())
+            ),
+            clip(reason, 160),
+        );
+    }
+    if term.conflict() {
+        answer.summary = format!(
+            "{raw} has {} different definitions in {} tables ({}): the same name does not mean the same number.",
+            term.definitions.len(),
+            term.tables(),
+            term.tier().unwrap_or("computed")
+        );
+        if let Some(second) = term
+            .definitions
+            .get(1)
+            .and_then(|e| e.members().first().copied())
+        {
+            if second.origin == "model" {
+                answer.next(format!(
+                    "describe_table table={} shows the table behind definition 2.",
+                    second.table
+                ));
+            } else {
+                answer.next(format!(
+                    "Open {} for the Malloy definition.",
+                    second.table.split(':').next().unwrap_or(&second.table)
+                ));
+            }
+        }
+        answer.next("Rename the columns that mean something else (revenue_paid, revenue_gross), or have the models share one definition.");
+    } else if let Some(first) = term.definitions.first() {
+        let lead = first.lead();
+        let place = if term.tables() == 1 {
+            "the one table".to_string()
+        } else {
+            format!("all {} tables", term.tables())
+        };
+        answer.summary = format!(
+            "{raw} means the same in {place} whose meaning is known: {}.",
+            clip(&show(Some(&lead.meaning)), 120)
+        );
+        if let Some(member) = first.members().first() {
+            answer.next(format!(
+                "impact table={} column={} lists who reads it.",
+                member.table, member.column
+            ));
+        }
+    } else {
+        answer.summary = format!(
+            "{raw} is output by {} table{}, but no definition's meaning is known, so they cannot be compared.",
+            term.tables(),
+            plural(term.tables())
+        );
+        match term.unknown.iter().find(|m| m.origin == "model") {
+            Some(model) => answer.next(format!(
+                "trace_column table={} column={} shows how far its source can be followed.",
+                model.table, model.column
+            )),
+            None => {
+                if let Some(first) = term.unknown.first() {
+                    answer.next(format!(
+                        "Open {} for the Malloy definition.",
+                        first.table.split(':').next().unwrap_or(&first.table)
+                    ));
+                }
+            }
+        }
     }
     Ok(answer)
 }

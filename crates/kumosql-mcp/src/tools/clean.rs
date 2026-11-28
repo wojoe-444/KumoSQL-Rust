@@ -51,6 +51,7 @@ cannot be proven is reported, never offered.",
         required: &[],
         open_world: false,
         run,
+        assets: None,
     }
 }
 

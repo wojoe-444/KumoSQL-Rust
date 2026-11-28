@@ -24,7 +24,7 @@ fn strings(answer: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_fourteen_tools_are_listed_in_order() {
+fn the_twenty_four_tools_are_listed_in_order() {
     let names: Vec<&str> = kumosql_mcp::tools::all().iter().map(|t| t.name).collect();
     assert_eq!(
         names,
@@ -43,6 +43,16 @@ fn the_fourteen_tools_are_listed_in_order() {
             "join_profile",
             "rows_filtered",
             "deployed_status",
+            "writers",
+            "readers",
+            "freshness",
+            "owner",
+            "where_defined",
+            "references",
+            "check_malloy",
+            "crosswalk_lookup",
+            "rules_list",
+            "reconcile_summary",
         ]
     );
     let open: Vec<&str> = kumosql_mcp::tools::all()
@@ -153,7 +163,7 @@ fn trace_column_follows_hops_and_filters() {
         json!({"table": "region_totals", "column": "total"}),
     );
     assert_eq!(strings(&a, "sources"), vec!["acme.raw.orders.amount"]);
-    assert_eq!(a["computed_by"], "aggregated");
+    assert_eq!(a["computed_by"], "aggregate");
     assert_eq!(a["complete"], true);
     let hops = list(&a, "hops");
     assert_eq!(hops[0]["column"], "acme.core.region_totals.total");

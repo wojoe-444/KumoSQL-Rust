@@ -26,19 +26,27 @@ pub const NOT_FOUND: i64 = -32002;
 pub const INSTRUCTIONS: &str = concat!(
     "Questions about one loaded data project, one small answer per call (about 2 KB). ",
     "describe_table: what is this table (grain, rows kept, columns, who reads it, facts such as never-NULL columns). ",
-    "trace_column: where a column's values come from and which rows reach it, hop by hop. ",
+    "trace_column: where a column's values come from and which rows reach it, hop by hop (expression, grain, the scheduled job and step, where it stops). ",
     "impact: what breaks if a column or table changes. ",
-    "find_existing: does a table for this already exist, or one to roll up (expression=...: which models compute this SQL expression or CASE ladder, as copies and variants). ",
+    "find_existing: does a table for this already exist, or one to roll up (expression=...: which models compute this SQL expression or CASE ladder, as copies and variants; term=...: every definition of one column name, such as revenue, and how they differ). ",
     "find_tables: which table should I use for a need described in words (has_columns=[A, B]: which tables or views carry both keys). ",
-    "compare_queries: are two queries the same (proven, a counterexample, or unknown). ",
-    "check_query: is a draft query sound (static BigQuery checks, types, ties, fan-out, parse check, facts, deployed tables; BigQuery dry run only on request). ",
+    "compare_queries: are two queries the same (proven, a counterexample, or unknown; with the conditions that would make them equal, where they differ, and a query that compares them on real data). ",
+    "check_query: is a draft query sound (static BigQuery checks, partition pruning, types, ties, fan-out, parse check, ratios, facts, deployed tables; BigQuery dry run only on request). ",
     "profile_table: what the values of a table look like (planned only unless told; a dry run with project; a run only with run=true). ",
     "list_tables: what is in the project, with filters (tables nothing reads, reading two or more models, deepest, by folder or tag). ",
     "clean_query: tidy a query with the verified rewrites and get a small diff (each change proven; nothing is written). ",
-    "project_checks: what is wrong with the repository itself, without the warehouse. ",
+    "project_checks: what is wrong with the repository itself, without the warehouse (declared and built, disabled but read, declared twice, filters that cannot prune, re-aggregated ratios, one column name defined differently in several models). ",
     "join_profile: what joining two tables on given keys does (cardinality, match rate each way, null keys); planned only unless project is given, run only with run=true. ",
     "rows_filtered: where rows are dropped on the way to a column, and with a predicate which conditions remove the rows you expect. ",
     "deployed_status: is a table built, and does it match the repository, compared offline from the schema snapshot. ",
+    "writers, readers (since=90d, outside_project=true), freshness, owner, where_defined, references: the asset index (--asset-index FILE, or the loaded ",
+    "project's code): who writes and reads a table with each edge's origin and confidence, when it was last loaded, who owns it, which tables compute ",
+    "a column, and every place a table is named; each names the job history it could not see. People in job history are pseudonymised unless the server ",
+    "was started with --principals show. ",
+    "check_malloy: is a Malloy model's primary_key the grain of its table, and does each join_one match one row (contradicted, unconfirmed or confirmed by the evidence held; structural problems too). ",
+    "crosswalk_lookup: which column of an old table is which column of a new one (saved equal, differs and missing entries). ",
+    "rules_list: the known-difference rules that explain rows two tables disagree on (--rules files). ",
+    "reconcile_summary: a saved reconciliation summed up (matched, explained, unexplained rows by kind and column); it reads saved results and never runs a query. ",
     "Every answer states what it could not determine and why, and names a next step; 'more' says which argument (offset, max_bytes) returns the rest. ",
     "All tools are read-only of your project. None makes a network call unless asked: check_query with dry_run=true and profile_table or join_profile with ",
     "project=... reach BigQuery (a free dry run; they need run=true to run, under the byte cap; a finished run is saved outside the project). ",
@@ -199,6 +207,32 @@ impl Server {
         let Some(tool) = name.and_then(|n| self.tools.iter().find(|t| t.name == n)) else {
             return Err(RpcError::invalid_params("unknown tool"));
         };
+        if tool.assets.is_some() {
+            // answered from the --asset-index file alone, with or without a loaded project
+            if let Some(index) = self.session.asset_file() {
+                let (body, failed) = match index {
+                    Ok(index) => {
+                        let log = self.session.ui_log();
+                        registry::call_assets(
+                            tool,
+                            &index,
+                            self.session.inputs.principals(),
+                            params.get("arguments"),
+                            log.as_deref(),
+                        )
+                    }
+                    Err(problem) => (
+                        crate::answer::ToolError::new(problem)
+                            .with_next("Build the index with kumosql assets ingest ..., then start the server with --asset-index FILE.")
+                            .body(),
+                        true,
+                    ),
+                };
+                return Ok(
+                    json!({"content": [{"type": "text", "text": body.dump()}], "isError": failed}),
+                );
+            }
+        }
         let (body, failed) = match self.session.before_call() {
             Gate::Ready(project) => registry::call(tool, &project, params.get("arguments")),
             Gate::Answer(body, failed) => (body, failed),

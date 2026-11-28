@@ -15,17 +15,31 @@
 //! A build reads the saved index (see [`crate::cache`]) first: when every watched file and option
 //! is unchanged, the project, its table profiles, roles and expression index are replayed instead
 //! of computed. The saved index lives outside the project folder; nothing is ever written inside it.
+//! With `--no-cache` ([`Options::no_cache`]) every build, the rebuild after an edit included, is a
+//! cold analysis: nothing is read, saved or replayed, and `index warming, N% done` still counts.
+//!
+//! The load also reads the `--job-sql` folders and histories ([`Inputs::job_sql`], watched for
+//! edits like the project's files) and the view types of the saved BigQuery catalog, so a trace
+//! that reaches a view whose definition is not loaded stops there as `opaque_view`. View
+//! definitions are read from BigQuery only with the schema-lookup opt-in
+//! (`KUMOSQL_SCHEMA_FETCH=1` or Settings) and a BigQuery connection.
+//!
+//! A panic while loading fails the build with the place it was raised at; a panic while warming
+//! up is reported and the index is still served (each question computes what it needs). Both go
+//! to `ui.log` and one line to stderr ([`crate::failure`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use kumosql_assets::asset_index::AssetIndex;
 use kumosql_pipeline::{Pipeline, SourceSchema};
 
 use crate::cache::{self, FileState, SavedIndex};
 use crate::json::J;
-use crate::project::{Project, Saved, Settings};
+use crate::project::{Inputs, Project, Saved, Settings};
+use crate::warehouse::Warehouse;
 
 pub const DEFAULT_WAIT_SECONDS: f64 = 3.0;
 
@@ -138,14 +152,23 @@ pub enum Gate {
 pub struct Session {
     pub settings: Arc<Settings>,
     pub options: Options,
+    /// The inputs beyond [`Settings`] (job SQL, asset index, rules, results, data folder).
+    pub inputs: Arc<Inputs>,
     cache_path: Option<PathBuf>,
     inner: Mutex<Inner>,
     signal: Condvar,
     pub counters: Mutex<Counters>,
+    /// The `--asset-index` file, opened read-only on first use (or why it could not be).
+    asset_file: OnceLock<Result<Arc<AssetIndex>, String>>,
 }
 
 impl Session {
     pub fn new(settings: Settings, options: Options) -> Arc<Session> {
+        Session::with_inputs(settings, options, Inputs::default())
+    }
+
+    /// A session with the inputs beyond [`Settings`].
+    pub fn with_inputs(settings: Settings, options: Options, inputs: Inputs) -> Arc<Session> {
         let cache_path = match (&options.source, options.no_cache) {
             (Some(source), false) => {
                 cache::choose_dir(options.cache_dir.as_deref(), Some(&source.folder()))
@@ -156,7 +179,9 @@ impl Session {
         Arc::new(Session {
             settings: Arc::new(settings),
             options,
+            inputs: Arc::new(inputs),
             cache_path,
+            asset_file: OnceLock::new(),
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
                 project: None,
@@ -173,10 +198,13 @@ impl Session {
     /// A session around an already loaded project (tests, embedding code): ready at once.
     pub fn with_project(project: Project) -> Arc<Session> {
         let settings = project.settings.clone();
+        let inputs = project.inputs.clone();
         Arc::new(Session {
             settings,
             options: Options::default(),
+            inputs,
             cache_path: None,
+            asset_file: OnceLock::new(),
             inner: Mutex::new(Inner {
                 phase: Phase::Ready,
                 project: Some(Arc::new(project)),
@@ -193,6 +221,29 @@ impl Session {
     /// The file the index is saved to, when it is saved.
     pub fn cache_path(&self) -> Option<&Path> {
         self.cache_path.as_deref()
+    }
+
+    /// Where an unexpected failure is logged (`ui.log` in the data folder, never in the project).
+    pub fn ui_log(&self) -> Option<PathBuf> {
+        crate::failure::log_file(
+            self.inputs.data_dir.as_deref(),
+            self.settings.root.as_deref(),
+        )
+    }
+
+    /// The `--asset-index` file, opened read-only once: `None` without one, else the index or why
+    /// it could not be read.
+    pub fn asset_file(&self) -> Option<Result<Arc<AssetIndex>, String>> {
+        let path = self.inputs.asset_index.as_ref()?;
+        Some(
+            self.asset_file
+                .get_or_init(|| {
+                    AssetIndex::open_read_only(path)
+                        .map(Arc::new)
+                        .map_err(|e| e.to_string())
+                })
+                .clone(),
+        )
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -228,11 +279,18 @@ impl Session {
         let spawned = std::thread::Builder::new()
             .name("kumosql-mcp-index".into())
             .spawn(move || {
-                let outcome =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.build()));
-                if outcome.is_err() {
-                    session
-                        .finish_failed("the project could not be loaded (internal error)".into());
+                // a panic here is in loading: warm-up panics are caught inside the build
+                if let Err(place) = crate::failure::guarded(|| session.build()) {
+                    let log = session.ui_log();
+                    crate::failure::report(
+                        log.as_deref(),
+                        "the project could not be loaded",
+                        &place,
+                        "",
+                    );
+                    session.finish_failed(format!(
+                        "the project could not be loaded (panic at {place}; the redacted failure report is in ui.log)"
+                    ));
                 }
             });
         if spawned.is_err() {
@@ -270,6 +328,8 @@ impl Session {
         extra.extend(self.options.source_schema.clone());
         extra.extend(self.options.column_attributes.clone());
         extra.extend(self.settings.schema_snapshot.clone());
+        // the job folders and histories are part of what the index is built from
+        extra.extend(kumosql_pipeline::job_sql::job_files(&self.inputs.job_sql));
         let folders: Vec<PathBuf> = self
             .settings
             .docs
@@ -292,6 +352,8 @@ impl Session {
         parts.push(format!("{:?}", self.settings.docs));
         parts.push(format!("{:?}", self.settings.malloy));
         parts.push(format!("{:?}", self.settings.schema_snapshot));
+        parts.push(format!("{:?}", self.inputs.job_sql));
+        parts.push(format!("views billed {}", self.inputs.fetch_views_billed));
         cache::sha(parts.join("\n").as_bytes())
     }
 
@@ -331,7 +393,12 @@ impl Session {
                 };
                 (pipeline, parts)
             }
-            None => match load(&self.options, &self.settings.docs) {
+            None => match load_with(
+                &self.options,
+                &self.settings.docs,
+                &self.inputs,
+                self.settings.warehouse.as_deref(),
+            ) {
                 Ok(pipeline) => (pipeline, Saved::default()),
                 Err(error) => {
                     self.finish_failed(error);
@@ -339,16 +406,29 @@ impl Session {
                 }
             },
         };
-        let project = Project::with_saved(pipeline, self.settings.clone(), saved_parts);
-        self.stage(5, "tracing columns");
-        let _ = project.records();
-        self.stage(90, "tracing columns");
-        self.stage(92, "profiling tables");
-        let _ = project.profiles();
-        self.stage(96, "inferring roles");
-        let _ = project.roles();
-        let _ = project.column_types();
-        let _ = project.expression_index();
+        let project = Project::with_saved(pipeline, self.settings.clone(), saved_parts)
+            .with_inputs(self.inputs.clone());
+        let warmed = crate::failure::guarded(|| {
+            self.stage(5, "tracing columns");
+            let _ = project.records();
+            self.stage(90, "tracing columns");
+            self.stage(92, "profiling tables");
+            let _ = project.profiles();
+            self.stage(96, "inferring roles");
+            let _ = project.roles();
+            let _ = project.column_types();
+            let _ = project.expression_index();
+        });
+        if let Err(place) = &warmed {
+            // the index is still served: each question computes what it needs and reports what fails
+            let log = self.ui_log();
+            crate::failure::report(
+                log.as_deref(),
+                "warm-up stopped",
+                place,
+                "the first question computes it again and reports what failed",
+            );
+        }
         {
             let replayed = project
                 .replayed
@@ -364,7 +444,9 @@ impl Session {
             && counters.last_profiles_replayed
             && counters.last_roles_replayed
             && counters.last_expressions_replayed;
-        if let (Some(path), Some(source)) = (&self.cache_path, &self.options.source) {
+        if let (Some(path), Some(source), true) =
+            (&self.cache_path, &self.options.source, warmed.is_ok())
+        {
             if !everything_replayed || read > 0 {
                 let saved = SavedIndex {
                     format: cache::FORMAT,
@@ -537,9 +619,14 @@ impl Session {
 }
 
 fn no_project(error: Option<&String>) -> J {
+    let mut next = vec!["Start the server with a project: kumosql-mcp PROJECT_FOLDER (a Dataform folder, a folder of .sql files or a compiled graph JSON)."];
+    if error.is_some_and(|e| e.contains("ui.log")) {
+        // an unexpected failure, not a project that cannot be read
+        next = vec![crate::failure::SEE_UI_LOG];
+    }
     crate::obj! {
         "error" => error.cloned().unwrap_or_else(|| "no project is loaded".into()),
-        "next" => vec!["Start the server with a project: kumosql-mcp PROJECT_FOLDER (a Dataform folder, a folder of .sql files or a compiled graph JSON)."],
+        "next" => next,
     }
 }
 
@@ -563,6 +650,57 @@ fn warming(percent: u8, stage: &str, reason: &str, elapsed: Duration) -> J {
 /// Load the project as `pipeline-report` would: a Dataform folder, a folder of `.sql` files or a
 /// compiled graph, with the optional source schema, column attributes and Markdown docs.
 pub fn load(options: &Options, docs: &[PathBuf]) -> Result<Pipeline, String> {
+    load_parts(options, docs, None)
+}
+
+/// [`load`] with the inputs beyond the project: the `--job-sql` folders and histories joined as
+/// models ([`kumosql_pipeline::job_sql::load_into`]), the view types of the saved BigQuery catalog
+/// in the data folder (a view the project reads but does not define stops a trace as
+/// `opaque_view`), and, only with the schema-lookup opt-in and a BigQuery connection, the views'
+/// definitions ([`kumosql_pipeline::view_definitions::attach`]).
+pub fn load_with(
+    options: &Options,
+    docs: &[PathBuf],
+    inputs: &Inputs,
+    warehouse: Option<&Warehouse>,
+) -> Result<Pipeline, String> {
+    load_parts(options, docs, Some((inputs, warehouse)))
+}
+
+/// The view types (and, with the opt-in, the definitions) of the views `pipeline` reads.
+fn attach_views(pipeline: Pipeline, inputs: &Inputs, warehouse: Option<&Warehouse>) -> Pipeline {
+    use kumosql_pipeline::view_definitions::{attach, remember_catalog_types, AttachOptions};
+    let state = kumosql_bq::StateStore::at(inputs.data_dir().join("state.json"));
+    let fetch = kumosql_bq::schema_fetch::enabled(&kumosql_bq::ProcessEnv, &state);
+    let mut pipeline = match (fetch, warehouse) {
+        (true, Some(warehouse)) => {
+            let catalog = kumosql_bq::Catalog::new(
+                warehouse.transport.clone(),
+                warehouse.token.clone(),
+                state,
+                kumosql_bq::CatalogOptions::default()
+                    .with_cache_path(inputs.data_dir().join(kumosql_bq::catalog::CACHE_FILE_NAME)),
+            );
+            attach(
+                &pipeline,
+                &catalog,
+                AttachOptions {
+                    fetch: true,
+                    billed: inputs.fetch_views_billed,
+                },
+            )
+        }
+        _ => pipeline,
+    };
+    remember_catalog_types(&mut pipeline, &crate::context::saved_catalog(inputs));
+    pipeline
+}
+
+fn load_parts(
+    options: &Options,
+    docs: &[PathBuf],
+    extra: Option<(&Inputs, Option<&Warehouse>)>,
+) -> Result<Pipeline, String> {
     let Some(source) = &options.source else {
         return Err("no project was given".into());
     };
@@ -581,6 +719,13 @@ pub fn load(options: &Options, docs: &[PathBuf]) -> Result<Pipeline, String> {
         Source::Compiled(path) => kumosql_pipeline::load_compiled_graph(path, schema),
     }
     .map_err(|e| e.to_string())?;
+    if let Some((inputs, warehouse)) = extra {
+        if !inputs.job_sql.is_empty() {
+            pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &inputs.job_sql)
+                .map_err(|e| format!("--job-sql: {e}"))?;
+        }
+        pipeline = attach_views(pipeline, inputs, warehouse);
+    }
     if let Some(path) = &options.column_attributes {
         let declared =
             kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|e| e.to_string())?;

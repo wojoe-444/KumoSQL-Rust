@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const FORMAT: u32 = 1;
+/// The saved index's format: 2 since the job SQL, view types and hop logic joined the pipeline
+/// (KumoSQL #958, #963, #970), so a file saved before is not read as one of this version.
+pub const FORMAT: u32 = 2;
 /// File extensions watched for edits.
 pub const WATCHED: &[&str] = &["sqlx", "sql", "js", "json", "yaml", "yml"];
 const SKIPPED_DIRS: &[&str] = &[".git", "node_modules", "target", ".dataform", "__pycache__"];
@@ -86,9 +88,14 @@ pub fn is_inside(path: &Path, root: &Path) -> bool {
     }
 }
 
-/// The per-user default: `kumosql/mcp-cache` in the platform cache folder.
+/// The per-user default: `kumosql/mcp-cache` in the platform cache folder; with `KUMOSQL_HOME`
+/// set, `mcp-cache` in that folder instead, as for KumoSQL's other files, so a run pointed at a
+/// folder of its own (a test, an experiment) leaves nothing in the user's real cache.
 pub fn default_dir() -> PathBuf {
-    kumosql_core::paths::cache_dir().join("mcp-cache")
+    match std::env::var("KUMOSQL_HOME") {
+        Ok(home) if !home.trim().is_empty() => PathBuf::from(home).join("mcp-cache"),
+        _ => kumosql_core::paths::cache_dir().join("mcp-cache"),
+    }
 }
 
 /// The folder the saved index goes to, never inside the project; `None` when no folder outside
