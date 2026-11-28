@@ -1,0 +1,30 @@
+[package]
+name = "kumosql-bq"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Read-only BigQuery access for KumoSQL-Rust: authentication, dry runs, bounded queries, catalog browsing, opt-in schema lookup, and a per-account cost and access cache"
+
+[features]
+default = ["reqwest-transport"]
+# `ReqwestTransport`, the real HTTP transport over reqwest's blocking client. Everything else
+# works through the `BqTransport` trait, so the library, its tests and `MockTransport` build
+# without it.
+reqwest-transport = ["dep:reqwest"]
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+reqwest = { workspace = true, optional = true }
+url.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
