@@ -1,0 +1,919 @@
+//! Producers and consumers outside the repository: who builds a source, who reads beyond the project.
+//!
+//! Mirrors `kumosql.boundary` and `kumosql.boundary_report`. A *boundary file* (YAML or JSON)
+//! names them:
+//!
+//! ```yaml
+//! producers:
+//!   - table: warehouse.lookups.region          # a declared source of the project
+//!     by: {kind: scheduled_query, id: "1234", url: "https://example.test/q/1234"}
+//!     sql: external/region.sql                 # a file, or a list of files
+//!   - table: warehouse.lookups.segment
+//!     by: {kind: notebook, id: nb-7}
+//!     sql_unavailable: the notebook code was not exported
+//! consumers:
+//!   - {name: sales_semantic_model, kind: semantic, path: "semantic/*.malloy"}   # read as Malloy
+//!   - {name: legacy_report, kind: bi, path: "bi/*.lkml"}                        # scanned as text
+//!   - {name: weekly_dashboard, kind: dashboard, sql: external/dashboard.sql}    # parsed: exact
+//! ```
+//!
+//! Paths are relative to the file; nothing it names is contacted or written. A consumer's SQL is
+//! traced against the project (exact column reads), Malloy files are read with [`crate::malloy`],
+//! other files are scanned as text (a file naming `dataset.table` and the column as words). A
+//! consumer whose files cannot be read is `unknown`, never "no reader". A malformed file, a table
+//! the project does not have or a table the project builds is a [`PipelineError::Boundary`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::error::{PipelineError, Result};
+use crate::impact::ChangeKind;
+use crate::pipeline::Pipeline;
+use crate::types::ColumnRef;
+
+/// Bytes of one SQL or scanned file read at most.
+pub const MAX_FILE_BYTES: u64 = 2_000_000;
+/// Bytes of the boundary file itself.
+pub const MAX_SPEC_BYTES: usize = 1_000_000;
+/// Files scanned per consumer.
+pub const MAX_FILES: usize = 200;
+const MAX_PROBLEMS: usize = 5;
+const PRODUCER_KEYS: &[&str] = &["table", "by", "sql", "sql_unavailable"];
+const CONSUMER_KEYS: &[&str] = &["name", "kind", "url", "path", "sql"];
+const BY_KEYS: &[&str] = &["kind", "id", "url"];
+
+/// A SQL file named by the boundary file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlFile {
+    /// As written, forward slashes.
+    pub path: String,
+    pub text: String,
+}
+
+/// A job outside the repository that builds a source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Producer {
+    pub table: String,
+    pub kind: String,
+    pub id: String,
+    pub url: String,
+    pub sqls: Vec<SqlFile>,
+    /// Why the SQL cannot be given.
+    pub unavailable: String,
+}
+
+impl Producer {
+    pub fn label(&self) -> String {
+        format!("{} {}", self.kind, self.id).trim().to_string()
+    }
+
+    /// Why nothing can be followed through this producer.
+    pub fn no_sql_reason(&self) -> String {
+        if self.unavailable.is_empty() {
+            "the boundary file gives no SQL for it".into()
+        } else {
+            format!("its SQL is not available ({})", self.unavailable)
+        }
+    }
+}
+
+/// Something outside the repository that reads project tables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consumer {
+    pub name: String,
+    pub kind: String,
+    pub url: String,
+    pub patterns: Vec<String>,
+    pub sql: Option<SqlFile>,
+}
+
+/// A read boundary file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundarySpec {
+    pub base: PathBuf,
+    pub producers: Vec<Producer>,
+    pub consumers: Vec<Consumer>,
+}
+
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn add(&mut self, text: impl Into<String>) {
+        self.0.push(text.into());
+    }
+
+    fn check(&self, place: &str) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let shown: Vec<&String> = self.0.iter().take(MAX_PROBLEMS).collect();
+        let more = if self.0.len() > shown.len() {
+            format!(" (and {} more)", self.0.len() - shown.len())
+        } else {
+            String::new()
+        };
+        Err(PipelineError::Boundary(format!(
+            "{place}: {}{more}",
+            shown
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
+    }
+}
+
+fn similarity(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current.push(
+                (previous[j] + cost)
+                    .min(previous[j + 1] + 1)
+                    .min(current[j] + 1),
+            );
+        }
+        previous = current;
+    }
+    let longest = a.len().max(b.len()).max(1);
+    1.0 - previous[b.len()] as f64 / longest as f64
+}
+
+fn close_matches<'a>(
+    word: &str,
+    options: impl IntoIterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<String> {
+    let tail = |s: &str| s.rsplit('.').next().unwrap_or(s).to_lowercase();
+    let mut scored: Vec<(f64, &str)> = options
+        .into_iter()
+        .map(|o| {
+            let whole = similarity(&word.to_lowercase(), &o.to_lowercase());
+            let last = if word.contains('.') || o.contains('.') {
+                similarity(&tail(word), &tail(o))
+            } else {
+                0.0
+            };
+            (whole.max(last), o)
+        })
+        .filter(|(s, _)| *s >= 0.6)
+        .collect();
+    scored.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, o)| o.to_string())
+        .collect()
+}
+
+fn keys(
+    entry: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    what: &str,
+    problems: &mut Problems,
+) {
+    for key in entry.keys() {
+        if !allowed.contains(&key.as_str()) {
+            let close = close_matches(key, allowed.iter().copied(), 1);
+            let hint = match close.first() {
+                Some(c) => format!("; did you mean {c}?"),
+                None => format!("; allowed: {}", allowed.join(", ")),
+            };
+            problems.add(format!(
+                "{what} has an unknown key {:?}{hint}",
+                key.chars().take(40).collect::<String>()
+            ));
+        }
+    }
+}
+
+fn text(
+    value: Option<&Value>,
+    what: &str,
+    problems: &mut Problems,
+    required: bool,
+    limit: usize,
+) -> String {
+    match value {
+        None | Some(Value::Null) => {
+            if required {
+                problems.add(format!("{what} is missing"));
+            }
+            String::new()
+        }
+        Some(Value::String(s)) if s.trim().is_empty() => {
+            if required {
+                problems.add(format!("{what} is missing"));
+            }
+            String::new()
+        }
+        Some(Value::String(s)) if s.trim().len() > limit => {
+            problems.add(format!("{what} is longer than {limit} characters"));
+            String::new()
+        }
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(_) => {
+            problems.add(format!("{what} must be text"));
+            String::new()
+        }
+    }
+}
+
+fn relative(value: &str, what: &str, problems: &mut Problems) -> bool {
+    let absolute = value.starts_with(['/', '~', '\\'])
+        || (value.len() > 1
+            && value.as_bytes()[1] == b':'
+            && value.as_bytes()[0].is_ascii_alphabetic());
+    if absolute {
+        problems.add(format!(
+            "{what} must be relative to the boundary file, not absolute"
+        ));
+    }
+    !absolute
+}
+
+fn read_sql(
+    base: &Path,
+    value: Option<&Value>,
+    what: &str,
+    problems: &mut Problems,
+) -> Option<SqlFile> {
+    let rel = text(value, &format!("{what} sql"), problems, false, 300);
+    if rel.is_empty() || !relative(&rel, &format!("{what} sql"), problems) {
+        return None;
+    }
+    let path = base.join(&rel);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            problems.add(format!("{what} sql {rel} is not a file"));
+            return None;
+        }
+    };
+    if meta.len() > MAX_FILE_BYTES {
+        problems.add(format!(
+            "{what} sql {rel} is larger than {} MB",
+            MAX_FILE_BYTES / 1_000_000
+        ));
+        return None;
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        problems.add(format!("{what} sql {rel} cannot be read"));
+        return None;
+    };
+    let Ok(sql) = String::from_utf8(
+        bytes
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&bytes)
+            .to_vec(),
+    ) else {
+        problems.add(format!("{what} sql {rel} is not UTF-8 text"));
+        return None;
+    };
+    if sql.trim().is_empty() {
+        problems.add(format!("{what} sql {rel} is empty"));
+        return None;
+    }
+    if let Err(e) = kumosql_sql::parse_statements(&sql) {
+        let first: String = e
+            .to_string()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        problems.add(format!("{what} sql {rel} does not parse: {first}"));
+        return None;
+    }
+    Some(SqlFile {
+        path: rel.replace('\\', "/"),
+        text: sql,
+    })
+}
+
+/// Read a boundary specification from text (`json` or YAML), with SQL paths relative to `base`.
+pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Result<BoundarySpec> {
+    if source.len() > MAX_SPEC_BYTES {
+        return Err(PipelineError::Boundary(format!(
+            "{place} is larger than {} MB",
+            MAX_SPEC_BYTES / 1_000_000
+        )));
+    }
+    let data: Value = if json {
+        serde_json::from_str(source).map_err(|e| {
+            PipelineError::Boundary(format!("{place} is not valid YAML or JSON: {e}"))
+        })?
+    } else {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(source).map_err(|e| {
+            PipelineError::Boundary(format!("{place} is not valid YAML or JSON: {e}"))
+        })?;
+        serde_json::to_value(yaml)?
+    };
+    let Some(map) = data.as_object() else {
+        return Err(PipelineError::Boundary(format!(
+            "{place} must be a mapping with `producers` and/or `consumers` lists"
+        )));
+    };
+    let mut problems = Problems::default();
+    keys(map, &["producers", "consumers"], place, &mut problems);
+    let entries = |key: &str, problems: &mut Problems| -> Vec<Value> {
+        match map.get(key) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.clone(),
+            Some(_) => {
+                problems.add(format!("{place}: `{key}` must be a list"));
+                Vec::new()
+            }
+        }
+    };
+    let mut producers = Vec::new();
+    for (index, entry) in entries("producers", &mut problems).iter().enumerate() {
+        let label = format!("producers[{}]", index + 1);
+        let Some(entry) = entry.as_object() else {
+            problems.add(format!("{label} must be a mapping"));
+            continue;
+        };
+        keys(entry, PRODUCER_KEYS, &label, &mut problems);
+        let table = text(
+            entry.get("table"),
+            &format!("{label} table"),
+            &mut problems,
+            true,
+            300,
+        );
+        let empty = serde_json::Map::new();
+        let by = match entry.get("by") {
+            Some(Value::Object(by)) => by,
+            _ => {
+                problems.add(format!(
+                    "{label} by must be a mapping with a kind, an id and a url"
+                ));
+                &empty
+            }
+        };
+        keys(by, BY_KEYS, &format!("{label} by"), &mut problems);
+        let kind = text(
+            by.get("kind"),
+            &format!("{label} by.kind"),
+            &mut problems,
+            true,
+            300,
+        );
+        let id = text(
+            by.get("id"),
+            &format!("{label} by.id"),
+            &mut problems,
+            false,
+            300,
+        );
+        let url = text(
+            by.get("url"),
+            &format!("{label} by.url"),
+            &mut problems,
+            false,
+            500,
+        );
+        let written: Vec<Value> = match entry.get("sql") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.clone(),
+            Some(other) => vec![other.clone()],
+        };
+        if written.is_empty() && entry.get("sql").is_some_and(|v| !v.is_null()) {
+            problems.add(format!("{label} sql must be a file or a list of files"));
+        }
+        let sqls: Vec<SqlFile> = written
+            .iter()
+            .filter_map(|w| read_sql(base, Some(w), &label, &mut problems))
+            .collect();
+        let unavailable = text(
+            entry.get("sql_unavailable"),
+            &format!("{label} sql_unavailable"),
+            &mut problems,
+            false,
+            160,
+        );
+        if !unavailable.is_empty() && !written.is_empty() {
+            problems.add(format!("{label} gives both sql and sql_unavailable"));
+        }
+        if !table.is_empty() && !kind.is_empty() {
+            producers.push(Producer {
+                table,
+                kind,
+                id,
+                url,
+                sqls,
+                unavailable,
+            });
+        }
+    }
+    let mut consumers: Vec<Consumer> = Vec::new();
+    for (index, entry) in entries("consumers", &mut problems).iter().enumerate() {
+        let label = format!("consumers[{}]", index + 1);
+        let Some(entry) = entry.as_object() else {
+            problems.add(format!("{label} must be a mapping"));
+            continue;
+        };
+        keys(entry, CONSUMER_KEYS, &label, &mut problems);
+        let name = text(
+            entry.get("name"),
+            &format!("{label} name"),
+            &mut problems,
+            true,
+            300,
+        );
+        let kind = text(
+            entry.get("kind"),
+            &format!("{label} kind"),
+            &mut problems,
+            false,
+            300,
+        );
+        let kind = if kind.is_empty() {
+            "other".to_string()
+        } else {
+            kind
+        };
+        let url = text(
+            entry.get("url"),
+            &format!("{label} url"),
+            &mut problems,
+            false,
+            500,
+        );
+        let mut patterns = Vec::new();
+        match entry.get("path") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(p)) if !p.trim().is_empty() => patterns.push(p.trim().to_string()),
+            Some(Value::Array(items))
+                if items
+                    .iter()
+                    .all(|i| i.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+            {
+                patterns.extend(
+                    items
+                        .iter()
+                        .filter_map(|i| i.as_str())
+                        .map(|s| s.trim().to_string()),
+                );
+            }
+            Some(_) => problems.add(format!(
+                "{label} path must be a path or glob, or a list of them"
+            )),
+        }
+        patterns.retain(|p| relative(p, &format!("{label} path"), &mut problems));
+        let has_sql = entry.get("sql").is_some_and(|v| !v.is_null());
+        let sql = if has_sql {
+            read_sql(base, entry.get("sql"), &label, &mut problems)
+        } else {
+            None
+        };
+        if !name.is_empty() && patterns.is_empty() && !has_sql {
+            problems.add(format!(
+                "{label} ({name}) needs a path (files scanned as text) or a sql file"
+            ));
+        }
+        if !name.is_empty() {
+            if consumers.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+                problems.add(format!("consumer {name:?} is listed twice"));
+            }
+            consumers.push(Consumer {
+                name,
+                kind,
+                url,
+                patterns,
+                sql,
+            });
+        }
+    }
+    if producers.is_empty() && consumers.is_empty() && problems.0.is_empty() {
+        problems.add("it names no producers and no consumers");
+    }
+    problems.check(place)?;
+    Ok(BoundarySpec {
+        base: base.to_path_buf(),
+        producers,
+        consumers,
+    })
+}
+
+/// Read a boundary file (`.json`, or YAML otherwise).
+pub fn read_boundary_file(path: &Path) -> Result<BoundarySpec> {
+    let place = format!(
+        "boundary file {}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+    let meta = std::fs::metadata(path)
+        .map_err(|_| PipelineError::Boundary(format!("{place} not found")))?;
+    if !meta.is_file() {
+        return Err(PipelineError::Boundary(format!("{place} not found")));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|_| PipelineError::Boundary(format!("{place} cannot be read")))?;
+    let source = String::from_utf8(
+        bytes
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&bytes)
+            .to_vec(),
+    )
+    .map_err(|_| PipelineError::Boundary(format!("{place} is not UTF-8 text")))?;
+    let json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let base = std::fs::canonicalize(path)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+    parse_boundary(&source, json, &base, &place)
+}
+
+/// How a consumer was found to read a table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideReader {
+    pub consumer: String,
+    pub kind: String,
+    /// `reads (SQL)`, `reads (Malloy)` or `reads (by text)`.
+    pub how: String,
+    /// Evidence: the file and, for SQL, the columns read.
+    pub evidence: String,
+    pub columns: Vec<String>,
+}
+
+/// The outside readers of one change, and what could not be decided.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Readers {
+    pub items: Vec<OutsideReader>,
+    pub unknown: Vec<(String, String)>,
+}
+
+/// A boundary checked against a project.
+#[derive(Debug, Clone)]
+pub struct Boundary {
+    pub spec: BoundarySpec,
+    /// Producers by the source key they build.
+    pub producers: BTreeMap<String, Producer>,
+}
+
+/// Check the spec against the project: every producer table is a source the project does not build.
+pub fn build_boundary(spec: BoundarySpec, pipeline: &Pipeline) -> Result<Boundary> {
+    let mut problems = Problems::default();
+    let mut producers = BTreeMap::new();
+    let known: Vec<&str> = pipeline
+        .models
+        .keys()
+        .chain(pipeline.sources.keys())
+        .map(String::as_str)
+        .collect();
+    for producer in &spec.producers {
+        match pipeline.resolve(&producer.table) {
+            None => {
+                let close = close_matches(&producer.table, known.iter().copied(), 3);
+                let hint = if close.is_empty() { String::new() } else { format!(" (close: {})", close.join(", ")) };
+                problems.add(format!("producer table {:?} is not a table of the project{hint}", producer.table));
+            }
+            Some(key) if pipeline.models.contains_key(&key) => problems.add(format!(
+                "producer table {:?} is built by the project (model {key}); an outside producer must be a source",
+                producer.table
+            )),
+            Some(key) if producers.contains_key(&key) => problems.add(format!("table {key} has two producers")),
+            Some(key) => {
+                producers.insert(key, producer.clone());
+            }
+        }
+    }
+    problems.check("boundary file")?;
+    Ok(Boundary { spec, producers })
+}
+
+fn matches_table(written: &str, key: &str) -> bool {
+    let w: Vec<String> = written
+        .trim_matches('`')
+        .to_lowercase()
+        .split('.')
+        .map(str::to_string)
+        .collect();
+    let k: Vec<String> = key.to_lowercase().split('.').map(str::to_string).collect();
+    let depth = w.len().min(k.len());
+    depth >= 1 && w[w.len() - depth..] == k[k.len() - depth..] && (depth >= 2 || w.len() == 1)
+}
+
+impl Boundary {
+    /// The producer of a source, if the boundary names one.
+    pub fn producer_of(&self, key: &str) -> Option<&Producer> {
+        self.producers.get(key)
+    }
+
+    fn consumer_files(
+        &self,
+        consumer: &Consumer,
+    ) -> std::result::Result<Vec<(String, String)>, String> {
+        let mut files = Vec::new();
+        for pattern in &consumer.patterns {
+            let full = self
+                .spec
+                .base
+                .join(pattern)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let Ok(paths) = glob::glob(&full) else {
+                return Err(format!("path {pattern} is not a valid glob"));
+            };
+            for path in paths.flatten() {
+                if files.len() >= MAX_FILES {
+                    break;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.len() > MAX_FILE_BYTES {
+                    return Err(format!(
+                        "{} is larger than {} MB",
+                        path.display(),
+                        MAX_FILE_BYTES / 1_000_000
+                    ));
+                }
+                let bytes = std::fs::read(&path)
+                    .map_err(|_| format!("{} cannot be read", path.display()))?;
+                let Ok(text) = String::from_utf8(bytes) else {
+                    return Err(format!("{} is not text", path.display()));
+                };
+                let rel = path
+                    .strip_prefix(&self.spec.base)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| path.to_string_lossy().to_string());
+                files.push((rel, text));
+            }
+        }
+        if files.is_empty() && !consumer.patterns.is_empty() {
+            return Err("no file matched its path".into());
+        }
+        Ok(files)
+    }
+
+    /// The consumers that read `key` (and `column`, when given).
+    pub fn readers(&self, pipeline: &Pipeline, key: &str, column: Option<&str>) -> Readers {
+        let mut out = Readers::default();
+        let short: String = key
+            .split('.')
+            .rev()
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(".");
+        let word = |text: &str, w: &str| -> bool {
+            regex::Regex::new(&format!(
+                r"(?i)(^|[^A-Za-z0-9_]){}([^A-Za-z0-9_]|$)",
+                regex::escape(w)
+            ))
+            .is_ok_and(|r| r.is_match(text))
+        };
+        for consumer in &self.spec.consumers {
+            let mut found = false;
+            if let Some(sql) = &consumer.sql {
+                match pipeline.trace_sql(&sql.text) {
+                    Ok(draft) => {
+                        let reads: Vec<&ColumnRef> = draft
+                            .traced
+                            .consumed
+                            .iter()
+                            .filter(|c| c.table == key)
+                            .collect();
+                        let touches = draft.traced.tables.iter().any(|t| t.key == key);
+                        let cols: Vec<String> = reads
+                            .iter()
+                            .map(|c| c.column.clone())
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let hit = match column {
+                            Some(c) => {
+                                cols.iter().any(|x| x.eq_ignore_ascii_case(c))
+                                    || (touches && draft.traced.opaque.is_some())
+                            }
+                            None => touches,
+                        };
+                        if hit {
+                            found = true;
+                            out.items.push(OutsideReader {
+                                consumer: consumer.name.clone(),
+                                kind: consumer.kind.clone(),
+                                how: "reads (SQL)".into(),
+                                evidence: sql.path.clone(),
+                                columns: cols,
+                            });
+                        }
+                    }
+                    Err(_) => out.unknown.push((
+                        consumer.name.clone(),
+                        format!("its SQL {} could not be traced", sql.path),
+                    )),
+                }
+            }
+            if found || consumer.patterns.is_empty() {
+                continue;
+            }
+            let files = match self.consumer_files(consumer) {
+                Ok(f) => f,
+                Err(reason) => {
+                    out.unknown.push((consumer.name.clone(), reason));
+                    continue;
+                }
+            };
+            for (path, text) in files {
+                if path.to_lowercase().ends_with(".malloy") {
+                    let read = crate::malloy::read_malloy(&text, &BTreeMap::new());
+                    let hit = read.sources.iter().find(|s| {
+                        s.table.as_deref().is_some_and(|t| matches_table(t, key))
+                            && column.map_or(true, |c| {
+                                s.columns.iter().any(|x| x.eq_ignore_ascii_case(c))
+                            })
+                    });
+                    if let Some(source) = hit {
+                        out.items.push(OutsideReader {
+                            consumer: consumer.name.clone(),
+                            kind: consumer.kind.clone(),
+                            how: "reads (Malloy)".into(),
+                            evidence: format!("{path} (source {})", source.name),
+                            columns: column.map(|c| vec![c.to_string()]).unwrap_or_default(),
+                        });
+                        break;
+                    }
+                    if read.sources.iter().any(|s| s.table.is_none()) || !read.unknown.is_empty() {
+                        out.unknown.push((
+                            consumer.name.clone(),
+                            format!("{path}: a Malloy source's table could not be determined"),
+                        ));
+                    }
+                    continue;
+                }
+                if word(&text, &short) && column.map_or(true, |c| word(&text, c)) {
+                    out.items.push(OutsideReader {
+                        consumer: consumer.name.clone(),
+                        kind: consumer.kind.clone(),
+                        how: "reads (by text)".into(),
+                        evidence: path.clone(),
+                        columns: column.map(|c| vec![c.to_string()]).unwrap_or_default(),
+                    });
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// The columns a producer's SQL builds, traced into the tables it reads:
+    /// `(column of the source, its sources, producer label)`.
+    pub fn trace_producer(
+        &self,
+        pipeline: &Pipeline,
+        key: &str,
+    ) -> Vec<(ColumnRef, BTreeSet<ColumnRef>, String)> {
+        let Some(producer) = self.producers.get(key) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for sql in &producer.sqls {
+            let analysis = kumosql_sql::analyse_script(&sql.text);
+            let Some(query) = analysis.final_query_with_temps() else {
+                continue;
+            };
+            let text = kumosql_sql::query_to_sql(&query);
+            let Ok(draft) = pipeline.trace_sql(&text) else {
+                continue;
+            };
+            for column in draft.traced.columns {
+                out.push((
+                    ColumnRef::new(key, column.name),
+                    column.sources,
+                    producer.label(),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The `boundary` section of a pipeline report.
+    pub fn report_section(&self, pipeline: &Pipeline) -> Value {
+        let producers: Vec<Value> = self
+            .producers
+            .iter()
+            .map(|(key, p)| {
+                let traced = self.trace_producer(pipeline, key);
+                json!({
+                    "table": key,
+                    "by": {"kind": p.kind, "id": p.id, "url": p.url},
+                    "sql": p.sqls.iter().map(|s| s.path.clone()).collect::<Vec<_>>(),
+                    "sql_unavailable": if p.sqls.is_empty() { Some(p.no_sql_reason()) } else { None },
+                    "columns_traced": traced.len(),
+                })
+            })
+            .collect();
+        let consumers: Vec<Value> = self
+            .spec
+            .consumers
+            .iter()
+            .map(|c| {
+                let reads: Vec<String> = pipeline
+                    .models
+                    .keys()
+                    .chain(pipeline.sources.keys())
+                    .filter(|k| {
+                        let found = self.readers(pipeline, k, None);
+                        found.items.iter().any(|i| i.consumer == c.name)
+                    })
+                    .cloned()
+                    .collect();
+                json!({"name": c.name, "kind": c.kind, "url": c.url, "reads": reads})
+            })
+            .collect();
+        json!({
+            "producers": producers,
+            "consumers": consumers,
+            "note": "From the boundary file: outside producers and consumers are approximations, labelled by how they were read; nothing they name was contacted.",
+        })
+    }
+
+    /// The `boundary` section of a change assessment.
+    pub fn assess_section(
+        &self,
+        pipeline: &Pipeline,
+        kind: ChangeKind,
+        table: &str,
+        column: Option<&str>,
+    ) -> Value {
+        let key = pipeline.resolve(table).unwrap_or_else(|| table.to_string());
+        let column = if kind == ChangeKind::DropTable {
+            None
+        } else {
+            column
+        };
+        let found = self.readers(pipeline, &key, column);
+        json!({
+            "readers": found.items,
+            "unknown": found.unknown.iter().map(|(c, r)| json!({"consumer": c, "reason": r})).collect::<Vec<_>>(),
+            "producer": self.producer_of(&key).map(|p| json!({"by": p.label(), "sql": p.sqls.iter().map(|s| s.path.clone()).collect::<Vec<_>>()})),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_bad_specs_with_hints() {
+        let base = Path::new(".");
+        let error = parse_boundary(
+            "producers:\n  - table: t\n    by: {kind: job}\n    sqll: x\n",
+            false,
+            base,
+            "b",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("did you mean sql?"), "{error}");
+        assert!(parse_boundary("[]", true, base, "b").is_err());
+        assert!(parse_boundary("{}", true, base, "b")
+            .unwrap_err()
+            .to_string()
+            .contains("no producers"));
+        let abs = parse_boundary(
+            "consumers:\n  - {name: x, path: /etc/passwd}\n",
+            false,
+            base,
+            "b",
+        )
+        .unwrap_err();
+        assert!(abs.to_string().contains("relative"));
+        let twice = parse_boundary(
+            "consumers:\n  - {name: x, path: a}\n  - {name: X, path: b}\n",
+            false,
+            base,
+            "b",
+        )
+        .unwrap_err();
+        assert!(twice.to_string().contains("twice"));
+    }
+
+    #[test]
+    fn similarity_and_tables() {
+        assert!(similarity("sqll", "sql") > 0.7);
+        assert!(matches_table("ds.orders", "proj.ds.orders"));
+        assert!(!matches_table("other.orders", "proj.ds.orders"));
+    }
+}

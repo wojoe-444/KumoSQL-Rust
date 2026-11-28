@@ -1,0 +1,354 @@
+//! Multi-hop column lineage through in-memory projects.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kumosql_pipeline::*;
+
+fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn schema(tables: &[(&str, &[&str])]) -> SourceSchema {
+    tables
+        .iter()
+        .map(|(t, cols)| {
+            (
+                t.to_string(),
+                cols.iter()
+                    .map(|c| (c.to_string(), String::new()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn sources(p: &Pipeline, table: &str, column: &str) -> Vec<String> {
+    p.explain_lineage()
+        .get(&ColumnRef::new(table, column))
+        .unwrap_or_else(|| panic!("no record for {table}.{column}"))
+        .sources
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+const SETTINGS: &str = "defaultProject: p\ndefaultDataset: d\n";
+
+fn project() -> Pipeline {
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/src.sqlx",
+            r#"config { type: "declaration", schema: "raw", name: "events" }"#,
+        ),
+        (
+            "definitions/src2.sqlx",
+            r#"config { type: "declaration", schema: "raw", name: "legacy_events" }"#,
+        ),
+        (
+            "definitions/clean.sqlx",
+            r#"config { type: "view" }
+WITH base AS (
+  SELECT id, user_id, payload, ts FROM ${ref("events")}
+), named AS (
+  SELECT id AS event_id, user_id, payload.user.country AS country, payload, ts FROM base
+)
+SELECT * EXCEPT (payload), payload.device.os AS os FROM named
+"#,
+        ),
+        (
+            "definitions/unioned.sqlx",
+            r#"config { type: "table" }
+SELECT event_id, user_id, ts FROM ${ref("clean")}
+UNION ALL
+SELECT legacy_id, legacy_user, created FROM ${ref("legacy_events")}
+"#,
+        ),
+        (
+            "definitions/daily.sqlx",
+            r#"config { type: "table" }
+SELECT DATE(ts) AS day, COUNT(DISTINCT user_id) AS users, COUNT(*) AS n
+FROM ${ref("unioned")} GROUP BY day
+"#,
+        ),
+        (
+            "definitions/scripted.sqlx",
+            r#"config { type: "table" }
+CREATE TEMP TABLE recent AS SELECT user_id, country FROM ${ref("clean")} WHERE ts > TIMESTAMP '2026-01-01';
+SELECT user_id, country, 1 AS one FROM recent
+"#,
+        ),
+    ]);
+    load_from_files(
+        &f,
+        Some(schema(&[
+            ("p.raw.events", &["id", "user_id", "payload", "ts", "extra"]),
+            (
+                "p.raw.legacy_events",
+                &["legacy_id", "legacy_user", "created"],
+            ),
+        ])),
+    )
+    .unwrap()
+}
+
+#[test]
+fn ctes_structs_and_except() {
+    let p = project();
+    assert_eq!(sources(&p, "p.d.clean", "event_id"), ["p.raw.events.id"]);
+    assert_eq!(
+        p.explain_lineage()[&ColumnRef::new("p.d.clean", "event_id")].transform,
+        Transform::Rename
+    );
+    assert_eq!(
+        sources(&p, "p.d.clean", "country"),
+        ["p.raw.events.payload.user.country"]
+    );
+    assert_eq!(
+        sources(&p, "p.d.clean", "os"),
+        ["p.raw.events.payload.device.os"]
+    );
+    let outputs = p.output_columns("p.d.clean");
+    assert!(!outputs.contains(&"payload".to_string()), "{outputs:?}");
+    assert!(p.consumed_columns()["p.d.clean"]
+        .iter()
+        .any(|c| c.column == "payload"));
+}
+
+#[test]
+fn unions_and_aggregates_trace_to_both_branches() {
+    let p = project();
+    assert_eq!(
+        sources(&p, "p.d.unioned", "user_id"),
+        ["p.d.clean.user_id", "p.raw.legacy_events.legacy_user"]
+    );
+    assert_eq!(
+        p.explain_lineage()[&ColumnRef::new("p.d.unioned", "user_id")].transform,
+        Transform::Union
+    );
+    let users = ColumnRef::new("p.d.daily", "users");
+    assert_eq!(p.explain_lineage()[&users].transform, Transform::Aggregated);
+    let trace = p.trace_column(&users);
+    assert!(trace.complete());
+    assert_eq!(
+        trace.sources,
+        BTreeSet::from([
+            ColumnRef::new("p.raw.events", "user_id"),
+            ColumnRef::new("p.raw.legacy_events", "legacy_user"),
+        ])
+    );
+    let n = &p.explain_lineage()[&ColumnRef::new("p.d.daily", "n")];
+    assert_eq!(n.status, LineageStatus::Constant);
+    assert_eq!(n.transform, Transform::Literal);
+}
+
+#[test]
+fn scripts_splice_temp_tables() {
+    let p = project();
+    assert_eq!(
+        sources(&p, "p.d.scripted", "country"),
+        ["p.d.clean.country"]
+    );
+    let trace = p.trace_column(&ColumnRef::new("p.d.scripted", "country"));
+    assert!(trace.sources.contains(&ColumnRef::with_path(
+        "p.raw.events",
+        "payload",
+        vec!["user".into(), "country".into()]
+    )));
+    assert!(
+        trace
+            .filters
+            .iter()
+            .any(|(_, f)| f.condition.contains("ts >")),
+        "{:?}",
+        trace.filters
+    );
+    assert_eq!(
+        p.upstream()["p.d.scripted"],
+        BTreeSet::from(["p.d.clean".to_string()])
+    );
+}
+
+#[test]
+fn lineage_report_rows() {
+    let p = project();
+    let rows = p.lineage_report();
+    let row = rows
+        .iter()
+        .find(|r| r["node"] == "p.d.clean" && r["column"] == "country")
+        .expect("a row");
+    assert_eq!(row["status"], "traced");
+    assert_eq!(row["sources"][0]["field"], "user.country");
+    assert_eq!(row["complete"], true);
+}
+
+#[test]
+fn merge_into_another_table_feeds_it() {
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/target.sqlx",
+            r#"config { type: "declaration", name: "accounts" }"#,
+        ),
+        (
+            "definitions/staged.sqlx",
+            r#"config { type: "table" }
+SELECT 1 AS id, 'a' AS name, 10 AS balance"#,
+        ),
+        (
+            "definitions/upsert.sqlx",
+            r#"config { type: "operations" }
+MERGE ${ref("accounts")} T
+USING ${ref("staged")} S
+ON T.id = S.id
+WHEN MATCHED THEN UPDATE SET balance = S.balance
+WHEN NOT MATCHED THEN INSERT (id, name, balance) VALUES (S.id, S.name, S.balance)
+"#,
+        ),
+        (
+            "definitions/report.sqlx",
+            r#"config { type: "view" }
+SELECT id, balance FROM ${ref("accounts")}"#,
+        ),
+    ]);
+    let p = load_from_files(
+        &f,
+        Some(schema(&[("p.d.accounts", &["id", "name", "balance"])])),
+    )
+    .unwrap();
+    assert!(
+        p.upstream()["p.d.accounts"].contains("p.d.staged"),
+        "{:?}",
+        p.upstream()
+    );
+    assert_eq!(
+        p.table_writes()["p.d.upsert"],
+        BTreeSet::from(["p.d.accounts".to_string()])
+    );
+    let balance = &p.explain_lineage()[&ColumnRef::new("p.d.accounts", "balance")];
+    assert!(
+        balance
+            .sources
+            .contains(&ColumnRef::new("p.d.staged", "balance")),
+        "{balance:?}"
+    );
+    let trace = p.trace_column(&ColumnRef::new("p.d.report", "balance"));
+    assert!(trace
+        .upstream
+        .contains(&ColumnRef::new("p.d.staged", "balance")));
+}
+
+#[test]
+fn unknown_star_withholds_dead_columns() {
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/a.sqlx",
+            "config { type: \"table\" }\nSELECT * FROM ext.unknown_table",
+        ),
+        (
+            "definitions/b.sqlx",
+            "config { type: \"table\" }\nSELECT x FROM ${ref(\"a\")}",
+        ),
+    ]);
+    let p = load_from_files(&f, None).unwrap();
+    assert_eq!(p.output_columns("p.d.a"), ["*"]);
+    let star = &p.explain_lineage()[&ColumnRef::new("p.d.a", "*")];
+    assert_eq!(star.reason.as_deref(), Some("unexpanded_star"));
+    assert!(p
+        .all_diagnostics()
+        .iter()
+        .any(|d| d.code == "unexpanded_star"));
+    assert!(p
+        .all_diagnostics()
+        .iter()
+        .any(|d| d.code == "external_tables"));
+    let trace = p.trace_column(&ColumnRef::new("p.d.b", "x"));
+    assert!(!trace.complete());
+    assert!(p.dead_columns().is_empty());
+    assert!(!p.completeness().view("lineage"));
+}
+
+#[test]
+fn time_limit_falls_back_to_table_level() {
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/a.sqlx",
+            "config { type: \"table\" }\nSELECT 1 AS x, 2 AS y",
+        ),
+        (
+            "definitions/b.sqlx",
+            "config { type: \"table\" }\nSELECT x FROM ${ref(\"a\")}",
+        ),
+    ]);
+    let options = LoadOptions {
+        limits: Some(LineageLimits {
+            per_model_secs: 1e-9,
+            total_secs: 0.0,
+        }),
+        ..LoadOptions::default()
+    };
+    let p = kumosql_pipeline::loader::load_from_files_with(&f, &options).unwrap();
+    let record = &p.explain_lineage()[&ColumnRef::new("p.d.b", "x")];
+    assert_eq!(record.reason.as_deref(), Some("lineage_skipped"));
+    assert!(p
+        .all_diagnostics()
+        .iter()
+        .any(|d| d.code == "lineage_skipped"));
+    // the edges stay
+    assert_eq!(p.upstream()["p.d.b"], BTreeSet::from(["p.d.a".to_string()]));
+    let impact = assess_change(&p, ChangeKind::DropColumn, "p.d.a", Some("x"), &[]).unwrap();
+    assert!(
+        impact
+            .unknown
+            .iter()
+            .any(|u| u.model == "p.d.b" && u.reason == "lineage_skipped"),
+        "{impact:?}"
+    );
+    assert_eq!(impact.safe_to_delete, "unknown");
+}
+
+#[test]
+fn cycles_never_loop() {
+    let f = files(&[
+        ("a.sql", "SELECT x FROM b"),
+        ("b.sql", "SELECT x FROM c"),
+        ("c.sql", "SELECT x FROM a"),
+        ("d.sql", "SELECT 1 AS x"),
+    ]);
+    let p = load_from_files(&f, None).unwrap();
+    assert_eq!(p.cyclic_models(), ["a", "b", "c"]);
+    assert_eq!(p.topological_order()[0], "d");
+    assert_eq!(p.topological_order().len(), 4);
+    let graph = build_query_graph(&p, &[], &GraphOptions::default());
+    assert_eq!(
+        graph.cycles,
+        vec![vec!["a".to_string(), "b".into(), "c".into()]]
+    );
+    let trace = p.trace_column(&ColumnRef::new("a", "x"));
+    assert!(trace.upstream.len() <= 3);
+    assert!(!p.completeness().view("graph"));
+}
+
+#[test]
+fn draft_queries_are_traced_against_the_project() {
+    let p = project();
+    let draft = p
+        .trace_sql("SELECT u.user_id, COUNT(*) AS n FROM p.d.unioned AS u GROUP BY 1")
+        .unwrap();
+    let column = draft
+        .traced
+        .columns
+        .iter()
+        .find(|c| c.name == "user_id")
+        .unwrap();
+    assert_eq!(
+        column.sources,
+        BTreeSet::from([ColumnRef::new("p.d.unioned", "user_id")])
+    );
+    assert!(p.trace_sql("SELECT FROM").is_err());
+}

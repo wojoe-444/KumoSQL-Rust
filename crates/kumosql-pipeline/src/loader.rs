@@ -1,0 +1,1600 @@
+//! Loading Dataform projects, folders of SQL, compiled graphs and in-memory files into a [`Pipeline`].
+//!
+//! Mirrors `kumosql.pipeline_loading` and the file checks of `kumosql.live_graph`:
+//!
+//! * [`load_sqlx_project`] walks a folder (symbolic links and Windows junctions are never followed,
+//!   each one is a gap; paths longer than 260 characters work on Windows) and reads it like
+//!   [`load_from_files`] reads `{relative path: text}` (uploads, git objects) without touching disk.
+//! * Settings come from `workflow_settings.yaml` or `dataform.json`; `.sqlx`, `.sql` and `.js`
+//!   (`declare`, `publish`, `assert`, `operate`, `includes/*.js` constants) define the actions.
+//! * Two passes: every action is listed first (a `ref()` names an action wherever its config put
+//!   it), then each body is resolved ([`crate::templates`]) and masked where it stays computed.
+//! * Assertions with no `schema` land in `defaultAssertionDataset` / `assertionSchema`, else the
+//!   default dataset; project prefixes and suffixes apply to actions, never to declarations.
+//! * [`load_compiled_graph`] reads `dataform compile --json` output (`tables`, `assertions`,
+//!   `operations`, `declarations`).
+//!
+//! Nothing a single file does fails the load: it becomes a diagnostic.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use kumosql_sql::js::{module_exports, JsValue};
+use kumosql_sql::sqlx::{
+    mask_sqlx, parse_sqlx_config, split_sqlx_sections, SqlxConfig, SqlxDependency, SqlxSectionKind,
+};
+use regex::Regex;
+use serde_json::Value;
+
+use crate::column_docs::{columns_from_js, compiled_columns, ColumnBook};
+use crate::error::{PipelineError, Result};
+use crate::js_project::{read_js, JsAction};
+use crate::lineage::LineageLimits;
+use crate::pipeline::Pipeline;
+use crate::templates::{defuse_comment_templates, render, RefResolver};
+use crate::types::*;
+use crate::workflow_configs::{parse_dataform_json, parse_workflow_settings, ProjectSettings};
+
+/// Files a project may hold at most.
+pub const MAX_FILES: usize = 20_000;
+/// Bytes a project may hold at most.
+pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+/// Dataform settings files.
+pub const CONFIG_FILES: &[&str] = &[
+    "workflow_settings.yaml",
+    "workflow_settings.yml",
+    "dataform.json",
+];
+/// Suffixes the loaders read.
+pub const ALLOWED_SUFFIXES: &[&str] = &[".sqlx", ".sql", ".js"];
+
+/// Options of the loaders.
+#[derive(Debug, Clone, Default)]
+pub struct LoadOptions {
+    /// Declared columns of sources (`--source-schema`).
+    pub source_schema: Option<SourceSchema>,
+    /// Dataform's own compiled action list (`(target, is_declaration)`), used when JavaScript
+    /// declarations could not be read without running the code.
+    pub compiled_targets: Option<Vec<(Target, bool)>>,
+    /// Column tracing limits (default: [`LineageLimits::from_env`]).
+    pub limits: Option<LineageLimits>,
+}
+
+impl LoadOptions {
+    pub fn with_schema(source_schema: Option<SourceSchema>) -> Self {
+        LoadOptions {
+            source_schema,
+            ..LoadOptions::default()
+        }
+    }
+}
+
+// ------------------------------------------------------------------------ folders
+
+/// `path` absolute, with Windows' extended-length prefix so paths over 260 characters work.
+pub fn extended_path(path: &Path) -> PathBuf {
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|d| d.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    });
+    #[cfg(windows)]
+    {
+        let text = absolute.to_string_lossy();
+        if !text.starts_with(r"\\?\") {
+            if let Some(unc) = text.strip_prefix(r"\\") {
+                return PathBuf::from(format!(r"\\?\UNC\{unc}"));
+            }
+            return PathBuf::from(format!(r"\\?\{text}"));
+        }
+    }
+    absolute
+}
+
+fn describe_io(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission denied",
+        std::io::ErrorKind::NotFound => "file not found or a broken link",
+        _ => "file could not be read",
+    }
+}
+
+fn wanted_file(relative: &str) -> bool {
+    let lower = relative.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    ALLOWED_SUFFIXES.iter().any(|s| lower.ends_with(s)) || CONFIG_FILES.contains(&name)
+}
+
+/// File contents by relative posix path, with the gaps found reading them.
+pub type CollectedFiles = (BTreeMap<String, Vec<u8>>, Vec<PipelineDiagnostic>);
+
+/// Read a project folder into `{relative posix path: bytes}` with the gaps found on the way.
+pub fn collect_folder(root: &Path) -> Result<CollectedFiles> {
+    if !root.is_dir() {
+        return Err(PipelineError::Load(
+            "project folder was not found or is not a directory".into(),
+        ));
+    }
+    let root = extended_path(root);
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let mut files = BTreeMap::new();
+    let mut diagnostics = Vec::new();
+    let mut total = 0usize;
+    let relative_of = |path: &Path| -> String {
+        path.strip_prefix(&root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| ".".into())
+    };
+    let walker = walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .sort_by_file_name();
+    let mut iter = walker.into_iter();
+    while let Some(entry) = iter.next() {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(error) => {
+                let label = error.path().map(relative_of).unwrap_or_else(|| ".".into());
+                let reason = error
+                    .io_error()
+                    .map_or("directory could not be listed", describe_io);
+                diagnostics.push(PipelineDiagnostic::new(
+                    label,
+                    "unreadable_directory",
+                    format!("{reason}; files inside were not analyzed"),
+                ));
+                continue;
+            }
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let relative = relative_of(entry.path());
+        let linked = entry.path_is_symlink()
+            || std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.file_type().is_symlink());
+        if entry.file_type().is_dir() || (linked && entry.path().is_dir()) {
+            if name == "node_modules" || name == ".git" {
+                iter.skip_current_dir();
+                continue;
+            }
+            let escapes = std::fs::canonicalize(entry.path())
+                .map_or(true, |c| !c.starts_with(&canonical_root));
+            if linked || escapes {
+                diagnostics.push(PipelineDiagnostic::new(
+                    relative,
+                    "linked_path",
+                    "linked directories (symbolic links and junctions) are not read; files inside were not analyzed",
+                ));
+                if entry.file_type().is_dir() {
+                    iter.skip_current_dir();
+                }
+            }
+            continue;
+        }
+        if !wanted_file(&relative) {
+            continue;
+        }
+        if linked {
+            diagnostics.push(PipelineDiagnostic::new(
+                relative,
+                "linked_path",
+                "symbolic links are not read; asset was skipped",
+            ));
+            continue;
+        }
+        if let Err(error) = kumosql_core::paths::validate_relative_project_path(&relative) {
+            diagnostics.push(PipelineDiagnostic::new(
+                relative,
+                "path_rejected",
+                format!("{error}; asset was skipped"),
+            ));
+            continue;
+        }
+        if files.len() >= MAX_FILES {
+            return Err(PipelineError::Load(format!(
+                "too many files (limit {MAX_FILES})"
+            )));
+        }
+        match std::fs::read(entry.path()) {
+            Ok(bytes) => {
+                total += bytes.len();
+                if total > MAX_TOTAL_BYTES {
+                    return Err(PipelineError::Load("project is too large".into()));
+                }
+                files.insert(relative, bytes);
+            }
+            Err(error) => diagnostics.push(PipelineDiagnostic::new(
+                relative,
+                "read_error",
+                format!("{}; asset was skipped", describe_io(&error)),
+            )),
+        }
+    }
+    Ok((files, diagnostics))
+}
+
+/// Load a Dataform project (`definitions/**`) or a folder of `.sql` files.
+pub fn load_sqlx_project(root: &Path, source_schema: Option<SourceSchema>) -> Result<Pipeline> {
+    load_sqlx_project_with(root, &LoadOptions::with_schema(source_schema))
+}
+
+/// [`load_sqlx_project`] with every option.
+pub fn load_sqlx_project_with(root: &Path, options: &LoadOptions) -> Result<Pipeline> {
+    let (files, diagnostics) = collect_folder(root)?;
+    let texts = files
+        .into_iter()
+        .map(|(k, v)| (k, decode_text(&v)))
+        .collect();
+    Ok(build(texts, diagnostics, options))
+}
+
+/// Load `{relative path: text}` (an upload) after the checks every load uses: safe relative
+/// paths, `.sqlx`/`.sql`/`.js`/settings files only, size limits.
+pub fn load_from_files(
+    files: &BTreeMap<String, String>,
+    source_schema: Option<SourceSchema>,
+) -> Result<Pipeline> {
+    load_from_files_with(files, &LoadOptions::with_schema(source_schema))
+}
+
+/// [`load_from_files`] with every option.
+pub fn load_from_files_with(
+    files: &BTreeMap<String, String>,
+    options: &LoadOptions,
+) -> Result<Pipeline> {
+    if files.is_empty() {
+        return Err(PipelineError::Invalid(
+            "files must be a non-empty map of path to text".into(),
+        ));
+    }
+    if files.len() > MAX_FILES {
+        return Err(PipelineError::Invalid(format!(
+            "too many files (limit {MAX_FILES})"
+        )));
+    }
+    let mut total = 0usize;
+    let mut texts = BTreeMap::new();
+    for (path, text) in files {
+        if path.len() > 1024 || path.contains('\\') {
+            return Err(PipelineError::Path("invalid file path".into()));
+        }
+        kumosql_core::paths::validate_relative_project_path(path)
+            .map_err(|_| PipelineError::Path("invalid file path".into()))?;
+        if !wanted_file(path) {
+            return Err(PipelineError::Invalid(
+                "only .sqlx, .sql, .js and Dataform config files are accepted".into(),
+            ));
+        }
+        total += text.len();
+        if total > MAX_TOTAL_BYTES {
+            return Err(PipelineError::Invalid("project is too large".into()));
+        }
+        texts.insert(
+            path.clone(),
+            text.trim_start_matches('\u{feff}').to_string(),
+        );
+    }
+    Ok(build(texts, Vec::new(), options))
+}
+
+/// Load raw file bytes (git objects): unsafe paths are skipped as gaps, not failures.
+pub fn load_from_bytes(files: BTreeMap<String, Vec<u8>>, options: &LoadOptions) -> Pipeline {
+    let mut diagnostics = Vec::new();
+    let mut texts = BTreeMap::new();
+    for (path, bytes) in files {
+        if kumosql_core::paths::validate_relative_project_path(&path).is_err()
+            || path.contains('\\')
+        {
+            diagnostics.push(PipelineDiagnostic::new(
+                path,
+                "path_rejected",
+                "a path that cannot be written safely; asset was skipped",
+            ));
+            continue;
+        }
+        if wanted_file(&path) {
+            texts.insert(path, decode_text(&bytes));
+        }
+    }
+    build(texts, diagnostics, options)
+}
+
+// ------------------------------------------------------------------------ the project
+
+struct Asset {
+    relative: String,
+    kind: ModelKind,
+    target: Target,
+    config: SqlxConfig,
+    body: String,
+    pre: Vec<String>,
+    post: Vec<String>,
+    raw: String,
+    docs_label: String,
+}
+
+struct Project<'a> {
+    settings: ProjectSettings,
+    include_modules: BTreeSet<String>,
+    diagnostics: Vec<PipelineDiagnostic>,
+    models: BTreeMap<String, Model>,
+    sources: BTreeMap<String, Target>,
+    known: HashMap<String, Vec<Target>>,
+    renamed: HashMap<Target, Target>,
+    book: ColumnBook,
+    source_keys: BTreeMap<String, Vec<Vec<String>>>,
+    computed_identities: bool,
+    incomplete_js: bool,
+    reads_output: Vec<(String, Target)>,
+    _files: std::marker::PhantomData<&'a ()>,
+}
+
+fn placeholder_re() -> Regex {
+    Regex::new(r#"^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)+(?:\((?:(?:"[\w\- ]*"|'[\w\- ]*'|\d+)(?:,(?:"[\w\- ]*"|'[\w\- ]*'|\d+))*)?\))?$"#)
+        .expect("valid regex")
+}
+
+impl Project<'_> {
+    fn diag(&mut self, model: impl Into<String>, code: &str, message: impl Into<String>) {
+        self.diagnostics
+            .push(PipelineDiagnostic::new(model, code, message));
+    }
+
+    /// What a computed database or dataset stands for: `{module:member("x")}` for an `includes/`
+    /// module expression, or `None`.
+    fn placeholder(&self, expression: &str) -> Option<String> {
+        let compact: String = expression.chars().filter(|c| !c.is_whitespace()).collect();
+        let caps = placeholder_re().captures(&compact)?;
+        if !self.include_modules.contains(&caps[1]) {
+            return None;
+        }
+        Some(format!(
+            "{{{}}}",
+            compact.replace('\'', "\"").replace('.', ":")
+        ))
+    }
+
+    fn resolver(&self) -> RefResolver {
+        RefResolver {
+            known: self.known.clone(),
+            logical: self.renamed.clone(),
+            default_database: self.settings.default_project.clone(),
+            default_schema: self.settings.default_dataset.clone(),
+            names_may_be_missing: self.incomplete_js || self.computed_identities,
+            vars: self.settings.vars.clone(),
+        }
+    }
+
+    fn add_known(&mut self, name: &str, target: Target) {
+        let listed = self.known.entry(name.to_string()).or_default();
+        if !listed.contains(&target) {
+            listed.push(target);
+        }
+    }
+
+    /// The first pass of one action: its kind and target. A declaration becomes a source.
+    fn first_step(
+        &mut self,
+        relative: &str,
+        stem: &str,
+        config: SqlxConfig,
+        sections: SectionTexts,
+        raw: &str,
+        docs_label: &str,
+    ) -> Option<Asset> {
+        let type_computed = config.computed.iter().any(|k| k == "type");
+        let kind = match (&config.action_type, type_computed) {
+            (_, true) => ModelKind::Unknown,
+            (Some(t), false) => ModelKind::parse(t).unwrap_or(ModelKind::Table),
+            (None, false) => ModelKind::Table,
+        };
+        if !type_computed {
+            for problem in &config.problems {
+                self.diag(
+                    relative,
+                    "invalid_config",
+                    format!("{problem}, so Dataform rejects the project"),
+                );
+            }
+        }
+        let resolver = self.resolver();
+        let mut computed: Vec<&str> = Vec::new();
+        let mut placed: Vec<&str> = Vec::new();
+        let mut identity: BTreeMap<&str, Option<String>> = BTreeMap::new();
+        for (key, aliases, literal) in [
+            ("database", ["database", "project"], config.database.clone()),
+            ("schema", ["schema", "dataset"], config.schema.clone()),
+            ("name", ["name", "name"], config.name.clone()),
+        ] {
+            let mut value = literal;
+            if value.is_none()
+                && aliases
+                    .iter()
+                    .any(|a| config.computed.iter().any(|c| c == a))
+            {
+                let expression = aliases.iter().find_map(|a| match config.raw.get(*a) {
+                    Some(JsValue::Expression(e)) => Some(e.clone()),
+                    _ => None,
+                });
+                let from_project = expression
+                    .as_deref()
+                    .and_then(|e| resolver.project_value(e, key));
+                match from_project {
+                    Some(v) => value = Some(v),
+                    None => {
+                        computed.push(key);
+                        if key != "name" {
+                            if let Some(stands) =
+                                expression.as_deref().and_then(|e| self.placeholder(e))
+                            {
+                                value = Some(stands);
+                                placed.push(key);
+                            }
+                        }
+                    }
+                }
+            }
+            identity.insert(key, value);
+        }
+        let dataset = if kind == ModelKind::Assertion {
+            self.settings.dataset_for(true).to_string()
+        } else {
+            self.settings.default_dataset.clone()
+        };
+        let logical = Target::new(
+            identity["database"]
+                .clone()
+                .unwrap_or_else(|| self.settings.default_project.clone()),
+            identity["schema"].clone().unwrap_or(dataset),
+            identity["name"].clone().unwrap_or_else(|| stem.to_string()),
+        );
+        let declaration = kind == ModelKind::Declaration;
+        let target = if declaration {
+            logical.clone()
+        } else {
+            self.settings.apply_naming(&logical)
+        };
+        let mut kind = kind;
+        if !computed.is_empty() {
+            let tail = if computed.contains(&"name") {
+                "; refs by name do not find it"
+            } else if placed.len() == computed.len() {
+                "; a placeholder spelling the expression stands in for it"
+            } else {
+                "; the project default stands in for it"
+            };
+            self.diag(
+                target.key(),
+                "dynamic_config",
+                format!(
+                    "its config {} is computed (a project variable or a call), so which table it writes is not known{tail}",
+                    computed.join(" and ")
+                ),
+            );
+            if !declaration {
+                kind = ModelKind::Unknown;
+            }
+            if computed.contains(&"name") {
+                self.computed_identities = true;
+            }
+        }
+        if !computed.contains(&"name") {
+            self.add_known(&logical.name, target.clone());
+            if target != logical {
+                self.renamed.insert(target.clone(), logical.clone());
+            }
+        }
+        if type_computed {
+            self.diag(
+                target.key(),
+                "dynamic_config",
+                "its config type is computed (a project variable or a call), so it is not read as a table: it may be incremental",
+            );
+        }
+        if declaration {
+            if !computed.contains(&"name") {
+                self.sources.insert(target.key(), target.clone());
+                let docs = config
+                    .raw
+                    .get("columns")
+                    .map(columns_from_js)
+                    .unwrap_or_default();
+                self.book.keep(&target.key(), docs, relative, docs_label);
+                let mut keys: Vec<Vec<String>> = Vec::new();
+                for key in std::iter::once(config.assertions.unique_key.clone())
+                    .chain(config.assertions.unique_keys.iter().cloned())
+                    .chain(std::iter::once(config.unique_key.clone()))
+                {
+                    if !key.is_empty() && !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                if !keys.is_empty() {
+                    self.source_keys.insert(target.key(), keys);
+                }
+            }
+            return None;
+        }
+        Some(Asset {
+            relative: relative.to_string(),
+            kind,
+            target,
+            config,
+            body: sections.body,
+            pre: sections.pre,
+            post: sections.post,
+            raw: raw.to_string(),
+            docs_label: docs_label.to_string(),
+        })
+    }
+
+    /// The second pass of one action: refs resolved, the model built.
+    fn second_step(&mut self, asset: Asset) {
+        let resolver = self.resolver();
+        let key = asset.target.key();
+        let mut problems: Vec<(String, String)> = Vec::new();
+        let mut dependencies: Vec<Target> = Vec::new();
+        let note_refs = |refs: &[Target],
+                         problems_in: &[(String, String)],
+                         deps: &mut Vec<Target>,
+                         problems: &mut Vec<(String, String)>| {
+            for r in refs {
+                if !deps.contains(r) {
+                    deps.push(r.clone());
+                }
+            }
+            for p in problems_in {
+                if !problems.contains(p) {
+                    problems.push(p.clone());
+                }
+            }
+        };
+        let full = render(&asset.body, &resolver, &asset.target, false);
+        note_refs(&full.refs, &full.problems, &mut dependencies, &mut problems);
+        let incremental = full
+            .has_incremental
+            .then(|| render(&asset.body, &resolver, &asset.target, true));
+        if let Some(inc) = &incremental {
+            note_refs(&inc.refs, &inc.problems, &mut dependencies, &mut problems);
+        }
+        let operations_of = |texts: &[String],
+                             deps: &mut Vec<Target>,
+                             problems: &mut Vec<(String, String)>|
+         -> Vec<String> {
+            let mut out = Vec::new();
+            for text in texts {
+                let rendered = render(text, &resolver, &asset.target, false);
+                note_refs(&rendered.refs, &rendered.problems, deps, problems);
+                let (masked, _, _) = mask(&rendered.sql);
+                if !masked.trim().is_empty() {
+                    out.push(masked);
+                }
+            }
+            out
+        };
+        let pre = operations_of(&asset.pre, &mut dependencies, &mut problems);
+        let post = operations_of(&asset.post, &mut dependencies, &mut problems);
+        for dependency in &asset.config.dependencies {
+            let found = match dependency {
+                SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
+                SqlxDependency::Target(t) => {
+                    let mut parts = Vec::new();
+                    if let Some(d) = &t.database {
+                        parts.push(format!("{d:?}"));
+                    }
+                    if t.database.is_some() || t.schema.is_some() {
+                        parts.push(format!(
+                            "{:?}",
+                            t.schema
+                                .clone()
+                                .unwrap_or_else(|| self.settings.default_dataset.clone())
+                        ));
+                    }
+                    parts.push(format!("{:?}", t.name));
+                    resolver.resolve_args(&parts.join(", "))
+                }
+                SqlxDependency::Computed(_) => {
+                    Err("a dependency is computed; it was left unresolved".into())
+                }
+            };
+            match found {
+                Ok(target) => {
+                    if !resolver.is_known(&target) && !resolver.known.is_empty() {
+                        problems.push((
+                            "missing_ref".into(),
+                            format!(
+                                "a config dependency names {:?}, which no action or declaration of the project defines, so Dataform rejects the project",
+                                target.name
+                            ),
+                        ));
+                    }
+                    if !dependencies.contains(&target) {
+                        dependencies.push(target);
+                    }
+                }
+                Err(message) => problems.push((
+                    "unsupported_ref".into(),
+                    format!("config dependencies: {message}"),
+                )),
+            }
+        }
+        for (code, message) in problems {
+            self.diag(key.clone(), &code, message);
+        }
+        for dependency in &dependencies {
+            self.reads_output.push((key.clone(), dependency.clone()));
+        }
+        let mut body = full.sql;
+        if asset.kind == ModelKind::Operations {
+            let separator = Regex::new(r"(?m)^[ \t]*---[ \t]*\r?$").expect("valid regex");
+            body = separator.replace_all(&body, ";").into_owned();
+        }
+        let (sql, masked, tokens) = mask(&body);
+        let incremental_query = incremental.as_ref().and_then(|inc| {
+            let (text, _, _) = mask(&inc.sql);
+            (text.trim() != sql.trim()).then_some(text)
+        });
+        let config = &asset.config;
+        let docs = config
+            .raw
+            .get("columns")
+            .map(columns_from_js)
+            .unwrap_or_default();
+        let columns_doc = docs.0.clone();
+        self.book
+            .keep(&key, docs, &asset.relative, &asset.docs_label);
+        let (config_reads, config_reads_unread) = config_column_reads(config);
+        let mut unique_keys: Vec<Vec<String>> = Vec::new();
+        for k in std::iter::once(config.unique_key.clone())
+            .chain(std::iter::once(config.assertions.unique_key.clone()))
+            .chain(config.assertions.unique_keys.iter().cloned())
+        {
+            if !k.is_empty() && !unique_keys.contains(&k) {
+                unique_keys.push(k);
+            }
+        }
+        let mut model =
+            Model::new(asset.target.clone(), asset.kind, sql).with_path(asset.relative.clone());
+        model.name = self
+            .renamed
+            .get(&asset.target)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| asset.target.name.clone());
+        model.raw_text = asset.raw;
+        model.description = config.description.clone();
+        model.tags = config.tags.clone();
+        model.disabled = config.disabled == Some(true);
+        model.has_output = config.has_output == Some(true);
+        model.dependencies = dependencies;
+        model.pre_operations = pre;
+        model.post_operations = post;
+        model.incremental_conditions = incremental
+            .map(|i| i.incremental_conditions)
+            .unwrap_or_default();
+        model.incremental_query = incremental_query;
+        model.masked_expressions = masked;
+        model.masked_tokens = tokens;
+        model.partition_by = config.bigquery.partition_by.clone();
+        model.cluster_by = config.bigquery.cluster_by.clone();
+        model.non_null = config.assertions.non_null.clone();
+        model.unique_keys = unique_keys;
+        model.columns_doc = columns_doc;
+        model.config_reads = config_reads;
+        model.config_reads_unread = config_reads_unread;
+        if let Some(previous) = self.models.get(&key) {
+            let earlier = previous.path.clone().unwrap_or_else(|| key.clone());
+            self.diag(
+                model.path.clone().unwrap_or_else(|| key.clone()),
+                "duplicate_model",
+                format!("defines the same table as {earlier}; the earlier definition was replaced"),
+            );
+        }
+        self.models.insert(key, model);
+    }
+}
+
+/// `(masked sql, originals, sentinels)`: comment templates defused, the rest masked.
+fn mask(sql: &str) -> (String, Vec<String>, Vec<String>) {
+    let sql = defuse_comment_templates(sql);
+    if !sql.contains("${") {
+        return (sql, Vec::new(), Vec::new());
+    }
+    match mask_sqlx(&sql) {
+        Ok(masked) => (
+            masked.masked,
+            masked
+                .restorations
+                .iter()
+                .map(|r| r.original.clone())
+                .collect(),
+            masked
+                .restorations
+                .iter()
+                .map(|r| r.token.clone())
+                .collect(),
+        ),
+        Err(_) => (sql, Vec::new(), Vec::new()),
+    }
+}
+
+/// Lower-case words of config values that read the table's own columns, and computed keys.
+fn config_column_reads(config: &SqlxConfig) -> (Vec<String>, Vec<String>) {
+    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex");
+    let quoted = Regex::new(r"`([^`]+)`").expect("valid regex");
+    let mut words: Vec<String> = Vec::new();
+    let mut add = |text: &str| {
+        let mut push = |w: String| {
+            if !w.is_empty() && !words.contains(&w) {
+                words.push(w);
+            }
+        };
+        push(text.trim().to_lowercase());
+        for m in word.find_iter(text) {
+            push(m.as_str().to_lowercase());
+        }
+        for c in quoted.captures_iter(text) {
+            push(c[1].to_lowercase());
+        }
+    };
+    let a = &config.assertions;
+    for text in a
+        .non_null
+        .iter()
+        .chain(a.unique_key.iter())
+        .chain(a.unique_keys.iter().flatten())
+        .chain(a.row_conditions.iter())
+        .chain(config.bigquery.partition_by.iter())
+        .chain(config.bigquery.cluster_by.iter())
+        .chain(config.bigquery.update_partition_filter.iter())
+        .chain(config.unique_key.iter())
+    {
+        add(text);
+    }
+    let reading = [
+        "nonNull",
+        "uniqueKey",
+        "uniqueKeys",
+        "rowConditions",
+        "partitionBy",
+        "clusterBy",
+        "updatePartitionFilter",
+    ];
+    let unread: Vec<String> = config
+        .computed
+        .iter()
+        .filter(|k| {
+            reading
+                .iter()
+                .any(|r| k.as_str() == *r || k.ends_with(&format!(".{r}")))
+        })
+        .cloned()
+        .collect();
+    (words, unread)
+}
+
+#[derive(Default)]
+struct SectionTexts {
+    body: String,
+    pre: Vec<String>,
+    post: Vec<String>,
+}
+
+/// A config read with regular expressions when the config is not a readable object.
+fn regex_config(text: &str) -> SqlxConfig {
+    let mut config = SqlxConfig::default();
+    let literal = |key: &str| -> Option<String> {
+        let re = Regex::new(&format!(r#"\b{key}\s*:\s*(?:"([^"]*)"|'([^']*)')"#)).ok()?;
+        let caps = re.captures(text)?;
+        caps.get(1).or(caps.get(2)).map(|m| m.as_str().to_string())
+    };
+    config.action_type = literal("type");
+    config.schema = literal("schema").or_else(|| literal("dataset"));
+    config.database = literal("database").or_else(|| literal("project"));
+    config.name = literal("name");
+    config
+}
+
+fn read_sqlx(
+    text: &str,
+) -> std::result::Result<(SqlxConfig, SectionTexts, Option<String>), String> {
+    let sections = split_sqlx_sections(text).map_err(|e| e.to_string())?;
+    let mut config = SqlxConfig::default();
+    let mut problem = None;
+    let mut out = SectionTexts::default();
+    for section in &sections {
+        match &section.kind {
+            SqlxSectionKind::Config => match parse_sqlx_config(&section.text) {
+                Ok(c) => config = c,
+                Err(e) => {
+                    config = regex_config(&section.text);
+                    problem = Some(e.to_string());
+                }
+            },
+            SqlxSectionKind::Sql => out.body.push_str(&section.text),
+            SqlxSectionKind::PreOperations => out.pre.push(section.body().to_string()),
+            SqlxSectionKind::PostOperations => out.post.push(section.body().to_string()),
+            SqlxSectionKind::Js | SqlxSectionKind::Input(_) => {}
+        }
+    }
+    Ok((config, out, problem))
+}
+
+fn config_from_js(map: &IndexMap<String, JsValue>) -> SqlxConfig {
+    let text = format!(
+        "{{{}}}",
+        map.iter()
+            .map(|(k, v)| format!("{k}: {}", js_text(v)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    parse_sqlx_config(&text).unwrap_or_else(|_| regex_config(&text))
+}
+
+fn js_text(value: &JsValue) -> String {
+    match value {
+        JsValue::String(s) => serde_json::to_string(s).unwrap_or_default(),
+        JsValue::Number(n) => n.clone(),
+        JsValue::Bool(b) => b.to_string(),
+        JsValue::Null => "null".into(),
+        JsValue::Undefined => "undefined".into(),
+        JsValue::Array(items) => format!(
+            "[{}]",
+            items.iter().map(js_text).collect::<Vec<_>>().join(", ")
+        ),
+        JsValue::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(k, v)| format!("{k}: {}", js_text(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        JsValue::Expression(e) => e.clone(),
+    }
+}
+
+fn js_asset_config(action: &JsAction) -> SqlxConfig {
+    let mut map = action.config.clone();
+    let kind = match action.function.as_str() {
+        "assert" => Some("assertion"),
+        "operate" => Some("operations"),
+        "declare" => Some("declaration"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        map.insert("type".into(), JsValue::String(kind.into()));
+    }
+    if action.function != "declare" {
+        map.insert("name".into(), JsValue::String(action.name.clone()));
+    }
+    config_from_js(&map)
+}
+
+fn build(
+    files: BTreeMap<String, String>,
+    diagnostics: Vec<PipelineDiagnostic>,
+    options: &LoadOptions,
+) -> Pipeline {
+    let mut project = Project {
+        settings: ProjectSettings::default(),
+        include_modules: BTreeSet::new(),
+        diagnostics,
+        models: BTreeMap::new(),
+        sources: BTreeMap::new(),
+        known: HashMap::new(),
+        renamed: HashMap::new(),
+        book: ColumnBook::default(),
+        source_keys: BTreeMap::new(),
+        computed_identities: false,
+        incomplete_js: false,
+        reads_output: Vec::new(),
+        _files: std::marker::PhantomData,
+    };
+    // settings
+    let yaml = files
+        .get("workflow_settings.yaml")
+        .or_else(|| files.get("workflow_settings.yml"));
+    if let Some(text) = yaml {
+        match parse_workflow_settings(text) {
+            Ok(s) => project.settings = s,
+            Err(_) => project.diag(
+                "",
+                "settings_unreadable",
+                "settings file is not valid YAML; project defaults were not applied",
+            ),
+        }
+    } else if let Some(text) = files.get("dataform.json") {
+        match parse_dataform_json(text) {
+            Ok(s) => project.settings = s,
+            Err(_) => project.diag(
+                "",
+                "settings_unreadable",
+                "settings file is not valid JSON; project defaults were not applied",
+            ),
+        }
+    }
+    // a nested Dataform project (a worktree, a backup copy) is not part of this one
+    let nested: Vec<String> = files
+        .keys()
+        .filter_map(|p| {
+            let (dir, name) = p.rsplit_once('/')?;
+            CONFIG_FILES.contains(&name).then(|| format!("{dir}/"))
+        })
+        .collect();
+    let inside_nested = |p: &str| nested.iter().any(|n| p.starts_with(n.as_str()));
+    let use_definitions = files.keys().any(|p| p.starts_with("definitions/"));
+    let lower = |p: &str| p.to_lowercase();
+    project.include_modules = files
+        .keys()
+        .filter(|p| {
+            p.starts_with("includes/") && lower(p).ends_with(".js") && !p[9..].contains('/')
+        })
+        .map(|p| p[9..p.len() - 3].to_string())
+        .collect();
+    let modules: IndexMap<String, IndexMap<String, JsValue>> = files
+        .iter()
+        .filter(|(p, t)| {
+            lower(p).ends_with(".js") && (t.contains("module.exports") || t.contains("exports."))
+        })
+        .map(|(p, t)| (p[..p.len() - 3].to_string(), module_exports(t)))
+        .collect();
+
+    // JavaScript actions and declarations
+    let mut js_assets: Vec<(String, JsAction)> = Vec::new();
+    for (path, text) in &files {
+        if !lower(path).ends_with(".js") || path.contains("node_modules/") || inside_nested(path) {
+            continue;
+        }
+        if use_definitions && !(path.starts_with("definitions/") || path.starts_with("includes/")) {
+            continue;
+        }
+        if !["declare", "publish", "assert", "operate"]
+            .iter()
+            .any(|f| text.contains(f))
+        {
+            continue;
+        }
+        let reading = read_js(text, path, &modules);
+        if !reading.complete {
+            project.incomplete_js = true;
+            project.diag(
+                path.clone(),
+                "js_declaration_dynamic",
+                "declares or names tables that cannot be read without running the code; refs to unlisted names were left unresolved",
+            );
+        }
+        for action in reading.actions {
+            if action.function == "declare" || !use_definitions || path.starts_with("definitions/")
+            {
+                js_assets.push((path.clone(), action));
+            }
+        }
+    }
+    if project.incomplete_js {
+        match &options.compiled_targets {
+            None => project.diag(
+                "",
+                "compiled_graph_not_requested",
+                "the Dataform compilation was not given, so refs to unlisted names stay unresolved",
+            ),
+            Some(fetched) if fetched.is_empty() => project.diag(
+                "",
+                "compiled_graph_unavailable",
+                "the Dataform compilation lists no actions; refs to unlisted names stay unresolved",
+            ),
+            Some(fetched) => {
+                for (target, is_declaration) in fetched {
+                    project.add_known(&target.name, target.clone());
+                    if *is_declaration {
+                        project.sources.insert(target.key(), target.clone());
+                    }
+                }
+                project.incomplete_js = false;
+                let declarations = fetched.iter().filter(|(_, d)| *d).count();
+                project.diag(
+                    "",
+                    "compiled_graph_read",
+                    format!("the Dataform compilation read {} compiled actions ({declarations} declarations)", fetched.len()),
+                );
+            }
+        }
+    }
+
+    // first pass: list every action
+    let mut pending: Vec<Asset> = Vec::new();
+    let block = Regex::new(r"(?im)^[ \t]*(?:config|js|pre_operations|post_operations)\s*\{")
+        .expect("valid regex");
+    for (path, text) in &files {
+        let l = lower(path);
+        if !(l.ends_with(".sqlx") || l.ends_with(".sql"))
+            || inside_nested(path)
+            || path.contains("node_modules/")
+        {
+            continue;
+        }
+        if use_definitions && !path.starts_with("definitions/") {
+            continue;
+        }
+        let file_name = path.rsplit('/').next().unwrap_or(path);
+        let stem = file_name
+            .rsplit_once('.')
+            .map_or(file_name, |(s, _)| s)
+            .to_string();
+        if l.ends_with(".sql") && !block.is_match(text) {
+            let mut model = Model::new(
+                Target::new("", "", stem.clone()),
+                ModelKind::Sql,
+                text.clone(),
+            )
+            .with_path(path.clone());
+            model.raw_text = text.clone();
+            let (sql, masked, tokens) = mask(text);
+            model.sql = sql;
+            model.masked_expressions = masked;
+            model.masked_tokens = tokens;
+            project.add_known(&stem, model.target.clone());
+            if let Some(previous) = project.models.get(&model.key()) {
+                let earlier = previous.path.clone().unwrap_or_default();
+                project.diag(
+                    path.clone(),
+                    "duplicate_model",
+                    format!(
+                        "defines the same table as {earlier}; the earlier definition was replaced"
+                    ),
+                );
+            }
+            project.models.insert(model.key(), model);
+            continue;
+        }
+        match read_sqlx(text) {
+            Err(message) => project.diag(path.clone(), "sqlx_parse_error", message),
+            Ok((config, sections, problem)) => {
+                if let Some(problem) = problem {
+                    project.diag(path.clone(), "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
+                }
+                if let Some(asset) = project.first_step(path, &stem, config, sections, text, "") {
+                    pending.push(asset);
+                }
+            }
+        }
+    }
+    for (path, action) in &js_assets {
+        let config = js_asset_config(action);
+        let sections = SectionTexts {
+            body: action.query.clone(),
+            pre: action.pre_ops.clone(),
+            post: action.post_ops.clone(),
+        };
+        let label = format!("columns config in {path}");
+        if let Some(asset) =
+            project.first_step(path, &action.name, config, sections, &action.query, &label)
+        {
+            pending.push(asset);
+        }
+    }
+    // second pass: resolve and build
+    for asset in pending {
+        project.second_step(asset);
+    }
+    let reads = std::mem::take(&mut project.reads_output);
+    for (reader, target) in reads {
+        if let Some(operation) = project.models.get(&target.key()) {
+            if operation.kind == ModelKind::Operations && !operation.has_output {
+                let message = format!(
+                    "ref() names the operations action {:?}, which has no output (hasOutput), so Dataform rejects the project",
+                    target.name
+                );
+                project.diag(reader, "ref_to_operation_without_output", message);
+            }
+        }
+    }
+    let mut pipeline = Pipeline {
+        models: project.models,
+        sources: project.sources,
+        source_schema: options.source_schema.clone().unwrap_or_default(),
+        diagnostics: project.diagnostics,
+        default_project: project.settings.default_project.clone(),
+        default_dataset: project.settings.default_dataset.clone(),
+        default_assertion_dataset: project.settings.default_assertion_dataset.clone(),
+        default_location: project.settings.default_location.clone(),
+        vars: project.settings.vars.clone(),
+        column_docs: project.book.docs,
+        column_doc_sources: project.book.sources,
+        column_doc_unread: project.book.unread,
+        source_unique_keys: project.source_keys,
+        limits: options.limits.unwrap_or_else(LineageLimits::from_env),
+        ..Pipeline::default()
+    };
+    pipeline.invalidate();
+    pipeline
+}
+
+// ------------------------------------------------------------------------ compiled graphs
+
+/// Load the JSON printed by `dataform compile --json`.
+pub fn load_compiled_graph(path: &Path, source_schema: Option<SourceSchema>) -> Result<Pipeline> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        PipelineError::Load(format!(
+            "compiled graph could not be read: {}",
+            describe_io(&e)
+        ))
+    })?;
+    let text = decode_text(&bytes);
+    let value: Value = serde_json::from_str(&text).map_err(|e| {
+        PipelineError::Load(format!(
+            "compiled graph is not valid JSON (line {})",
+            e.line()
+        ))
+    })?;
+    load_compiled_graph_value(&value, source_schema)
+}
+
+/// [`load_compiled_graph`] from parsed JSON.
+pub fn load_compiled_graph_value(
+    graph: &Value,
+    source_schema: Option<SourceSchema>,
+) -> Result<Pipeline> {
+    let Some(root) = graph.as_object() else {
+        return Err(PipelineError::Load(
+            "compiled graph must be a JSON object".into(),
+        ));
+    };
+    let mut diagnostics = Vec::new();
+    if let Some(errors) = root.get("graphErrors").and_then(Value::as_object) {
+        let mut found = false;
+        for entry in errors
+            .get("compilationErrors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(e) = entry.as_object() else { continue };
+            found = true;
+            let place = e
+                .get("actionName")
+                .or_else(|| e.get("fileName"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let message: String = e
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("compilation error")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(500)
+                .collect();
+            diagnostics.push(PipelineDiagnostic::new(place, "compilation_error", message));
+        }
+        if !errors.is_empty() && !found {
+            diagnostics.push(PipelineDiagnostic::new(
+                "",
+                "compilation_error",
+                "the compiler reported graph errors that could not be read",
+            ));
+        }
+    }
+    let target_of = |raw: Option<&Value>| -> Option<Target> {
+        let map = raw?.as_object()?;
+        let part = |k: &str| map.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Some(Target::new(part("database"), part("schema"), part("name")))
+    };
+    let strings = |value: Option<&Value>| -> Vec<String> {
+        match value {
+            Some(Value::String(s)) => vec![s.clone()],
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut models: BTreeMap<String, Model> = BTreeMap::new();
+    let mut book = ColumnBook::default();
+    for (list, default_kind) in [
+        ("tables", ModelKind::Table),
+        ("assertions", ModelKind::Assertion),
+        ("operations", ModelKind::Operations),
+    ] {
+        let items = match root.get(list) {
+            None => continue,
+            Some(Value::Array(items)) => items,
+            Some(_) => {
+                diagnostics.push(PipelineDiagnostic::new(
+                    list,
+                    "invalid_entry",
+                    format!("{list:?} is not a list; its entries were skipped"),
+                ));
+                continue;
+            }
+        };
+        for (index, item) in items.iter().enumerate() {
+            let label = format!("{list}[{index}]");
+            let Some(map) = item.as_object() else {
+                diagnostics.push(PipelineDiagnostic::new(
+                    label,
+                    "invalid_entry",
+                    "entry is malformed; asset was skipped",
+                ));
+                continue;
+            };
+            let Some(target) = target_of(map.get("target")) else {
+                diagnostics.push(PipelineDiagnostic::new(
+                    label,
+                    "invalid_entry",
+                    "entry is malformed; asset was skipped",
+                ));
+                continue;
+            };
+            let sql = match (map.get("query"), map.get("queries")) {
+                (Some(Value::String(q)), _) => q.clone(),
+                (None, Some(Value::Array(qs))) => qs
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(";\n"),
+                (None, None) => String::new(),
+                _ => {
+                    diagnostics.push(PipelineDiagnostic::new(
+                        target.key(),
+                        "invalid_entry",
+                        "entry is malformed; asset was skipped",
+                    ));
+                    continue;
+                }
+            };
+            let kind = if list == "tables" {
+                map.get("type")
+                    .and_then(Value::as_str)
+                    .and_then(ModelKind::parse)
+                    .unwrap_or(default_kind)
+            } else {
+                default_kind
+            };
+            let mut model = Model::new(target.clone(), kind, sql.clone());
+            if let Some(file) = map.get("fileName").and_then(Value::as_str) {
+                model = model.with_path(file);
+            }
+            model.raw_text = sql;
+            model.dependencies = map
+                .get("dependencyTargets")
+                .and_then(Value::as_array)
+                .map(|deps| deps.iter().filter_map(|d| target_of(Some(d))).collect())
+                .unwrap_or_default();
+            model.tags = strings(map.get("tags"));
+            model.disabled = map.get("disabled").and_then(Value::as_bool) == Some(true);
+            model.has_output = map.get("hasOutput").and_then(Value::as_bool) == Some(true);
+            model.description = map
+                .get("actionDescriptor")
+                .and_then(|d| d.get("description"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            model.pre_operations = strings(map.get("preOps"))
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            model.post_operations = strings(map.get("postOps"))
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            model.incremental_sql = map
+                .get("incrementalQuery")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .into_iter()
+                .chain(strings(map.get("incrementalPreOps")))
+                .chain(strings(map.get("incrementalPostOps")))
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            let empty = serde_json::Map::new();
+            let asserted = map
+                .get("assertions")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            model.non_null = strings(asserted.get("nonNull"));
+            let mut unique: Vec<Vec<String>> = Vec::new();
+            let key_list = strings(asserted.get("uniqueKey"));
+            if !key_list.is_empty() {
+                unique.push(key_list);
+            }
+            for entry in asserted
+                .get("uniqueKeys")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let columns = strings(entry.get("uniqueKey").or(Some(entry)));
+                if !columns.is_empty() && !unique.contains(&columns) {
+                    unique.push(columns);
+                }
+            }
+            let top_key = strings(map.get("uniqueKey"));
+            if !top_key.is_empty() && !unique.contains(&top_key) {
+                unique.push(top_key);
+            }
+            model.unique_keys = unique;
+            let bigquery = map
+                .get("bigquery")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            model.partition_by = bigquery
+                .get("partitionBy")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            model.cluster_by = strings(bigquery.get("clusterBy"));
+            let (reads, unread) = compiled_column_reads(map);
+            model.config_reads = reads;
+            model.config_reads_unread = unread;
+            let docs = compiled_columns(item);
+            model.columns_doc = docs.0.clone();
+            book.keep(
+                &target.key(),
+                docs,
+                model.path.as_deref().unwrap_or("compiled graph"),
+                "compiled graph",
+            );
+            let key = target.key();
+            if models.contains_key(&key) {
+                diagnostics.push(PipelineDiagnostic::new(
+                    key.clone(),
+                    "duplicate_model",
+                    "defined more than once; the earlier definition was replaced",
+                ));
+            }
+            models.insert(key, model);
+        }
+    }
+    let mut sources = BTreeMap::new();
+    for (index, item) in root
+        .get("declarations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        match target_of(item.get("target")) {
+            Some(target) => {
+                book.keep(
+                    &target.key(),
+                    compiled_columns(item),
+                    "compiled graph",
+                    "compiled graph",
+                );
+                sources.insert(target.key(), target);
+            }
+            None => diagnostics.push(PipelineDiagnostic::new(
+                format!("declarations[{index}]"),
+                "invalid_entry",
+                "entry is malformed; asset was skipped",
+            )),
+        }
+    }
+    let config = root.get("projectConfig").and_then(Value::as_object);
+    let defaults = |keys: &[&str]| -> String {
+        for block in [config, Some(root)].into_iter().flatten() {
+            for key in keys {
+                if let Some(v) = block
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    return v.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+    let mut pipeline = Pipeline {
+        models,
+        sources,
+        source_schema: source_schema.unwrap_or_default(),
+        diagnostics,
+        default_project: defaults(&["defaultDatabase", "defaultProject"]),
+        default_dataset: defaults(&["defaultSchema", "defaultDataset"]),
+        default_assertion_dataset: defaults(&["assertionSchema", "defaultAssertionDataset"]),
+        default_location: defaults(&["defaultLocation"]),
+        column_docs: book.docs,
+        column_doc_sources: book.sources,
+        column_doc_unread: book.unread,
+        limits: LineageLimits::from_env(),
+        ..Pipeline::default()
+    };
+    pipeline.invalidate();
+    Ok(pipeline)
+}
+
+fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>, Vec<String>) {
+    let keys = [
+        "nonNull",
+        "uniqueKey",
+        "uniqueKeys",
+        "rowConditions",
+        "partitionBy",
+        "clusterBy",
+        "updatePartitionFilter",
+    ];
+    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex");
+    let mut words: Vec<String> = Vec::new();
+    let mut unread: Vec<String> = Vec::new();
+    fn add(
+        value: &Value,
+        key: &str,
+        word: &Regex,
+        words: &mut Vec<String>,
+        unread: &mut Vec<String>,
+    ) {
+        match value {
+            Value::Null | Value::Bool(_) => {}
+            Value::String(s) => {
+                for w in std::iter::once(s.trim().to_lowercase())
+                    .chain(word.find_iter(s).map(|m| m.as_str().to_lowercase()))
+                {
+                    if !w.is_empty() && !words.contains(&w) {
+                        words.push(w);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for entry in items {
+                    let inner = entry.get("uniqueKey").unwrap_or(entry);
+                    add(inner, key, word, words, unread);
+                }
+            }
+            _ => {
+                if !unread.iter().any(|u| u == key) {
+                    unread.push(key.to_string());
+                }
+            }
+        }
+    }
+    let blocks = [
+        Some(item),
+        item.get("assertions").and_then(Value::as_object),
+        item.get("bigquery").and_then(Value::as_object),
+    ];
+    for block in blocks.into_iter().flatten() {
+        for key in keys {
+            if let Some(value) = block.get(key) {
+                add(value, key, &word, &mut words, &mut unread);
+            }
+        }
+    }
+    (words, unread)
+}
+
+// ------------------------------------------------------------------------ source schemas
+
+/// Read declared source columns from JSON or YAML: `{"p.d.t": {"col": "TYPE"}}`,
+/// `{"p.d.t": ["col", ...]}` or `{"p.d.t": [{"name": "col", "type": "STRING"}, ...]}` (BigQuery schema).
+pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
+    let Some(map) = value.as_object() else {
+        return Err(PipelineError::Invalid(
+            "a source schema must be an object of table to columns".into(),
+        ));
+    };
+    let mut out = SourceSchema::new();
+    for (table, columns) in map {
+        let mut cols = IndexMap::new();
+        match columns {
+            Value::Object(c) => {
+                for (name, kind) in c {
+                    cols.insert(name.clone(), kind.as_str().unwrap_or("").to_string());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    match item {
+                        Value::String(name) => {
+                            cols.insert(name.clone(), String::new());
+                        }
+                        Value::Object(o) => {
+                            let Some(name) = o.get("name").and_then(Value::as_str) else {
+                                return Err(PipelineError::Invalid(format!(
+                                    "{table}: a column must be a name or {{name, type}}"
+                                )));
+                            };
+                            let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
+                            // BigQuery spells types several ways (INTEGER, INT64): keep the canonical one
+                            let field = kumosql_bq::Field::new(name, kind);
+                            cols.insert(field.name.clone(), field.field_type.clone());
+                        }
+                        _ => {
+                            return Err(PipelineError::Invalid(format!(
+                                "{table}: a column must be a name or {{name, type}}"
+                            )))
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(PipelineError::Invalid(format!(
+                    "{table}: columns must be an object or a list"
+                )))
+            }
+        }
+        out.insert(table.clone(), cols);
+    }
+    Ok(out)
+}
+
+/// [`parse_source_schema`] from a `.json`, `.yaml` or `.yml` file.
+pub fn read_source_schema(path: &Path) -> Result<SourceSchema> {
+    let bytes = std::fs::read(path)?;
+    let text = decode_text(&bytes);
+    let is_yaml = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"));
+    let value: Value = if is_yaml {
+        serde_json::to_value(serde_yaml::from_str::<serde_yaml::Value>(&text)?)?
+    } else {
+        serde_json::from_str(&text)?
+    };
+    parse_source_schema(&value)
+}
+
+/// A source schema from BigQuery table schemas (`kumosql_bq` fields; nested fields stay in their record).
+pub fn source_schema_from_fields(
+    tables: &BTreeMap<String, Vec<kumosql_bq::Field>>,
+) -> SourceSchema {
+    tables
+        .iter()
+        .map(|(table, fields)| {
+            (
+                table.clone(),
+                fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.field_type.clone()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn upload_paths_are_checked() {
+        assert!(load_from_files(&files(&[("../x.sql", "SELECT 1")]), None).is_err());
+        assert!(load_from_files(&files(&[("a/CON.sqlx", "SELECT 1")]), None).is_err());
+        assert!(load_from_files(&files(&[("README.md", "x")]), None).is_err());
+        assert!(load_from_files(&BTreeMap::new(), None).is_err());
+        assert!(load_from_files(&files(&[("definitions/a.sqlx", "SELECT 1 AS x")]), None).is_ok());
+    }
+
+    #[test]
+    fn plain_sql_folder() {
+        let p = load_from_files(
+            &files(&[("a.sql", "SELECT 1 AS x"), ("b.sql", "SELECT x FROM a")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.models.len(), 2);
+        assert_eq!(p.models["a"].kind, ModelKind::Sql);
+        assert_eq!(p.upstream()["b"], BTreeSet::from(["a".to_string()]));
+    }
+
+    #[test]
+    fn source_schema_shapes() {
+        let s = parse_source_schema(&serde_json::json!({
+            "a.t": {"x": "INT64"},
+            "b.t": ["y", "z"],
+            "c.t": [{"name": "w", "type": "STRING"}]
+        }))
+        .unwrap();
+        assert_eq!(s["a.t"]["x"], "INT64");
+        assert_eq!(s["b.t"].keys().collect::<Vec<_>>(), ["y", "z"]);
+        assert!(s["c.t"].contains_key("w"));
+        assert!(parse_source_schema(&serde_json::json!([1])).is_err());
+    }
+}
