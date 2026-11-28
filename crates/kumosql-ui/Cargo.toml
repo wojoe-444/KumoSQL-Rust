@@ -1,0 +1,46 @@
+[package]
+name = "kumosql-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local browser UI for KumoSQL: an Axum server bound to 127.0.0.1 with a strict request boundary (Host, Origin, per-process session token, JSON-only writes, no CORS), the embedded frontend, the project, graph, cost, change-report, scope, tag, catalog and refactor API, two-stage background analysis, and an offline end-to-end smoke test"
+
+[features]
+default = ["network"]
+# The real HTTPS transports: BigQuery catalog browsing and the public GitHub browser. Both are only
+# ever used when a request asks for them; without the feature those endpoints answer that the
+# warehouse or GitHub is not available, and everything else works offline.
+network = ["dep:reqwest", "kumosql-bq/reqwest-transport"]
+
+[dependencies]
+kumosql-core = { path = "../kumosql-core" }
+kumosql-sql = { path = "../kumosql-sql" }
+kumosql-prover = { path = "../kumosql-prover" }
+kumosql-pipeline = { path = "../kumosql-pipeline" }
+kumosql-rewrite = { path = "../kumosql-rewrite" }
+kumosql-analysis = { path = "../kumosql-analysis" }
+kumosql-refactor = { path = "../kumosql-refactor" }
+kumosql-bq = { path = "../kumosql-bq", default-features = false }
+axum.workspace = true
+# Not the workspace's `full`: its `parking_lot` feature, combined with tokio's Windows I/O
+# features, links a test binary that crashes at load (STATUS_ACCESS_VIOLATION) on
+# x86_64-pc-windows-gnu. These are exactly the features the server uses.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+csv.workspace = true
+regex.workspace = true
+rand.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+url.workspace = true
+tempfile.workspace = true
+reqwest = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
