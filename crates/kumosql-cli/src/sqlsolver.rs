@@ -14,9 +14,12 @@ use kumosql_prover::sqlsolver::{
     locate_runtime, prove_equivalent_with_backend, Backend, JavaRunner, SqlSolverSchema,
     DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S,
 };
+use kumosql_prover::SmtStatus;
 use serde_json::{json, Value};
 
-use crate::common::{emit_json, fail, read_sql, read_text, Outcome, ERROR, OK};
+use crate::common::{emit_json, fail, read_sql, read_text, Outcome, OK};
+
+const NOT_PROVEN: u8 = 1;
 
 #[derive(Args, Debug)]
 pub struct SqlSolverArgs {
@@ -32,7 +35,7 @@ pub struct SqlSolverArgs {
     /// Which prover: auto (constraint prover, SQLSolver only when it has no answer), algebraic or z3 (constraint prover alone; there is no Z3 here), sqlsolver (SQLSolver alone).
     #[arg(long, value_parser = ["auto", "algebraic", "sqlsolver", "z3"], default_value = "auto")]
     pub backend: String,
-    /// Report whether Java and SQLSolver are usable here, then exit (0 ready, 2 not available); nothing is run.
+    /// Report whether Java and SQLSolver are available (0 ready, 1 unavailable).
     #[arg(long)]
     pub check: bool,
     /// Seconds one SQLSolver run may take before it is stopped and reported as TIMEOUT.
@@ -67,7 +70,7 @@ pub fn prove_sql_sqlsolver(args: &SqlSolverArgs) -> Outcome {
             }
             Err(why) => {
                 println!("SQLSolver not available: {why}");
-                ERROR
+                NOT_PROVEN
             }
         });
     }
@@ -91,9 +94,11 @@ pub fn prove_sql_sqlsolver(args: &SqlSolverArgs) -> Outcome {
         &JavaRunner,
         None,
     );
-    let status = match serde_json::to_value(result.status) {
-        Ok(Value::String(s)) => s,
-        _ => "unknown".to_string(),
+    let status = match result.status {
+        SmtStatus::Proven => "proven_equivalent",
+        SmtStatus::ProvenConditionally => "proven_conditionally",
+        SmtStatus::NotEquivalent => "not_equivalent",
+        SmtStatus::Unknown => "not_proven",
     };
     let mut payload = json!({
         "status": status,
@@ -108,5 +113,5 @@ pub fn prove_sql_sqlsolver(args: &SqlSolverArgs) -> Outcome {
         payload["diagnostics"] = json!(result.diagnostics);
     }
     emit_json(&payload, None)?;
-    Ok(if result.proven() { OK } else { ERROR })
+    Ok(if result.proven() { OK } else { NOT_PROVEN })
 }

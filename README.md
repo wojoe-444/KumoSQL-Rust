@@ -120,7 +120,7 @@ kumosql ui --project path/to/project
 
 ## The `kumosql` command line
 
-Every tool lives behind one binary, `kumosql <COMMAND>`: 37 commands, listed below. `kumosql --help`
+Every tool lives behind one binary, `kumosql <COMMAND>`. `kumosql --help`
 lists them and `kumosql <COMMAND> --help` a command's options; `--help` only prints text, never does
 any work, and is plain ASCII, so it prints on a cp1252 console.
 
@@ -147,7 +147,7 @@ any work, and is plain ASCII, so it prints on a cp1252 console.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success: proven, verified, unchanged, every row matched or explained, the gate passed. |
-| `1` | Nothing matches (`workbook find`, an `assets` question about a name the index does not know; the JSON says what to ask instead), or old names are left (`rename-asset --apply` / `--check`). |
+| `1` | Nothing matches (`workbook find`, an `assets` question about an unknown name), old names are left (`rename-asset --apply` / `--check`), or `prove-sql-sqlsolver` found no proof or optional runtime. |
 | `2` | An error (invalid arguments, unreadable input, a parse error), or a proof that was not found: disproven, a counterexample, or unknown. |
 | `3` | A check the command ran did not pass: a release gate failed, a rewrite or refactor is unproven, a proof holds only under conditions, rows are unexplained, rules are stale, a key is not a key, a Malloy key or column is contradicted, a patch, edit or rename was refused, a byte cap was exceeded, outputs differ. |
 | `4` | Idempotence failed: running the rewrite rules on their own output changed it again. |
@@ -194,6 +194,7 @@ any work, and is plain ASCII, so it prints on a cp1252 console.
 | `lift-subqueries SQL [-o FILE] [--report] [--json]` | Lift `FROM`/`JOIN` subqueries into CTEs (scripts and SQLX included). The output is withheld when a statement cannot be lifted. | 0 lifted, 2 failed |
 | `prove-sql-equivalent LEFT RIGHT` | Conservatively prove two queries, scripts or SQLX files equivalent. `--respect-row-order`, `--schema FILE`, `--verifier-sql FILE` (bag-comparison SQL), `--conditional` (NOT NULL / unique / foreign-key conditions with check queries), `--explain-difference` (a verified "equivalent except when P"), `--emit-rule [--rule-name N] [--rule-output FILE]` (P as a known-difference rule for `reconcile`), `--json`. | 0 proven, 2 not proven, 3 conditional |
 | `prove-sql-smt LEFT RIGHT` | The constraint-based prover, printing JSON (status, reason, assumptions, conditions, a checked counterexample). `--schema`, `--conditional`, `--explain-difference`, `--respect-row-order`. | 0 proven, 2 not proven, 3 conditional |
+| `prove-sql-sqlsolver LEFT RIGHT` | The Rust constraint prover can fall back to a locally installed SQLSolver JAR. `--backend sqlsolver` selects the JAR directly and needs `--schema FILE`. `--check` checks for Java, `sqlsolver.jar` and the native libraries under `KUMOSQL_SQLSOLVER_HOME`. `--timeout-s` bounds Java execution. | 0 proven or runtime found, 1 unproven or unavailable, 2 invalid input |
 | `rewrite-sql SQL -r RULE [-r RULE ...]` | Apply rewrite rules and verify every step. `--list-rules`; `-r canonical` runs every rule that can run together in a fixed-point order. `-o FILE`, `--check-idempotence`, `--allow-unproven`, `--synthetic-check --synthetic-schema FILE [--synthetic-seeds N]` (local evidence from the pure-Rust evaluator), `--planner-project P [--planner-location L] [--planner-compiled-original F --planner-compiled-rewritten F]` (opt-in BigQuery planning check), `--json`. | 0 proven or unchanged, 2 a rule failed, 3 unproven, 4 not idempotent |
 | `evidence-summary PATH... -r RULE` | The anonymized share of changed outputs with useful evidence over files or folders (no file names or SQL are printed). `--min-changed N` withholds small percentages. | 0, 2 no files |
 | `dry-run SQL --project P [--rewritten SQL] [--location L] [--json]` | A free BigQuery dry run: planning, bytes estimate and output schema; with `--rewritten`, whether both plan with the same schema. Rows are never compared; SQLX is refused before anything is sent. | 0 planned (same schema), 2 not |

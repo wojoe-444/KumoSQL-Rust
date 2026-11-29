@@ -178,10 +178,10 @@ fn the_command_is_listed_and_documents_its_options() {
 #[test]
 fn check_reports_whether_java_and_sqlsolver_are_usable() {
     let env = Env::new();
-    // nothing installed: exit 2, says what is missing, and nothing was started
+    // nothing installed: exit 1, says what is missing, and nothing was started
     let missing = env.path("no-such-home");
     let out = run(&env, &["prove-sql-sqlsolver", "--check"], &missing, &[]);
-    out.expect(2);
+    out.expect(1);
     assert!(
         out.stdout
             .starts_with("SQLSolver not available: sqlsolver.jar not found in "),
@@ -195,7 +195,7 @@ fn check_reports_whether_java_and_sqlsolver_are_usable() {
     std::fs::create_dir_all(&half).unwrap();
     std::fs::write(half.join("sqlsolver.jar"), b"x").unwrap();
     let out = run(&env, &["prove-sql-sqlsolver", "--check"], &half, &[]);
-    out.expect(2);
+    out.expect(1);
     assert!(
         out.stdout.contains("Z3 native libraries folder not found"),
         "{}",
@@ -241,7 +241,7 @@ fn sqlsolver_backend_proves_through_the_standalone_jar_protocol() {
     );
     out.expect(0);
     let value = out.json();
-    assert_eq!(value["status"], "proven");
+    assert_eq!(value["status"], "proven_equivalent");
     assert_eq!(value["method"], "sqlsolver");
     assert_eq!(value["reason"], "SQLSolver proved the queries equivalent");
     assert_eq!(value["assumptions"].as_array().unwrap().len(), 3);
@@ -309,25 +309,30 @@ fn only_an_eq_pair_with_two_non_eq_controls_is_a_proof() {
     let home = fake_home(&env);
     let schema = schema(&env);
     let cases = [
-        ("EQ,NEQ,NEQ", 0, "proven", "SQLSolver proved"),
+        ("EQ,NEQ,NEQ", 0, "proven_equivalent", "SQLSolver proved"),
         (
             "EQ,EQ,NEQ",
-            2,
-            "unknown",
+            1,
+            "not_proven",
             "did not accept one of the queries",
         ),
         (
             "EQ,NEQ,EQ",
-            2,
-            "unknown",
+            1,
+            "not_proven",
             "did not accept one of the queries",
         ),
-        ("NEQ,NEQ,NEQ", 2, "unknown", "SQLSolver result: NEQ"),
-        ("UNKNOWN,NEQ,NEQ", 2, "unknown", "SQLSolver result: UNKNOWN"),
+        ("NEQ,NEQ,NEQ", 1, "not_proven", "SQLSolver result: NEQ"),
+        (
+            "UNKNOWN,NEQ,NEQ",
+            1,
+            "not_proven",
+            "SQLSolver result: UNKNOWN",
+        ),
         (
             "EQ,NEQ",
-            2,
-            "unknown",
+            1,
+            "not_proven",
             "SQLSolver returned 2 results for 3 pairs",
         ),
     ];
@@ -394,7 +399,7 @@ fn auto_runs_the_constraint_prover_first_and_asks_sqlsolver_only_without_an_answ
         &home,
         &vars,
     );
-    out.expect(2);
+    out.expect(1);
     assert_eq!(out.json()["status"], "not_equivalent");
     assert!(!args_file.exists());
 
@@ -428,9 +433,9 @@ fn auto_runs_the_constraint_prover_first_and_asks_sqlsolver_only_without_an_answ
         &home,
         &[("STUB_VERDICTS", "NEQ,NEQ,NEQ")],
     );
-    out.expect(2);
+    out.expect(1);
     let value = out.json();
-    assert_eq!(value["status"], "unknown");
+    assert_eq!(value["status"], "not_proven");
     let reason = value["reason"].as_str().unwrap();
     assert!(
         reason.contains("; SQLSolver: SQLSolver result: NEQ"),
@@ -458,7 +463,7 @@ fn the_other_backends_never_start_java_and_need_no_schema() {
             &vars,
         );
         out.expect(0);
-        assert_eq!(out.json()["status"], "proven", "{backend}");
+        assert_eq!(out.json()["status"], "proven_equivalent", "{backend}");
     }
     // algebraic and z3 stop at the constraint prover even when it has no answer
     for backend in ["algebraic", "z3"] {
@@ -477,8 +482,8 @@ fn the_other_backends_never_start_java_and_need_no_schema() {
             &home,
             &vars,
         );
-        out.expect(2);
-        assert_eq!(out.json()["status"], "unknown");
+        out.expect(1);
+        assert_eq!(out.json()["status"], "not_proven");
     }
     assert!(!args_file.exists());
 }
@@ -516,7 +521,7 @@ fn queries_the_translation_cannot_express_are_refused_before_java_starts() {
             &home,
             &[("STUB_ARGS_FILE", args_file.to_str().unwrap())],
         );
-        out.expect(2);
+        out.expect(1);
         let reason = out.json()["reason"].as_str().unwrap().to_string();
         assert!(
             reason.starts_with("cannot translate for SQLSolver: "),
@@ -537,7 +542,7 @@ fn a_schema_is_required_for_sqlsolver_and_checked_when_given() {
         &home,
         &[],
     );
-    out.expect(2);
+    out.expect(1);
     assert_eq!(out.json()["reason"], "SQLSolver needs a schema");
 
     let bad_type = env.write(
@@ -558,7 +563,7 @@ fn a_schema_is_required_for_sqlsolver_and_checked_when_given() {
         &home,
         &[],
     );
-    out.expect(2);
+    out.expect(1);
     assert!(out.json()["reason"]
         .as_str()
         .unwrap()
@@ -598,7 +603,7 @@ fn an_unavailable_runtime_is_reported_not_guessed() {
         &missing,
         &[],
     );
-    out.expect(2);
+    out.expect(1);
     let reason = out.json()["reason"].as_str().unwrap().to_string();
     assert!(
         reason.contains("SQLSolver: SQLSolver unavailable: sqlsolver.jar not found in "),
@@ -614,7 +619,7 @@ fn an_unavailable_runtime_is_reported_not_guessed() {
         .env_remove("JAVA_HOME")
         .env("PATH", env.path("empty-path"));
     let output = command.output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("no Java found"), "{text}");
 }
@@ -641,7 +646,7 @@ fn a_run_is_bounded_by_the_timeout_and_a_failed_run_is_reported() {
         &home,
         &[("STUB_MODE", "sleep")],
     );
-    out.expect(2);
+    out.expect(1);
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "the timeout did not stop the run"
@@ -662,7 +667,7 @@ fn a_run_is_bounded_by_the_timeout_and_a_failed_run_is_reported() {
         &home,
         &[("STUB_MODE", "crash")],
     );
-    out.expect(2);
+    out.expect(1);
     let reason = out.json()["reason"].as_str().unwrap().to_string();
     assert!(
         reason.starts_with("SQLSolver failed: SQLSolver produced no result file (Error: Could not find or load main class"),

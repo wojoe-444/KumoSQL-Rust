@@ -643,11 +643,12 @@ pub fn translate_query(sql: &str, schema: &SqlSolverSchema) -> Result<String, Tr
         if cte_bound && name.0.len() == 1 {
             return;
         }
-        let flat = flatten_table_name(&name.dotted());
-        if known.contains_key(&flat) {
+        let original = name.dotted();
+        let flat = flatten_table_name(&original);
+        if known.get(&flat).is_some_and(|&table| table == original) {
             *name = ObjectName::new([Ident::new(flat)]);
         } else {
-            missing.push(name.dotted());
+            missing.push(original);
         }
     });
     if let Some(table) = missing.first() {
@@ -757,23 +758,12 @@ impl SqlSolverRunner for JavaRunner {
         runtime: &SqlSolverRuntime,
         timeout: Duration,
     ) -> Result<Vec<String>, String> {
-        let folder = tempfile_dir()?;
-        let result = run_in_folder(&folder, pairs, schema_ddl, runtime, timeout);
-        let _ = std::fs::remove_dir_all(&folder);
-        result
+        let folder = tempfile::Builder::new()
+            .prefix("kumosql-sqlsolver-")
+            .tempdir()
+            .map_err(|e| format!("could not create a temporary folder: {e}"))?;
+        run_in_folder(folder.path(), pairs, schema_ddl, runtime, timeout)
     }
-}
-
-fn tempfile_dir() -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let folder =
-        std::env::temp_dir().join(format!("kumosql-sqlsolver-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&folder)
-        .map_err(|e| format!("could not create a temporary folder: {e}"))?;
-    Ok(folder)
 }
 
 fn run_in_folder(
@@ -825,12 +815,12 @@ fn run_in_folder(
         .spawn()
         .map_err(|e| format!("could not start Java: {e}"))?;
 
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Ok(vec!["TIMEOUT".to_string(); pairs.len()]);
@@ -1115,6 +1105,10 @@ mod tests {
             (
                 "SELECT id FROM proj.ds.other",
                 "table proj.ds.other is missing from the schema",
+            ),
+            (
+                "SELECT id FROM proj__ds__orders",
+                "table proj__ds__orders is missing from the schema",
             ),
             ("SELECT id FROM proj.ds.orders; SELECT 1", "parse error"),
             ("SELECT @p FROM proj.ds.orders", "parameters"),
