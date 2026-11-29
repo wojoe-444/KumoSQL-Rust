@@ -84,6 +84,37 @@ pub fn parse_query(sql: &str) -> Result<Query> {
     }
 }
 
+/// Parse every statement of `sql` accepting the Spark/Calcite constructs BigQuery lacks, each
+/// desugared to plain BigQuery syntax with the same meaning:
+///
+/// * `a LEFT SEMI JOIN b ON c` and `a LEFT ANTI JOIN b ON c` (`a` one aliased or named factor
+///   that has no joins before) become `(SELECT * FROM a WHERE [NOT] EXISTS (SELECT 1 FROM b
+///   WHERE c)) AS a`;
+/// * `(VALUES (1, 2), (3, 4)) AS t(x, y)` becomes `(SELECT 1 AS x, 2 AS y UNION ALL SELECT 3, 4) AS t`
+///   (columns without a list are named `EXPR$0`, `EXPR$1`, ...);
+/// * `SUBSTRING(x FROM a FOR b)` becomes `SUBSTRING(x, a, b)`;
+/// * `$` inside identifiers (`EXPR$0`).
+///
+/// Queries BigQuery accepts parse exactly as with [`parse_statements`].
+pub fn parse_statements_extended(sql: &str) -> Result<Vec<Statement>> {
+    let tokens = crate::token::tokenize_extended(sql)?;
+    let mut parser = Parser::new(sql, tokens).with_extended_syntax();
+    Ok(parser.parse_statement_list()?.0)
+}
+
+/// Parse exactly one query accepting the constructs of [`parse_statements_extended`].
+pub fn parse_query_extended(sql: &str) -> Result<Query> {
+    let mut statements = parse_statements_extended(sql)?;
+    match (statements.len(), statements.pop()) {
+        (1, Some(Statement::Query(q))) => Ok(*q),
+        _ => Err(SqlError::parse(
+            sql,
+            Span::new(0, sql.len()),
+            "expected one query",
+        )),
+    }
+}
+
 /// Parse one expression.
 pub fn parse_expr(sql: &str) -> Result<Expr> {
     let tokens = tokenize(sql)?;
@@ -129,6 +160,9 @@ pub struct Parser<'a> {
     touched: usize,
     /// Tokens split by [`Parser::expect_gt`], with their original form, so a failed attempt can undo them.
     splits: Vec<(usize, Token)>,
+    /// Spark/Calcite constructs BigQuery lacks are accepted and desugared (see
+    /// [`parse_query_extended`]).
+    extended: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -142,7 +176,14 @@ impl<'a> Parser<'a> {
             depth: 0,
             touched: 0,
             splits: Vec::new(),
+            extended: false,
         }
+    }
+
+    /// Accept the Spark/Calcite constructs listed at [`parse_query_extended`].
+    pub fn with_extended_syntax(mut self) -> Self {
+        self.extended = true;
+        self
     }
 
     // ------------------------------------------------------------------ token helpers
@@ -2210,12 +2251,178 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_table_with_joins(&mut self) -> Result<TableWithJoins> {
-        let relation = self.parse_table_factor()?;
+        let mut relation = self.parse_table_factor()?;
         let mut joins = Vec::new();
-        while let Some(join) = self.parse_join()? {
-            joins.push(join);
+        loop {
+            if self.extended
+                && self.peek_keyword("LEFT")
+                && (self.peek_nth_keyword(1, "SEMI") || self.peek_nth_keyword(1, "ANTI"))
+                && self.peek_nth_keyword(2, "JOIN")
+            {
+                if !joins.is_empty() {
+                    return Err(
+                        self.error("LEFT SEMI/ANTI JOIN after other joins is not supported")
+                    );
+                }
+                self.pos += 1;
+                let anti = self.peek_keyword("ANTI");
+                self.pos += 2;
+                let right = self.parse_table_factor()?;
+                self.expect_keyword("ON")?;
+                let on = self.parse_expr()?;
+                relation = self.semi_join_factor(relation, right, on, anti)?;
+                continue;
+            }
+            match self.parse_join()? {
+                Some(join) => joins.push(join),
+                None => break,
+            }
         }
         Ok(TableWithJoins { relation, joins })
+    }
+
+    /// `left LEFT SEMI|ANTI JOIN right ON on` as `(SELECT * FROM left WHERE [NOT] EXISTS (SELECT 1
+    /// FROM right WHERE on)) AS <left's name>`.
+    fn semi_join_factor(
+        &self,
+        left: TableFactor,
+        right: TableFactor,
+        on: Expr,
+        anti: bool,
+    ) -> Result<TableFactor> {
+        fn relation_name(factor: &TableFactor) -> Option<&Ident> {
+            match factor {
+                TableFactor::Table { alias: Some(a), .. }
+                | TableFactor::Derived { alias: Some(a), .. } => Some(a),
+                TableFactor::Table {
+                    name, alias: None, ..
+                } => name.0.last(),
+                _ => None,
+            }
+        }
+        let (Some(left_name), Some(right_name)) = (relation_name(&left), relation_name(&right))
+        else {
+            return Err(self.error("a semi or anti join needs named relations"));
+        };
+        if left_name.value.eq_ignore_ascii_case(&right_name.value) {
+            return Err(self.error("a semi or anti join needs distinct relation names"));
+        }
+        let name = left_name.clone();
+        struct JoinScope<'a> {
+            names: [&'a str; 2],
+            valid: bool,
+        }
+        impl Visitor for JoinScope<'_> {
+            fn visit_expr(&mut self, expr: &Expr) {
+                if let Some(parts) = expr.column_parts() {
+                    self.valid &= matches!(parts.as_slice(), [qualifier, _] if self.names.iter().any(|name| name.eq_ignore_ascii_case(qualifier)));
+                }
+            }
+
+            fn visit_query(&mut self, _query: &Query) {
+                self.valid = false;
+            }
+        }
+        // Moving ON into EXISTS creates an inner scope. Require explicit references so a
+        // right-side column cannot take precedence over an originally ambiguous name.
+        let mut scope = JoinScope {
+            names: [&left_name.value, &right_name.value],
+            valid: true,
+        };
+        walk_expr(&on, &mut scope);
+        if !scope.valid {
+            return Err(self.error(
+                "a semi or anti join ON needs qualified columns from either side and no subqueries",
+            ));
+        }
+        let mut inner = Select::new(vec![SelectItem::expr(Expr::Literal(Literal::int(1)), None)]);
+        inner.from = vec![TableWithJoins {
+            relation: right,
+            joins: Vec::new(),
+        }];
+        inner.where_clause = Some(on);
+        let exists = Expr::Exists(Box::new(Query::from_select(inner)));
+        let mut outer = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
+        outer.from = vec![TableWithJoins {
+            relation: left,
+            joins: Vec::new(),
+        }];
+        outer.where_clause = Some(if anti {
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr: Box::new(exists),
+            }
+        } else {
+            exists
+        });
+        Ok(TableFactor::Derived {
+            subquery: Box::new(Query::from_select(outer)),
+            alias: Some(name),
+            sample: None,
+        })
+    }
+
+    /// `(VALUES (a, b), (c, d)) [AS t [(x, y)]]` as a union of selects.
+    fn parse_values_factor(&mut self) -> Result<TableFactor> {
+        self.expect_punct(Punct::LParen)?;
+        self.expect_keyword("VALUES")?;
+        let mut rows: Vec<Vec<Expr>> = Vec::new();
+        loop {
+            self.expect_punct(Punct::LParen)?;
+            let mut row = vec![self.parse_expr()?];
+            while self.consume_punct(Punct::Comma) {
+                row.push(self.parse_expr()?);
+            }
+            self.expect_punct(Punct::RParen)?;
+            if rows.first().is_some_and(|first| first.len() != row.len()) {
+                return Err(self.error("VALUES rows have different widths"));
+            }
+            rows.push(row);
+            if !self.consume_punct(Punct::Comma) {
+                break;
+            }
+        }
+        self.expect_punct(Punct::RParen)?;
+        let alias = self.parse_optional_alias(true)?;
+        let width = rows[0].len();
+        let names: Vec<Ident> = if alias.is_some() && self.peek_punct(Punct::LParen) {
+            self.parse_parenthesized_identifiers()?
+        } else {
+            (0..width)
+                .map(|i| Ident::new(format!("EXPR${i}")))
+                .collect()
+        };
+        if names.len() != width {
+            return Err(self.error("the VALUES column list does not match its rows"));
+        }
+        let mut body: Option<SetExpr> = None;
+        for (i, row) in rows.into_iter().enumerate() {
+            let projection = row
+                .into_iter()
+                .enumerate()
+                .map(|(c, e)| SelectItem::Expr {
+                    expr: e,
+                    alias: (i == 0).then(|| names[c].clone()),
+                })
+                .collect();
+            let select = SetExpr::Select(Box::new(Select::new(projection)));
+            body = Some(match body {
+                None => select,
+                Some(left) => SetExpr::SetOperation {
+                    op: SetOperator::Union,
+                    quantifier: SetQuantifier::All,
+                    mode: None,
+                    corresponding: None,
+                    left: Box::new(left),
+                    right: Box::new(select),
+                },
+            });
+        }
+        Ok(TableFactor::Derived {
+            subquery: Box::new(Query::from_body(body.expect("a row"))),
+            alias,
+            sample: None,
+        })
     }
 
     /// A join operator and its right side, if one starts here.
@@ -2280,6 +2487,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_table_factor_inner(&mut self) -> Result<TableFactor> {
+        if self.extended && self.peek_punct(Punct::LParen) && self.peek_nth_keyword(1, "VALUES") {
+            return self.parse_values_factor();
+        }
         let mut factor = if self.peek_punct(Punct::LParen) {
             let as_query = if self.paren_starts_query() {
                 self.attempt(|p| {
@@ -3722,6 +3932,20 @@ impl<'a> Parser<'a> {
         function.distinct = self.parse_keyword("DISTINCT");
         while !self.peek_punct(Punct::RParen) && !self.peek_function_modifier() {
             function.args.push(self.parse_function_arg()?);
+            // `SUBSTRING(x FROM a [FOR b])`
+            if self.extended
+                && function.args.len() == 1
+                && function.name.0.len() == 1
+                && (function.name.0[0].value.eq_ignore_ascii_case("SUBSTRING")
+                    || function.name.0[0].value.eq_ignore_ascii_case("SUBSTR"))
+                && self.parse_keyword("FROM")
+            {
+                function.args.push(self.parse_function_arg()?);
+                if self.parse_keyword("FOR") {
+                    function.args.push(self.parse_function_arg()?);
+                }
+                break;
+            }
             if !self.consume_punct(Punct::Comma) {
                 break;
             }

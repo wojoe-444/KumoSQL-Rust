@@ -471,11 +471,28 @@ impl Analyzer {
                 _ => None,
             })
             .collect();
+        // `SELECT *` over one source passes its columns through under their names
+        let star_source: Option<String> = match sources.as_slice() {
+            [only]
+                if s.projection.iter().any(|i| match i {
+                    SelectItem::Wildcard(o) => o.except.is_empty() && o.replace.is_empty(),
+                    _ => false,
+                }) =>
+            {
+                Some(format!("{}.", only.alias))
+            }
+            _ => None,
+        };
         let map_key = |k: &Key| -> Option<Key> {
             let mut elements = HashSet::new();
             for e in &k.elements {
-                let (_, name) = projected.iter().find(|(x, _)| x == e)?;
-                elements.insert(name.clone());
+                if let Some((_, name)) = projected.iter().find(|(x, _)| x == e) {
+                    elements.insert(name.clone());
+                } else if let Some(name) = star_source.as_deref().and_then(|p| e.strip_prefix(p)) {
+                    elements.insert(name.to_string());
+                } else {
+                    return None;
+                }
             }
             Some(Key {
                 elements,
@@ -783,6 +800,23 @@ fn order_output_name(e: &Expr, body: &SetExpr) -> Option<String> {
                 {
                     return name;
                 }
+            }
+        }
+    }
+    // `SELECT *` over one source: a column of it is an output column of the same name
+    let plain_star = s.projection.iter().any(
+        |i| matches!(i, SelectItem::Wildcard(o) if o.except.is_empty() && o.replace.is_empty()),
+    );
+    if plain_star && s.from.len() == 1 && s.from[0].joins.is_empty() {
+        let own = crate::canonical::factor_aliases(&s.from[0].relation);
+        if let Some(parts) = crate::util::column_parts(e.unnested()) {
+            let qualifier_ok = match parts.len() {
+                1 => true,
+                2 => own.iter().any(|a| a.eq_ignore_ascii_case(&parts[0])),
+                _ => false,
+            };
+            if qualifier_ok {
+                return parts.last().map(|x| x.to_lowercase());
             }
         }
     }

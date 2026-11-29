@@ -268,6 +268,7 @@ fn stronger_filter(
         schema: opts.schema,
         ignore_row_order: true,
         compare_names: false,
+        ..CanonOptions::default()
     };
     let nc = canonicalize_query(n, &copts).ok()?;
     let bc = canonicalize_query(b, &copts).ok()?;

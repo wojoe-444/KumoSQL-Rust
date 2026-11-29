@@ -130,6 +130,12 @@ impl TableSchema {
         self.types.get(&column.to_lowercase()).map(String::as_str)
     }
 
+    /// The declared type of a column with BigQuery's aliases and parameters resolved (`INT`,
+    /// `TINYINT` -> `INT64`; `DECIMAL(15, 2)` -> `NUMERIC`; `VARCHAR(10)` -> `STRING`).
+    pub fn base_type_of(&self, column: &str) -> Option<String> {
+        self.type_of(column).map(base_type)
+    }
+
     /// Whether `columns` contain a declared unique key.
     pub fn key_within(&self, columns: &[String]) -> Option<&Vec<String>> {
         self.unique_keys
@@ -139,6 +145,25 @@ impl TableSchema {
 
     fn has_facts(&self) -> bool {
         !self.not_null.is_empty() || !self.unique_keys.is_empty() || !self.foreign_keys.is_empty()
+    }
+}
+
+/// A declared type name reduced to the BigQuery type it means: the integer aliases are `INT64`,
+/// `DECIMAL` is `NUMERIC`, `BIGDECIMAL` is `BIGNUMERIC`, and type parameters (`(15, 2)`, `(10)`)
+/// are dropped. Names BigQuery does not know are returned upper-cased and unchanged.
+pub fn base_type(name: &str) -> String {
+    let upper = name.trim().to_ascii_uppercase();
+    let head = upper.split('(').next().unwrap_or("").trim();
+    match head {
+        "INT64" | "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TINYINT" | "BYTEINT" => {
+            "INT64".to_string()
+        }
+        "FLOAT64" | "FLOAT" | "DOUBLE" => "FLOAT64".to_string(),
+        "NUMERIC" | "DECIMAL" => "NUMERIC".to_string(),
+        "BIGNUMERIC" | "BIGDECIMAL" => "BIGNUMERIC".to_string(),
+        "STRING" | "VARCHAR" | "CHAR" | "TEXT" => "STRING".to_string(),
+        "BOOL" | "BOOLEAN" => "BOOL".to_string(),
+        _ => upper,
     }
 }
 

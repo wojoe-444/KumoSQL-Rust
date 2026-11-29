@@ -356,6 +356,17 @@ pub fn tokenize_with_trivia(sql: &str) -> Result<Vec<Token>> {
     Lexer::new(sql).run()
 }
 
+/// Like [`tokenize`], with `$` allowed inside identifiers (`EXPR$0`).
+pub fn tokenize_extended(sql: &str) -> Result<Vec<Token>> {
+    let mut lexer = Lexer::new(sql);
+    lexer.dollar_in_words = true;
+    Ok(lexer
+        .run()?
+        .into_iter()
+        .filter(|t| !t.is_trivia())
+        .collect())
+}
+
 /// The comments of `sql`, in order.
 pub fn comments(sql: &str) -> Result<Vec<Token>> {
     Ok(tokenize_with_trivia(sql)?
@@ -371,6 +382,8 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     /// Index in `tokens` of the last significant token.
     last_significant: Option<usize>,
+    /// `$` continues an identifier (`EXPR$0`); BigQuery has no such names.
+    dollar_in_words: bool,
 }
 
 fn is_ident_start(c: u8) -> bool {
@@ -389,6 +402,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             tokens: Vec::new(),
             last_significant: None,
+            dollar_in_words: false,
         }
     }
 
@@ -514,7 +528,9 @@ impl<'a> Lexer<'a> {
 
     fn word_or_prefixed_string(&mut self, start: usize) -> Result<()> {
         // a path part after a dot may start with digits only in numbers; words are letters first
-        while self.pos < self.bytes.len() && is_ident_char(self.peek(0)) {
+        while self.pos < self.bytes.len()
+            && (is_ident_char(self.peek(0)) || (self.dollar_in_words && self.peek(0) == b'$'))
+        {
             self.pos += 1;
         }
         let word = &self.src[start..self.pos];

@@ -434,13 +434,31 @@ impl Default for SmtOptions<'_> {
 
 /// Prove two single queries equivalent (see the module docs).
 pub fn prove_equivalent_smt(left: &str, right: &str, opts: &SmtOptions) -> SmtEquivalenceResult {
-    let l = match kumosql_sql::parse_query(left) {
+    prove_with_parser(left, right, opts, kumosql_sql::parse_query)
+}
+
+/// Prove two single queries using the opt-in Spark/Calcite syntax translations.
+pub fn prove_equivalent_smt_extended(
+    left: &str,
+    right: &str,
+    opts: &SmtOptions,
+) -> SmtEquivalenceResult {
+    prove_with_parser(left, right, opts, kumosql_sql::parse_query_extended)
+}
+
+fn prove_with_parser(
+    left: &str,
+    right: &str,
+    opts: &SmtOptions,
+    parse: fn(&str) -> kumosql_sql::Result<Query>,
+) -> SmtEquivalenceResult {
+    let l = match parse(left) {
         Ok(q) => q,
         Err(e) => {
             return SmtEquivalenceResult::unknown(format!("the left query does not parse: {e}"))
         }
     };
-    let r = match kumosql_sql::parse_query(right) {
+    let r = match parse(right) {
         Ok(q) => q,
         Err(e) => {
             return SmtEquivalenceResult::unknown(format!("the right query does not parse: {e}"))
@@ -467,7 +485,19 @@ pub(crate) fn nondeterminism(
         assumptions.push(ROUTINE_ASSUMPTION.to_string());
     }
     if scan.inner_limits > 0 {
-        blocking.push("LIMIT inside a subquery can select different rows on each run".to_string());
+        // a LIMIT inside a subquery is stable when its ORDER BY covers a declared unique key
+        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let tied = report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
+        if tied || report.unsupported.is_some() {
+            blocking
+                .push("LIMIT inside a subquery can select different rows on each run".to_string());
+        } else {
+            assumptions.extend(report.judged_assuming);
+        }
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
         let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
@@ -528,6 +558,27 @@ pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceR
             ));
             out.status = SmtStatus::NotEquivalent;
             return out;
+        }
+    }
+    if opts.ignore_row_order {
+        if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {
+            return SmtEquivalenceResult {
+                status: SmtStatus::Proven,
+                reason,
+                method: Some("closed query evaluation".into()),
+                counterexample: None,
+                assumptions: crate::util::dedup(
+                    assumptions.into_iter().chain([
+                        "queries that read no data are evaluated exactly by the bounded evaluator"
+                            .to_string(),
+                        ERRORS_ASSUMPTION.to_string(),
+                    ]),
+                ),
+                conditions: Vec::new(),
+                diagnostics: Vec::new(),
+                normalized_left: None,
+                normalized_right: None,
+            };
         }
     }
     let proof = static_proof(l, r, opts.schema, opts);
@@ -609,10 +660,31 @@ pub(crate) fn static_proof(
     schema: Option<&ProverSchema>,
     opts: &SmtOptions,
 ) -> StaticProof {
+    let plain = static_proof_with(l, r, schema, opts, false);
+    if plain.proven {
+        return plain;
+    }
+    // a second reading that also takes the columns a WHERE equality fixes as constants
+    let fixed = static_proof_with(l, r, schema, opts, true);
+    if fixed.proven {
+        fixed
+    } else {
+        plain
+    }
+}
+
+fn static_proof_with(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+    opts: &SmtOptions,
+    propagate_constants: bool,
+) -> StaticProof {
     let copts = CanonOptions {
         schema,
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
+        propagate_constants,
     };
     let lc = match canonicalize_query(l, &copts) {
         Ok(c) => c,
@@ -821,7 +893,7 @@ fn facts_for(
                 facts.not_null.insert(term.clone());
                 texts.push(format!("{key}.{c} is NOT NULL (declared)"));
             }
-            match table.type_of(&c) {
+            match table.base_type_of(&c).as_deref() {
                 Some("INT64") => {
                     facts.integer.insert(term.clone());
                     facts.exact.insert(term);
@@ -1066,6 +1138,7 @@ fn conditional_proof(
         schema: opts.schema,
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
+        ..CanonOptions::default()
     };
     let lc = canonicalize_query(l, &copts).ok()?;
     let rc = canonicalize_query(r, &copts).ok()?;
