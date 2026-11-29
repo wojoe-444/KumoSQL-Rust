@@ -1114,7 +1114,10 @@ fn reduce_project_timeout_ms_counts_a_timeout_as_not_proved_and_writes_only_what
         assert!(!after.keys().any(|k| k.contains("unused")), "{after:?}");
         let kept_stage = value["moves"] == json!([]);
         assert_eq!(after.keys().any(|k| k.ends_with("stage.sqlx")), kept_stage);
-        let report = &after["definitions/report.sqlx"];
+        let (_, report) = after
+            .iter()
+            .find(|(path, _)| path.ends_with("report.sqlx"))
+            .unwrap();
         assert_eq!(report.contains("${ref(\"stage\")}"), kept_stage, "{report}");
     } else {
         assert_eq!(after, before);
