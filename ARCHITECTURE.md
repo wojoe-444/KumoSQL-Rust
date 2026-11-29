@@ -12,6 +12,8 @@ The Rust workspace tests exercise the CLI, the MCP tools on the same 106-model D
 
 `prove-sql-equivalent` and `prove-sql-smt` accept `--extended-syntax`. It translates supported Spark and Calcite forms, including semi and anti joins with unambiguous predicates, `VALUES` tables, `SUBSTRING ... FROM ... FOR`, and `$` at the start of or inside identifiers. The six shared pairs that remain unknown depend on dialect-specific numeric, date, or grouping semantics. Rust applies BigQuery semantics and uses a different proof engine from Python's Z3 prover.
 
+`prove-sql-sqlsolver --backend z3` invokes the optional Z3 executable selected by `KUMOSQL_Z3` or `PATH`. It supports single `SELECT` queries over paired base tables and inner joins, with NULL-aware integer, Boolean, and string expressions. The solver checks row selection, projected values, and integer overflow. Queries outside this fragment, unavailable runtimes, and inconclusive solver results report `not_proven`.
+
 `prove-sql-smt --exact-arithmetic` normalizes supported `+`, `-` and `*` expressions under stated rounding and overflow assumptions. It preserves numeric type promotion and NULL propagation and excludes visibly floating-point operands. `--timeout-ms` sets a cooperative wall-clock deadline across proof and difference searches. The default is 5000 ms. An undecided run that reaches the deadline reports `unknown` with `timed_out`. A counterexample already checked against both queries remains valid.
 
 `prove-tables`, `consolidate-tables` and `reduce-project` accept `--timeout-ms` (default 5000). Each proof attempt gets its own deadline. `reduce-project --max-seconds` governs the overall search. A timed-out proof reports `timed_out: true` and cannot authorize a change.
@@ -73,7 +75,7 @@ In build order: `core` → `bq`, `sql` → `types`, `eval`, `duckdb`, `prover` �
 | Module | Commands | Libraries |
 | --- | --- | --- |
 | `sql` | `lift-subqueries`, `prove-sql-equivalent`, `prove-sql-smt`, `rewrite-sql`, `evidence-summary`, `dry-run`, `eval` | prover, rewrite, bq, eval |
-| `sqlsolver` | `prove-sql-sqlsolver` | prover, optional SQLSolver JAR at runtime |
+| `sqlsolver` | `prove-sql-sqlsolver` | prover, optional SQLSolver JAR or `z3` executable at runtime |
 | `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`, exact and near-duplicate SELECTs), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
 | `refactor` | `prove-tables`, `consolidate-tables`, `equivalence` (`suggest`), `refactor`, `minimize-tables`, `reduce-project`, `shared-model` | refactor, analysis |
 | `data` | `profile-table`, `reconcile`, `rules`, `key-check`; each also runs on a DuckDB database file with `--duckdb PATH` (offline, read-only, through the optional DuckDB CLI) | analysis (`DuckDbExecutor`), mcp (warehouse) |

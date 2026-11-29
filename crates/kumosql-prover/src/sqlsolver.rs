@@ -14,8 +14,9 @@
 //!   instead of being passed through, and `/` (BigQuery divides as floats, Calcite as integers),
 //!   `LIMIT`, window functions, arrays, structs, subscripts, tuples, `SAFE_CAST`, dotted function
 //!   names, set-operation modes and every non-deterministic call are refused;
-//! * the pure-Rust constraint prover stands in for the Python `algebraic` and `z3` stages (there is
-//!   no Z3 here), and a pair that stage refutes is not sent to SQLSolver.
+//! * the pure-Rust constraint prover stands in for the Python `algebraic` stage, and a pair that
+//!   stage refutes is not sent to SQLSolver. The Python `z3` stage is the separate, opt-in
+//!   [`crate::z3`] backend (an external `z3` executable, never required).
 //!
 //! The runtime is looked up in user space: `KUMOSQL_SQLSOLVER_HOME` (else
 //! `%LOCALAPPDATA%\kumosql\sqlsolver` on Windows, `~/.local/share/kumosql/sqlsolver` elsewhere)
@@ -89,7 +90,7 @@ impl SqlSolverRuntime {
     }
 }
 
-fn env_nonempty(name: &str) -> Option<String> {
+pub(crate) fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
@@ -943,7 +944,8 @@ pub enum Backend {
     Algebraic,
     /// SQLSolver alone.
     Sqlsolver,
-    /// The constraint prover alone (the Python `z3` stage; there is no Z3 in this build).
+    /// The external `z3` executable alone (see [`crate::z3`]): the Python `z3` stage, with a bounded
+    /// SMT-LIB encoding of a narrow query fragment. Never the constraint prover.
     Z3,
 }
 
@@ -962,7 +964,9 @@ impl Backend {
 /// Prove equivalence with the constraint prover, then SQLSolver when asked and installed.
 ///
 /// `schema` is optional for the constraint prover and required by SQLSolver. A pair the constraint
-/// prover refutes is not sent to SQLSolver.
+/// prover refutes is not sent to SQLSolver. [`Backend::Z3`] bypasses both: it runs the external Z3
+/// executable alone ([`crate::z3::prove_equivalent_z3`], `timeout` bounding the run) and reports
+/// that Z3 is unavailable when there is none.
 pub fn prove_equivalent_with_backend(
     left_sql: &str,
     right_sql: &str,
@@ -973,6 +977,16 @@ pub fn prove_equivalent_with_backend(
     runtime: Option<&SqlSolverRuntime>,
 ) -> SmtEquivalenceResult {
     let schema = schema.filter(|s| !s.is_empty());
+    if backend == Backend::Z3 {
+        return crate::z3::prove_equivalent_z3(
+            left_sql,
+            right_sql,
+            schema,
+            timeout,
+            &crate::z3::Z3Process,
+            None,
+        );
+    }
     let mut first: Option<SmtEquivalenceResult> = None;
     if backend != Backend::Sqlsolver {
         let prover_schema = schema.map(SqlSolverSchema::to_prover_schema);
@@ -1309,7 +1323,7 @@ mod tests {
             Some(&runtime()),
         );
         assert_eq!(result.reason, "SQLSolver needs a schema");
-        for backend in [Backend::Algebraic, Backend::Z3, Backend::Auto] {
+        for backend in [Backend::Algebraic, Backend::Auto] {
             let result = prove_equivalent_with_backend(
                 "SELECT a FROM t WHERE a > 1 AND b > 2",
                 "SELECT a FROM t WHERE b > 2 AND a > 1",

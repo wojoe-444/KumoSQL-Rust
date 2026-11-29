@@ -120,6 +120,7 @@ fn run(env: &Env, args: &[&str], home: &Path, vars: &[(&str, &str)]) -> Outcome 
         .env("KUMOSQL_SQLSOLVER_HOME", home)
         .env("KUMOSQL_JAVA", stub_java())
         .env_remove("JAVA_HOME")
+        .env_remove("KUMOSQL_Z3")
         .env_remove("STUB_MODE")
         .env_remove("STUB_VERDICTS")
         .env_remove("STUB_ARGS_FILE")
@@ -444,12 +445,12 @@ fn auto_runs_the_constraint_prover_first_and_asks_sqlsolver_only_without_an_answ
 }
 
 #[test]
-fn the_other_backends_never_start_java_and_need_no_schema() {
+fn the_constraint_prover_backends_never_start_java_and_need_no_schema() {
     let env = Env::new();
     let home = fake_home(&env);
     let args_file = env.path("args.txt");
     let vars = [("STUB_ARGS_FILE", args_file.to_str().unwrap())];
-    for backend in ["algebraic", "z3", "auto"] {
+    for backend in ["algebraic", "auto"] {
         let out = run(
             &env,
             &[
@@ -465,8 +466,10 @@ fn the_other_backends_never_start_java_and_need_no_schema() {
         out.expect(0);
         assert_eq!(out.json()["status"], "proven_equivalent", "{backend}");
     }
-    // algebraic and z3 stop at the constraint prover even when it has no answer
-    for backend in ["algebraic", "z3"] {
+    // algebraic stops at the constraint prover even when it has no answer (z3 is its own backend,
+    // see z3_command.rs)
+    {
+        let backend = "algebraic";
         let schema = schema(&env);
         let out = run(
             &env,
