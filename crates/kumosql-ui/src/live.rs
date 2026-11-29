@@ -456,13 +456,32 @@ pub fn load_git(
     branch: Option<&str>,
     refresh: bool,
 ) -> Result<GitLoad, String> {
+    app.console.say(&format!(
+        "repo load: {} branch {} ({})",
+        app.redactor.reference("repo", url),
+        match branch.filter(|b| !b.trim().is_empty()) {
+            Some(b) => app.redactor.reference("branch", b),
+            None => "default".to_string(),
+        },
+        if refresh {
+            "fetch latest"
+        } else {
+            "use cached copy"
+        }
+    ));
     let fetched = {
         let _busy = app.live.busy("Loading repository with git");
         stage(app, "git fetch", json!({"refresh": refresh}), || {
-            kumosql_pipeline::git_repo::fetch_project(url, branch, refresh)
+            kumosql_pipeline::git_repo::fetch_project_with(&app.git, url, branch, refresh)
         })
-        .map_err(|e| kumosql_pipeline::git_repo::sanitize_credentials(&e.to_string()))?
+        .map_err(|e| crate::redact::sanitize_credentials(&e.to_string()))?
     };
+    app.console.say(&format!(
+        "repo load: read {} SQL files from {} at {}",
+        fetched.files.len(),
+        app.redactor.reference("branch", &fetched.branch),
+        fetched.commit
+    ));
     let options = load_options(app);
     let mut pipeline = {
         let _busy = app.live.busy("Parsing project");

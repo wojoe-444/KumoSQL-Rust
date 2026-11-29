@@ -398,6 +398,25 @@ pub fn check_observable(
     cache: Option<&ProofCache>,
     declared: &[Equivalence],
 ) -> (bool, Vec<String>, String) {
+    check_observable_within(
+        pipeline, candidate, observable, reads, schema, cache, declared, None,
+    )
+}
+
+/// [`check_observable`] with a time limit for each prover call (`None`: no limit). A call cut
+/// short is not a proof, and the reason it leaves says it `timed out`
+/// ([`kumosql_prover::deadline::is_timeout_reason`]).
+#[allow(clippy::too_many_arguments)]
+pub fn check_observable_within(
+    pipeline: &Pipeline,
+    candidate: &BTreeMap<String, String>,
+    observable: &[String],
+    reads: &Reads<'_>,
+    schema: Option<&ProverSchema>,
+    cache: Option<&ProofCache>,
+    declared: &[Equivalence],
+    timeout: Option<std::time::Duration>,
+) -> (bool, Vec<String>, String) {
     if let Some(missing) = observable.iter().find(|k| !candidate.contains_key(*k)) {
         return (false, Vec::new(), format!("{missing} no longer exists"));
     }
@@ -416,6 +435,7 @@ pub fn check_observable(
                     declared: declared.to_vec(),
                     schema: schema.cloned(),
                     edited_copy: true,
+                    timeout,
                     ..ProveModelsOptions::default()
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {

@@ -673,3 +673,170 @@ fn the_reduce_page_validates_and_runs_in_the_background() {
         "the job never writes into the project"
     );
 }
+
+// ---------------------------------------------------------------------------------- time limits
+
+/// An expired deadline: every prover call is cut short before it starts, whatever the machine.
+const EXPIRED: Option<std::time::Duration> = Some(std::time::Duration::ZERO);
+
+#[test]
+fn prove_models_reports_a_timeout_instead_of_a_verdict() {
+    let p = chain();
+    let free = prove_models(&p, "p.d.b", "b2", &ProveModelsOptions::default()).unwrap();
+    assert!(free.proven() && !free.timed_out, "{free:?}");
+    assert!(free.to_json().get("timed_out").is_none());
+    let roomy = ProveModelsOptions {
+        timeout: Some(std::time::Duration::from_secs(3600)),
+        ..ProveModelsOptions::default()
+    };
+    assert!(prove_models(&p, "p.d.b", "b2", &roomy).unwrap().proven());
+
+    let cut = ProveModelsOptions {
+        timeout: EXPIRED,
+        ..ProveModelsOptions::default()
+    };
+    let result = prove_models(&p, "p.d.b", "b2", &cut).unwrap();
+    assert_eq!(result.status, "unknown", "{result:?}");
+    assert!(result.timed_out && !result.proven());
+    assert!(
+        kumosql_prover::deadline::is_timeout_reason(&result.reason),
+        "{}",
+        result.reason
+    );
+    assert_eq!(result.to_json()["timed_out"], json!(true));
+    // a pair that is not the same table never becomes equivalent because time ran out
+    let conditional = ProveModelsOptions {
+        conditional: true,
+        ..cut.clone()
+    };
+    let result = prove_models(&p, "p.d.b", "p.d.other", &conditional).unwrap();
+    assert_ne!(result.status, "equivalent");
+    // the same table needs no proof, so no limit applies
+    assert!(prove_models(&p, "c", "c", &cut).unwrap().proven());
+}
+
+#[test]
+fn consolidation_is_unknown_when_its_proof_times_out() {
+    let p = pipeline(vec![
+        (
+            "a",
+            ModelKind::View,
+            "SELECT id, amount FROM `p.raw.orders` WHERE status = 'paid'",
+        ),
+        (
+            "c",
+            ModelKind::Table,
+            "SELECT id, amount FROM `p.d.a` WHERE amount > 10",
+        ),
+    ]);
+    let tables = ["a".to_string()];
+    let free = consolidate_tables(&p, &tables, "c", &ConsolidateOptions::default()).unwrap();
+    assert!(free.proven() && !free.timed_out, "{}", free.to_json());
+    assert!(free.to_json().get("timed_out").is_none());
+
+    let options = ConsolidateOptions {
+        timeout: EXPIRED,
+        ..ConsolidateOptions::default()
+    };
+    let cut = consolidate_tables(&p, &tables, "c", &options).unwrap();
+    assert_eq!(cut.status, "unknown", "{}", cut.to_json());
+    assert!(cut.timed_out && !cut.proven());
+    assert!(cut.reason.contains("timed out"), "{}", cut.reason);
+    assert_eq!(cut.to_json()["timed_out"], json!(true));
+    // the fold is still previewed, and the pipeline is untouched
+    assert!(cut.sql.starts_with("WITH a AS"), "{}", cut.sql);
+    assert_eq!(
+        p.models["p.d.c"].sql,
+        "SELECT id, amount FROM `p.d.a` WHERE amount > 10"
+    );
+}
+
+#[test]
+fn a_timed_out_proof_never_verifies_a_changed_table() {
+    let input = tables(&[
+        (
+            "stage",
+            "SELECT id, amount, status FROM raw.orders WHERE status = 'paid'",
+        ),
+        ("report", "SELECT id, amount FROM stage WHERE amount > 10"),
+    ]);
+    let rewritten = tables(&[(
+        "report",
+        "SELECT id, amount FROM raw.orders WHERE status = 'paid' AND amount > 10",
+    )]);
+    let options = MinimizeOptions {
+        sources: sources(),
+        ..MinimizeOptions::default()
+    };
+    // the candidate is provable ...
+    let proofs = verify_tables(&input, &rewritten, &["report".into()], &options).unwrap();
+    assert_eq!(proofs["report"].status, "proved", "{:?}", proofs);
+    // ... but not within an expired limit, and then it is unknown, with the reason saying why
+    let expired = MinimizeOptions {
+        timeout: EXPIRED,
+        ..options.clone()
+    };
+    let proofs = verify_tables(&input, &rewritten, &["report".into()], &expired).unwrap();
+    assert_eq!(proofs["report"].status, "unknown", "{:?}", proofs);
+    assert!(!proofs["report"].holds());
+    assert!(
+        kumosql_prover::deadline::is_timeout_reason(&proofs["report"].reason),
+        "{}",
+        proofs["report"].reason
+    );
+    // a table that is unchanged needs no proof
+    let same = verify_tables(&input, &input, &["report".into()], &expired).unwrap();
+    assert!(same["report"].holds(), "{:?}", same);
+
+    // the search finds nothing it cannot prove in time
+    let found = minimize_tables(&input, &["report".into()], &options).unwrap();
+    assert!(found.improved() && found.timed_out_proofs == 0);
+    let cut = minimize_tables(&input, &["report".into()], &expired).unwrap();
+    assert!(!cut.improved() && cut.moves.is_empty(), "{:?}", cut.moves);
+    assert!(cut.timed_out_proofs > 0);
+    assert_eq!(
+        cut.tables,
+        input.iter().cloned().collect::<BTreeMap<_, _>>()
+    );
+    assert_eq!(cut.proofs["report"].status, "unchanged");
+}
+
+#[test]
+fn reduction_with_an_expired_limit_deletes_only_what_needs_no_proof() {
+    let dir = reduction_project();
+    let before = read_project_files(dir.path());
+    let free = reduce_project(dir.path(), &["report".into()], &reduce_options()).unwrap();
+    assert!(free.verified && !free.timed_out);
+    assert!(free.to_json().get("timed_out").is_none());
+    assert!(!free.moves.is_empty());
+
+    let options = ReduceOptions {
+        timeout: EXPIRED,
+        ..reduce_options()
+    };
+    let cut = reduce_project(dir.path(), &["report".into()], &options).unwrap();
+    assert!(cut.verified, "{}", cut.to_json());
+    assert!(cut.timed_out);
+    assert_eq!(cut.to_json()["timed_out"], json!(true));
+    assert!(cut.moves.is_empty(), "{:?}", cut.moves);
+    assert!(
+        cut.rejected_moves
+            .iter()
+            .all(|m| m["why"].as_str().unwrap().contains("timed out")),
+        "{:?}",
+        cut.rejected_moves
+    );
+    assert!(
+        cut.notes.iter().any(|n| n.contains("time limit")),
+        "{:?}",
+        cut.notes
+    );
+    // only the unneeded action goes; the queries that would have needed a proof stay as written
+    let paths: Vec<(&str, &str)> = cut
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.action.as_str()))
+        .collect();
+    assert_eq!(paths, vec![("definitions/unused.sqlx", "delete")]);
+    assert_eq!(read_project_files(dir.path()), before);
+}

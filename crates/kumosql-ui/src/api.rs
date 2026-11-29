@@ -373,8 +373,22 @@ fn diagnostics(app: &App) -> String {
     }
     out.push(format!("Analysis: {}", live::analysis_status(app)["state"]));
     out.push(String::new());
-    out.push("== Recent log (request query values are never logged) ==".into());
-    out.extend(app.console.recent(300));
+    if app.redactor.enabled() {
+        out.push(
+            "== Recent log (names replaced by placeholders; request query values are never logged) =="
+                .into(),
+        );
+        // every line again through the redactor: this report is meant to be shared
+        out.extend(
+            app.console
+                .recent(300)
+                .iter()
+                .map(|line| app.redactor.scrub_always(line)),
+        );
+    } else {
+        out.push("== Recent log ==".into());
+        out.push("(left out: the server was started with --no-redact, so its log shows real names; start it without that option to include a redacted log)".into());
+    }
     out.join("\n")
 }
 
@@ -1015,7 +1029,9 @@ pub fn autoload(app: &Arc<App>) {
             }
             Err(error) => app.console.warn(&format!(
                 "start-up repository reload: repository not loaded: {}",
-                error.body["error"].as_str().unwrap_or("")
+                // the git message can name the repository: placeholders unless --no-redact
+                app.redactor
+                    .scrub(error.body["error"].as_str().unwrap_or(""))
             )),
         }
     }

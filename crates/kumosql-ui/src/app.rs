@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use crate::console::Console;
 use crate::github::GitHubTransport;
 use crate::live::Live;
+use crate::redact::Redactor;
+use kumosql_pipeline::git_repo::GitOptions;
 
 /// The port `kumosql ui` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8765;
@@ -108,6 +110,13 @@ pub struct UiOptions {
     pub job_sql: Vec<PathBuf>,
     /// Reload the active connected repository in the background at start.
     pub autoload: bool,
+    /// Show real repository, branch and path names in the local log and on the console instead of
+    /// placeholders (`repo#1`). For local debugging only: credentials are still removed, the
+    /// diagnostics report stays redacted, and no log is ever part of it while this is on.
+    pub no_redact: bool,
+    /// Settings for the git processes of this server only (for example blocked SSH). The program
+    /// environment is never changed.
+    pub git_options: GitOptions,
     pub connections: Connections,
 }
 
@@ -138,6 +147,8 @@ impl UiOptions {
             jobs: None,
             job_sql: Vec::new(),
             autoload: true,
+            no_redact: false,
+            git_options: GitOptions::default(),
             connections,
         }
     }
@@ -221,6 +232,10 @@ pub struct App {
     state: StateStore,
     data_dir: RwLock<PathBuf>,
     pub console: Console,
+    /// Placeholders for names in the log, and the private map behind them.
+    pub redactor: Redactor,
+    /// Settings of the git processes this server starts.
+    pub git: GitOptions,
     pub live: Live,
     pub scope_queries: ScopeQueries,
     pub reduction: ReductionJob,
@@ -244,18 +259,27 @@ impl std::fmt::Debug for App {
 /// The settings section that remembers a chosen local data folder.
 pub const STORAGE_SECTION: &str = "storage";
 
+/// The local data folder for a server started with `home`: the folder chosen in Settings (an
+/// absolute path saved in `state.json`), else `home` itself. Where caches, the private name map
+/// and saved analyses live.
+pub fn resolve_data_folder(home: &Path) -> PathBuf {
+    StateStore::at(home.join("state.json"))
+        .section_object(STORAGE_SECTION)
+        .get("folder")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.to_path_buf())
+}
+
 impl App {
     /// A new server state over `home` (created if needed) with a fresh session secret.
     pub fn new(home: &Path, connections: Connections, console: Console) -> Self {
         let _ = std::fs::create_dir_all(home);
         let state = StateStore::at(home.join("state.json"));
-        let chosen = state
-            .section_object(STORAGE_SECTION)
-            .get("folder")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute());
-        let data_dir = chosen.unwrap_or_else(|| home.to_path_buf());
+        let data_dir = resolve_data_folder(home);
+        let redactor = Redactor::new(true);
+        redactor.set_data_folder(&data_dir);
         let catalog = connections.bigquery.as_ref().map(|access| {
             kumosql_bq::Catalog::new(
                 access.transport.clone(),
@@ -275,6 +299,8 @@ impl App {
             state,
             data_dir: RwLock::new(data_dir),
             console,
+            redactor,
+            git: GitOptions::default(),
             live: Live::default(),
             scope_queries: ScopeQueries::new(),
             reduction: ReductionJob::new(),
@@ -284,6 +310,12 @@ impl App {
             context,
             started: Instant::now(),
         }
+    }
+
+    /// Use these git settings for every git process this server starts.
+    pub fn with_git(mut self, git: GitOptions) -> Self {
+        self.git = git;
+        self
     }
 
     /// The per-process session secret (kept in memory only).
@@ -317,6 +349,7 @@ impl App {
     }
 
     pub(crate) fn set_data_dir(&self, dir: PathBuf) {
+        self.redactor.set_data_folder(&dir);
         *self.data_dir.write().unwrap_or_else(|e| e.into_inner()) = dir;
     }
 

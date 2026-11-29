@@ -584,7 +584,10 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
         result.diagnostics.push(last);
     }
     result.status = SmtStatus::Unknown;
-    result.reason = format!("timed out: {limit} was reached before the pair was proven or refuted");
+    result.reason = format!(
+        "{}{limit} was reached before the pair was proven or refuted",
+        crate::deadline::TIMED_OUT_PREFIX
+    );
     result.method = None;
     result.counterexample = None;
     result.assumptions.clear();

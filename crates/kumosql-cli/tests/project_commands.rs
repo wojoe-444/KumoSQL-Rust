@@ -873,3 +873,278 @@ fn workflow_configs_read_a_saved_listing_offline() {
     ])
     .expect(2);
 }
+
+// ---------------------------------------------------------------------------------- --timeout-ms
+
+/// A Dataform folder where `stage` can be folded into `target` (and `unused` can go), with a
+/// predicate whose proofs take far longer than 1 ms.
+fn timeout_project(env: &Env, name: &str, target: &str) {
+    env.write(
+        &format!("{name}/workflow_settings.yaml"),
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    env.write(
+        &format!("{name}/definitions/t.sqlx"),
+        "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"t\" }\n",
+    );
+    env.write(
+        &format!("{name}/definitions/stage.sqlx"),
+        &format!(
+            "config {{ type: \"table\" }}\nSELECT x FROM ${{ref(\"t\")}} WHERE {} AND x > 5\n",
+            common::slow_where()
+        ),
+    );
+    env.write(
+        &format!("{name}/definitions/{target}.sqlx"),
+        "config { type: \"table\" }\nSELECT x FROM ${ref(\"stage\")} WHERE x > 4\n",
+    );
+    env.write(
+        &format!("{name}/definitions/unused.sqlx"),
+        "config { type: \"table\" }\nSELECT x FROM ${ref(\"t\")}\n",
+    );
+}
+
+#[test]
+fn the_proof_commands_list_timeout_ms_and_reject_values_out_of_range() {
+    let env = Env::new();
+    env.project("proj");
+    for command in ["prove-tables", "consolidate-tables", "reduce-project"] {
+        let help = env.run(&[command, "--help"]);
+        help.expect(0);
+        assert!(
+            help.stdout.contains("--timeout-ms <MS>"),
+            "{command}: {}",
+            help.stdout
+        );
+        assert!(
+            help.stdout.contains("[default: 5000]"),
+            "{command}: {}",
+            help.stdout
+        );
+    }
+    for bad in ["0", "-5", "4294967296", "1.5", "abc", ""] {
+        for args in [
+            vec![
+                "prove-tables",
+                "order_totals",
+                "order_totals_copy",
+                "--project",
+                "proj",
+            ],
+            vec!["consolidate-tables", "proj", "order_totals", "stg_orders"],
+            vec!["reduce-project", "proj", "--keep", "order_totals"],
+        ] {
+            let mut command = args.clone();
+            command.extend(["--timeout-ms", bad]);
+            let run = env.run(&command);
+            run.expect(2);
+            assert!(
+                run.stderr.contains("milliseconds from 1 to 4294967295"),
+                "{command:?}: {}",
+                run.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn prove_tables_timeout_ms_cuts_the_proof_and_never_decides_for_it() {
+    let env = Env::new();
+    let w = common::slow_where();
+    env.write(
+        "slow/slow_a.sql",
+        &format!("SELECT x FROM t WHERE {w} AND x > 5"),
+    );
+    env.write(
+        "slow/slow_b.sql",
+        &format!("SELECT x FROM t WHERE x > 5 AND {w} AND x > 4"),
+    );
+    // unbounded, this pair takes seconds in a debug build; the limit ends each attempt early
+    for extra in [
+        &["--timeout-ms", "150"][..],
+        &["--timeout-ms", "150", "--no-conditional"],
+    ] {
+        let mut args = vec!["prove-tables", "slow_a", "slow_b", "--project", "slow"];
+        args.extend(extra);
+        let run = env.run(&args);
+        run.expect(2);
+        let value = run.json();
+        assert_eq!(value["status"], "unknown", "{value}");
+        assert_eq!(value["timed_out"], true, "{value}");
+        assert!(
+            value["reason"].as_str().unwrap().contains("150 ms"),
+            "{value}"
+        );
+        assert!(value.get("conditions").is_none());
+    }
+
+    // a limit that is not reached, the default, and the largest value change nothing
+    env.project("proj");
+    for extra in [
+        &["--timeout-ms", "60000"][..],
+        &["--timeout-ms", "4294967295"],
+        &[],
+    ] {
+        let mut args = vec![
+            "prove-tables",
+            "order_totals",
+            "order_totals_copy",
+            "--project",
+            "proj",
+        ];
+        args.extend(extra);
+        let run = env.run(&args);
+        run.expect(0);
+        assert_eq!(run.json()["status"], "equivalent");
+        assert!(run.json().get("timed_out").is_none());
+    }
+    // a pair that differs stays not proven, and is not reported as timed out
+    let different = env.run(&[
+        "prove-tables",
+        "order_totals",
+        "stg_orders",
+        "--project",
+        "proj",
+        "--timeout-ms",
+        "60000",
+    ]);
+    different.expect(2);
+    assert!(different.json().get("timed_out").is_none());
+}
+
+#[test]
+fn consolidate_tables_timeout_ms_leaves_the_fold_unproven() {
+    let env = Env::new();
+    timeout_project(&env, "fold", "final");
+    let before = env.snapshot("fold");
+    // A shortest-budget run can complete on a fast machine.
+    let run = env.run(&[
+        "consolidate-tables",
+        "fold",
+        "final",
+        "stage",
+        "--timeout-ms",
+        "1",
+    ]);
+    let value = run.json();
+    if value["timed_out"] == true {
+        run.expect(3);
+        assert_eq!(value["status"], "unknown", "{value}");
+        assert!(
+            value["reason"].as_str().unwrap().contains("timed out"),
+            "{value}"
+        );
+    } else {
+        run.expect(0);
+        assert_eq!(value["status"], "equivalent", "{value}");
+    }
+    assert!(
+        value["sql"].as_str().unwrap().contains("p.raw.t"),
+        "the fold is still previewed"
+    );
+    assert_eq!(env.snapshot("fold"), before);
+
+    for extra in [&["--timeout-ms", "60000"][..], &[]] {
+        let mut args = vec!["consolidate-tables", "fold", "final", "stage"];
+        args.extend(extra);
+        let run = env.run(&args);
+        run.expect(0);
+        assert_eq!(run.json()["status"], "equivalent");
+        assert!(run.json().get("timed_out").is_none());
+    }
+    // a refusal is not a timeout
+    env.project("proj");
+    let refused = env.run(&[
+        "consolidate-tables",
+        "proj",
+        "order_totals",
+        "stg_orders",
+        "--timeout-ms",
+        "1",
+    ]);
+    refused.expect(2);
+    assert_eq!(refused.json()["status"], "refused");
+}
+
+#[test]
+fn reduce_project_timeout_ms_counts_a_timeout_as_not_proved_and_writes_only_what_needs_no_proof() {
+    let env = Env::new();
+    timeout_project(&env, "red", "report");
+    let before = env.snapshot("red");
+
+    // The deterministic zero-budget cases are covered in the refactor crate. Here the
+    // CLI's one-millisecond minimum may let some proof attempts finish.
+    let run = env.run(&[
+        "reduce-project",
+        "red",
+        "--keep",
+        "report",
+        "--timeout-ms",
+        "1",
+    ]);
+    let value = run.json();
+    run.expect(if value["verified"] == true { 0 } else { 3 });
+    if value["timed_out"] == true && value["moves"] == json!([]) {
+        assert!(
+            value["rejected_moves"][0]["why"]
+                .as_str()
+                .unwrap()
+                .contains("timed out"),
+            "{value}"
+        );
+        assert_eq!(value["changed_files"], json!(["definitions/unused.sqlx"]));
+    }
+    assert_eq!(env.snapshot("red"), before, "a preview writes nothing");
+
+    // --write applies what verified: the unused action goes, the unproved fold is not written
+    let written = env.run(&[
+        "reduce-project",
+        "red",
+        "--keep",
+        "report",
+        "--timeout-ms",
+        "1",
+        "--write",
+    ]);
+    let value = written.json();
+    let verified = value["verified"] == true;
+    written.expect(if verified { 0 } else { 3 });
+    let after = env.snapshot("red");
+    if verified {
+        assert!(!after.keys().any(|k| k.contains("unused")), "{after:?}");
+        let kept_stage = value["moves"] == json!([]);
+        assert_eq!(after.keys().any(|k| k.ends_with("stage.sqlx")), kept_stage);
+        let (_, report) = after
+            .iter()
+            .find(|(path, _)| path.ends_with("report.sqlx"))
+            .unwrap();
+        assert_eq!(report.contains("${ref(\"stage\")}"), kept_stage, "{report}");
+    } else {
+        assert_eq!(after, before);
+    }
+
+    // without a limit that bites (the default is 5000 ms) the fold is proved and written
+    timeout_project(&env, "full", "report");
+    let default = env.run(&["reduce-project", "full", "--keep", "report"]);
+    default.expect(0);
+    assert_eq!(
+        default.json()["moves"],
+        json!(["fold p.d.stage into p.d.report"])
+    );
+    assert!(default.json().get("timed_out").is_none());
+    env.run(&[
+        "reduce-project",
+        "full",
+        "--keep",
+        "report",
+        "--timeout-ms",
+        "60000",
+        "--write",
+    ])
+    .expect(0);
+    let after = env.snapshot("full");
+    assert!(
+        !after.keys().any(|k| k.ends_with("stage.sqlx")),
+        "{after:?}"
+    );
+}

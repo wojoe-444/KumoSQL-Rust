@@ -26,9 +26,15 @@
 //!    flattened into one `FROM` list with their `ON` predicates in `WHERE`, derived tables merged
 //!    into the query reading them when safe, identity wrappers removed, `GROUP BY` without
 //!    aggregates to `DISTINCT`, redundant `DISTINCT` removed, set operations flattened, sorted and
-//!    deduplicated where the algebra allows, `ORDER BY` without `LIMIT` dropped where it cannot
+//!    deduplicated where the algebra allows, `SUM` of branch `COUNT`s over a `UNION ALL` read as
+//!    the aggregate over the union of the rows and unused `UNION ALL` columns dropped
+//!    (`union_rules`), a join with a derived table that only tests for a match read as `EXISTS`
+//!    or `NOT EXISTS` (`join_rules`), `ORDER BY` without `LIMIT` dropped where it cannot
 //!    change the bag;
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
+
+mod join_rules;
+mod union_rules;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -1829,6 +1835,7 @@ impl<'a> Canon<'a> {
 
         self.left_to_inner_by_rejection(&mut s);
         self.left_to_inner_by_foreign_key(&mut s);
+        self.derived_joins_to_exists(&mut s, order_by)?;
         self.eliminate_joins(&mut s, order_by);
         self.flatten_inner_joins(&mut s)?;
         if self.unresolved.is_empty() {
@@ -1844,6 +1851,8 @@ impl<'a> Canon<'a> {
         }
         self.group_by_and_distinct(&mut s);
         self.count_not_null(&mut s);
+        self.pull_up_union_aggregates(&mut s, order_by);
+        self.prune_union_columns(&mut s, order_by);
         if is_flat(&s) && s.from.len() > 1 {
             let before: Vec<String> = s
                 .from

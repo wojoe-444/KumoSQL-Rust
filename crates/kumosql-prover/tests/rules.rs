@@ -361,3 +361,319 @@ fn derived_operands_of_right_and_full_joins_stay_in_place() {
         "SELECT u.k, w.y FROM u FULL JOIN w ON u.k = w.k WHERE u.v > 1"
     ));
 }
+
+// ------------------------------------------------------------ aggregates over UNION ALL
+
+/// The rewrite steps the canonicalizer applied to `sql`.
+fn steps(sql: &str) -> Vec<String> {
+    let schema = schema();
+    let query = kumosql_sql::parse_query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let opts = canonical::CanonOptions {
+        schema: Some(&schema),
+        compare_names: false,
+        ..Default::default()
+    };
+    canonical::canonicalize_query(&query, &opts)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        .steps
+}
+
+fn fired(sql: &str, step: &str) -> bool {
+    steps(sql).iter().any(|s| s == step)
+}
+
+const PULL_UP: &str = "aggregate pulled up across UNION ALL";
+const PRUNE: &str = "unused UNION ALL columns pruned";
+const AS_EXISTS: &str = "join with a derived table that only tests for a match read as EXISTS";
+
+/// Two grouped branches and the rows they read.
+const BRANCHES: &str = "SELECT k, COUNT(y) AS c FROM w GROUP BY k UNION ALL SELECT k, COUNT(y) FROM w WHERE y > 3 GROUP BY k";
+const ROWS: &str = "SELECT k, y FROM w UNION ALL SELECT k, y FROM w WHERE y > 3";
+
+#[test]
+fn counts_minimums_and_maximums_of_grouped_branches_are_read_over_the_union_of_rows() {
+    assert!(proves(
+        &format!("SELECT d.k, SUM(d.c) FROM ({BRANCHES}) AS d GROUP BY d.k"),
+        &format!("SELECT d.k, COUNT(d.y) FROM ({ROWS}) AS d GROUP BY d.k"),
+    ));
+    // COUNT(*) branches over different tables
+    assert!(proves(
+        "SELECT d.k, SUM(d.n) FROM (SELECT k, COUNT(*) AS n FROM w GROUP BY k UNION ALL SELECT k, COUNT(*) FROM u GROUP BY k) AS d GROUP BY d.k",
+        "SELECT d.k, COUNT(*) FROM (SELECT k FROM w UNION ALL SELECT k FROM u) AS d GROUP BY d.k",
+    ));
+    // MIN and MAX, with a filter on the key
+    for name in ["MIN", "MAX"] {
+        assert!(proves(
+            &format!("SELECT d.k, {name}(d.m) FROM (SELECT k, {name}(y) AS m FROM w GROUP BY k UNION ALL SELECT k, {name}(y) FROM w WHERE y > 3 GROUP BY k) AS d WHERE d.k > 1 GROUP BY d.k"),
+            &format!("SELECT d.k, {name}(d.y) FROM ({ROWS}) AS d WHERE d.k > 1 GROUP BY d.k"),
+        ));
+    }
+    // a condition on the aggregate of the outer groups
+    assert!(proves(
+        &format!("SELECT d.k, SUM(d.c) FROM ({BRANCHES}) AS d GROUP BY d.k HAVING SUM(d.c) > 2"),
+        &format!("SELECT d.k, COUNT(d.y) FROM ({ROWS}) AS d GROUP BY d.k HAVING COUNT(d.y) > 2"),
+    ));
+    // the branches may group by more than the outer query does
+    assert!(proves(
+        "SELECT d.k, SUM(d.c) FROM (SELECT k, y, COUNT(*) AS c FROM w GROUP BY k, y UNION ALL SELECT k, y, COUNT(*) FROM w WHERE y > 3 GROUP BY k, y) AS d GROUP BY d.k",
+        "SELECT d.k, COUNT(*) FROM (SELECT k FROM w UNION ALL SELECT k FROM w WHERE y > 3) AS d GROUP BY d.k",
+    ));
+}
+
+#[test]
+fn unused_columns_of_a_union_all_are_dropped_from_every_branch() {
+    assert!(proves(
+        "SELECT d.k FROM (SELECT k, y FROM w UNION ALL SELECT k, y FROM w WHERE y > 3) AS d",
+        "SELECT d.k FROM (SELECT k FROM w UNION ALL SELECT k FROM w WHERE y > 3) AS d",
+    ));
+    assert!(proves(
+        "SELECT d.k, COUNT(d.y) FROM (SELECT k, y, k AS z FROM w UNION ALL SELECT k, y, 0 FROM w) AS d GROUP BY d.k",
+        "SELECT d.k, COUNT(d.y) FROM (SELECT k, y FROM w UNION ALL SELECT k, y FROM w) AS d GROUP BY d.k",
+    ));
+}
+
+#[test]
+fn a_union_column_that_may_fail_or_is_read_is_kept() {
+    // y / k can fail (division by zero): dropping it could hide the error
+    assert!(!fired(
+        "SELECT d.k FROM (SELECT k, y / k AS q FROM w UNION ALL SELECT k, y FROM w) AS d",
+        PRUNE
+    ));
+    // the whole row is read
+    assert!(!fired(
+        "SELECT d.* FROM (SELECT k, y FROM w UNION ALL SELECT k, y FROM w) AS d",
+        PRUNE
+    ));
+    // DISTINCT branches: dropping a column changes which rows are duplicates
+    assert!(!fired(
+        "SELECT d.k FROM (SELECT DISTINCT k, y FROM w UNION ALL SELECT DISTINCT k, y FROM w) AS d",
+        PRUNE
+    ));
+    // UNION (distinct) is not UNION ALL
+    assert!(!fired(
+        "SELECT d.k FROM (SELECT k, y FROM w UNION DISTINCT SELECT k, y FROM w) AS d",
+        PRUNE
+    ));
+    assert!(!proves(
+        "SELECT d.k FROM (SELECT k, y FROM w UNION DISTINCT SELECT k, y FROM w) AS d",
+        "SELECT d.k FROM (SELECT k FROM w UNION DISTINCT SELECT k FROM w) AS d",
+    ));
+}
+
+#[test]
+fn near_misses_of_the_union_pull_up_stay_as_written() {
+    let outer = |inner: &str| format!("SELECT d.k, SUM(d.c) FROM ({inner}) AS d GROUP BY d.k");
+    // a global SUM of counts over no rows is NULL, a COUNT is 0
+    let global = format!("SELECT SUM(d.c) FROM ({BRANCHES}) AS d");
+    assert!(!fired(&global, PULL_UP));
+    assert!(!proves(
+        &global,
+        &format!("SELECT COUNT(d.y) FROM ({ROWS}) AS d")
+    ));
+    // COUNT(DISTINCT) is not additive: a value may occur in both branches
+    let distinct = outer("SELECT k, COUNT(DISTINCT y) AS c FROM w GROUP BY k UNION ALL SELECT k, COUNT(DISTINCT y) FROM w WHERE y > 3 GROUP BY k");
+    assert!(!fired(&distinct, PULL_UP));
+    assert!(!proves(
+        &distinct,
+        &format!("SELECT d.k, COUNT(DISTINCT d.y) FROM ({ROWS}) AS d GROUP BY d.k")
+    ));
+    // UNION removes a (key, count) row that both branches produce
+    let union = outer("SELECT k, COUNT(y) AS c FROM w GROUP BY k UNION DISTINCT SELECT k, COUNT(y) FROM w GROUP BY k");
+    assert!(!fired(&union, PULL_UP));
+    assert!(!proves(
+        &union,
+        "SELECT d.k, COUNT(d.y) FROM (SELECT k, y FROM w UNION ALL SELECT k, y FROM w) AS d GROUP BY d.k"
+    ));
+    // integer sums can overflow in a branch where the total does not; float sums depend on the
+    // order of the additions
+    for column in ["y", "f"] {
+        let sums = outer(&format!("SELECT k, SUM({column}) AS c FROM (SELECT a AS k, b AS y, f FROM t) AS w GROUP BY k UNION ALL SELECT k, SUM({column}) FROM (SELECT a AS k, b AS y, f FROM t) AS w GROUP BY k"));
+        assert!(!fired(&sums, PULL_UP), "{sums}");
+    }
+    // a condition on the count selects groups, not rows
+    let filtered =
+        format!("SELECT d.k, SUM(d.c) FROM ({BRANCHES}) AS d WHERE d.c > 1 GROUP BY d.k");
+    assert!(!fired(&filtered, PULL_UP));
+    assert!(!proves(
+        &filtered,
+        &format!("SELECT d.k, COUNT(d.y) FROM ({ROWS}) AS d GROUP BY d.k")
+    ));
+    // an aggregate over a key counts once per group; grouping by the aggregate column
+    assert!(!fired(
+        &format!("SELECT d.k, SUM(d.k) FROM ({BRANCHES}) AS d GROUP BY d.k"),
+        PULL_UP
+    ));
+    assert!(!fired(
+        &format!("SELECT d.c, COUNT(*) FROM ({BRANCHES}) AS d GROUP BY d.c"),
+        PULL_UP
+    ));
+    // COUNT of the count column; a SUM over MIN branches
+    assert!(!fired(
+        &format!("SELECT d.k, COUNT(d.c) FROM ({BRANCHES}) AS d GROUP BY d.k"),
+        PULL_UP
+    ));
+    assert!(!fired(
+        &outer(
+            "SELECT k, MIN(y) AS c FROM w GROUP BY k UNION ALL SELECT k, MIN(y) FROM w GROUP BY k"
+        ),
+        PULL_UP
+    ));
+    // branches of different kinds, a HAVING in a branch
+    assert!(!fired(
+        &outer("SELECT k, COUNT(y) AS c FROM w GROUP BY k UNION ALL SELECT k, MAX(y) FROM w GROUP BY k"),
+        PULL_UP
+    ));
+    assert!(!fired(
+        &outer("SELECT k, COUNT(y) AS c FROM w GROUP BY k HAVING COUNT(y) > 1 UNION ALL SELECT k, COUNT(y) FROM w GROUP BY k"),
+        PULL_UP
+    ));
+    // a branch without GROUP BY is one row per branch, empty or not
+    assert!(!fired(
+        &outer("SELECT 1 AS k, COUNT(y) AS c FROM w UNION ALL SELECT 1, COUNT(y) FROM w"),
+        PULL_UP
+    ));
+}
+
+// ------------------------------------------------------------ joins that only test for a match
+
+#[test]
+fn a_join_with_a_derived_table_unique_on_the_compared_columns_is_a_semi_join() {
+    let exists = "SELECT t.a, t.b FROM t WHERE EXISTS (SELECT 1 FROM w WHERE w.k = t.a)";
+    for derived in [
+        "SELECT k FROM w GROUP BY k",
+        "SELECT DISTINCT k FROM w",
+        "SELECT DISTINCT k, 1 AS m FROM w",
+        "SELECT k, 1 AS m FROM w GROUP BY k",
+    ] {
+        assert!(
+            proves(
+                &format!("SELECT t.a, t.b FROM t INNER JOIN ({derived}) AS d ON t.a = d.k"),
+                exists
+            ),
+            "{derived}"
+        );
+    }
+    // a filter inside the derived table and a composite key
+    assert!(proves(
+        "SELECT t.a FROM t JOIN (SELECT k FROM w WHERE y > 1 GROUP BY k) AS d ON d.k = t.a",
+        "SELECT t.a FROM t WHERE EXISTS (SELECT 1 FROM w WHERE w.k = t.a AND w.y > 1)",
+    ));
+    assert!(proves(
+        "SELECT t.a FROM t JOIN (SELECT k, y FROM w GROUP BY k, y) AS d ON t.a = d.k AND t.b = d.y",
+        "SELECT t.a FROM t WHERE EXISTS (SELECT 1 FROM w WHERE w.k = t.a AND w.y = t.b)",
+    ));
+}
+
+#[test]
+fn near_misses_of_the_semi_join_keep_their_multiplicity() {
+    let join = |derived: &str, on: &str| format!("SELECT t.a FROM t JOIN ({derived}) AS d ON {on}");
+    for sql in [
+        // the derived table is unique on (k, y) but only k is compared: a row matches many times
+        join("SELECT k, y FROM w GROUP BY k, y", "t.a = d.k"),
+        // not grouped: one row per w row
+        join("SELECT k FROM w", "t.a = d.k"),
+        join("SELECT DISTINCT k, y FROM w", "t.a = d.k"),
+        // an inequality does not pick one row
+        join("SELECT k FROM w GROUP BY k", "t.a < d.k"),
+        // Comparing the integer key to FLOAT64 can make adjacent large keys equal.
+        join("SELECT k FROM w GROUP BY k", "t.f = d.k"),
+        join("SELECT k FROM w GROUP BY k", "t.a = d.k OR t.b = d.k"),
+        // a global aggregate, and a derived table that is read elsewhere
+        join("SELECT COUNT(*) AS k FROM w", "t.a = d.k"),
+        // a RIGHT JOIN keeps the rows of w the semi join would drop from t
+        "SELECT t.a, w.y FROM t JOIN (SELECT k FROM w GROUP BY k) AS d ON t.a = d.k RIGHT JOIN w ON w.k = t.a".to_string(),
+        "SELECT t.a, d.k FROM t JOIN (SELECT k FROM w GROUP BY k) AS d ON t.a = d.k".to_string(),
+        "SELECT t.a FROM t JOIN (SELECT k FROM w GROUP BY k) AS d ON t.a = d.k WHERE d.k > 1"
+            .to_string(),
+    ] {
+        assert!(!fired(&sql, AS_EXISTS), "{sql}");
+    }
+    assert!(!proves(
+        &join("SELECT k, y FROM w GROUP BY k, y", "t.a = d.k"),
+        "SELECT t.a FROM t WHERE EXISTS (SELECT 1 FROM w WHERE w.k = t.a)",
+    ));
+}
+
+#[test]
+fn a_left_join_whose_unmatched_rows_are_kept_is_an_anti_join() {
+    let not_exists = "SELECT t.a, t.b FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)";
+    // the test reads a column the ON condition compares, or a constant of the derived table
+    for (derived, test) in [
+        ("SELECT k FROM w", "d.k"),
+        ("SELECT k FROM w GROUP BY k", "d.k"),
+        ("SELECT k, 1 AS m FROM w GROUP BY k", "d.m"),
+        ("SELECT k, y FROM w", "d.k"),
+    ] {
+        assert!(
+            proves(
+                &format!("SELECT t.a, t.b FROM t LEFT JOIN ({derived}) AS d ON t.a = d.k WHERE {test} IS NULL"),
+                not_exists
+            ),
+            "{derived} {test}"
+        );
+    }
+    // other filters stay
+    assert!(proves(
+        "SELECT t.a FROM t LEFT JOIN (SELECT k FROM w) AS d ON t.a = d.k WHERE d.k IS NULL AND t.b > 1",
+        "SELECT t.a FROM t WHERE t.b > 1 AND NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)",
+    ));
+}
+
+#[test]
+fn near_misses_of_the_anti_join_keep_their_null_semantics() {
+    let anti = |derived: &str, on: &str, test: &str| {
+        format!("SELECT t.a FROM t LEFT JOIN ({derived}) AS d ON {on} WHERE {test}")
+    };
+    for sql in [
+        // w.y is nullable and not compared: a matched row with a NULL y passes the test
+        anti("SELECT k, y FROM w", "t.a = d.k", "d.y IS NULL"),
+        // IS NOT DISTINCT FROM matches NULL with NULL, so d.k is NULL in a matched row
+        anti(
+            "SELECT k FROM w",
+            "t.b IS NOT DISTINCT FROM d.k",
+            "d.k IS NULL",
+        ),
+        // the comparison is one branch of an OR
+        anti("SELECT k FROM w", "t.a = d.k OR t.b = d.k", "d.k IS NULL"),
+        // IS NOT NULL keeps the matched rows (and their multiplicity)
+        anti("SELECT k FROM w", "t.a = d.k", "d.k IS NOT NULL"),
+        // the derived table is read by the select list
+        "SELECT t.a, d.y FROM t LEFT JOIN (SELECT k, y FROM w) AS d ON t.a = d.k WHERE d.k IS NULL"
+            .to_string(),
+        // a test inside an OR is not a conjunct
+        anti("SELECT k FROM w", "t.a = d.k", "d.k IS NULL OR t.b > 1"),
+    ] {
+        assert!(!fired(&sql, AS_EXISTS), "{sql}");
+    }
+    assert!(!proves(
+        &anti("SELECT k, y FROM w", "t.a = d.k", "d.y IS NULL"),
+        "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)",
+    ));
+    assert!(!proves(
+        &anti(
+            "SELECT k FROM w",
+            "t.b IS NOT DISTINCT FROM d.k",
+            "d.k IS NULL"
+        ),
+        "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k IS NOT DISTINCT FROM t.b)",
+    ));
+}
+
+#[test]
+fn leading_dollar_names_need_the_opt_in_syntax() {
+    let calcite = "SELECT t.a FROM t LEFT JOIN (SELECT k, 1 AS $f1 FROM w GROUP BY k) AS d ON t.a = d.k WHERE d.$f1 IS NULL";
+    let not_exists = "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)";
+    let plain = prove_equivalent(calcite, not_exists, &options());
+    assert!(
+        !plain.proven() && plain.reason.contains("does not parse"),
+        "{plain:#?}"
+    );
+    let r = proves_extended(calcite, not_exists);
+    assert!(r.proven(), "{r:#?}");
+    // the name is only a name: a nullable column called $f1 is no marker
+    let r = proves_extended(
+        "SELECT t.a FROM t LEFT JOIN (SELECT k, y AS $f1 FROM w GROUP BY k, y) AS d ON t.a = d.k WHERE d.$f1 IS NULL",
+        not_exists,
+    );
+    assert!(!r.proven(), "{r:#?}");
+}

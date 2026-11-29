@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -22,6 +23,27 @@ fn progress() -> Progress {
     Some(Arc::new(|line: &str| eprintln!("{line}")))
 }
 
+/// The time limit of each proof attempt, shared by `prove-tables`, `consolidate-tables` and
+/// `reduce-project`. It limits one prover call, not loading the project or a whole search.
+#[derive(Args, Debug, Clone, Copy)]
+pub struct ProofTimeout {
+    /// Time limit of each proof attempt in milliseconds (1 to 4294967295). An attempt that runs out counts as not proved; results say timed_out.
+    #[arg(
+        long,
+        value_name = "MS",
+        default_value_t = 5000,
+        allow_negative_numbers = true,
+        value_parser = kumosql_prover::deadline::parse_timeout_ms
+    )]
+    pub timeout_ms: u64,
+}
+
+impl ProofTimeout {
+    fn limit(self) -> Option<Duration> {
+        Some(Duration::from_millis(self.timeout_ms))
+    }
+}
+
 // ---------------------------------------------------------------------------------- prove-tables
 
 #[derive(Args, Debug)]
@@ -36,12 +58,15 @@ pub struct ProveTablesArgs {
     /// Do not look for facts (NOT NULL, unique keys) taken from the queries when nothing is proven outright.
     #[arg(long)]
     pub no_conditional: bool,
+    #[command(flatten)]
+    pub timeout: ProofTimeout,
 }
 
 pub fn prove_tables(args: &ProveTablesArgs) -> Outcome {
     let pipeline = load_pipeline(&args.project, None)?;
     let options = kumosql_refactor::pipeline_equivalence::ProveModelsOptions {
         conditional: !args.no_conditional,
+        timeout: args.timeout.limit(),
         ..Default::default()
     };
     let result = kumosql_refactor::pipeline_equivalence::prove_models(
@@ -73,6 +98,8 @@ pub struct ConsolidateArgs {
     /// Accept proofs that assume a LIMIT picks the same rows from a stored or a recomputed table.
     #[arg(long)]
     pub stable_selection: bool,
+    #[command(flatten)]
+    pub timeout: ProofTimeout,
 }
 
 pub fn consolidate(args: &ConsolidateArgs) -> Outcome {
@@ -82,6 +109,7 @@ pub fn consolidate(args: &ConsolidateArgs) -> Outcome {
             &pipeline,
         )),
         stable_selection: args.stable_selection,
+        timeout: args.timeout.limit(),
     };
     match kumosql_refactor::consolidate::consolidate_tables(
         &pipeline,
@@ -441,6 +469,8 @@ pub struct ReduceArgs {
     /// Stop the search after this many seconds.
     #[arg(long, default_value_t = 300.0)]
     pub max_seconds: f64,
+    #[command(flatten)]
+    pub timeout: ProofTimeout,
     /// Write the unified diff here (- for standard output).
     #[arg(long, value_name = "FILE")]
     pub patch: Option<PathBuf>,
@@ -462,6 +492,7 @@ pub fn reduce(args: &ReduceArgs) -> Outcome {
             TableType::Table => "table".into(),
         },
         max_seconds: args.max_seconds,
+        timeout: args.timeout.limit(),
         progress: progress(),
         ..ReduceOptions::default()
     };
@@ -481,7 +512,14 @@ pub fn reduce(args: &ReduceArgs) -> Outcome {
     }
     if args.write {
         if !result.verified {
-            eprintln!("error: the reduction did not verify; nothing was written");
+            if result.timed_out {
+                eprintln!(
+                    "error: the reduction did not verify (a proof attempt reached the {} ms time limit); nothing was written",
+                    args.timeout.timeout_ms
+                );
+            } else {
+                eprintln!("error: the reduction did not verify; nothing was written");
+            }
             return Ok(GATE);
         }
         result.apply(&root).map_err(|e| fail(e.0))?;
