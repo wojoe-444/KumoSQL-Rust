@@ -2,13 +2,18 @@
 //!
 //! The one-hop sources, the ultimate source columns, the models the value passes through
 //! (nearest first) and the filters and joins that limit its rows, written once per model. `hops`
-//! has one entry per model column on the path, the asked column first: how the value is computed
-//! there, the columns it is built from one hop back and how many conditions of its model limit
-//! its rows. A cut for size takes the farthest hops first, and hops before the sources and filters.
+//! has one entry per column on the path, the asked column first ([`kumosql_pipeline::TraceHop`]):
+//! how the value is computed there (`expression`, left out for a plain copy), the grain it is
+//! computed at (`aggregation_keys`; `[]` is one aggregate over all rows) and the window partition,
+//! the columns it is built from one hop back, how many conditions of its model limit its rows, the
+//! scheduled job and step that compute it (`--job-sql`), and why a step stops (`opaque_view`: a
+//! view whose definition is not loaded). A cut for size takes the farthest hops first, and hops
+//! before the sources and filters.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
-use kumosql_pipeline::{ColumnRef, ColumnTrace, LineageStatus, Transform};
+use kumosql_pipeline::view_definitions::is_opaque_view;
+use kumosql_pipeline::{ColumnRef, ColumnTrace, LineageStatus, TraceHop, Transform};
 
 use crate::answer::{clip, group_unknown, Answer, Listing, ToolError};
 use crate::json::J;
@@ -23,7 +28,9 @@ pub fn tool() -> Tool {
         title: "Trace a column to its sources",
         description: "Where does this value come from, and which rows reach it? Follows a model's output column back through every model to \
 the source columns, lists the filters and joins that limit its rows once per model, and says which steps could not be followed. \
-hops shows each step of the path: how the value is computed there, the columns it is built from, and how many conditions limit its rows.",
+hops shows each step of the path: how the value is computed there (expression), the grain it is computed at (aggregation_keys), \
+how many conditions limit its rows, the scheduled job and step that computes it (--job-sql), and why a step stops (opaque_view: \
+a view whose definition is not loaded).",
         properties: vec![
             ("table", string(TABLE_ARG)),
             ("column", string("An output column of the table; a field inside a STRUCT column may follow a dot (payload.user.id).")),
@@ -31,6 +38,7 @@ hops shows each step of the path: how the value is computed there, the columns i
         required: &["table", "column"],
         open_world: false,
         run,
+        assets: None,
     }
 }
 
@@ -79,7 +87,19 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
                 + g.get("more").and_then(J::as_i64).unwrap_or(0) as usize
         })
         .sum();
-    let hops = hops(p, &column);
+    let hops: Vec<J> = trace.hops.iter().take(PAGE).map(hop_item).collect();
+    let (jobs, job_steps) = job_chain(&trace);
+    let mut views: Vec<String> = Vec::new();
+    for step in &trace.hops {
+        if step
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("opaque_view"))
+            && !views.contains(&step.model)
+        {
+            views.push(step.model.clone());
+        }
+    }
     let kind = record
         .map(|r| transform_name(r.transform))
         .unwrap_or("unknown");
@@ -91,6 +111,8 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         tables.len(),
         filters_total,
         &trace,
+        &jobs,
+        &views,
     ));
     answer.field("column", column.to_string());
     answer.field("computed_by", kind);
@@ -110,9 +132,18 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     let readers = p.pipeline.downstream_columns(&column);
     answer.count("read_by_columns", readers.len());
-    answer.count("hops", hops.len());
+    answer.count("hops", trace.hops.len());
+    if job_steps > 0 {
+        answer.count("job_steps", job_steps);
+    }
+    if !views.is_empty() {
+        answer.count("opaque_views", views.len());
+    }
     answer.list("sources", Listing::page(&sources, offset, PAGE).primary());
-    answer.list("hops", Listing::page(&hops, 0, PAGE).cut_first());
+    answer.list(
+        "hops",
+        Listing::new(hops).total(trace.hops.len()).cut_first(),
+    );
     let unit: crate::answer::Unit = Box::new(|group: &J| {
         let shown = group
             .get("filters")
@@ -159,6 +190,21 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             first.table
         ));
     }
+    if let Some(view) = views.first() {
+        answer.next(opaque_next(view));
+    }
+    if let Some(step) = trace
+        .hops
+        .iter()
+        .find(|h| h.job_id.is_some() && p.file_of(&h.model).is_some())
+    {
+        let file = p.file_of(&step.model).unwrap_or_default();
+        let job = step.job_id.clone().unwrap_or_default();
+        let number = step.step.map(|n| format!(" step {n}")).unwrap_or_default();
+        answer.next(format!(
+            "Open {file} (job {job}{number}) for the scheduled job's SQL."
+        ));
+    }
     if filters_total > 3 {
         answer.next(format!(
             "rows_filtered table={key} column={name} lists every condition in path order; add predicate=... to check rows you expect."
@@ -175,13 +221,32 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     Ok(answer)
 }
 
+/// How a column is computed, in the reference's words (`passthrough`, `renamed`, `expression`,
+/// `aggregate`, `window`, `constant`, `union`, `unknown`).
 pub fn transform_name(t: Transform) -> &'static str {
     match t {
+        Transform::Passthrough => "passthrough",
         Transform::Rename => "renamed",
-        other => other.as_str(),
+        Transform::Computed => "expression",
+        Transform::Aggregated => "aggregate",
+        Transform::Windowed => "window",
+        Transform::Literal => "constant",
+        Transform::Union => "union",
+        Transform::Unknown => "unknown",
     }
 }
 
+/// The next step of a trace that stops at a view: how a person turns the (opt-in) definition
+/// lookup on; nothing is fetched otherwise.
+pub fn opaque_next(view: &str) -> String {
+    format!(
+        "The trace stops at view {view}, whose definition is not loaded. To follow it, restart the server with the BigQuery \
+schema lookup on (KUMOSQL_SCHEMA_FETCH=1: a free tables.get call), or add --fetch-views-billed for INFORMATION_SCHEMA.VIEWS \
+under the byte cap. Nothing is fetched otherwise."
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn summary(
     column: &ColumnRef,
     kind: &str,
@@ -189,6 +254,8 @@ fn summary(
     models: usize,
     filters: usize,
     trace: &ColumnTrace,
+    jobs: &[String],
+    views: &[String],
 ) -> String {
     let s = |n: usize| if n == 1 { "" } else { "s" };
     let mut where_ = format!(
@@ -202,12 +269,30 @@ fn summary(
             where_.push_str(&format!(", through {models} model{}", s(models)));
         }
     }
-    let text = format!(
+    let mut text = format!(
         "{}.{} ({kind}) comes from {where_}; {filters} row condition{} limit it.",
         bare(&column.table),
         column.dotted(),
         s(filters)
     );
+    if !jobs.is_empty() {
+        text.push_str(&format!(
+            " The path runs through scheduled job{} {}.",
+            s(jobs.len()),
+            jobs.join(", ")
+        ));
+    }
+    if !views.is_empty() {
+        let mut named: Vec<String> = views.iter().take(3).map(|v| bare(v).to_string()).collect();
+        if views.len() > 3 {
+            named.push(format!("(+{})", views.len() - 3));
+        }
+        text.push_str(&format!(
+            " It stops at view{} {}, whose definition is not loaded (opaque_view).",
+            s(views.len()),
+            named.join(", ")
+        ));
+    }
     if trace.complete() {
         return text;
     }
@@ -218,54 +303,91 @@ fn summary(
     )
 }
 
-/// One entry per model column on the path, the asked column first, then upstream in the order
-/// the trace reaches them.
-fn hops(p: &Project, start: &ColumnRef) -> Vec<J> {
-    let records = p.records();
-    let mut out = Vec::new();
-    let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
-    let mut queue: VecDeque<ColumnRef> = VecDeque::from([start.clone()]);
-    while let Some(item) = queue.pop_front() {
-        if !seen.insert(item.root()) || out.len() >= PAGE {
-            continue;
+/// One step of a trace, kept small: how the value is computed there (the expression, left out for
+/// a plain copy), the grain it is computed at (`[]` is one aggregate over all rows) and the window
+/// partition, the columns it is built from one hop back, how many conditions of its model limit
+/// its rows (the conditions themselves are in `filters_by_model`, said once per model), the
+/// scheduled job and step that compute it, and why a step that could not be followed stops.
+fn hop_item(hop: &TraceHop) -> J {
+    let mut item = crate::obj! {"column" => hop.column.to_string()};
+    let stops = hop.status == LineageStatus::Unknown;
+    let transform = transform_name(hop.transform);
+    if !(stops && hop.transform == Transform::Unknown) {
+        item.insert("transform", transform);
+    }
+    if let Some(expression) = hop.expression.as_deref().filter(|e| !e.is_empty()) {
+        if !matches!(transform, "passthrough" | "renamed") {
+            item.insert("expression", clip(expression, 120));
         }
-        let Some(record) = records.get(&item.root()) else {
-            continue;
+    }
+    if let Some(keys) = &hop.aggregation_keys {
+        item.insert("aggregation_keys", keys.clone());
+    }
+    if let Some(keys) = &hop.partition_keys {
+        item.insert("partition_keys", keys.clone());
+    }
+    if !hop.sources.is_empty() {
+        let names: Vec<String> = hop.sources.iter().map(|c| c.to_string()).collect();
+        let mut shown: Vec<String> = names.iter().take(3).cloned().collect();
+        if names.len() > 3 {
+            shown.push(format!("+{} more", names.len() - 3));
+        }
+        item.insert("from", shown);
+    }
+    match (&hop.reason, stops) {
+        (Some(reason), true) => {
+            item.insert("status", "unknown");
+            item.insert("reason", explain(reason));
+        }
+        _ if hop.filters_unknown => item.insert("filters", "unknown"),
+        _ if !hop.filters.is_empty() => item.insert("filters", hop.filters.len()),
+        _ => {}
+    }
+    if let Some(job) = &hop.job_id {
+        item.insert("job_id", job.as_str());
+        if let Some(step) = hop.step {
+            item.insert("step", u64::from(step));
+        }
+    }
+    item
+}
+
+/// The scheduled jobs on the path, each with its steps in path order (`daily_orders (steps 2,
+/// 1)`), and how many steps.
+fn job_chain(trace: &ColumnTrace) -> (Vec<String>, usize) {
+    let mut steps: Vec<(String, Vec<u32>)> = Vec::new();
+    for hop in &trace.hops {
+        let Some(job) = &hop.job_id else { continue };
+        let slot = match steps.iter().position(|(j, _)| j == job) {
+            Some(i) => i,
+            None => {
+                steps.push((job.clone(), Vec::new()));
+                steps.len() - 1
+            }
         };
-        let mut hop = crate::obj! {"column" => item.to_string()};
-        let stops = record.status == LineageStatus::Unknown;
-        if !(stops && record.transform == Transform::Unknown) {
-            hop.insert("transform", transform_name(record.transform));
-        }
-        if !record.sources.is_empty() {
-            let names: Vec<String> = record.sources.iter().map(|c| c.to_string()).collect();
-            let mut shown: Vec<String> = names.iter().take(3).cloned().collect();
-            if names.len() > 3 {
-                shown.push(format!("+{} more", names.len() - 3));
-            }
-            hop.insert("from", shown);
-        }
-        if stops {
-            hop.insert("status", "unknown");
-            hop.insert(
-                "reason",
-                explain(record.reason.as_deref().unwrap_or("unknown")),
-            );
-        } else {
-            match &record.filters {
-                None => hop.insert("filters", "unknown"),
-                Some(found) if !found.is_empty() => hop.insert("filters", found.len()),
-                Some(_) => {}
-            }
-        }
-        out.push(hop);
-        for source in &record.sources {
-            if p.is_model(&source.table) {
-                queue.push_back(source.clone());
+        if let Some(step) = hop.step {
+            if !steps[slot].1.contains(&step) {
+                steps[slot].1.push(step);
             }
         }
     }
-    out
+    let named = steps
+        .iter()
+        .map(|(job, numbers)| {
+            if numbers.is_empty() {
+                job.clone()
+            } else {
+                let list: Vec<String> = numbers.iter().map(u32::to_string).collect();
+                format!(
+                    "{job} (step{} {})",
+                    if numbers.len() == 1 { "" } else { "s" },
+                    list.join(", ")
+                )
+            }
+        })
+        .collect();
+    let total = steps.iter().map(|(_, n)| n.len().max(1)).sum();
+    (named, total)
 }
 
 /// The conditions that limit the rows reaching the column, grouped under the model that wrote
@@ -377,19 +499,39 @@ fn source_column(p: &Project, column: &ColumnRef) -> Answer {
     } else {
         "s compute"
     };
+    let opaque = is_opaque_view(&p.pipeline, &column.table);
+    let what = if opaque {
+        "a view whose definition is not loaded, so what it reads is not seen"
+    } else {
+        "a source: the project does not build it, so nothing is upstream"
+    };
     let mut answer = Answer::new(format!(
-        "{}.{} is a column of a source: the project does not build it, so nothing is upstream; {} model{s} values from it.",
+        "{}.{} is a column of {what}; {} model{s} values from it.",
         bare(&column.table),
         column.dotted(),
         readers.len()
     ));
     answer.field("column", column.to_string());
-    answer.field("computed_by", "source column");
+    answer.field(
+        "computed_by",
+        if opaque {
+            "view column (definition not loaded)"
+        } else {
+            "source column"
+        },
+    );
     if let Some(meaning) = declared_meaning(p, column) {
         answer.field("meaning", meaning);
     }
     answer.count("read_by_models", readers.len());
     answer.list("read_by", Listing::page(&readers, 0, PAGE).primary());
+    if opaque {
+        answer.unknown(
+            format!("what {} reads", bare(&column.table)),
+            explain("opaque_view"),
+        );
+        answer.next(opaque_next(&column.table));
+    }
     answer.next(format!(
         "impact table={} column={} lists what depends on it.",
         column.table,

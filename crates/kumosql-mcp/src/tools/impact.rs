@@ -35,6 +35,7 @@ the project (query history, dashboards) are not visible.",
         required: &["table"],
         open_world: false,
         run,
+        assets: None,
     }
 }
 

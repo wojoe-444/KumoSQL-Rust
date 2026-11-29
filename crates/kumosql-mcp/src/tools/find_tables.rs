@@ -70,6 +70,7 @@ it lists the tables and views that carry every key.",
         required: &[],
         open_world: false,
         run,
+        assets: None,
     }
 }
 

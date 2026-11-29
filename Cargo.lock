@@ -1102,6 +1102,7 @@ dependencies = [
  "hex",
  "indexmap",
  "kumosql-analysis",
+ "kumosql-assets",
  "kumosql-bq",
  "kumosql-core",
  "kumosql-pipeline",

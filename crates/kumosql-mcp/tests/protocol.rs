@@ -71,7 +71,7 @@ fn tools_list_describes_read_only_tools_with_common_arguments() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     );
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 24);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");

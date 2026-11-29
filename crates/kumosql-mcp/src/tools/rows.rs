@@ -60,6 +60,7 @@ rows that satisfy it (proven), which may_remove them (cannot tell) and which cou
         required: &["table"],
         open_world: false,
         run,
+        assets: None,
     }
 }
 

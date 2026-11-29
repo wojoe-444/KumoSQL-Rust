@@ -13,12 +13,21 @@
 //! * [`answer`] and [`registry`]: bounded answers (`max_bytes` from 1,000 to 20,000, `offset`
 //!   paging, explicit `unknown` entries, a `next` step) and argument checking.
 //! * [`project`]: the loaded project, table name resolution with close candidates, grain claims,
-//!   the schema snapshot, saved profiles; [`facts`], [`parsecheck`] and [`types`] add what the
-//!   prover-style checks infer about a query.
-//! * [`tools`]: the 14 questions (`describe_table`, `trace_column`, `impact`, `find_existing`,
+//!   the schema snapshot, saved profiles, and the [`Inputs`] beyond the project (`--job-sql`,
+//!   `--asset-index`, `--principals`, `--rules`, `--reconcile-results`, the data folder);
+//!   [`facts`], [`parsecheck`] and [`types`] add what the prover-style checks infer about a query;
+//!   [`context`] hands the project to the library checks (table profiles, the ratio context,
+//!   partitioning, definition conflicts, an in-memory asset index).
+//! * [`tools`]: the 24 questions (`describe_table`, `trace_column`, `impact`, `find_existing`,
 //!   `find_tables`, `compare_queries`, `check_query`, `profile_table`, `list_tables`,
-//!   `clean_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`).
+//!   `clean_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the
+//!   asset-index questions `writers`, `readers`, `freshness`, `owner`, `where_defined` and
+//!   `references`, `check_malloy`, and `crosswalk_lookup`, `rules_list`, `reconcile_summary`).
 //! * [`resources`]: the saved data profiles.
+//! * [`failure`]: an unexpected failure (a panic in a tool, the load or the warm-up) answers with
+//!   `where` it was raised (`kumosql-mcp/src/x.rs:line`, never a folder or the message) and is
+//!   logged, redacted, to `ui.log` in the data folder and one line on stderr; the server keeps
+//!   running.
 //!
 //! Engineering rules: the server never writes a file of the project; no tool reaches the network
 //! unless its call asks for it (`check_query dry_run=true project=...`, `profile_table project=...`,
@@ -30,7 +39,9 @@
 
 pub mod answer;
 pub mod cache;
+pub mod context;
 pub mod facts;
+pub mod failure;
 pub mod index;
 pub mod json;
 pub mod parsecheck;
@@ -47,7 +58,7 @@ pub mod warehouse;
 pub use answer::{render, Answer, Listing, ToolError};
 pub use index::{Gate, Options, Session, Source};
 pub use json::J;
-pub use project::{Project, Settings};
+pub use project::{Inputs, Project, Settings};
 pub use protocol::{serve, Server};
 pub use registry::{Args, Tool};
 pub use warehouse::Warehouse;

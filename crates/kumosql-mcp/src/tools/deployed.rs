@@ -38,6 +38,7 @@ unknown, with the reason). Says how old the snapshot is. It never queries a ware
         required: &["table"],
         open_world: false,
         run,
+        assets: None,
     }
 }
 
@@ -272,6 +273,25 @@ fn layout(
                     differs.push("partitioning");
                 }
             },
+        }
+        // requirePartitionFilter: compared only when both sides state it
+        let deployed_requires = rows.iter().find_map(|r| r.require_partition_filter);
+        if let (Some(repo), Some(wh), false) = (
+            model.require_partition_filter,
+            deployed_requires,
+            deployed.is_empty(),
+        ) {
+            let said = |b: bool| if b { "required" } else { "not required" };
+            if repo == wh {
+                lines.push(format!("partition filter: {} on both sides", said(repo)));
+            } else {
+                lines.push(format!(
+                    "partition filter: {} in the repository (requirePartitionFilter), {} in the warehouse",
+                    said(repo),
+                    said(wh)
+                ));
+                differs.push("requirePartitionFilter");
+            }
         }
     }
     // clustering
@@ -568,6 +588,11 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     if layout_diffs.contains(&"partitioning") || layout_diffs.contains(&"clustering") {
         answer.next("BigQuery refuses to replace a table whose partitioning differs (\"cannot replace a table with a different partitioning spec\"): the table's owner has to drop it, or the config goes back to the deployed spec.");
+    }
+    if layout_diffs.contains(&"requirePartitionFilter") {
+        answer.next(format!(
+            "Until {name} is rebuilt, BigQuery refuses (or accepts) a query without a partition filter as the deployed table says; check_query on a draft that reads it applies the stricter rule."
+        ));
     }
     if !differs {
         answer.next(if old {

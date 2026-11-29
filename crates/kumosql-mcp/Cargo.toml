@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Agent-facing stdio MCP server for KumoSQL: 14 bounded analyst tools over one loaded Dataform project, plus saved data profiles as resources"
+description = "Agent-facing stdio MCP server for KumoSQL: 24 bounded analyst tools over one loaded Dataform project (lineage hop by hop, checks, proofs, the asset index, Malloy, crosswalk and reconcile records), plus saved data profiles as resources"
 
 [features]
 default = ["bigquery"]
@@ -25,6 +25,7 @@ kumosql-prover = { path = "../kumosql-prover" }
 kumosql-pipeline = { path = "../kumosql-pipeline" }
 kumosql-analysis = { path = "../kumosql-analysis" }
 kumosql-rewrite = { path = "../kumosql-rewrite" }
+kumosql-assets = { path = "../kumosql-assets" }
 kumosql-bq = { path = "../kumosql-bq", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

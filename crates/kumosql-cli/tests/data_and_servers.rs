@@ -249,7 +249,7 @@ fn mcp_server_answers_initialize_and_lists_its_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools.len(), 14, "{tools:?}");
+    assert_eq!(tools.len(), 24, "{tools:?}");
     for name in [
         "describe_table",
         "trace_column",

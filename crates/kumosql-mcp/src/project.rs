@@ -43,6 +43,51 @@ pub struct Settings {
     pub warehouse: Option<Arc<Warehouse>>,
 }
 
+/// What the server was started with besides [`Settings`]: the inputs of the tools added with
+/// KumoSQL #958, #960 and #963 and where the KumoSQL data folder is. Every field is optional; the
+/// default is a server with none of them.
+#[derive(Debug, Clone, Default)]
+pub struct Inputs {
+    /// `--job-sql`: job folders (scripts and a `jobs.yaml`) or job-history exports, loaded as
+    /// models beside the project so lineage continues into the job step that writes a declared
+    /// table ([`kumosql_pipeline::job_sql`]). Read only; nothing is contacted.
+    pub job_sql: Vec<PathBuf>,
+    /// `--fetch-views-billed`: with the opt-in schema lookup on, also ask
+    /// `INFORMATION_SCHEMA.VIEWS` (billed, under the byte cap) for views `tables.get` could not
+    /// define ([`kumosql_pipeline::view_definitions`]).
+    pub fetch_views_billed: bool,
+    /// `--asset-index FILE`: the asset index the asset tools read (opened read-only); without it
+    /// they read an index built in memory from the loaded project (its code only).
+    pub asset_index: Option<PathBuf>,
+    /// `--principals`: how job-history principals are shown (`show`, `redact` or `hide`; empty is
+    /// `redact`).
+    pub principals: String,
+    /// `--rules`: known-difference rules files or folders (read again on every call).
+    pub rules: Vec<PathBuf>,
+    /// `--reconcile-results`: saved results of `reconcile` or `rules check`, files or folders.
+    pub reconcile_results: Vec<PathBuf>,
+    /// The KumoSQL data folder: the saved crosswalk store, the saved BigQuery catalog and
+    /// `ui.log`. `None`: `KUMOSQL_HOME`, else the platform's.
+    pub data_dir: Option<PathBuf>,
+}
+
+impl Inputs {
+    /// The data folder these inputs name.
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(kumosql_core::paths::data_dir)
+    }
+
+    /// `show`, `redact` or `hide`.
+    pub fn principals(&self) -> &str {
+        match self.principals.as_str() {
+            "show" | "hide" => self.principals.as_str(),
+            _ => "redact",
+        }
+    }
+}
+
 /// What a previous run computed and saved, replayed instead of computed again.
 #[derive(Debug, Default, Clone)]
 pub struct Saved {
@@ -64,6 +109,8 @@ type Memo = Mutex<HashMap<&'static str, Arc<dyn Any + Send + Sync>>>;
 pub struct Project {
     pub pipeline: Pipeline,
     pub settings: Arc<Settings>,
+    /// The inputs beyond [`Settings`] (job SQL, asset index, rules, results, data folder).
+    pub inputs: Arc<Inputs>,
     saved: Saved,
     profiles: OnceLock<BTreeMap<String, TableProfile>>,
     roles: OnceLock<BTreeMap<String, TableRole>>,
@@ -100,6 +147,7 @@ impl Project {
         Project {
             pipeline,
             settings,
+            inputs: Arc::new(Inputs::default()),
             saved,
             profiles: OnceLock::new(),
             roles: OnceLock::new(),
@@ -116,6 +164,17 @@ impl Project {
             profile_rows: Mutex::new(None),
             replayed: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// The same project with these inputs.
+    pub fn with_inputs(mut self, inputs: Arc<Inputs>) -> Self {
+        self.inputs = inputs;
+        self
+    }
+
+    /// Where an unexpected failure is logged (`ui.log` in the data folder, never in the project).
+    pub fn ui_log(&self) -> Option<PathBuf> {
+        crate::failure::log_file(self.inputs.data_dir.as_deref(), self.root())
     }
 
     fn mark_replayed(&self, part: &'static str) {

@@ -3,7 +3,10 @@
 //! One call on a draft `SELECT` written against the project's tables:
 //!
 //! * **static**: BigQuery-specific text checks (a reserved word as an alias, `NOT IN` with NULL, a
-//!   CASE branch no row reaches, ...), the eight rules of `kumosql-types`;
+//!   CASE branch no row reaches, ...), the nine rules of `kumosql-types`, `partition_pruning`
+//!   among them: a filter on a partitioned table BigQuery cannot prune with (an error when the
+//!   table requires a partition filter), the partitioning read from the schema snapshot, the
+//!   model's Dataform config and the saved table metadata, and never guessed;
 //! * **types**: the output columns and their types, the errors the query certainly has, and
 //!   operands with no common type; a column whose type is unknown is listed, never passed;
 //! * **ties**: places where the result can change from run to run because rows tie, judged with
@@ -12,7 +15,9 @@
 //!   stated grain, or a saved key measurement), with the exact `join_profile` call otherwise;
 //! * **parse**: whether KumoSQL reads the draft as BigQuery does (a misread is the first finding);
 //! * **column_meaning**: declared time zones and scales (`kumosql-pipeline`'s lint);
-//! * **ratio**: an `AVG` or `SUM` of a column that is itself a division;
+//! * **ratio**: an `AVG` or `SUM` of a ratio (a division, `SAFE_DIVIDE`, `IEEE_DIVIDE` or an
+//!   `AVG`), followed through CTEs, subqueries and models (`kumosql-types`'s `ratio_check`), with
+//!   the ratio of sums to use;
 //! * **facts**: never-NULL output columns, unique sets and the row count, each with its source;
 //! * **deployed tables**: a table missing from the schema snapshot, a column the deployed table lacks;
 //! * **BigQuery dry run**: only with `dry_run=true` and an explicit `project` (free; nothing is billed).
@@ -24,9 +29,8 @@ use std::collections::{BTreeSet, HashMap};
 use kumosql_analysis::data_profile::lookup;
 use kumosql_analysis::table_profile::profile_query;
 use kumosql_sql::ast::{
-    BinaryOperator, Expr, FunctionArg, GroupBy, GroupByItem, Join, JoinConstraint, JoinKind,
-    ObjectName, Query, Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins,
-    WildcardOptions,
+    BinaryOperator, Expr, Join, JoinConstraint, JoinKind, ObjectName, Query, Select, SelectItem,
+    SetExpr, Statement, TableFactor, TableWithJoins, WildcardOptions,
 };
 use kumosql_types::{
     check_operands, infer_ast, run_static_checks, FindingCode, StaticCheckContext,
@@ -35,7 +39,7 @@ use kumosql_types::{
 use crate::answer::{clip, Answer, Listing, ToolError};
 use crate::json::J;
 use crate::project::Project;
-use crate::reasons::{bare, explain, short_meaning};
+use crate::reasons::{bare, explain};
 use crate::registry::{boolean, string, Args, Tool};
 use crate::warehouse::{human, thousands};
 
@@ -49,7 +53,8 @@ pub fn tool() -> Tool {
         description: "Is this draft sound before I run it? One call: BigQuery-specific static mistakes (a reserved word as an alias, NOT IN \
 with NULL, an unreachable CASE branch, ...), the output column types and any certain errors, places where ties make the result change \
 from run to run, joins that can multiply rows (judged from the grain of the joined tables), whether KumoSQL reads the SQL as BigQuery \
-does, an AVG or SUM of a ratio, the deployed tables (schema snapshot), and, only when dry_run=true and a project is given, BigQuery's \
+does, an AVG or SUM of a ratio (with the ratio of sums to use), a filter on a partitioned table BigQuery cannot prune with, the deployed \
+tables (schema snapshot), and, only when dry_run=true and a project is given, BigQuery's \
 free dry run (estimated bytes against the byte cap). Every finding names its fix; what could not be checked is listed with the reason. \
 Without dry_run it never touches the network.",
         properties: vec![
@@ -62,6 +67,7 @@ Without dry_run it never touches the network.",
         required: &["sql"],
         open_world: true,
         run,
+        assets: None,
     }
 }
 
@@ -307,9 +313,10 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     gaps.extend(lint.not_checked.iter().cloned());
     checked.push("column_meaning");
 
-    // re-aggregated ratios
-    let (ratio_findings, notes) = ratio_findings(p, &draft);
+    // re-aggregated ratios: a caution naming SUM(numerator) / SUM(denominator); same grain is a note
+    let (ratio_findings, notes, ratio_gaps) = ratio_findings(p, &draft);
     findings.extend(ratio_findings);
+    gaps.extend(ratio_gaps);
     checked.push("ratio");
     if !notes.is_empty() {
         answer.list("notes", Listing::new(notes));
@@ -546,10 +553,27 @@ fn static_checks(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>) 
             owners.insert(key.to_lowercase(), key.clone());
         }
     }
-    let ctx = ctx.with_nullability(move |table: &str, column: &str| {
-        let key = owners.get(&table.replace('`', "").to_lowercase())?;
-        p.column_is_nullable(key, column)
-    });
+    // the partitioning of each project table the draft reads (snapshot, Dataform config, saved
+    // table metadata); a table whose partitioning is not known is not judged
+    let spelled: HashMap<String, String> = owners.clone();
+    let mut ctx = ctx
+        .with_nullability(move |table: &str, column: &str| {
+            let key = owners.get(&table.replace('`', "").to_lowercase())?;
+            p.column_is_nullable(key, column)
+        })
+        .with_partitioning(move |table: &kumosql_sql::ast::TableName| {
+            let written = table.dotted().replace('`', "").to_lowercase();
+            match spelled
+                .get(&written)
+                .cloned()
+                .or_else(|| p.resolve(&written).0)
+            {
+                Some(key) => crate::context::partitioning(p, &key),
+                // a table outside the project: only its saved BigQuery metadata can say
+                None => crate::context::saved_partitioning(p, &written),
+            }
+        });
+    ctx.variables = kumosql_types::partition_pruning::declared_variables([draft.sql.as_str()]);
     let result = run_static_checks(&draft.sql, &ctx);
     let findings = result
         .findings
@@ -1155,171 +1179,41 @@ fn judge_measured(
 
 // ------------------------------------------------------------------ ratios
 
-fn split_args(inner: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut current = String::new();
-    for c in inner.chars() {
-        match c {
-            '(' => {
-                depth += 1;
-                current.push(c);
-            }
-            ')' => {
-                depth -= 1;
-                current.push(c);
-            }
-            ',' if depth == 0 => {
-                parts.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(c),
+/// An `AVG` or `SUM` of a ratio ([`kumosql_types::ratio_check::check_draft`], followed through
+/// CTEs, subqueries and models with the table profiles): one caution per ratio naming
+/// `SUM(numerator) / SUM(denominator)`, same-grain cases as notes, and the arguments that could
+/// not be followed as gaps. A failure of the check is a gap, never a missing answer.
+fn ratio_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<String>, Vec<(String, String)>) {
+    let context = crate::context::ratio_context(p);
+    let checked =
+        crate::failure::guarded(|| kumosql_types::ratio_check::check_draft(&context, &draft.query));
+    let check = match checked {
+        Ok(check) => check,
+        Err(place) => {
+            return (
+                Vec::new(),
+                Vec::new(),
+                vec![(
+                    "re-aggregated ratios".into(),
+                    format!("not checked: the check failed (panic at {place})"),
+                )],
+            )
         }
-    }
-    if !current.trim().is_empty() {
-        parts.push(current.trim().to_string());
-    }
-    parts
-}
-
-/// `(numerator, denominator)` when a column meaning is a division.
-fn division(meaning: &str) -> Option<(String, String)> {
-    for prefix in [
-        "expr:SAFE_DIVIDE(",
-        "expr:IEEE_DIVIDE(",
-        "expr:safe_divide(",
-        "expr:ieee_divide(",
-    ] {
-        if let Some(rest) = meaning.strip_prefix(prefix) {
-            let inner = rest.strip_suffix(')')?;
-            let parts = split_args(inner);
-            if parts.len() == 2 {
-                return Some((parts[0].clone(), parts[1].clone()));
+    };
+    let findings = check
+        .findings
+        .iter()
+        .map(|f| {
+            crate::obj! {
+                "check" => f.check.as_str(),
+                "level" => f.level.as_str(),
+                "what" => clip(&f.what, 300),
+                "fix" => clip(&f.fix, 220),
+                "numerator" => clip(&f.numerator, 60),
+                "denominator" => clip(&f.denominator, 60),
             }
-        }
-    }
-    None
-}
-
-fn ratio_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<String>) {
-    let mut findings = Vec::new();
-    let mut notes = Vec::new();
-    let mut seen = BTreeSet::new();
-    let SetExpr::Select(select) = &draft.query.body else {
-        return (findings, notes);
-    };
-    if select.from.len() != 1 || !select.from[0].joins.is_empty() {
-        return (findings, notes);
-    }
-    let TableFactor::Table { name, .. } = &select.from[0].relation else {
-        return (findings, notes);
-    };
-    let Some(key) = draft.key_of(&name.dotted()).map(str::to_string) else {
-        return (findings, notes);
-    };
-    let Some(profile) = p.profiles().get(&key) else {
-        return (findings, notes);
-    };
-    let grouped: BTreeSet<String> = match &select.group_by {
-        Some(GroupBy::Items(items)) => items
-            .iter()
-            .filter_map(|i| match i {
-                GroupByItem::Expr(e) => column_parts(e).and_then(|p| p.last().cloned()),
-                _ => None,
-            })
-            .collect(),
-        _ => BTreeSet::new(),
-    };
-    for item in &select.projection {
-        let SelectItem::Expr { expr, .. } = item else {
-            continue;
-        };
-        crate::facts::walk(expr, &mut |e| {
-            let Expr::Function(f) = e else { return };
-            let fname = f.name.base_name().to_uppercase();
-            if f.over.is_some() || !matches!(fname.as_str(), "AVG" | "SUM") || f.args.len() != 1 {
-                return;
-            }
-            let Some(FunctionArg::Expr(arg)) = f.args.first() else {
-                return;
-            };
-            let Some(parts) = column_parts(arg) else {
-                return;
-            };
-            let Some(column) = parts.last() else { return };
-            let Some(attribute) = profile.attribute(column) else {
-                return;
-            };
-            let Some(meaning) = attribute.meaning.as_deref() else {
-                return;
-            };
-            let Some((num, den)) = division(meaning) else {
-                return;
-            };
-            if !seen.insert(column.clone()) {
-                return;
-            }
-            let name_of = |part: &str| {
-                profile
-                    .attributes
-                    .iter()
-                    .find(|a| a.meaning.as_deref() == Some(part))
-                    .map(|a| a.column.clone())
-            };
-            let numerator = name_of(&num);
-            let denominator = name_of(&den);
-            let rewrite = match (&numerator, &denominator) {
-                (Some(n), Some(d)) => format!("SAFE_DIVIDE(SUM({n}), SUM({d}))"),
-                _ => format!(
-                    "SAFE_DIVIDE(SUM(<numerator>), SUM(<denominator>)) where {} computes the ratio",
-                    bare(&key)
-                ),
-            };
-            let grain: BTreeSet<String> = profile
-                .grain
-                .keys
-                .iter()
-                .map(|k| k.to_lowercase())
-                .collect();
-            if profile.grain.known() && !grain.is_empty() && grain.is_subset(&grouped) {
-                notes.push(clip(
-                    &format!("{fname}({column}) groups by the whole grain of {}, so each group holds one row; a coarser grouping would need {rewrite}", bare(&key)),
-                    220,
-                ));
-                return;
-            }
-            let verb = if fname == "AVG" { "averages" } else { "sums" };
-            let mut item = finding(
-                "ratio",
-                format!(
-                    "{fname}({column}) {verb} a ratio: {} computes it as {}; an average of per-row ratios is not the ratio of the totals.",
-                    bare(&key),
-                    short_meaning(meaning)
-                ),
-                format!("Divide the sums instead: {rewrite}."),
-            );
-            item.insert("level", "caution");
-            item.insert("numerator", numerator.unwrap_or_else(|| "unknown".into()));
-            item.insert(
-                "denominator",
-                denominator.unwrap_or_else(|| "unknown".into()),
-            );
-            findings.push(item);
-        });
-    }
-    (findings, notes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn divisions_are_read_from_meanings() {
-        assert_eq!(
-            division("expr:SAFE_DIVIDE(agg:SUM(col:p.d.t.a), agg:SUM(col:p.d.t.b))"),
-            Some(("agg:SUM(col:p.d.t.a)".into(), "agg:SUM(col:p.d.t.b)".into()))
-        );
-        assert_eq!(division("col:p.d.t.a"), None);
-    }
+        })
+        .collect();
+    let notes = check.notes.iter().map(|n| clip(n, 220)).collect();
+    (findings, notes, check.gaps)
 }

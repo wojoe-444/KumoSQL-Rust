@@ -41,6 +41,7 @@ it is the overview. Reads only the loaded project.",
         required: &[],
         open_world: false,
         run,
+        assets: None,
     }
 }
 

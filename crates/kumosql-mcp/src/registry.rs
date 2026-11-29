@@ -15,6 +15,10 @@ use crate::project::Project;
 
 pub type Run = fn(&Project, &Args) -> Result<Answer, ToolError>;
 
+/// A question the asset index answers alone: the index, how principals are shown, the arguments.
+pub type AssetRun =
+    fn(&kumosql_assets::asset_index::AssetIndex, &str, &Args) -> Result<Answer, ToolError>;
+
 /// One question the server answers.
 #[derive(Clone)]
 pub struct Tool {
@@ -27,6 +31,9 @@ pub struct Tool {
     /// True for a tool that can reach BigQuery when asked to (it never does so by default).
     pub open_world: bool,
     pub run: Run,
+    /// For the asset-index questions: the answer from an index file alone, so they answer with no
+    /// project loaded when the server was started with `--asset-index FILE`.
+    pub assets: Option<AssetRun>,
 }
 
 /// `{"type": "string", "description": ...}`.
@@ -229,24 +236,46 @@ impl Args {
 }
 
 /// Run one tool call: the bounded answer, and whether it is an error. A panic inside a tool is
-/// answered as an error; the server keeps running.
+/// answered as an error that says where it was raised ([`crate::failure`]); the server keeps
+/// running.
 pub fn call(tool: &Tool, project: &Project, arguments: Option<&Value>) -> (J, bool) {
+    let log = project.ui_log();
+    finish(tool, arguments, log.as_deref(), |args| {
+        (tool.run)(project, args)
+    })
+}
+
+/// [`call`] for an asset-index question answered from an index file alone (`--asset-index`).
+pub fn call_assets(
+    tool: &Tool,
+    index: &kumosql_assets::asset_index::AssetIndex,
+    principals: &str,
+    arguments: Option<&Value>,
+    log: Option<&std::path::Path>,
+) -> (J, bool) {
+    let Some(run) = tool.assets else {
+        return (
+            ToolError::new(format!("{} needs a loaded project", tool.name)).body(),
+            true,
+        );
+    };
+    finish(tool, arguments, log, |args| run(index, principals, args))
+}
+
+fn finish(
+    tool: &Tool,
+    arguments: Option<&Value>,
+    log: Option<&std::path::Path>,
+    run: impl FnOnce(&Args) -> Result<Answer, ToolError>,
+) -> (J, bool) {
     let args = match tool.check(arguments) {
         Ok(args) => args,
         Err(error) => return (error.body(), true),
     };
     let max_bytes = args.max_bytes();
-    let outcome =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (tool.run)(project, &args)));
-    match outcome {
-        Ok(Ok(answer)) => (render(&answer, max_bytes), false),
+    match crate::failure::guarded(|| run(&args).map(|answer| render(&answer, max_bytes))) {
+        Ok(Ok(body)) => (body, false),
         Ok(Err(error)) => (error.body(), true),
-        Err(_) => (
-            crate::obj! {
-                "error" => format!("{} failed: internal error", tool.name),
-                "next" => vec!["Try a narrower question; the server is still running."],
-            },
-            true,
-        ),
+        Err(place) => (crate::failure::answer(tool.name, &place, log), true),
     }
 }

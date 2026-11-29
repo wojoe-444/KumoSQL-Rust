@@ -30,6 +30,7 @@ whether KumoSQL reads its SQL as BigQuery does, and whether a saved data profile
         required: &["table"],
         open_world: false,
         run,
+        assets: None,
     }
 }
 
@@ -129,6 +130,10 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
                 260,
             ),
         );
+    }
+    if let Some(note) = definition_note(p, &key) {
+        // columns another model defines differently
+        answer.field("definition_conflicts", note);
     }
     let misread = parse_warning(p, &key);
     if let Some(warning) = &misread {
@@ -281,6 +286,39 @@ fn own_filters(p: &Project, key: &str, outputs: &[String]) -> (Vec<String>, bool
         }
     }
     (seen, unknown)
+}
+
+/// One short line naming the columns of `key` that other tables define differently
+/// ([`crate::context::definition_report`]), or `None`.
+pub fn definition_note(p: &Project, key: &str) -> Option<String> {
+    const LIMIT: usize = 4;
+    let report = crate::context::definition_report(p);
+    let found: Vec<_> = report
+        .conflicts()
+        .into_iter()
+        .filter(|term| {
+            term.definitions
+                .iter()
+                .any(|e| e.members().iter().any(|m| m.table == key))
+        })
+        .collect();
+    let first = found.first()?;
+    let mut names: Vec<String> = found
+        .iter()
+        .take(LIMIT)
+        .map(|t| format!("{} ({} ways)", t.term, t.definitions.len()))
+        .collect();
+    if found.len() > LIMIT {
+        names.push(format!("+{} more", found.len() - LIMIT));
+    }
+    Some(clip(
+        &format!(
+            "defined differently in other tables: {}; find_existing term={} shows how",
+            names.join(", "),
+            first.term
+        ),
+        200,
+    ))
 }
 
 /// The parse check of a model's SQL, once per model.
