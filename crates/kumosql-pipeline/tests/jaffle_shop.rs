@@ -452,3 +452,44 @@ fn impact_of_dropping_a_seed_column() {
     assert!(impact.unknown.is_empty());
     assert_eq!(impact.safe_to_delete, "unknown");
 }
+
+#[test]
+fn star_over_one_cte_keeps_the_logic_of_its_columns() {
+    // Every model ends with `select * from renamed` or `select * from final`.
+    let p = jaffle();
+    let lineage = p.explain_lineage();
+    let logic = |column: &str| {
+        let record = &lineage[&key(column)];
+        (record.expression.clone(), record.aggregation_keys.clone())
+    };
+    let keys = |k: &[&str]| Some(k.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        logic("stg_payments.amount"),
+        (Some("amount / 100".into()), None)
+    );
+    assert_eq!(
+        logic("stg_customers.customer_id"),
+        (Some("id".into()), None)
+    );
+    assert_eq!(
+        logic("orders.credit_card_amount"),
+        (
+            Some("sum(CASE WHEN payment_method = 'credit_card' THEN amount ELSE 0 END)".into()),
+            keys(&["order_id"]),
+        )
+    );
+    assert_eq!(
+        logic("orders.amount"),
+        (Some("sum(amount)".into()), keys(&["order_id"]))
+    );
+    assert_eq!(
+        logic("customers.number_of_orders"),
+        (Some("count(order_id)".into()), keys(&["customer_id"]))
+    );
+    let missing: Vec<String> = EXPECTED
+        .iter()
+        .filter(|(column, ..)| lineage[&key(column)].expression.is_none())
+        .map(|(column, ..)| column.to_string())
+        .collect();
+    assert!(missing.is_empty(), "no expression: {missing:?}");
+}

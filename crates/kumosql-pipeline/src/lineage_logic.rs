@@ -26,9 +26,15 @@
 //! window. A set operation whose branches compute the column the same way has that expression;
 //! otherwise its branches are steps.
 //!
-//! Nothing is guessed: a column that cannot be matched to one projection (an unexpanded `*` over
-//! several tables, a name selected twice, a recursive CTE), a column of a set operation with a
-//! `*` branch, or pipe syntax has no logic.
+//! A column no projection item names comes from the `*` that holds it: the one source of an
+//! unqualified `*`, or the source `alias.*` names. So `SELECT * FROM final` and
+//! `SELECT *, x AS y FROM final` have the logic `final` computes each column with, and `EXCEPT`
+//! drops a column from the `*`.
+//!
+//! Nothing is guessed: a column that cannot be matched to one projection (an unqualified `*` over
+//! several sources, two `*`s that may both hold it, a column a `REPLACE` recomputes, a struct's
+//! `s.*`, a name selected twice, a recursive CTE), a column of a set operation with a `*` branch,
+//! or pipe syntax has no logic.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -703,10 +709,11 @@ impl<'a> Reader<'a> {
                 .collect(),
         };
         if matches.len() != 1 {
-            // a `*` over one source: the column is that source's
-            if matches.is_empty() && select.projection.len() == 1 && select.projection[0].is_star()
-            {
-                return self.star_part(select, limited, env, &sources, name, depth);
+            // a column no item names comes from the one `*` that can hold it
+            if matches.is_empty() && !name.starts_with(POSITION) {
+                if let Some(index) = self.star_source(select, &sources, name) {
+                    return self.star_part(select, limited, env, &sources, index, name, depth);
+                }
             }
             return Part::unknown();
         }
@@ -903,36 +910,66 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// `SELECT * FROM <one source>`: the column is the source's own.
+    /// The source whose `*` gives the column `name`: the one source of an unqualified `*`, or the
+    /// source `alias.*` names. `None` when no `*` or more than one can hold the column (a source
+    /// of unknown columns may hold any), when the `*` recomputes it (`REPLACE (... AS name)`), when
+    /// an unqualified `*` reads several sources, or when `s.*` expands a struct.
+    fn star_source(&self, select: &Select, sources: &[Source<'_>], name: &str) -> Option<usize> {
+        let mut found = None;
+        for item in &select.projection {
+            let (index, options) = match item {
+                SelectItem::Expr { .. } => continue,
+                SelectItem::Wildcard(options) if sources.len() == 1 => (0, options),
+                SelectItem::QualifiedWildcard {
+                    qualifier: Expr::Identifier(alias),
+                    options,
+                } => {
+                    let index = sources.iter().position(|s| {
+                        !s.alias().is_empty() && s.alias().eq_ignore_ascii_case(&alias.value)
+                    })?;
+                    (index, options)
+                }
+                _ => return None,
+            };
+            if options
+                .except
+                .iter()
+                .any(|e| e.value.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if options.replace.iter().any(|r| {
+                r.alias
+                    .as_ref()
+                    .is_some_and(|a| a.value.eq_ignore_ascii_case(name))
+            }) {
+                return None;
+            }
+            let holds = self
+                .source_names(select, &sources[index])
+                .is_none_or(|names| names.iter().any(|c| c.eq_ignore_ascii_case(name)));
+            if holds && found.replace(index).is_some() {
+                return None;
+            }
+        }
+        found
+    }
+
+    /// A column a `*` gives (see [`Self::star_source`]): the column of `sources[index]`.
+    #[allow(clippy::too_many_arguments)]
     fn star_part(
         &self,
         select: &Select,
         limited: bool,
         env: &Env<'_>,
         sources: &[Source<'_>],
+        index: usize,
         name: &str,
         depth: usize,
     ) -> Part {
-        if sources.len() != 1 {
-            return Part::unknown();
-        }
-        if let SelectItem::Wildcard(opts) = &select.projection[0] {
-            let excepted = opts
-                .except
-                .iter()
-                .any(|e| e.value.eq_ignore_ascii_case(name));
-            let replaced = opts.replace.iter().any(|r| {
-                r.alias
-                    .as_ref()
-                    .is_some_and(|a| a.value.eq_ignore_ascii_case(name))
-            });
-            if excepted || replaced {
-                return Part::unknown();
-            }
-        }
         let own_keys = self.keys(select, sources);
         let regrain = own_keys.is_some() || regrains_select(select, limited);
-        let mut part = match sources[0] {
+        let mut part = match sources[index] {
             Source::Cte {
                 query,
                 recursive: false,
@@ -949,7 +986,7 @@ impl<'a> Reader<'a> {
             }
             Source::Table { alias, .. } => {
                 let known = self
-                    .source_names(select, &sources[0])
+                    .source_names(select, &sources[index])
                     .is_some_and(|n| n.iter().any(|c| c.eq_ignore_ascii_case(name)));
                 if !known {
                     return Part::unknown();
@@ -1428,5 +1465,59 @@ mod tests {
         assert_eq!(expr(&found, "a").as_deref(), Some("a"));
         let found = logic("FROM t |> SELECT a", &["a"]);
         assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_star_gives_the_logic_of_its_one_source() {
+        // the dbt shape: a model ends `select * from final`
+        let found = logic(
+            "WITH agg AS (SELECT k, SUM(CASE WHEN a = 1 THEN x ELSE 0 END) AS s FROM t GROUP BY k), \
+             final AS (SELECT agg.k, agg.s FROM agg) SELECT * FROM final",
+            &["k", "s"],
+        );
+        assert_eq!(
+            expr(&found, "s").as_deref(),
+            Some("SUM(CASE WHEN a = 1 THEN x ELSE 0 END)")
+        );
+        assert_eq!(keys(&found, "s"), Some(vec!["k".to_string()]));
+        assert_eq!(expr(&found, "k").as_deref(), Some("k"));
+        // a `*` beside named items
+        let found = logic(
+            "WITH f AS (SELECT a / 100 AS c, k FROM t) SELECT *, c * 2 AS d FROM f",
+            &["c", "k", "d"],
+        );
+        assert_eq!(expr(&found, "c").as_deref(), Some("a / 100"));
+        assert_eq!(expr(&found, "k").as_deref(), Some("k"));
+        assert_eq!(expr(&found, "d").as_deref(), Some("(a / 100) * 2"));
+        let found = logic("SELECT * EXCEPT (a), x AS a FROM t", &["a", "b"]);
+        assert_eq!(expr(&found, "a").as_deref(), Some("x"));
+        assert_eq!(expr(&found, "b").as_deref(), Some("b"));
+        // `alias.*` names its source in a join
+        let found = logic(
+            "SELECT o.*, t.a FROM o JOIN t ON o.k = t.k",
+            &["k", "y", "a"],
+        );
+        assert_eq!(expr(&found, "k").as_deref(), Some("k"));
+        assert_eq!(expr(&found, "y").as_deref(), Some("y"));
+        let found = logic("SELECT o.*, u.* FROM o CROSS JOIN u", &["y", "b"]);
+        assert_eq!(expr(&found, "y").as_deref(), Some("y"));
+        assert_eq!(expr(&found, "b").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_star_that_cannot_be_placed_has_no_logic() {
+        // an unqualified `*` over two sources, two stars that hold the column
+        let found = logic("SELECT * FROM o JOIN t ON o.k = t.k", &["k", "y"]);
+        assert!(found.is_empty(), "{found:?}");
+        let found = logic("SELECT o.*, t.* FROM o JOIN t ON o.k = t.k", &["k"]);
+        assert!(found.is_empty(), "{found:?}");
+        // a column the `*` replaces, a struct's fields
+        let found = logic("SELECT t.* REPLACE (x + 1 AS x) FROM t", &["x"]);
+        assert!(found.is_empty(), "{found:?}");
+        let found = logic("SELECT d.* FROM t", &["k"]);
+        assert!(found.is_empty(), "{found:?}");
+        // a column the `*` drops
+        let found = logic("SELECT * EXCEPT (a) FROM t", &["a"]);
+        assert!(found.is_empty(), "{found:?}");
     }
 }

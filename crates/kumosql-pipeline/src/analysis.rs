@@ -934,6 +934,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
             }
 
+            // The query's own output names, before a column list renames them. A `*` has no name
+            // of its own, so the columns the trace expanded it to stand in (`SELECT * FROM final`).
+            let query_names: Vec<String> = unit
+                .prepared
+                .query
+                .output_names()
+                .unwrap_or_else(|| traced.columns.iter().map(|c| c.name.clone()).collect());
+
             // naming of INSERT INTO t (a, b) / INSERT INTO t SELECT / CREATE VIEW v (a, b)
             let mut unnamed_insert = false;
             let renamed = match &unit.prepared.naming {
@@ -1049,7 +1057,6 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             // How each column is computed and at what grain (crate::lineage_logic), by the
             // query's own output names, then under the names the statement gives them.
             let logic = {
-                let query_names = unit.prepared.query.output_names().unwrap_or_default();
                 let owner = |t: &TableName| catalog.resolve(t).unwrap_or_else(|| t.dotted());
                 let columns = |t: &TableName| {
                     catalog
