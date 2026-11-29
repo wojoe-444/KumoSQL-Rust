@@ -129,9 +129,20 @@ pub struct SmokeArgs {
     /// Skip restarting the server to check what must survive a restart.
     #[arg(long)]
     pub no_second_start: bool,
+    /// Seconds the saved project may take to appear after restart.
+    #[arg(long, default_value = "20", value_name = "SECONDS", value_parser = second_start_limit)]
+    pub second_start_limit: Duration,
     /// Do not print one line per step.
     #[arg(long)]
     pub quiet: bool,
+}
+
+fn second_start_limit(text: &str) -> Result<Duration, String> {
+    text.parse::<f64>()
+        .ok()
+        .and_then(|value| Duration::try_from_secs_f64(value).ok())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| "expected a finite, positive number of seconds".to_string())
 }
 
 pub fn smoke(args: &SmokeArgs) -> Outcome {
@@ -151,6 +162,7 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
         timeout: Duration::from_secs_f64(args.timeout.max(1.0)),
         min_nodes: args.min_nodes,
         second_start: !args.no_second_start,
+        second_start_limit: args.second_start_limit,
         print: !args.quiet,
         ..kumosql_ui::SmokeOptions::default()
     };

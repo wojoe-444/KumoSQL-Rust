@@ -509,4 +509,49 @@ fn smoke_passes_on_the_offline_fixture() {
     assert!(run.stdout.contains("SMOKE TEST PASSED"), "{}", run.stdout);
     assert!(work.join("smoke-report.json").is_file());
     env.run(&["smoke", "--branch", "main"]).expect(2);
+    env.run(&["smoke", "--second-start-limit", "NaN"]).expect(2);
+}
+
+#[test]
+fn smoke_enforces_the_saved_project_restart_limit() {
+    use kumosql_pipeline::git_repo::git;
+
+    let env = Env::new();
+    let repo = env.project("repo");
+    let git = |args: &[&str]| git(args, Some(&repo), None).unwrap();
+    git(&["init", "-qb", "smoke-fixture"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Add the smoke fixture",
+    ]);
+
+    let result = env.run(&[
+        "smoke",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--branch",
+        "smoke-fixture",
+        "--work-dir",
+        "smoke-restart",
+        "--second-start-limit",
+        "0.000000001",
+        "--quiet",
+    ]);
+    result.expect(3);
+    let report: Value = serde_json::from_str(&env.read("smoke-restart/smoke-report.json")).unwrap();
+    let steps = report["steps"].as_array().unwrap();
+    assert!(
+        steps.iter().any(|step| {
+            step["step"] == "second start shows the saved project" && step["ok"] == false
+        }),
+        "{report}"
+    );
 }
