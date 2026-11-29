@@ -73,6 +73,9 @@ function tag(text, tone = "idle", title) {
   return h("span", { class: `ev-pill ev-${tone}`, title, text });
 }
 
+// Shared by the overlap list and the impact view (the browser smoke test found it was only defined in the latter).
+const otherOwner = (item) => (item.owned === false ? tag("Other owner", "idle") : null);
+
 const BASIS = {
   measured: ["Measured", "ok", "Observed from job history after the change"],
   estimate: ["Estimate", "info", "Projected from dry runs or history; not yet observed"],
@@ -784,7 +787,6 @@ function renderGraph(data, root) {
         body = h("div", {}, heading,
           h("p", { class: "muted small", text: entry?.error || (state.column ? "Assessing the change…" : "Pick a column to assess.") }));
       } else {
-        const otherOwner = (item) => (item.owned === false ? tag("Other owner", "idle") : null);
         const depthNote = (item) => (item.depth > 1 ? `${item.depth} hops` : "direct");
         body = h("div", {}, heading,
           h("h3", { text: `Affected (${impact.affected.length})` }),

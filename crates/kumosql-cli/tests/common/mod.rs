@@ -275,3 +275,12 @@ pub fn mcp_session(env: &Env, args: &[&str], requests: &[Value]) -> (Vec<Value>,
         .collect();
     (answers, run)
 }
+
+/// A WHERE clause whose predicate search takes the prover seconds in a debug build, so a limit
+/// of a few hundred milliseconds cuts it, and a proof that holds it takes far longer than 1 ms.
+pub fn slow_where() -> String {
+    (1..=14)
+        .map(|i| format!("(c{i} < c{n} OR c{n} < c{i} OR c{i} = c{n})", n = i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}

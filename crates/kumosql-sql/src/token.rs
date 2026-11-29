@@ -356,7 +356,7 @@ pub fn tokenize_with_trivia(sql: &str) -> Result<Vec<Token>> {
     Lexer::new(sql).run()
 }
 
-/// Like [`tokenize`], with `$` allowed inside identifiers (`EXPR$0`).
+/// Like [`tokenize`], with `$` allowed inside identifiers (`EXPR$0`) and at the start of a name (`$f1`).
 pub fn tokenize_extended(sql: &str) -> Result<Vec<Token>> {
     let mut lexer = Lexer::new(sql);
     lexer.dollar_in_words = true;
@@ -382,7 +382,8 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     /// Index in `tokens` of the last significant token.
     last_significant: Option<usize>,
-    /// `$` continues an identifier (`EXPR$0`); BigQuery has no such names.
+    /// `$` continues an identifier (`EXPR$0`) and starts one when a letter or `_` follows
+    /// (`$f1`); BigQuery has no such names.
     dollar_in_words: bool,
 }
 
@@ -474,7 +475,9 @@ impl<'a> Lexer<'a> {
                     },
                     start,
                 );
-            } else if is_ident_start(c) {
+            } else if is_ident_start(c)
+                || (self.dollar_in_words && c == b'$' && is_ident_start(self.peek(1)))
+            {
                 self.word_or_prefixed_string(start)?;
             } else if c.is_ascii_digit()
                 || (c == b'.' && self.peek(1).is_ascii_digit() && !self.dot_is_path(start))

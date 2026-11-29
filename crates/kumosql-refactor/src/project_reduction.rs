@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumosql_pipeline::{load_from_files, ModelKind, Pipeline};
 use kumosql_sql::ast::*;
@@ -125,6 +125,8 @@ pub struct ProjectReduction {
     pub stopped: String,
     pub seconds: f64,
     pub notes: Vec<String>,
+    /// Some prover call reached [`ReduceOptions::timeout`] and counted as not proved.
+    pub timed_out: bool,
 }
 
 impl ProjectReduction {
@@ -210,7 +212,7 @@ impl ProjectReduction {
                 .flat_map(|c| c["assumptions"].as_array().cloned().unwrap_or_default())
                 .filter_map(|a| a.as_str().map(str::to_string)),
         );
-        json!({
+        let mut out = json!({
             "keep": self.keep, "verified": self.verified, "verdict": self.verdict(), "checks": checks,
             "assumptions": assumptions,
             "diagnostics": if self.verified { Vec::new() } else { self.notes.clone() },
@@ -224,7 +226,11 @@ impl ProjectReduction {
             "diff": self.patch(), "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
             "notes": self.notes,
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
-        })
+        });
+        if self.timed_out {
+            out["timed_out"] = json!(true);
+        }
+        out
     }
 }
 
@@ -1292,6 +1298,10 @@ pub struct ReduceOptions {
     /// Columns (and keys) of declared sources, as the minimizer takes them.
     pub source_columns: Map<String, Value>,
     pub max_seconds: f64,
+    /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
+    /// cut short is not a proof: the rewrite or kept output it was meant to prove stays unproved,
+    /// and the reduction reports `timed_out`.
+    pub timeout: Option<Duration>,
     pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
@@ -1305,6 +1315,7 @@ impl Default for ReduceOptions {
             new_table_type: "view".into(),
             source_columns: Map::new(),
             max_seconds: 300.0,
+            timeout: None,
             progress: None,
         }
     }
@@ -1368,6 +1379,7 @@ pub fn reduce_files(
             keep_columns: plan.keep_columns.clone(),
             factor: options.factor,
             lower_score_only: true,
+            timeout: options.timeout,
             max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
             progress: options.progress.clone(),
             ..MinimizeOptions::default()
@@ -1384,11 +1396,19 @@ pub fn reduce_files(
         &options.new_table_type,
         &notes,
     );
-    verify(&project, &mut result, &plan);
+    verify(&project, &mut result, &plan, options.timeout);
     if !result.verified && minimized.as_ref().is_some_and(|m| !m.moves.is_empty()) {
         notes.push("the rewritten queries did not re-prove after writing them back; only unneeded actions were removed".into());
+        let timed_out_before = result.timed_out;
         result = build(&project, &plan, None, &options.new_table_type, &notes);
-        verify(&project, &mut result, &plan);
+        verify(&project, &mut result, &plan, options.timeout);
+        result.timed_out |= timed_out_before;
+    }
+    if let (true, Some(limit)) = (result.timed_out, options.timeout) {
+        result.notes.push(format!(
+            "at least one proof attempt reached the {} ms time limit and counted as not proved",
+            limit.as_millis()
+        ));
     }
     result.seconds = started.elapsed().as_secs_f64();
     Ok(result)
@@ -1612,6 +1632,7 @@ fn build(
         result.stopped = m.stopped.clone();
         result.tried = m.tried;
         result.rejected = m.rejected;
+        result.timed_out = m.timed_out_proofs > 0;
     }
     let reasons = removal_reasons(&result.moves);
     let mut removed: Vec<Value> = Vec::new();
@@ -1826,7 +1847,12 @@ fn build(
 }
 
 /// Apply the patch in memory, load the project again and re-prove every kept output.
-fn verify(project: &Project, result: &mut ProjectReduction, plan: &Plan) {
+fn verify(
+    project: &Project,
+    result: &mut ProjectReduction,
+    plan: &Plan,
+    timeout: Option<Duration>,
+) {
     let mut files = project.files.clone();
     for change in &result.files {
         if change.action == "delete" {
@@ -1908,6 +1934,7 @@ fn verify(project: &Project, result: &mut ProjectReduction, plan: &Plan) {
             .filter(|c| after_keys.contains(c))
             .cloned()
             .collect(),
+        timeout,
         ..MinimizeOptions::default()
     };
     let verdicts = match verify_tables(&plan.tables, &after, &plan.protected, &options) {
@@ -1920,6 +1947,12 @@ fn verify(project: &Project, result: &mut ProjectReduction, plan: &Plan) {
             return;
         }
     };
+    if verdicts
+        .values()
+        .any(|v| kumosql_prover::deadline::is_timeout_reason(&v.reason))
+    {
+        result.timed_out = true;
+    }
     let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
     let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
     let mut ok = true;

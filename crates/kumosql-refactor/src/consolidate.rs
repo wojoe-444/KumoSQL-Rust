@@ -18,7 +18,7 @@ use kumosql_sql::ast::*;
 use serde_json::{json, Value};
 
 use crate::pipeline_equivalence::{opaque, resolve_model};
-use crate::refactor::{check_observable, Reads};
+use crate::refactor::{check_observable_within, Reads};
 use crate::sqltools::{cte_names, print, query_or_error, replace_in_query};
 
 /// Kinds that can be folded.
@@ -66,6 +66,9 @@ pub struct ConsolidationResult {
     pub original_sql: String,
     pub assumptions: Vec<String>,
     pub notes: Vec<String>,
+    /// A proof attempt reached [`ConsolidateOptions::timeout`] and counted as not proved, so an
+    /// `unknown` status may only mean "not decided in time".
+    pub timed_out: bool,
 }
 
 impl ConsolidationResult {
@@ -74,11 +77,15 @@ impl ConsolidationResult {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "status": self.status, "reason": self.reason, "target": self.target, "folded": self.folded,
             "sql": self.sql, "original_sql": self.original_sql, "assumptions": self.assumptions,
             "notes": self.notes,
-        })
+        });
+        if self.timed_out {
+            out["timed_out"] = json!(true);
+        }
+        out
     }
 }
 
@@ -234,6 +241,9 @@ pub struct ConsolidateOptions {
     pub schema: Option<ProverSchema>,
     /// Accept proofs that assume a LIMIT picks the same rows from a stored or a recomputed table.
     pub stable_selection: bool,
+    /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
+    /// cut short is not a proof: the result is `unknown` with `timed_out` set.
+    pub timeout: Option<std::time::Duration>,
 }
 
 fn selection_assumption(text: &str) -> bool {
@@ -292,7 +302,7 @@ pub fn consolidate_tables(
         .collect();
     candidate.insert(target_key.clone(), sql.clone());
     let reads = Reads::new(pipeline);
-    let (ok, assumptions, why) = check_observable(
+    let (ok, assumptions, why) = check_observable_within(
         pipeline,
         &candidate,
         std::slice::from_ref(&target_key),
@@ -300,6 +310,7 @@ pub fn consolidate_tables(
         options.schema.as_ref(),
         None,
         &[],
+        options.timeout,
     );
     if ok {
         let unstable: Vec<&String> = assumptions
@@ -319,6 +330,7 @@ pub fn consolidate_tables(
                     original_sql: original,
                     assumptions: Vec::new(),
                     notes,
+                    timed_out: false,
                 });
             }
             notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
@@ -332,8 +344,10 @@ pub fn consolidate_tables(
             original_sql: original,
             assumptions,
             notes,
+            timed_out: false,
         });
     }
+    let timed_out = kumosql_prover::deadline::is_timeout_reason(&why);
     let mut why = if why.is_empty() {
         "not proved".to_string()
     } else {
@@ -359,6 +373,7 @@ pub fn consolidate_tables(
         original_sql: original,
         assumptions: Vec::new(),
         notes,
+        timed_out,
     })
 }
 

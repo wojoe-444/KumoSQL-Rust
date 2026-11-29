@@ -209,8 +209,8 @@
       const selector = String(raw).trim().toLowerCase();
       for (const rule of ruleCatalog) {
         if (rule.code.toLowerCase() === selector || rule.name === selector
-          || rule.aliases.some((alias) => alias.toLowerCase() === selector)
-          || rule.groups.includes(selector)) codes.add(rule.code);
+          || (rule.aliases || []).some((alias) => alias.toLowerCase() === selector)
+          || (rule.groups || []).includes(selector)) codes.add(rule.code);
       }
     }
     return codes;

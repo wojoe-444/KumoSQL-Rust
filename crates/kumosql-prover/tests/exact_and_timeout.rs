@@ -585,6 +585,53 @@ fn a_timeout_is_not_serialized_unless_it_happened() {
     assert_eq!(json["timed_out"], true);
 }
 
+/// `ProveOptions::timeout` (what the refactor commands use) carries the limit to the prover and
+/// reports `timed_out` the way `SmtOptions::timeout` does.
+#[test]
+fn prove_options_timeout_reaches_the_prover_and_never_decides() {
+    let (a, b) = FAST_PAIRS[0];
+    let free = prove_equivalent(a, b, &ProveOptions::default());
+    assert_eq!(free.status, EquivalenceStatus::Proven);
+    assert!(!free.timed_out);
+    assert!(serde_json::to_value(&free)
+        .unwrap()
+        .get("timed_out")
+        .is_none());
+
+    let expired = ProveOptions {
+        timeout: Some(Duration::ZERO),
+        ..ProveOptions::default()
+    };
+    let cut = prove_equivalent(a, b, &expired);
+    assert_eq!(cut.status, EquivalenceStatus::Unknown, "{cut:#?}");
+    assert!(cut.timed_out);
+    assert!(
+        cut.reason.starts_with(deadline::TIMED_OUT_PREFIX),
+        "{cut:#?}"
+    );
+    assert!(deadline::is_timeout_reason(&cut.reason));
+    assert!(cut.proof_method.is_none() && cut.counterexample.is_none());
+    assert_eq!(serde_json::to_value(&cut).unwrap()["timed_out"], true);
+
+    // a pair that differs is not reported as refuted by a search that never ran
+    let refuted = prove_equivalent(
+        "SELECT a FROM t WHERE a > 1",
+        "SELECT a FROM t WHERE a > 2",
+        &expired,
+    );
+    assert_eq!(refuted.status, EquivalenceStatus::Unknown);
+    assert!(refuted.timed_out && refuted.counterexample.is_none());
+
+    // a limit that is not reached changes nothing
+    let roomy = ProveOptions {
+        timeout: Some(Duration::from_secs(3600)),
+        ..ProveOptions::default()
+    };
+    let same = prove_equivalent(a, b, &roomy);
+    assert_eq!(same.status, EquivalenceStatus::Proven);
+    assert!(!same.timed_out);
+}
+
 // ------------------------------------------------------------- the normal form against the evaluator
 
 fn random_expression(rng: &mut impl rand::Rng, depth: u32) -> String {

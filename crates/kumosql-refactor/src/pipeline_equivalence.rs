@@ -18,6 +18,7 @@
 //! order or ties.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use kumosql_pipeline::{Model, ModelKind, Pipeline};
 use kumosql_prover::{
@@ -49,6 +50,9 @@ pub struct PipelineResult {
     pub bounded: Option<Value>,
     /// The facts a `conditional` verdict holds under.
     pub conditions: Vec<Value>,
+    /// Some proof attempt reached [`ProveModelsOptions::timeout`] and counted as not proven, so
+    /// an `unknown` or `conditional` verdict may only mean "not decided in time".
+    pub timed_out: bool,
 }
 
 impl PipelineResult {
@@ -62,6 +66,7 @@ impl PipelineResult {
             assumptions: Vec::new(),
             bounded: None,
             conditions: Vec::new(),
+            timed_out: false,
         }
     }
 
@@ -79,6 +84,9 @@ impl PipelineResult {
         }
         if !self.conditions.is_empty() {
             out["conditions"] = json!(self.conditions);
+        }
+        if self.timed_out {
+            out["timed_out"] = json!(true);
         }
         out
     }
@@ -120,6 +128,9 @@ pub struct ProveModelsOptions {
     pub conditional: bool,
     /// Run when nothing was proven; its JSON is kept as its own evidence level.
     pub bounded_check: Option<std::sync::Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>>,
+    /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
+    /// cut short counts as not proven, and the verdict then reports `timed_out`.
+    pub timeout: Option<Duration>,
 }
 
 /// The text is not one query the prover can read.
@@ -203,11 +214,24 @@ pub fn prove_pair(
     schema: &ProverSchema,
     conditional: bool,
 ) -> kumosql_prover::EquivalenceResult {
+    prove_pair_within(left, right, schema, conditional, None)
+}
+
+/// [`prove_pair`] with a time limit for this one call (`None`: no limit). A call cut short is
+/// `Unknown` with `timed_out` set.
+pub fn prove_pair_within(
+    left: &str,
+    right: &str,
+    schema: &ProverSchema,
+    conditional: bool,
+    timeout: Option<Duration>,
+) -> kumosql_prover::EquivalenceResult {
     let options = ProveOptions {
         compare_names: false,
         schema: Some(schema.clone()),
         counterexamples: false,
         conditional,
+        timeout,
         ..ProveOptions::default()
     };
     prove_equivalent(left, right, &options)
@@ -297,6 +321,11 @@ pub fn prove_models(
         .clone()
         .unwrap_or_else(|| prover_schema(pipeline));
     let mut calls = 0usize;
+    // whether some prover call was cut short by `options.timeout`
+    let mut timed_out = false;
+    let prove = |left: &str, right: &str, conditional: bool| {
+        prove_pair_within(left, right, &schema, conditional, options.timeout)
+    };
 
     // upstream of both targets, sources first
     let upstream = pipeline.upstream();
@@ -361,7 +390,8 @@ pub fn prove_models(
             let mut matched = shortcut && sql == *other_sql;
             if !matched {
                 calls += 1;
-                let proof = prove_pair(&sql, other_sql, &schema, false);
+                let proof = prove(&sql, other_sql, false);
+                timed_out |= proof.timed_out;
                 matched = proof.status == EquivalenceStatus::Proven;
                 if matched {
                     lemma_assumptions.extend(proof.assumptions);
@@ -415,10 +445,12 @@ pub fn prove_models(
             assumptions: crate::util::dedup_keep_order(extra),
             bounded: None,
             conditions: Vec::new(),
+            timed_out: false,
         }
     };
 
-    let layered = prove_pair(&left_sql, &right_sql, &schema, false);
+    let layered = prove(&left_sql, &right_sql, false);
+    timed_out |= layered.timed_out;
     if layered.status == EquivalenceStatus::Proven {
         return Ok(finish(
             "layers",
@@ -431,7 +463,8 @@ pub fn prove_models(
     let flat_b = inlined(pipeline, &b, &options.declared);
     let mut direct_reason = None;
     if let (Some((fa, ua)), Some((fb, ub))) = (&flat_a, &flat_b) {
-        let direct = prove_pair(fa, fb, &schema, false);
+        let direct = prove(fa, fb, false);
+        timed_out |= direct.timed_out;
         if direct.status == EquivalenceStatus::Proven {
             let used: Vec<Equivalence> =
                 crate::util::dedup_keep_order(ua.iter().chain(ub).cloned());
@@ -446,7 +479,8 @@ pub fn prove_models(
             pairs.push(("inlined", fa.clone(), fb.clone()));
         }
         for (method, left, right) in pairs {
-            let attempt = prove_pair(&left, &right, &schema, true);
+            let attempt = prove(&left, &right, true);
+            timed_out |= attempt.timed_out;
             if attempt.status == EquivalenceStatus::Unknown && !attempt.conditions.is_empty() {
                 let mut extra = schema.notes();
                 extra.extend(attempt.assumptions.iter().cloned());
@@ -467,11 +501,22 @@ pub fn prove_models(
                         .iter()
                         .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
                         .collect(),
+                    timed_out,
                 });
             }
         }
     }
-    let mut outcome = PipelineResult::unknown(direct_reason.unwrap_or(layered.reason));
+    let mut reason = direct_reason.unwrap_or(layered.reason);
+    if timed_out && !kumosql_prover::deadline::is_timeout_reason(&reason) {
+        // the reason is from a call that finished; say that another one did not
+        let limit = options.timeout.map(|t| t.as_millis()).unwrap_or_default();
+        reason = format!(
+            "{reason}; another proof attempt {}the {limit} ms time limit was reached",
+            kumosql_prover::deadline::TIMED_OUT_PREFIX
+        );
+    }
+    let mut outcome = PipelineResult::unknown(reason);
+    outcome.timed_out = timed_out;
     outcome.lemmas = notes;
     if let Some(check) = &options.bounded_check {
         let (left, right) = match (&flat_a, &flat_b) {

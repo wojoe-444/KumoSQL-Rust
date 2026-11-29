@@ -274,8 +274,8 @@ pub fn compare_branch(
     };
     let _busy = app.live.busy("Comparing branches");
     let fetch = |branch: Option<&str>| {
-        kumosql_pipeline::git_repo::fetch_project(&remote.url, branch, refresh)
-            .map_err(|e| kumosql_pipeline::git_repo::sanitize_credentials(&e.to_string()))
+        kumosql_pipeline::git_repo::fetch_project_with(&app.git, &remote.url, branch, refresh)
+            .map_err(|e| crate::redact::sanitize_credentials(&e.to_string()))
     };
     let base_project = fetch(Some(base_branch))?;
     let head_project = fetch(remote.branch.as_deref())?;

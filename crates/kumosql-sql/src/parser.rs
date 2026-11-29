@@ -93,7 +93,7 @@ pub fn parse_query(sql: &str) -> Result<Query> {
 /// * `(VALUES (1, 2), (3, 4)) AS t(x, y)` becomes `(SELECT 1 AS x, 2 AS y UNION ALL SELECT 3, 4) AS t`
 ///   (columns without a list are named `EXPR$0`, `EXPR$1`, ...);
 /// * `SUBSTRING(x FROM a FOR b)` becomes `SUBSTRING(x, a, b)`;
-/// * `$` inside identifiers (`EXPR$0`).
+/// * `$` inside identifiers (`EXPR$0`) and at the start of one (`$f1`).
 ///
 /// Queries BigQuery accepts parse exactly as with [`parse_statements`].
 pub fn parse_statements_extended(sql: &str) -> Result<Vec<Statement>> {
