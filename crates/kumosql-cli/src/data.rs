@@ -1,4 +1,4 @@
-//! Commands over table data: `profile-table`, `reconcile` and `rules`.
+//! Commands over table data: `profile-table`, `reconcile`, `rules` and `key-check`.
 //!
 //! Local files (`--file`) run offline on the pure-Rust evaluator. BigQuery runs only with an
 //! explicit `--project`: one read-only query at a time, dry-run first and refused over the byte
@@ -234,8 +234,8 @@ pub struct SidesArgs {
     /// Columns not to compare, comma separated.
     #[arg(long)]
     pub ignore: Option<String>,
-    /// A .yml/.yaml/.json crosswalk of left to right column names.
-    #[arg(long, value_name = "FILE")]
+    /// A .yml/.yaml/.json crosswalk of left to right column names, or `saved` for the saved entries that link the two tables: equal, differs and missing (kumosql equivalence list).
+    #[arg(long, value_name = "FILE|saved")]
     pub map: Option<PathBuf>,
     /// Floating-point columns agree when they differ by at most this much (or by --float-relative, whichever is larger).
     #[arg(long, value_name = "ABS", default_value_t = reconcile::DEFAULT_FLOAT_ABSOLUTE)]
@@ -308,8 +308,8 @@ impl Engine {
         }
     }
 
-    fn plan_text(&self, plan: &reconcile::Plan, dry_run: bool) -> String {
-        let mut text = format!("{};\n", plan.sql);
+    fn plan_text(&self, sql: &str, dry_run: bool) -> String {
+        let mut text = format!("{sql};\n");
         if !dry_run {
             return text;
         }
@@ -317,7 +317,7 @@ impl Engine {
             Engine::Local(_) => text.push_str("-- local evaluator: nothing was run\n"),
             Engine::BigQuery(w, project) => {
                 let size = w
-                    .dry_run(&plan.sql, project)
+                    .dry_run(sql, project)
                     .ok()
                     .and_then(|r| r.total_bytes_processed)
                     .map_or("unknown".to_string(), |b| b.to_string());
@@ -379,7 +379,7 @@ pub fn reconcile_cmd(args: &ReconcileArgs) -> Outcome {
     let (left, right, key) = (&args.sides.left, &args.sides.right, args.sides.key.as_str());
     if engine_args.dry_run || engine_args.sql_only {
         let plan = engine.with(|e| reconcile::plan_reconcile(left, right, &[key], e, &options))?;
-        let text = engine.plan_text(&plan, engine_args.dry_run && !engine_args.sql_only);
+        let text = engine.plan_text(&plan.sql, engine_args.dry_run && !engine_args.sql_only);
         write_both(&text, engine_args.output.as_deref())?;
         return Ok(OK);
     }
@@ -454,7 +454,8 @@ pub fn rules(args: &RulesArgs) -> Outcome {
                 };
                 let plan = engine
                     .with(|e| reconcile::plan_reconcile(left, right, &[key], e, &standalone))?;
-                let text = engine.plan_text(&plan, engine_args.dry_run && !engine_args.sql_only);
+                let text =
+                    engine.plan_text(&plan.sql, engine_args.dry_run && !engine_args.sql_only);
                 write_both(&text, engine_args.output.as_deref())?;
                 return Ok(OK);
             }
@@ -473,6 +474,56 @@ pub fn rules(args: &RulesArgs) -> Outcome {
             Ok(if result.ok() { OK } else { GATE })
         }
     }
+}
+
+// ---------------------------------------------------------------------------------- key-check
+
+#[derive(Args, Debug)]
+pub struct KeyCheckArgs {
+    /// project.dataset.table (or dataset.table in the billing project), a .sql file, or a SELECT/WITH query; with --file, a table NAME.
+    pub table: String,
+    /// The proposed key columns of TABLE, comma separated.
+    #[arg(long)]
+    pub key: String,
+    /// The other table of a proposed join, in the same forms as TABLE.
+    #[arg(long)]
+    pub join: Option<String>,
+    /// key_column=other_column pairs for --join, comma separated; a key column with the same name in the other table needs none.
+    #[arg(long, requires = "join")]
+    pub on: Option<String>,
+    /// Also return the key values of the largest repeating groups (off by default: key values can be sensitive).
+    #[arg(long)]
+    pub include_samples: bool,
+    /// How many of the largest repeating groups to list (at most 100).
+    #[arg(long, default_value_t = kumosql_analysis::key_check::DEFAULT_TOP)]
+    pub top: usize,
+    #[command(flatten)]
+    pub engine: EngineArgs,
+}
+
+/// `key-check`: is this a key? Duplicate groups, NULLs per key column and a proposed join's
+/// fan-out in one read-only query: exit 0 when the key is unique and never NULL (and the join
+/// repeats no row), 3 when it is not (or the query is over the byte cap).
+pub fn key_check_cmd(args: &KeyCheckArgs) -> Outcome {
+    use kumosql_analysis::key_check::{key_check, plan_key_check, KeyCheckOptions};
+    let options = KeyCheckOptions {
+        join: args.join.clone(),
+        on: args.on.iter().cloned().collect(),
+        include_samples: args.include_samples,
+        top: args.top,
+    };
+    let keys = vec![args.key.clone()];
+    let engine_args = &args.engine;
+    let mut engine = Engine::open(engine_args)?;
+    if engine_args.dry_run || engine_args.sql_only {
+        let plan = engine.with(|e| plan_key_check(&args.table, &keys, e, &options))?;
+        let text = engine.plan_text(&plan.sql, engine_args.dry_run && !engine_args.sql_only);
+        write_both(&text, engine_args.output.as_deref())?;
+        return Ok(OK);
+    }
+    let result = engine.with(|e| key_check(&args.table, &keys, e, &options))?;
+    write_both(&json_text(&result.to_json()), engine_args.output.as_deref())?;
+    Ok(if result.ok() { OK } else { GATE })
 }
 
 #[cfg(test)]

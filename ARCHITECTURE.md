@@ -2,28 +2,80 @@
 
 KumoSQL-Rust is organized as a modular Cargo workspace (`members = ["crates/*"]`) mirroring the full feature surface of [wojoe-444/KumoSQL](https://github.com/wojoe-444/KumoSQL) in pure Rust.
 
-## Crate Map & Dependency DAG
+## Crate Map
 
 ```
-kumosql-core          Shared errors, NodeIdentity, safe paths, redaction, state.json
-  ├── kumosql-bq      BigQuery REST API v2, ADC auth, dry-run, schema fetch, catalog & access cache
-  └── kumosql-sql     BigQuery/GoogleSQL lexer, parser, AST, printer, formatter, complexity, SQLX, scripts
-        ├── kumosql-types     GoogleSQL type inference, function signatures, pipe types, 8 BQ static checks, schema snapshots
+kumosql-core          Shared errors, NodeIdentity, safe paths, redaction, state.json (write guard, KUMOSQL_HOME)
+  ├── kumosql-bq      BigQuery REST API v2, ADC auth, dry run (statement type, bytes accuracy), schema fetch, catalog & access cache
+  └── kumosql-sql     BigQuery/GoogleSQL lexer, parser, AST, printer, formatter, complexity, SQLX, scripts, read-only validation
+        ├── kumosql-types     GoogleSQL type inference, function signatures, pipe types, 9 BQ static checks (partition pruning), ratio check, schema snapshots
         ├── kumosql-eval      Pure-Rust GoogleSQL reference evaluator (3-valued NULL, arrays/structs, windows, aggregates)
         ├── kumosql-prover    Canonicalizer, structural/algebraic/SMT prover, tie determinism, difference surface, lift_subqueries
-        └── kumosql-pipeline  Dataform/SQL/Git loader, graph, column lineage, lineage filters, impact, coverage, project checks, boundary
+        └── kumosql-pipeline  Dataform/SQL/Git loader, graph, column lineage and per-hop logic, job SQL, opaque views, impact, coverage,
+              │               project checks, boundary, sqlx_config edits, Malloy reader and check, definition conflicts, workflow configs
               ├── kumosql-rewrite   Rewrite engine, cleanup rules, inline CTEs, verification pipeline, simplify, optimizer
-              ├── kumosql-analysis  Table profiles, grain, roles, duplicates, overlaps, rollups, incremental, joinorder, data profile, reconcile
-              └── kumosql-refactor  Costs, change reports, CI check, scopes, tags, catalogs, data sources, consolidate, refactor, shared models, minimizer, reduction
-                    ├── kumosql-mcp   Stdio JSON-RPC 2.0 MCP server (14 analyst tools + profile resources, bounded answers)
-                    ├── kumosql-ui    Axum local browser UI server + embedded static assets + local security boundary + smoke test
-                    └── kumosql-cli   Unified `kumosql` CLI exposing all subcommands
+              ├── kumosql-analysis  Table profiles, grain, roles, duplicates, overlaps, rollups, incremental, data profile, reconcile,
+              │                     join profiles, key_check, equivalences + crosswalk, audit columns, fingerprints
+              └── kumosql-refactor  Costs, change reports, CI check, scopes, tags, catalogs, data sources, consolidate, refactor, shared models,
+                    │               minimizer, reduction, pipeline_equivalence (equivalence list/add/remove/suggest), incremental_fit
+                    ├── kumosql-assets  Tableau workbooks (view, find, verified patches), notebook timelines, the local asset index
+                    │                   (ingest, writers/readers/freshness/owner/where_defined/references), rename plan/apply/check
+                    ├── kumosql-mcp     Stdio JSON-RPC 2.0 MCP server: 24 bounded analyst tools + profile resources (Inputs: job SQL,
+                    │                   asset index, principals, rules, reconcile results)
+                    ├── kumosql-ui      Axum local browser UI server + embedded static assets + local security boundary + smoke test
+                    └── kumosql-cli     The unified `kumosql` binary: 37 subcommands over every crate above
 ```
+
+## Dependency DAG
+
+Each crate depends only on crates above it; there are no cycles. The edges, from each crate's `Cargo.toml`:
+
+| Crate | Depends on |
+| --- | --- |
+| `kumosql-core` | (none) |
+| `kumosql-bq` | core |
+| `kumosql-sql` | core |
+| `kumosql-types` | core, sql, bq |
+| `kumosql-eval` | core, sql |
+| `kumosql-prover` | core, sql |
+| `kumosql-pipeline` | core, sql, bq, types |
+| `kumosql-rewrite` | sql, prover, eval, bq, pipeline |
+| `kumosql-analysis` | core, sql, pipeline, prover, eval, bq |
+| `kumosql-refactor` | core, sql, prover, pipeline, rewrite, analysis, bq |
+| `kumosql-assets` | core, sql, pipeline, refactor |
+| `kumosql-mcp` | core, sql, types, prover, pipeline, analysis, rewrite, assets, bq |
+| `kumosql-ui` | core, sql, prover, pipeline, rewrite, analysis, refactor, bq |
+| `kumosql-cli` | core, sql, types, eval, prover, pipeline, rewrite, analysis, refactor, assets, mcp, ui, bq (with `reqwest-transport`) |
+
+In build order: `core` → `bq`, `sql` → `types`, `eval`, `prover` → `pipeline` → `rewrite` →
+`analysis` → `refactor` → `assets`, `ui` → `mcp` → `cli`.
+
+## The `kumosql` binary
+
+`kumosql-cli` is a thin layer: each subcommand reads its inputs, calls the library and prints the result.
+
+| Module | Commands | Libraries |
+| --- | --- | --- |
+| `sql` | `lift-subqueries`, `prove-sql-equivalent`, `prove-sql-smt`, `rewrite-sql`, `evidence-summary`, `dry-run`, `eval` | prover, rewrite, bq, eval |
+| `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
+| `refactor` | `prove-tables`, `consolidate-tables`, `equivalence` (`suggest`), `refactor`, `minimize-tables`, `reduce-project`, `shared-model` | refactor, analysis |
+| `data` | `profile-table`, `reconcile`, `rules`, `key-check` | analysis, mcp (warehouse) |
+| `query_runner` | `q run` / `query run`: one read-only query, one ASCII JSON summary line, its own exit codes | sql, types, bq, eval, analysis |
+| `assets` | `workbook`, `notebook`, `assets`, `rename-asset` | assets |
+| `project_tools` | `sqlx-config`, `check-malloy`, `definition-conflicts` | pipeline, mcp (project evidence), analysis |
+| `servers` | `mcp`, `profile-mcp`, `ui`, `smoke` | mcp, ui |
+| `workflow` | `workflow-configs` | pipeline, bq |
+
+The binary never depends on `tokio` directly: the UI and smoke commands call `kumosql_ui::run` /
+`kumosql_ui::smoke::run`, which bring their own runtime with the features that are safe on
+`x86_64-pc-windows-gnu`.
 
 ## Engineering Invariants
 
 - **Unknown over wrong**: Never fabricate a proof, type, grain, or `safe_to_delete = true`. Always surface explicit unknowns with reasons.
-- **No silent network/warehouse calls**: BigQuery dry runs and queries are strictly opt-in with explicit project and byte-cap guardrails.
+- **No silent network/warehouse calls**: BigQuery dry runs and queries are strictly opt-in with explicit project and byte-cap guardrails (`q run` dry-runs first and passes `maximumBytesBilled`).
+- **Previews before writes**: every command that can edit a project (`reduce-project`, `sqlx-config edit`, `rename-asset`, `workbook patch`) previews by default and writes only on an explicit flag, checking each file's hash first.
 - **Zero C build dependencies**: Keep the workspace pure Rust so it compiles cleanly on `x86_64-pc-windows-gnu`, `windows-msvc`, Linux, and macOS.
 - **Deterministic outputs**: Use `BTreeMap`/`IndexMap` and stable sorting so JSON reports, MCP responses, and diffs are reproducible.
-- **Parallel-safe tests**: Every test uses `tempfile::TempDir` and isolated state paths — never mutate shared global files.
+- **Console-safe text**: `--help` is ASCII everywhere and `q run`'s summary line is ASCII JSON, so both read the same in every console code page.
+- **Parallel-safe tests**: Every test uses `tempfile::TempDir` and isolated state paths (`KUMOSQL_HOME`) — never mutate shared global files.

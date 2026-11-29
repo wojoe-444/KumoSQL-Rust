@@ -1037,10 +1037,13 @@ dependencies = [
 name = "kumosql-cli"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "csv",
+ "encoding_rs",
  "indexmap",
  "kumosql-analysis",
+ "kumosql-assets",
  "kumosql-bq",
  "kumosql-core",
  "kumosql-eval",
@@ -1052,6 +1055,7 @@ dependencies = [
  "kumosql-sql",
  "kumosql-types",
  "kumosql-ui",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

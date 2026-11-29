@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::Args;
 
-use crate::common::{fail, warehouse, Outcome, GATE, OK};
+use crate::common::{fail, warehouse, Failure, Outcome, GATE, OK};
 
 // ---------------------------------------------------------------------------------- ui
 
@@ -44,6 +44,9 @@ pub struct UiArgs {
     /// Load a BigQuery job-history export (JSON, JSON lines or CSV) for the cost page; needs --project or --git.
     #[arg(long, value_name = "FILE")]
     pub jobs: Option<PathBuf>,
+    /// With --project: a job folder (SQL scripts plus a jobs.yaml manifest) or a job-history export whose statements are loaded as models beside the project, so lineage continues into the scheduled jobs. Repeatable; read only, never run.
+    #[arg(long = "job-sql", value_name = "PATH")]
+    pub job_sql: Vec<PathBuf>,
     /// Folder for state.json, caches and ui.log (default: the KumoSQL data folder).
     #[arg(long, value_name = "DIR")]
     pub home: Option<PathBuf>,
@@ -56,6 +59,11 @@ pub fn ui(args: &UiArgs) -> Outcome {
     if args.jobs.is_some() && args.project.is_none() && args.git.is_none() {
         return Err(fail("--jobs needs --project or --git"));
     }
+    check_job_sql(
+        &args.job_sql,
+        args.project.is_some(),
+        "--job-sql needs --project",
+    )?;
     let mut options = if args.offline {
         kumosql_ui::UiOptions::with_connections(kumosql_ui::Connections::offline())
     } else {
@@ -71,9 +79,26 @@ pub fn ui(args: &UiArgs) -> Outcome {
     options.branch = args.branch.clone();
     options.refresh = args.refresh;
     options.jobs = args.jobs.clone();
+    options.job_sql = args.job_sql.clone();
     options.home = args.home.clone();
     kumosql_ui::run(options).map_err(|e| fail(format!("ui: {e}")))?;
     Ok(OK)
+}
+
+/// Fail at start, not as a gap in every answer: `--job-sql` needs a project, and each job folder or
+/// history must load.
+fn check_job_sql(paths: &[PathBuf], has_project: bool, needs: &str) -> Result<(), Failure> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if !has_project {
+        return Err(fail(needs));
+    }
+    for path in paths {
+        kumosql_pipeline::job_sql::load_job_sql(path)
+            .map_err(|e| fail(format!("--job-sql: {e}")))?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------- smoke
@@ -170,13 +195,31 @@ pub struct McpArgs {
     /// Folder of Malloy files whose source primary_key states the grain of its table; read only, repeatable.
     #[arg(long, value_name = "DIR")]
     pub malloy: Vec<PathBuf>,
+    /// A job folder (one SQL script per scheduled job plus a jobs.yaml manifest) or a BigQuery job-history export (JSON, JSON lines or CSV): its statements are loaded as models beside the project, so lineage continues from a declaration into the job step that writes its table. Repeatable. Nothing is contacted.
+    #[arg(long = "job-sql", value_name = "PATH")]
+    pub job_sql: Vec<PathBuf>,
+    /// When the BigQuery schema lookup is on (KUMOSQL_SCHEMA_FETCH=1 or Settings), also ask INFORMATION_SCHEMA.VIEWS (a billed query, under the byte cap) for the views the free tables.get call could not define.
+    #[arg(long)]
+    pub fetch_views_billed: bool,
+    /// The asset index file built by kumosql assets ingest (read only): writers, readers, freshness, owner, where_defined and references answer from it, even with no project given.
+    #[arg(long, value_name = "FILE")]
+    pub asset_index: Option<PathBuf>,
+    /// How job-history principals appear in answers (redact: people as pseudonyms with their domain, service accounts in full; show: as stored in the index; hide: counts by project only).
+    #[arg(long, default_value = "redact", value_parser = ["show", "redact", "hide"])]
+    pub principals: String,
+    /// A known-difference rules file of kumosql reconcile (.yml, .yaml, .json), or a folder of them, for rules_list and crosswalk_lookup. Repeatable; read again on every call, never written.
+    #[arg(long, value_name = "PATH")]
+    pub rules: Vec<PathBuf>,
+    /// A result of kumosql reconcile or rules check saved with -o FILE (.json), or a folder of them, for reconcile_summary. Repeatable; read again on every call, never written, and nothing is run.
+    #[arg(long, value_name = "PATH")]
+    pub reconcile_results: Vec<PathBuf>,
     /// Folder of saved data profiles (default: data-profiles in the KumoSQL data folder).
     #[arg(long, value_name = "DIR")]
     pub profiles: Option<PathBuf>,
-    /// Folder where the analysed index is saved so the next start is warm (default: the per-user cache folder; never inside the project).
+    /// Folder where the analysed index is saved so the next start is warm (default: the per-user cache folder, which follows KUMOSQL_HOME; never inside the project).
     #[arg(long, value_name = "DIR")]
     pub cache_dir: Option<PathBuf>,
-    /// Do not save or read the analysed index.
+    /// Analyse cold every time: do not read, save or reuse the analysed index (not even in memory after an edit); 'index warming, N% done' still reports progress.
     #[arg(long)]
     pub no_cache: bool,
     /// Look for edited project files at most this often (0: on every call).
@@ -216,7 +259,7 @@ fn serve(server: &kumosql_mcp::Server) -> Outcome {
 }
 
 pub fn mcp(args: &McpArgs) -> Outcome {
-    use kumosql_mcp::{Options, Server, Session, Settings, Source};
+    use kumosql_mcp::{Inputs, Options, Server, Session, Settings, Source};
     let assume_grain = kumosql_mcp::parse_assumed_grain(&args.assume_grain)
         .map_err(|e| fail(format!("--assume-grain: {e}")))?;
     if let Some(path) = &args.schema_snapshot {
@@ -228,6 +271,21 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         if !root.exists() {
             return Err(fail(format!("no such project: {}", root.display())));
         }
+    }
+    // bad --asset-index, --job-sql, --rules and --reconcile-results inputs fail at start too
+    if let Some(path) = &args.asset_index {
+        kumosql_assets::asset_index::AssetIndex::open_read_only(path)
+            .map_err(|e| fail(format!("--asset-index: {e}")))?;
+    }
+    check_job_sql(
+        &args.job_sql,
+        args.root.is_some(),
+        "--job-sql needs a project",
+    )?;
+    if let Some(problem) =
+        kumosql_mcp::tools::reconcile::start_problem(&args.rules, &args.reconcile_results)
+    {
+        return Err(fail(problem));
     }
     let source = args.root.as_deref().map(Source::from_path);
     let settings = Settings {
@@ -251,7 +309,16 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         refresh_interval: Duration::from_secs_f64(args.refresh_interval.max(0.0)),
         warm_wait: Duration::from_secs_f64(args.warm_wait.max(0.0)),
     };
-    let session = Session::new(settings, options);
+    let inputs = Inputs {
+        job_sql: args.job_sql.clone(),
+        fetch_views_billed: args.fetch_views_billed,
+        asset_index: args.asset_index.clone(),
+        principals: args.principals.clone(),
+        rules: args.rules.clone(),
+        reconcile_results: args.reconcile_results.clone(),
+        data_dir: Some(kumosql_core::paths::data_dir()),
+    };
+    let session = Session::with_inputs(settings, options, inputs);
     let server = Server::new(session.clone());
     // build the index in the background so `initialize` answers at once
     session.start();

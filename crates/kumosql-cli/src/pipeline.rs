@@ -86,6 +86,18 @@ pub struct PipelineArgs {
     /// JSON or YAML mapping of source tables to columns, e.g. {"p.d.t": {"id": "INT64"}}.
     #[arg(long, value_name = "FILE")]
     pub source_schema: Option<PathBuf>,
+    /// A job folder (one SQL script per scheduled job plus a jobs.yaml manifest) or a BigQuery job-history export (JSON, JSON lines or CSV): its statements are loaded as models beside the project, so lineage continues from a declaration into the job step that writes its table. Repeatable. Nothing is contacted.
+    #[arg(long = "job-sql", value_name = "PATH")]
+    pub job_sql: Vec<PathBuf>,
+    /// Read the definitions of the views the project reads from BigQuery (the free tables.get call), so lineage continues through them; needs BigQuery credentials. Off by default: nothing reaches the network otherwise.
+    #[arg(long)]
+    pub fetch_schema: bool,
+    /// With --fetch-schema: also ask INFORMATION_SCHEMA.VIEWS (a billed query, dry-run first and under the byte cap in Settings) for the views tables.get could not define.
+    #[arg(long, requires = "fetch_schema")]
+    pub fetch_views_billed: bool,
+    /// YAML or JSON file naming the jobs outside the repository that build sources (producers) and the semantic models and dashboards that read outputs (consumers). Adds a boundary section to the report (or to the --assess result). Nothing it names is contacted.
+    #[arg(long, value_name = "FILE")]
+    pub boundary: Option<PathBuf>,
     /// Limit the report to the models of a saved scope (see `kumosql scopes`).
     #[arg(long, value_name = "NAME")]
     pub scope: Option<String>,
@@ -178,6 +190,42 @@ fn thresholds(args: &PipelineArgs) -> Result<Option<kumosql_pipeline::Thresholds
         .or_fail("")
 }
 
+/// The view types the saved BigQuery catalog of the data folder knows (read without a call), so a
+/// trace stops at a view as `opaque_view`; with `fetch` (`--fetch-schema`) the definitions of the
+/// views the project reads, from BigQuery, become models first.
+fn with_views(
+    mut pipeline: kumosql_pipeline::Pipeline,
+    fetch: bool,
+    billed: bool,
+) -> Result<kumosql_pipeline::Pipeline, Failure> {
+    use kumosql_pipeline::view_definitions::{attach, remember_catalog_types, AttachOptions};
+    let dir = crate::common::data_dir();
+    if fetch {
+        let w = crate::common::warehouse(None)?;
+        let catalog = kumosql_bq::Catalog::new(
+            w.transport.clone(),
+            w.token.clone(),
+            kumosql_bq::StateStore::at(dir.join("state.json")),
+            kumosql_bq::CatalogOptions::default()
+                .with_cache_path(dir.join(kumosql_bq::catalog::CACHE_FILE_NAME)),
+        );
+        pipeline = attach(
+            &pipeline,
+            &catalog,
+            AttachOptions {
+                fetch: true,
+                billed,
+            },
+        );
+    }
+    let inputs = kumosql_mcp::Inputs {
+        data_dir: Some(dir),
+        ..kumosql_mcp::Inputs::default()
+    };
+    remember_catalog_types(&mut pipeline, &kumosql_mcp::context::saved_catalog(&inputs));
+    Ok(pipeline)
+}
+
 /// Keep only the scope's models in the report's per-model maps and lists.
 fn apply_scope(report: &mut Value, name: &str, keys: &BTreeSet<String>) {
     for section in ["upstream", "table_reads", "table_writes", "dead_columns"] {
@@ -212,7 +260,27 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         }
         _ => return Err(fail("give either a project folder or --git URL")),
     };
-    let pipeline = load_pipeline(&root, args.source_schema.as_deref())?;
+    // the same checks, and messages, as the agent server: a bad file fails before any work
+    let boundary_spec = match &args.boundary {
+        Some(path) => Some(
+            kumosql_pipeline::read_boundary_file(path)
+                .map_err(|e| fail(format!("--boundary: {e}")))?,
+        ),
+        None => None,
+    };
+    let mut pipeline = load_pipeline(&root, args.source_schema.as_deref())?;
+    if !args.job_sql.is_empty() {
+        pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &args.job_sql)
+            .map_err(|e| fail(format!("--job-sql: {e}")))?;
+    }
+    pipeline = with_views(pipeline, args.fetch_schema, args.fetch_views_billed)?;
+    let boundary = match boundary_spec {
+        Some(spec) => Some(
+            kumosql_pipeline::boundary::build_boundary(spec, &pipeline)
+                .map_err(|e| fail(format!("--boundary: {e}")))?,
+        ),
+        None => None,
+    };
     let scope = match &args.scope {
         Some(name) => Some((name.clone(), scope_keys(&pipeline, name)?)),
         None => None,
@@ -242,10 +310,11 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
             &pipeline, kind, table, column, &observed, &options,
         )
         .or_fail("--assess")?;
-        emit_json(
-            &serde_json::to_value(&impact).unwrap_or(Value::Null),
-            args.output.as_deref(),
-        )?;
+        let mut data = serde_json::to_value(&impact).unwrap_or(Value::Null);
+        if let Some(boundary) = &boundary {
+            data["boundary"] = boundary.assess_section(&pipeline, kind, table, column);
+        }
+        emit_json(&data, args.output.as_deref())?;
         return Ok(OK);
     }
     let verdicts = match &args.verdicts {
@@ -269,6 +338,9 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
             args.output.as_deref(),
         )?;
         return Ok(OK);
+    }
+    if let Some(boundary) = &boundary {
+        report["boundary"] = boundary.report_section(&pipeline);
     }
     if let Some((name, keys)) = &scope {
         if keys.is_empty() {
@@ -343,12 +415,15 @@ pub enum CompareCommand {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
-    /// Summarise query results exported as JSON (e.g. bq query --format=json); exit 3 when a model differs.
+    /// Summarise query results exported as JSON (e.g. bq query --format=json), then suggest audit columns (load timestamps) to skip; exit 3 when a model differs.
     Summarize {
         /// Results of the compare query, or the before fingerprints.
         results: PathBuf,
         /// The after fingerprints, when comparing two saved snapshots.
         after: Option<PathBuf>,
+        /// An earlier run, to confirm audit-column suggestions: the earlier compare results, or, with two fingerprint files, the snapshot taken before the first one.
+        #[arg(long, value_name = "FILE")]
+        previous: Option<PathBuf>,
     },
 }
 
@@ -467,13 +542,21 @@ fn result_rows(path: &Path) -> Result<Vec<BTreeMap<String, Value>>, Failure> {
 
 pub fn compare_outputs(args: &CompareArgs) -> Outcome {
     let sql = match &args.command {
-        CompareCommand::Summarize { results, after } => {
+        CompareCommand::Summarize {
+            results,
+            after,
+            previous,
+        } => {
+            use kumosql_analysis::fingerprint::{
+                audit_column_suggestions, audit_suggestion_lines, compare_snapshots,
+                summarize_comparison,
+            };
             let first = result_rows(results)?;
-            let diffs = match after {
-                Some(after) => {
-                    kumosql_analysis::fingerprint::compare_snapshots(&first, &result_rows(after)?)
-                }
-                None => kumosql_analysis::fingerprint::summarize_comparison(&first),
+            let after_rows = after.as_deref().map(result_rows).transpose()?;
+            let earlier = previous.as_deref().map(result_rows).transpose()?;
+            let diffs = match &after_rows {
+                Some(after) => compare_snapshots(&first, after),
+                None => summarize_comparison(&first),
             };
             if diffs.is_empty() {
                 return Err(fail(
@@ -486,6 +569,11 @@ pub fn compare_outputs(args: &CompareArgs) -> Outcome {
                 } else {
                     println!("{}: {} ({})", d.model, d.status, d.note);
                 }
+            }
+            // suggestions only: the comparison above is unchanged
+            let found = audit_column_suggestions(&first, after_rows.as_deref(), earlier.as_deref());
+            for line in audit_suggestion_lines(&found) {
+                println!("{line}");
             }
             return Ok(if diffs.iter().all(|d| d.matches()) {
                 OK
@@ -540,6 +628,67 @@ pub struct IncrementalArgs {
     /// Machine-readable output.
     #[arg(long)]
     pub json: bool,
+    /// Instead: for each full-refresh table, which incremental pattern it could use and what blocks it (suggestions only; read-only, nothing runs).
+    #[arg(long)]
+    pub advise: bool,
+    /// With --advise: JSON of table sizes in bytes, e.g. {"orders": 5e11}, for per-run cost figures.
+    #[arg(long, value_name = "FILE")]
+    pub table_bytes: Option<PathBuf>,
+    /// With --advise: share of a table's partitions that change per run, for the cost estimate (default 1/365).
+    #[arg(long, value_name = "FRACTION")]
+    pub changed_fraction: Option<f64>,
+}
+
+/// `--advise`: the incremental-fit advisor's suggestions for every full-refresh table.
+fn incremental_advice(
+    args: &IncrementalArgs,
+    overrides: BTreeMap<String, Vec<(String, String)>>,
+) -> Outcome {
+    use kumosql_refactor::incremental_fit::{
+        advise_project, report_json, report_text, AdviseOptions, CostAssumptions,
+    };
+    let sizes = match &args.table_bytes {
+        Some(path) => {
+            let value = read_json(path, "--table-bytes")?;
+            let bad = || {
+                fail("incremental-report: --table-bytes must be a JSON object of table name to bytes")
+            };
+            let map = value.as_object().ok_or_else(bad)?;
+            let mut sizes = BTreeMap::new();
+            for (name, bytes) in map {
+                let bytes = bytes.as_f64().filter(|b| *b >= 0.0).ok_or_else(bad)?;
+                sizes.insert(name.clone(), bytes);
+            }
+            Some(sizes)
+        }
+        None => None,
+    };
+    let assumptions = match args.changed_fraction {
+        Some(fraction) => CostAssumptions::with_changed_fraction(fraction)
+            .map_err(|e| fail(format!("incremental-report: {e}")))?,
+        None => CostAssumptions::default(),
+    };
+    let options = AdviseOptions {
+        source_schema: args.source_schema.is_some().then_some(overrides),
+        table_bytes: sizes,
+        assumptions,
+        limit: args.limit,
+    };
+    let advice = advise_project(&args.root, &options);
+    if args.json {
+        emit_json(&report_json(&advice), None)?;
+    } else {
+        let text = report_text(&advice);
+        emit(
+            &if text.ends_with('\n') {
+                text
+            } else {
+                format!("{text}\n")
+            },
+            None,
+        )?;
+    }
+    Ok(OK)
 }
 
 pub fn incremental_report(args: &IncrementalArgs) -> Outcome {
@@ -570,6 +719,14 @@ pub fn incremental_report(args: &IncrementalArgs) -> Outcome {
                     .collect(),
             );
         }
+    }
+    if args.advise {
+        return incremental_advice(args, overrides);
+    }
+    if args.table_bytes.is_some() || args.changed_fraction.is_some() {
+        return Err(fail(
+            "--table-bytes and --changed-fraction go with --advise",
+        ));
     }
     let pipeline = load_pipeline(&args.root, None)?;
     let search = SearchOptions {
