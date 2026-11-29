@@ -50,6 +50,8 @@ pub struct SmokeOptions {
     pub forbid_dataset: String,
     /// Restart the server on the same folder and check what must survive a restart.
     pub second_start: bool,
+    /// How soon a saved Git project's graph must be ready after restart.
+    pub second_start_limit: Duration,
     /// Print one line per step.
     pub print: bool,
 }
@@ -65,6 +67,7 @@ impl Default for SmokeOptions {
             min_nodes: None,
             forbid_dataset: FIXTURE_DEFAULT_DATASET.to_string(),
             second_start: true,
+            second_start_limit: Duration::from_secs(20),
             print: true,
         }
     }
@@ -853,14 +856,14 @@ fn session(
 }
 
 fn second_start(report: &mut SmokeReport, options: &SmokeOptions, home: &Path, old_token: &str) {
-    let started = Instant::now();
+    let restarted = Instant::now();
     let server = match UiServer::start(UiOptions {
         autoload: options.repo.is_some(),
         ..UiOptions::isolated(home)
     }) {
         Ok(server) => server,
         Err(e) => {
-            report.step("second start", false, e.to_string(), started);
+            report.step("second start", false, e.to_string(), restarted);
             return;
         }
     };
@@ -880,7 +883,7 @@ fn second_start(report: &mut SmokeReport, options: &SmokeOptions, home: &Path, o
         "a restart replaces the session token",
         !fresh.is_empty() && fresh != old_token && stale == 403,
         format!("old token answered {stale}"),
-        started,
+        restarted,
     );
     let started = Instant::now();
     let settings = client
@@ -894,24 +897,36 @@ fn second_start(report: &mut SmokeReport, options: &SmokeOptions, home: &Path, o
         started,
     );
     if options.repo.is_some() {
-        let started = Instant::now();
+        let min_nodes = options.min_nodes.unwrap_or(1).max(1);
         let mut nodes = 0;
-        while started.elapsed() < Duration::from_secs(60) {
+        let mut ready = false;
+        while let Some(remaining) = options.second_start_limit.checked_sub(restarted.elapsed()) {
+            if remaining.is_zero() {
+                break;
+            }
+            client = client.with_timeout(remaining);
             let graph = client
                 .get("/api/graph")
                 .map(|r| r.json())
                 .unwrap_or(Value::Null);
             nodes = graph["nodes"].as_array().map_or(0, Vec::len);
-            if nodes > 0 && graph.get("pending").is_none() {
+            if nodes >= min_nodes && graph.get("pending").is_none() {
+                ready = restarted.elapsed() <= options.second_start_limit;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(500));
+            let remaining = options
+                .second_start_limit
+                .saturating_sub(restarted.elapsed());
+            std::thread::sleep(remaining.min(Duration::from_millis(500)));
         }
         report.step(
             "second start shows the saved project",
-            nodes > 0,
-            format!("{nodes} nodes"),
-            started,
+            ready,
+            format!(
+                "{nodes} nodes (needed {min_nodes}, limit {:.2}s)",
+                options.second_start_limit.as_secs_f64()
+            ),
+            restarted,
         );
     }
     server.shutdown();
@@ -932,12 +947,28 @@ pub fn run(options: &SmokeOptions) -> SmokeReport {
         .clone()
         .or_else(|| temp.as_ref().map(|t| t.path().to_path_buf()))
         .unwrap_or_else(|| std::env::temp_dir().join("kumosql-smoke"));
-    let _ = std::fs::create_dir_all(&work);
     let mut report = SmokeReport {
         steps: Vec::new(),
         work_dir: work.clone(),
         print: options.print,
     };
+    let started = Instant::now();
+    let work = match std::path::absolute(work).and_then(|path| {
+        std::fs::create_dir_all(&path)?;
+        Ok(path)
+    }) {
+        Ok(path) => path,
+        Err(error) => {
+            report.step(
+                "create the smoke work folder",
+                false,
+                error.to_string(),
+                started,
+            );
+            return report;
+        }
+    };
+    report.work_dir = work.clone();
     let (home, data_dir) = (work.join("home"), work.join("data"));
     let started = Instant::now();
     let in_appdata = data_dir
