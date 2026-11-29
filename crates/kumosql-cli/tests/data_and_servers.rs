@@ -161,6 +161,66 @@ fn reconcile_never_reaches_bigquery_without_a_project() {
 }
 
 #[test]
+fn a_byte_cap_of_zero_or_less_is_refused_by_every_data_command() {
+    // KumoSQL #971: refused when the command line is read, even for local files, so it never
+    // reaches BigQuery (no --project is needed to see it)
+    let env = Env::new();
+    let (left, _) = env.order_files();
+    let left = left.to_str().unwrap();
+    let sides = sides(&env);
+    for bad in ["0", "-1", "-100"] {
+        for args in [
+            vec![
+                "profile-table",
+                "proj.ds.orders",
+                "--project",
+                "bill-proj",
+                "--max-bytes",
+                bad,
+                "--no-save",
+            ],
+            vec![
+                "profile-table",
+                "--file",
+                left,
+                "--max-bytes",
+                bad,
+                "--no-save",
+            ],
+            with(&["reconcile", "--max-bytes", bad], &sides),
+            with(
+                &["rules", "check", "--rules", "rules.yml", "--max-bytes", bad],
+                &sides,
+            ),
+            vec![
+                "key-check",
+                "l",
+                "--key",
+                "id",
+                "--file",
+                &sides[1],
+                "--max-bytes",
+                bad,
+            ],
+        ] {
+            let run = env.run(&args);
+            run.expect(2);
+            assert!(run.stderr.contains("above 0"), "{args:?}: {}", run.stderr);
+        }
+    }
+    // a cap above 0 is taken as given
+    env.run(&[
+        "profile-table",
+        "--file",
+        left,
+        "--max-bytes",
+        "1",
+        "--no-save",
+    ])
+    .expect(0);
+}
+
+#[test]
 fn rules_list_and_check() {
     let env = Env::new();
     env.write("rules.yml", RULES);

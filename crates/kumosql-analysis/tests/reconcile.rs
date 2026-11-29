@@ -556,3 +556,114 @@ fn rules_files_and_predicate_checks() {
     assert!(r.name.starts_with("except_when_"));
     assert_eq!(r.columns, vec!["amount"]);
 }
+
+// ------------------------------------------------------------------ BigQuery byte caps (KumoSQL #971)
+
+mod bigquery_caps {
+    use kumosql_analysis::data_profile::BigQueryExecutor;
+    use kumosql_analysis::key_check::{key_check, KeyCheckOptions};
+    use kumosql_analysis::reconcile::*;
+    use kumosql_bq::transport::HttpMethod;
+    use kumosql_bq::{MockTransport, TokenProvider};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn columns() -> serde_json::Value {
+        json!({"statistics": {"totalBytesProcessed": "1000", "query": {"statementType": "SELECT",
+               "schema": {"fields": [{"name": "order_id", "type": "INTEGER", "mode": "NULLABLE"},
+                                     {"name": "amount", "type": "FLOAT", "mode": "NULLABLE"}]}}}})
+    }
+
+    fn rules() -> ReconcileOptions {
+        let rule = kumosql_analysis::reconcile_rules::parse_rule(
+            &json!({"name": "zeroed", "predicate": "r.amount = 0", "verified_at": "2026-11-01", "verified_count": 1}),
+            None,
+        )
+        .unwrap();
+        ReconcileOptions {
+            rules: vec![rule],
+            ..ReconcileOptions::default()
+        }
+    }
+
+    #[test]
+    fn bytes_billed_limit_exceeded_is_a_byte_cap_across_reconcile_rules_and_key_check() {
+        let token: String = "test-token".into();
+        let token: &dyn TokenProvider = &token;
+        let mock = MockTransport::new();
+        mock.on(HttpMethod::Post, "/jobs", 200, columns());
+        mock.on(
+            HttpMethod::Post,
+            "/queries",
+            400,
+            json!({"error": {"message": "Query exceeded limit for bytes billed: 50000000.",
+                             "errors": [{"reason": "bytesBilledLimitExceeded"}]}}),
+        );
+        let mut executor =
+            BigQueryExecutor::new("bill-proj", &mock, token, 50_000_000, BTreeMap::new());
+        let (left, right, keys) = ("proj.ds.orders_v1", "proj.ds.orders_v2", ["order_id"]);
+
+        let error = reconcile(
+            left,
+            right,
+            &keys,
+            &mut executor,
+            &ReconcileOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, ReconcileError::ByteCapExceeded(m) if m.contains("bytes billed")),
+            "{error:?}"
+        );
+        let error = check_rules(left, right, &keys, &mut executor, &rules(), 2.0, 10).unwrap_err();
+        assert!(
+            matches!(error, ReconcileError::ByteCapExceeded(_)),
+            "{error:?}"
+        );
+        let error = key_check(
+            left,
+            &["order_id".to_string()],
+            &mut executor,
+            &KeyCheckOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ReconcileError::ByteCapExceeded(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            mock.requests_to("/queries").len(),
+            3,
+            "one query each, none retried"
+        );
+    }
+
+    #[test]
+    fn a_byte_cap_of_zero_is_refused_before_anything_is_sent() {
+        let token: String = "test-token".into();
+        let token: &dyn TokenProvider = &token;
+        let mock = MockTransport::new();
+        let mut executor = BigQueryExecutor::new("bill-proj", &mock, token, 0, BTreeMap::new());
+        let error = reconcile(
+            "proj.ds.orders_v1",
+            "proj.ds.orders_v2",
+            &["order_id"],
+            &mut executor,
+            &ReconcileOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, ReconcileError::Invalid(m) if m.contains("above 0")),
+            "{error:?}"
+        );
+        let error = key_check(
+            "proj.ds.orders_v1",
+            &["order_id".to_string()],
+            &mut executor,
+            &KeyCheckOptions::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("above 0"), "{error:?}");
+        assert_eq!(mock.request_count(), 0);
+    }
+}

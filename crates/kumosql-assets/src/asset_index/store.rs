@@ -1030,6 +1030,29 @@ impl AssetIndex {
         out
     }
 
+    /// The gaps in the reference scan (`what = 'references'`), the source-wide ones first: a scan
+    /// cut short (`source`), then the overflow counts (`source:...`), then each file, by scope.
+    /// A list cut to its first few rows so keeps the gaps that matter most.
+    pub fn reference_gaps(&self) -> Vec<&GapRow> {
+        fn rank(scope: &str) -> u8 {
+            if scope == "source" {
+                0
+            } else if scope.starts_with("source:") {
+                1
+            } else {
+                2
+            }
+        }
+        let mut out: Vec<&GapRow> = self
+            .data
+            .gaps
+            .values()
+            .filter(|g| g.what == "references")
+            .collect();
+        out.sort_by(|a, b| (rank(&a.scope), &a.scope).cmp(&(rank(&b.scope), &b.scope)));
+        out
+    }
+
     /// The edges of a table (any of `keys`) with `relation`.
     pub fn edges_of<'a>(
         &'a self,

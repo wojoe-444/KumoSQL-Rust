@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use kumosql_pipeline::{LineageStatus, ModelKind, Pipeline, Transform};
 
 use super::principals as P;
-use super::references::{walk_and_scan, NameBook, Target, MAX_TOTAL_BYTES};
+use super::references::{walk_and_scan, NameBook, Target, Walk, MAX_TOTAL_BYTES};
 use super::store::{
     iso, now_iso, parse_time, AssetIndex, AssetIndexError, ColumnRow, DefinitionRow, EdgeKey,
     EdgeRow, FileRow, JobRef, JobRow, Keyed, NameOptions, RefRow, TableName,
@@ -2042,6 +2042,14 @@ pub fn ingest_docs(index: &mut AssetIndex, folder: &Path) -> Result<Summary, Ing
 /// Run after each ingest, so a table one source adds is found in the files of every other. A
 /// source whose folder is gone keeps its earlier references and gets a gap that says so.
 pub fn rescan_references(index: &mut AssetIndex) -> Result<Summary, IngestError> {
+    rescan_references_with(index, walk_and_scan)
+}
+
+/// [`rescan_references`] with the folder walk given, so a test can stand in for the file system.
+fn rescan_references_with(
+    index: &mut AssetIndex,
+    mut walk_and_scan: impl FnMut(&Path, &NameBook, &str, &mut i64) -> Walk,
+) -> Result<Summary, IngestError> {
     index.writable()?;
     let targets = name_targets(index);
     let book = NameBook::new(targets.iter());
@@ -2069,6 +2077,9 @@ pub fn rescan_references(index: &mut AssetIndex) -> Result<Summary, IngestError>
             .refs
             .retain(|r| r.source != source.id || r.kind == "workbook_relation");
         let mut budget = MAX_TOTAL_BYTES;
+        let mut too_large: Vec<String> = Vec::new();
+        let mut unreadable: Vec<String> = Vec::new();
+        let mut truncated = false;
         for root in &roots {
             let prefix = if main
                 .as_deref()
@@ -2114,17 +2125,52 @@ pub fn rescan_references(index: &mut AssetIndex) -> Result<Summary, IngestError>
             }
             files += walk.files.len();
             references += walk.references.len();
-            for label in walk.too_large.iter().take(20) {
-                index.add_gap(
-                    &source.id,
-                    &format!("file:{label}"),
-                    "references",
-                    "larger than 2 MB, not scanned",
-                )?;
-            }
-            if walk.truncated {
-                index.add_gap(&source.id, "source", "references", "the folder has more files or bytes than one scan reads; later files were not scanned")?;
-            }
+            too_large.extend(walk.too_large);
+            unreadable.extend(walk.unreadable);
+            truncated |= walk.truncated;
+        }
+        // The gaps of all the source's folders together: the first 20 files of each kind, then
+        // one gap that counts the rest, so no file is left out without a word.
+        for label in too_large.iter().take(20) {
+            index.add_gap(
+                &source.id,
+                &format!("file:{label}"),
+                "references",
+                "larger than 2 MB, not scanned",
+            )?;
+        }
+        if too_large.len() > 20 {
+            index.add_gap(
+                &source.id,
+                "source:too_large",
+                "references",
+                &format!(
+                    "{} more file(s) larger than 2 MB were not scanned",
+                    too_large.len() - 20
+                ),
+            )?;
+        }
+        for label in unreadable.iter().take(20) {
+            index.add_gap(
+                &source.id,
+                &format!("file:{label}"),
+                "references",
+                "could not be read, not scanned",
+            )?;
+        }
+        if unreadable.len() > 20 {
+            index.add_gap(
+                &source.id,
+                "source:unreadable",
+                "references",
+                &format!(
+                    "{} more file(s) could not be read and were not scanned",
+                    unreadable.len() - 20
+                ),
+            )?;
+        }
+        if truncated {
+            index.add_gap(&source.id, "source", "references", "the folder has more files or bytes than one scan reads; later files were not scanned")?;
         }
     }
     index.commit()?;
@@ -2563,4 +2609,76 @@ pub fn codeowners_match(entries: &[CodeownersEntry], path: &str) -> Option<(usiz
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::answer::{render, DEFAULT_BYTES};
+    use crate::asset_index::references::FileSeen;
+    use crate::asset_index::Asker;
+
+    #[test]
+    fn rescan_records_unreadable_and_too_large_overflow_and_keeps_source_gaps_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        for (name, text) in [
+            (
+                "workflow_settings.yaml",
+                "defaultProject: acme-core\ndefaultDataset: sales\n",
+            ),
+            (
+                "definitions/stg_orders.sqlx",
+                "config { type: \"table\" }\nSELECT 1 AS order_id\n",
+            ),
+        ] {
+            let path = project.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut index = AssetIndex::open(dir.path().join("index.json"), None).unwrap();
+        ingest_dataform(&mut index, &project, None, false, &[]).unwrap();
+
+        let fake = Walk {
+            files: vec![FileSeen {
+                path: "definitions/stg_orders.sqlx".into(),
+                size: 10,
+                sha256: "abc".into(),
+                kind: "sqlx".into(),
+                generated: false,
+                scanned: true,
+            }],
+            references: Vec::new(),
+            too_large: (0..25).map(|i| format!("aaa_big_{i:02}.sql")).collect(),
+            unreadable: vec!["aaa_secret.sql".into()],
+            truncated: true,
+        };
+        rescan_references_with(&mut index, |_, _, _, _| fake.clone()).unwrap();
+
+        let gaps: BTreeMap<(String, String), String> = index
+            .gaps(&[])
+            .into_iter()
+            .map(|g| ((g.scope.clone(), g.what.clone()), g.reason.clone()))
+            .collect();
+        let gap = |scope: &str| gaps[&(scope.to_string(), "references".to_string())].clone();
+        assert_eq!(gap("file:aaa_secret.sql"), "could not be read, not scanned");
+        assert!(gap("source:too_large").contains("5 more file(s) larger than 2 MB"));
+        assert!(gap("source").contains("more files or bytes"));
+        assert!(gaps.contains_key(&("file:aaa_big_19.sql".into(), "references".into())));
+        assert!(!gaps.contains_key(&("file:aaa_big_20.sql".into(), "references".into())));
+
+        let answer = Asker::new(&index, "redact", None)
+            .references("stg_orders", None, true, false, 0)
+            .unwrap_or_else(|e| panic!("refused: {}", e.message));
+        let out = render(&answer, DEFAULT_BYTES);
+        let whats: Vec<&str> = out["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["what"].as_str().unwrap())
+            .collect();
+        assert_eq!(whats[0], "references in source", "{whats:?}");
+        assert_eq!(whats[1], "references in source:too_large", "{whats:?}");
+        assert!(whats.contains(&"more reference gaps"), "{whats:?}");
+    }
 }

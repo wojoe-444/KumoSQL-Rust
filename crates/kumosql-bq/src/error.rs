@@ -36,9 +36,14 @@ pub enum BqError {
     #[error("BigQuery rejected the query: {0}")]
     Rejected(String),
 
-    /// BigQuery answered a request with an error.
+    /// BigQuery answered a request with an error. `reason` is the first `error.errors[].reason`
+    /// (else `error.status`), such as `bytesBilledLimitExceeded`; empty when BigQuery gave none.
     #[error("{message}")]
-    Api { status: u16, message: String },
+    Api {
+        status: u16,
+        message: String,
+        reason: String,
+    },
 
     /// The dry-run estimate is over the byte cap, so the query was not run.
     #[error(
@@ -60,6 +65,34 @@ pub enum BqError {
     /// Local state (`state.json`) could not be written.
     #[error("could not save settings: {0}")]
     State(String),
+}
+
+impl BqError {
+    /// Whether this is a refusal over the byte cap: the dry-run estimate over the cap
+    /// ([`BqError::OverCap`]), or BigQuery's own `bytesBilledLimitExceeded` when a job would bill
+    /// more than its `maximumBytesBilled`, told by its reason or, when BigQuery gave none, by its
+    /// message. Such a query must not be retried in another form: it would be refused again.
+    pub fn is_byte_cap(&self) -> bool {
+        match self {
+            BqError::OverCap { .. } => true,
+            BqError::Api {
+                message, reason, ..
+            } => reason.eq_ignore_ascii_case("bytesBilledLimitExceeded") || byte_cap_text(message),
+            BqError::Rejected(message) => byte_cap_text(message),
+            _ => false,
+        }
+    }
+}
+
+/// Whether BigQuery's error text reports the bytes-billed limit.
+fn byte_cap_text(message: &str) -> bool {
+    let text = message.to_lowercase();
+    text.contains("bytesbilledlimitexceeded")
+        || text.contains("bytes billed")
+        || text.contains("maximumbytesbilled")
+        || text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == "cap")
 }
 
 impl From<BqError> for kumosql_core::KumoError {

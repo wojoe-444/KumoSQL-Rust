@@ -1193,3 +1193,140 @@ fn a_ci_check_needs_no_index() {
         true
     );
 }
+
+#[test]
+fn the_check_fails_when_a_root_is_missing_or_a_workbook_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let renames = resolve_pairs(
+        None,
+        &pairs(&["acme-core.sales.orders", "orders_v2"]),
+        None,
+        false,
+    )
+    .unwrap();
+
+    // a folder that is gone was not searched: the check cannot pass over it
+    let missing = dir.path().join("does_not_exist");
+    let result = check(
+        &renames,
+        std::slice::from_ref(&missing),
+        &[],
+        &[],
+        CheckOptions::default(),
+    );
+    assert_eq!(result["passed"], false);
+    assert_eq!(result["check"], "incomplete");
+    assert!(result["answer"]
+        .as_str()
+        .unwrap()
+        .starts_with("incomplete: 1 path(s) could not be searched"));
+    assert!(result["not_searched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["reason"].as_str().unwrap().contains("gone")));
+    assert!(result["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().unwrap().contains("not_searched")));
+    let text = render_check(&result, 50);
+    assert!(text.starts_with("CHECK FAILED"), "{text}");
+    assert!(!text.contains("CHECK PASSED") && text.contains("not searched"));
+
+    // a workbook that cannot be read may still name an old table
+    let repo = dir.path().join("repo");
+    write_files(
+        &repo,
+        &[
+            (
+                "models/a.sql",
+                "select * from `acme-core.sales.orders_v2`\n",
+            ),
+            ("bad.twb", "not xml <<<"),
+        ],
+    );
+    let result = check(
+        &renames,
+        std::slice::from_ref(&repo),
+        &[],
+        &[],
+        CheckOptions::default(),
+    );
+    assert_eq!(result["passed"], false);
+    assert_eq!(result["check"], "incomplete");
+    assert!(result["not_searched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["reason"].as_str().unwrap().contains("workbook not read")));
+    let text = render_check(&result, 50);
+    assert!(text.starts_with("CHECK FAILED") && !text.contains("CHECK PASSED"));
+
+    // old references and a path not searched together: both are counted
+    write_files(
+        &repo,
+        &[("models/b.sql", "select * from `acme-core.sales.orders`\n")],
+    );
+    let result = check(&renames, &[repo], &[], &[], CheckOptions::default());
+    assert_eq!(result["check"], "old references left");
+    assert!(
+        result["answer"]
+            .as_str()
+            .unwrap()
+            .ends_with("; 1 path(s) not searched"),
+        "{}",
+        result["answer"]
+    );
+    // a long list of paths not searched is cut to the limit, with the rest counted
+    let many: Vec<PathBuf> = (0..4)
+        .map(|i| dir.path().join(format!("gone{i}")))
+        .collect();
+    let result = check(&renames, &many, &[], &[], CheckOptions::default());
+    assert!(render_check(&result, 2).contains("  ... 2 more (see --json)"));
+}
+
+#[test]
+fn the_plan_puts_source_gaps_first_and_renders_unknown() {
+    let repo = build();
+    {
+        let mut index = AssetIndex::open(&repo.index, None).unwrap();
+        let sid = index.sources()[0].id.clone();
+        for i in 0..25 {
+            index
+                .add_gap(
+                    &sid,
+                    &format!("file:aaa_big_{i:02}.sql"),
+                    "references",
+                    "larger than 2 MB, not scanned",
+                )
+                .unwrap();
+        }
+        index
+            .add_gap(
+                &sid,
+                "source",
+                "references",
+                "the folder has more files or bytes than one scan reads; later files were not scanned",
+            )
+            .unwrap();
+        index.commit().unwrap();
+    }
+    let plan = plan_of(
+        &repo,
+        &["acme-core.sales.orders", "orders_v2"],
+        PlanOptions::default(),
+    );
+    let whats: Vec<&str> = plan["unknown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(whats[0], "references in source", "{whats:?}");
+    assert!(whats.contains(&"6 more reference gap(s)"), "{whats:?}");
+    assert!(whats.contains(&"files outside the ingested folders"));
+    let text = render_plan(&plan, 50);
+    assert!(text.contains("\nunknown:\n"), "{text}");
+    assert!(text.contains("  ? references in source: the folder has more files"));
+}

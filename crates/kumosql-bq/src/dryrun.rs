@@ -629,11 +629,28 @@ const PAGE_SIZE: usize = 10_000;
 const POLL_TIMEOUT_MS: &str = "30000";
 
 fn api_error(response: &HttpResponse) -> BqError {
+    let error = response.body.get("error");
+    let first = error
+        .and_then(|e| e.get("errors"))
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        .filter(|first| first.is_object());
+    let text = |value: Option<&Value>, key: &str| {
+        value
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     BqError::Api {
         status: response.status,
         message: response
             .error_message()
+            .or_else(|| text(first, "message"))
             .unwrap_or_else(|| format!("BigQuery returned HTTP {}", response.status)),
+        reason: text(first, "reason")
+            .or_else(|| text(error, "status"))
+            .unwrap_or_default(),
     }
 }
 
@@ -1432,6 +1449,67 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, BqError::Api { status: 403, .. }));
         assert_eq!(error.to_string(), "Quota exceeded");
+        assert!(!error.is_byte_cap());
+    }
+
+    #[test]
+    fn a_bytes_billed_limit_refusal_is_told_by_its_reason_or_its_text() {
+        let refused = |body: Value| {
+            let mock = MockTransport::new();
+            mock.on(
+                HttpMethod::Post,
+                "/jobs",
+                200,
+                planned(schema(&[("a", "INT64")]), "1"),
+            );
+            mock.on(HttpMethod::Post, "/queries", 400, body);
+            run_bounded_query(
+                "SELECT 1",
+                "bill",
+                None,
+                &mock,
+                "tok",
+                &options(1 << 20, 10),
+            )
+            .unwrap_err()
+        };
+        // the reason BigQuery gives, whatever the message says
+        let error = refused(json!({"error": {"message": "Custom limit error",
+                                             "errors": [{"reason": "bytesBilledLimitExceeded"}]}}));
+        assert!(
+            matches!(&error, BqError::Api { status: 400, reason, .. } if reason == "bytesBilledLimitExceeded")
+        );
+        assert_eq!(error.to_string(), "Custom limit error");
+        assert!(error.is_byte_cap());
+        // no reason: the message tells it
+        let error = refused(
+            json!({"error": {"message": "Query exceeded limit for bytes billed: 10000000."}}),
+        );
+        assert!(matches!(&error, BqError::Api { reason, .. } if reason.is_empty()));
+        assert!(error.is_byte_cap());
+        // the reason falls back to error.status, the message to the first error's
+        let error = refused(json!({"error": {"status": "INVALID_ARGUMENT",
+                                             "errors": [{"message": "inner"}]}}));
+        assert!(
+            matches!(&error, BqError::Api { reason, message, .. } if reason == "INVALID_ARGUMENT" && message == "inner")
+        );
+        assert!(!error.is_byte_cap());
+        // another refusal is not one; words that only contain "cap" are not either
+        let error = refused(
+            json!({"error": {"message": "Capacity exceeded for escaped capital",
+                                             "errors": [{"reason": "invalidQuery"}]}}),
+        );
+        assert!(!error.is_byte_cap());
+        assert!(BqError::OverCap {
+            estimated: 10,
+            cap: 1
+        }
+        .is_byte_cap());
+        assert!(BqError::Rejected("maximumBytesBilled is too low".into()).is_byte_cap());
+        assert!(!BqError::Rejected("Syntax error".into()).is_byte_cap());
+        assert!(
+            !BqError::InvalidInput("the byte cap must be at least 1 byte".into()).is_byte_cap()
+        );
     }
 
     #[test]

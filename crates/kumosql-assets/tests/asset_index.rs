@@ -1191,3 +1191,66 @@ fn a_bounded_answer_pages_its_main_list() {
         "2"
     );
 }
+
+#[test]
+fn readers_and_writers_under_hide_count_distinct_principals_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rows: Vec<Value> = (1..=5)
+        .map(|i| {
+            job(
+                &format!("r{i}"),
+                &format!("2026-11-2{i}T10:00:00Z"),
+                "acme-bi",
+                &format!("reader{i}@acme.example"),
+                &["acme-core.sales.orders"],
+                None,
+                "SELECT",
+                "",
+            )
+        })
+        .collect();
+    rows.extend((1..=5).map(|i| {
+        job(
+            &format!("w{i}"),
+            &format!("2026-11-2{i}T11:00:00Z"),
+            "acme-bi",
+            &format!("writer{i}@acme.example"),
+            &["acme-core.raw.orders_raw"],
+            Some("acme-core.sales.orders"),
+            "CREATE_TABLE_AS_SELECT",
+            "",
+        )
+    }));
+    let jobs_file = dir.path().join("jobs.jsonl");
+    let text: Vec<String> = rows.iter().map(Value::to_string).collect();
+    std::fs::write(&jobs_file, text.join("\n") + "\n").unwrap();
+    let mut index = AssetIndex::open(dir.path().join("index.json"), None).unwrap();
+    I::ingest_jobs(
+        &mut index,
+        Some(&jobs_file),
+        "",
+        &["acme-core".into(), "acme-bi".into()],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let asker = Asker::new(&index, "hide", Some(now()));
+
+    let readers = shown(
+        asker.readers("acme-core.sales.orders", None, false, true, 0),
+        DEFAULT_BYTES,
+    );
+    assert!(readers.get("readers").is_none());
+    assert_eq!(readers["counts"]["observed_readers"], 5);
+    assert_eq!(
+        readers["by_project"],
+        json!([{"project": "acme-bi", "readers": 5, "jobs": 5}])
+    );
+    assert!(!readers.to_string().contains('@'));
+
+    let writers = shown(asker.writers("acme-core.sales.orders", 0), DEFAULT_BYTES);
+    assert_eq!(writers["counts"]["observed_writers"], 5);
+    let observed = writers["observed_writers"].as_array().unwrap();
+    assert_eq!(observed.len(), 5);
+    assert!(observed.iter().all(|w| w.get("principal").is_none()));
+    assert!(!writers.to_string().contains('@'));
+}

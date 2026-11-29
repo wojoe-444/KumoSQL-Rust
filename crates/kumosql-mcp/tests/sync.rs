@@ -682,6 +682,62 @@ fn an_asset_index_file_answers_with_no_project_loaded() {
     );
 }
 
+#[test]
+fn readers_under_hide_count_each_distinct_reader_per_project() {
+    // KumoSQL #971: under `principals: hide` five readers stay five, counted but never shown.
+    let outside = TempDir::new().unwrap();
+    let jobs = outside.path().join("jobs.jsonl");
+    let rows: Vec<String> = (1..=5)
+        .map(|i| {
+            json!({"job_id": format!("r{i}"), "creation_time": format!("2026-11-2{i}T10:00:00Z"),
+                   "project_id": "acme-bi", "user_email": format!("reader{i}@acme.example"),
+                   "statement_type": "SELECT", "total_bytes_billed": 10, "query": "",
+                   "referenced_tables": [{"project_id": "acme-core", "dataset_id": "sales", "table_id": "orders"}]})
+            .to_string()
+        })
+        .collect();
+    std::fs::write(&jobs, rows.join("\n") + "\n").unwrap();
+    let file = outside.path().join("assets.json");
+    {
+        let mut index = kumosql_assets::asset_index::AssetIndex::open(&file, None).unwrap();
+        kumosql_assets::asset_index::ingest::ingest_jobs(
+            &mut index,
+            Some(&jobs),
+            "",
+            &["acme-core".into(), "acme-bi".into()],
+            &Default::default(),
+        )
+        .unwrap();
+        index.commit().unwrap();
+    }
+    let settings = Settings {
+        profiles_dir: outside.path().join("profiles"),
+        ..Settings::default()
+    };
+    let given = Inputs {
+        asset_index: Some(file),
+        data_dir: Some(outside.path().join("home")),
+        ..Inputs::default()
+    };
+    let server = Server::new(Session::with_inputs(settings, Options::default(), given));
+    let reply = server
+        .handle(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "readers",
+                        "arguments": {"table": "acme-core.sales.orders", "principals": "hide"}}}),
+        )
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let hidden: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(hidden.get("readers").is_none(), "{hidden}");
+    assert_eq!(hidden["counts"]["observed_readers"], 5, "{hidden}");
+    assert_eq!(
+        hidden["by_project"],
+        json!([{"project": "acme-bi", "readers": 5, "jobs": 5}])
+    );
+    assert!(!text(&hidden).contains('@'), "{hidden}");
+}
+
 // ------------------------------------------------------------------ check_malloy
 
 #[test]

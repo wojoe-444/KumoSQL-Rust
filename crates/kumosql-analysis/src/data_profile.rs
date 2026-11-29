@@ -774,6 +774,14 @@ impl<'t> BigQueryExecutor<'t> {
             billed: None,
         }
     }
+
+    /// The byte cap must be above 0; nothing is sent to BigQuery otherwise.
+    pub fn check_cap(&self) -> Result<(), ProfileError> {
+        if self.byte_cap == 0 {
+            return Err(invalid("max_bytes must be above 0"));
+        }
+        Ok(())
+    }
 }
 
 fn bq_nodes(fields: &[kumosql_bq::Field]) -> Vec<Node> {
@@ -815,6 +823,7 @@ impl Executor for BigQueryExecutor<'_> {
     }
 
     fn run(&mut self, sql: &str) -> Result<Vec<BTreeMap<String, Json>>, ProfileError> {
+        self.check_cap()?;
         kumosql_sql::validate_readonly_query(sql).map_err(|e| invalid(e.to_string()))?;
         let options = kumosql_bq::BoundedQueryOptions {
             byte_cap: self.byte_cap,
@@ -829,9 +838,14 @@ impl Executor for BigQueryExecutor<'_> {
             self.token,
             &options,
         )
-        .map_err(|e| match e {
-            kumosql_bq::BqError::OverCap { .. } => ProfileError::ByteCapExceeded(e.to_string()),
-            other => invalid(other.to_string()),
+        // A refusal over the cap, the dry run's or BigQuery's own bytesBilledLimitExceeded, stops
+        // the profile: retrying it column by column or exactly would only be refused again.
+        .map_err(|e| {
+            if e.is_byte_cap() {
+                ProfileError::ByteCapExceeded(e.to_string())
+            } else {
+                invalid(e.to_string())
+            }
         })?;
         self.estimated = Some(self.estimated.unwrap_or(0) + run.estimated_bytes.unwrap_or(0));
         self.billed = Some(self.billed.unwrap_or(0) + run.bytes_billed.unwrap_or(0));
