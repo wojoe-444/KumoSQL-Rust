@@ -179,7 +179,7 @@ pub struct GitCall {
     pub had_stderr: bool,
 }
 
-/// A bounded record of the git calls of one operation (`kumosql ui --diagnose-repo`).
+/// A bounded record of the git calls of one operation.
 #[derive(Debug, Clone, Default)]
 pub struct GitTrace(Arc<Mutex<(Vec<GitCall>, usize)>>);
 

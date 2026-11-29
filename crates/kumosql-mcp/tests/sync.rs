@@ -551,7 +551,7 @@ fn reconcile_summary_sums_up_a_saved_result_and_never_runs_a_query() {
     assert!(one["answer"].as_str().unwrap().starts_with(
         "orders vs stg_orders on order_id: 995 joined rows, 980 matched, 12 explained by rules, 3 unexplained"
     ));
-    assert!(text(&one["next"]).contains("--include-samples --dry-run"));
+    assert!(text(&one["next"]).contains("plan_reconcile"));
     let samples = ask(
         &p,
         "reconcile_summary",
@@ -1387,37 +1387,34 @@ fn an_unexpected_failure_says_where_it_was_raised_and_logs_it_to_ui_log() {
 }
 
 #[test]
-fn stdout_carries_only_json_rpc_and_no_cache_answers() {
-    use std::io::{BufRead, Write};
+fn serve_writes_json_rpc_without_saving_a_cache_when_disabled() {
+    use std::io::Write;
     let (project, outside) = dataform(SMALL);
     let home = outside.path().join("home");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kumosql-mcp"))
-        .arg(project.path())
-        .args(["--no-cache", "--warm-wait", "60", "--offline"])
-        .env("KUMOSQL_HOME", &home)
-        .env_remove("KUMOSQL_SCHEMA_FETCH")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the server starts");
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "trace_column", "arguments": {"table": "report", "column": "total"}}})).unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
-        )
-        .unwrap();
-    }
-    drop(child.stdin.take());
-    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    let lines: Vec<String> = stdout.lines().map_while(Result::ok).collect();
-    let _ = child.wait();
-    let replies: Vec<Value> = lines
-        .iter()
-        .map(|l| serde_json::from_str(l).expect("every stdout line is a JSON-RPC message"))
+    let mut options = options(project.path());
+    options.no_cache = true;
+    options.cache_dir = Some(home.join("mcp-cache"));
+    let session = Session::with_inputs(
+        settings(project.path(), outside.path()),
+        options,
+        inputs(outside.path()),
+    );
+    session.start();
+    let mut input = Vec::new();
+    writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "trace_column", "arguments": {"table": "report", "column": "total"}}})).unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
+    )
+    .unwrap();
+
+    let mut output = Vec::new();
+    kumosql_mcp::serve(&Server::new(session), input.as_slice(), &mut output).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let replies: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every output line is a JSON-RPC message"))
         .collect();
     assert_eq!(
         replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
@@ -1427,7 +1424,7 @@ fn stdout_carries_only_json_rpc_and_no_cache_answers() {
         serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(answer["column"], "p.ds.report.total", "{answer}");
     assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 24);
-    assert!(!home.join("mcp-cache").exists(), "--no-cache saves nothing");
+    assert!(!home.join("mcp-cache").exists(), "no_cache saves nothing");
 }
 
 #[test]

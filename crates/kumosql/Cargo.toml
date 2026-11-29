@@ -1,0 +1,29 @@
+[package]
+name = "kumosql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Rust library for GoogleSQL evaluation, equivalence proofs, verified rewrites, and BigQuery and Dataform lineage, impact, and data analysis"
+
+[features]
+default = []
+bigquery = ["kumosql-bq/reqwest-transport", "kumosql-mcp?/bigquery"]
+mcp = ["dep:kumosql-mcp"]
+
+[dependencies]
+kumosql-analysis.workspace = true
+kumosql-assets.workspace = true
+kumosql-bq.workspace = true
+kumosql-core.workspace = true
+kumosql-duckdb.workspace = true
+kumosql-eval.workspace = true
+kumosql-mcp = { workspace = true, optional = true }
+kumosql-pipeline.workspace = true
+kumosql-prover.workspace = true
+kumosql-refactor.workspace = true
+kumosql-rewrite.workspace = true
+kumosql-sql.workspace = true
+kumosql-types.workspace = true

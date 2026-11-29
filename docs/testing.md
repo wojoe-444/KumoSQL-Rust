@@ -4,11 +4,11 @@ Run the same workspace checks as [Rust CI](../.github/workflows/ci.yml) from the
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
 ```
 
-To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the CLI, MCP, browser server, and libraries with local data and mocked services. The UI smoke test can also exercise an installed browser. See [UI smoke tests](ui.md#smoke-test) and the [Windows build notes](../README.md#windows).
+To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
 
 ## Shared prover canary
 

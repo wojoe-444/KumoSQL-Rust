@@ -13,10 +13,6 @@ default = ["bigquery"]
 # server still answers every offline question and says "not checked" for anything that needs BigQuery.
 bigquery = ["kumosql-bq/reqwest-transport"]
 
-[[bin]]
-name = "kumosql-mcp"
-path = "src/main.rs"
-
 [dependencies]
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
@@ -36,7 +32,6 @@ sha2.workspace = true
 hex.workspace = true
 similar.workspace = true
 chrono.workspace = true
-clap.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

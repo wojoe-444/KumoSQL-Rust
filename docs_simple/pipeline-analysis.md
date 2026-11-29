@@ -1,11 +1,5 @@
 # Follow your data
 
-A pipeline report shows which tables read from other tables and where their columns come from. Give KumoSQL a local copy of your project.
+Your Rust program can open a Dataform project or a folder of SQL files. KumoSQL can trace where a column gets its values and show which downstream tables could be affected by a change.
 
-```sh
-kumosql pipeline-report path/to/project -o report.json
-```
-
-Before dropping a column, ask for an impact report with `--assess drop_column --target PROJECT.DATASET.TABLE.COLUMN`. Check which readers the report found and where the trace ends. Other repositories and scheduled jobs may use the same data. You can supply job SQL and a list of outside readers to extend the report.
-
-See the [full pipeline guide](../docs/pipeline-analysis.md) for these inputs and the [change reports guide](../docs/cost-and-change-reports.md) to compare two project versions.
+See [project analysis and lineage](../docs/pipeline-analysis.md) for the Rust API.

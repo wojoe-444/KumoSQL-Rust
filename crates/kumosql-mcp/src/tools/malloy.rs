@@ -242,7 +242,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if report.unknown.len() > 4 {
         answer.unknown(
             format!("{} more parts of the model", report.unknown.len() - 4),
-            "not read; kumosql check-malloy PATH lists them all",
+            "not read; pipeline::malloy_check::check_path lists them all",
         );
     }
     if report

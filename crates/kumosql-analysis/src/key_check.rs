@@ -1,10 +1,7 @@
-//! `key-check`: is this a key? Duplicate groups, NULLs and, for a proposed join, its fan-out, in
+//! Check a key for duplicate groups, NULLs and, for a proposed join, its fan-out, in
 //! one read-only query.
 //!
-//! ```text
-//! kumosql key-check proj.ds.orders --key order_id
-//! kumosql key-check proj.ds.orders --key customer_id --join proj.ds.customers --on customer_id=id
-//! ```
+//! Use [`plan_key_check`] to inspect the query or [`key_check`] to execute it.
 //!
 //! It is `join_profile` plus duplicate groups: the same SQL ([`crate::join_sql`]) groups each side
 //! by its key once (`lg`, `rg`) and reads every number from those groups, so each table is read

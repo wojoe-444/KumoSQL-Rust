@@ -206,7 +206,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if saved.is_none() {
         answer.unknown(
             "value statistics",
-            "no saved data profile; profile_table table=... project=... run=true (or kumosql profile-table) reads the table to make one",
+            "no saved data profile; profile_table table=... project=... run=true reads the table to make one",
         );
     }
     answer.summary = summary(
