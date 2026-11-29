@@ -667,6 +667,35 @@ impl Boundary {
     /// The consumers that read `key` (and `column`, when given).
     pub fn readers(&self, pipeline: &Pipeline, key: &str, column: Option<&str>) -> Readers {
         let mut out = Readers::default();
+        for producer in self.producers.values() {
+            for sql in &producer.sqls {
+                let script = kumosql_sql::analyse_script(&sql.text);
+                let query = script
+                    .final_query_with_temps()
+                    .map(|query| kumosql_sql::query_to_sql(&query));
+                let reads = query
+                    .as_deref()
+                    .ok_or(())
+                    .and_then(|text| sql_reads(pipeline, text, key, column));
+                match reads {
+                    Ok(Some(columns)) => {
+                        out.items.push(OutsideReader {
+                            consumer: producer.label(),
+                            kind: producer.kind.clone(),
+                            how: "reads (SQL)".into(),
+                            evidence: sql.path.clone(),
+                            columns,
+                        });
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(()) => out.unknown.push((
+                        producer.label(),
+                        format!("its SQL {} could not be traced", sql.path),
+                    )),
+                }
+            }
+        }
         let short: String = key
             .split('.')
             .rev()
@@ -686,40 +715,19 @@ impl Boundary {
         for consumer in &self.spec.consumers {
             let mut found = false;
             if let Some(sql) = &consumer.sql {
-                match pipeline.trace_sql(&sql.text) {
-                    Ok(draft) => {
-                        let reads: Vec<&ColumnRef> = draft
-                            .traced
-                            .consumed
-                            .iter()
-                            .filter(|c| c.table == key)
-                            .collect();
-                        let touches = draft.traced.tables.iter().any(|t| t.key == key);
-                        let cols: Vec<String> = reads
-                            .iter()
-                            .map(|c| c.column.clone())
-                            .collect::<BTreeSet<_>>()
-                            .into_iter()
-                            .collect();
-                        let hit = match column {
-                            Some(c) => {
-                                cols.iter().any(|x| x.eq_ignore_ascii_case(c))
-                                    || (touches && draft.traced.opaque.is_some())
-                            }
-                            None => touches,
-                        };
-                        if hit {
-                            found = true;
-                            out.items.push(OutsideReader {
-                                consumer: consumer.name.clone(),
-                                kind: consumer.kind.clone(),
-                                how: "reads (SQL)".into(),
-                                evidence: sql.path.clone(),
-                                columns: cols,
-                            });
-                        }
+                match sql_reads(pipeline, &sql.text, key, column) {
+                    Ok(Some(columns)) => {
+                        found = true;
+                        out.items.push(OutsideReader {
+                            consumer: consumer.name.clone(),
+                            kind: consumer.kind.clone(),
+                            how: "reads (SQL)".into(),
+                            evidence: sql.path.clone(),
+                            columns,
+                        });
                     }
-                    Err(_) => out.unknown.push((
+                    Ok(None) => {}
+                    Err(()) => out.unknown.push((
                         consumer.name.clone(),
                         format!("its SQL {} could not be traced", sql.path),
                     )),
@@ -870,6 +878,31 @@ impl Boundary {
             "producer": self.producer_of(&key).map(|p| json!({"by": p.label(), "sql": p.sqls.iter().map(|s| s.path.clone()).collect::<Vec<_>>()})),
         })
     }
+}
+
+fn sql_reads(
+    pipeline: &Pipeline,
+    sql: &str,
+    key: &str,
+    column: Option<&str>,
+) -> std::result::Result<Option<Vec<String>>, ()> {
+    let draft = pipeline.trace_sql(sql).map_err(|_| ())?;
+    let touches = draft.traced.tables.iter().any(|t| t.key == key);
+    let columns: BTreeSet<_> = draft
+        .traced
+        .consumed
+        .iter()
+        .filter(|c| c.table == key)
+        .map(ColumnRef::dotted)
+        .collect();
+    let matched = match column {
+        Some(column) => {
+            columns.iter().any(|c| c.eq_ignore_ascii_case(column))
+                || (touches && draft.traced.opaque.is_some())
+        }
+        None => touches,
+    };
+    Ok(matched.then(|| columns.into_iter().collect()))
 }
 
 #[cfg(test)]

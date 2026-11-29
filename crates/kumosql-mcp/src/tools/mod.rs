@@ -16,6 +16,7 @@ use crate::answer::clip;
 use crate::registry::Tool;
 
 pub mod assets;
+mod boundary;
 pub mod check_query;
 pub mod clean;
 pub mod compare;

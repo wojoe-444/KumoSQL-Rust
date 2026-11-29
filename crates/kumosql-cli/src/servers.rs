@@ -204,6 +204,9 @@ pub struct McpArgs {
     /// Folder of Malloy files whose source primary_key states the grain of its table; read only, repeatable.
     #[arg(long, value_name = "DIR")]
     pub malloy: Vec<PathBuf>,
+    /// YAML or JSON with the producers and consumers outside the project. Only read.
+    #[arg(long, value_name = "FILE")]
+    pub boundary: Option<PathBuf>,
     /// A job folder (one SQL script per scheduled job plus a jobs.yaml manifest) or a BigQuery job-history export (JSON, JSON lines or CSV): its statements are loaded as models beside the project, so lineage continues from a declaration into the job step that writes its table. Repeatable. Nothing is contacted.
     #[arg(long = "job-sql", value_name = "PATH")]
     pub job_sql: Vec<PathBuf>,
@@ -286,6 +289,9 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         kumosql_assets::asset_index::AssetIndex::open_read_only(path)
             .map_err(|e| fail(format!("--asset-index: {e}")))?;
     }
+    if let Some(path) = &args.boundary {
+        kumosql_pipeline::boundary::read_boundary_file(path).or_fail("--boundary")?;
+    }
     check_job_sql(
         &args.job_sql,
         args.root.is_some() || args.git.is_some(),
@@ -336,6 +342,7 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         job_sql: args.job_sql.clone(),
         fetch_views_billed: args.fetch_views_billed,
         asset_index: args.asset_index.clone(),
+        boundary: args.boundary.clone(),
         principals: args.principals.clone(),
         rules: args.rules.clone(),
         reconcile_results: args.reconcile_results.clone(),

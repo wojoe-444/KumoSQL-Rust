@@ -51,7 +51,9 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         ColumnRef::with_path(key.as_str(), name.as_str(), path.clone())
     };
     if !p.is_model(&key) {
-        return Ok(source_column(p, &column));
+        let mut answer = source_column(p, &column);
+        super::boundary::trace(p, [&column], &mut answer);
+        return Ok(answer);
     }
     let trace = p.pipeline.trace_column(&column);
     let records = p.records();
@@ -218,6 +220,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if let Some(file) = p.file_of(&key) {
         answer.next(format!("Open {file} where {name} is computed."));
     }
+    super::boundary::trace(p, &trace.sources, &mut answer);
     Ok(answer)
 }
 

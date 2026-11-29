@@ -42,6 +42,9 @@ struct Cli {
     /// Folder of Malloy files whose source primary_key states the grain of its table; read-only, repeatable.
     #[arg(long)]
     malloy: Vec<PathBuf>,
+    /// YAML or JSON with the producers and consumers outside the project. Read only.
+    #[arg(long, value_name = "FILE")]
+    boundary: Option<PathBuf>,
     /// A job folder (one SQL script per scheduled job plus a jobs.yaml manifest) or a BigQuery job-history export (JSON, JSON lines or CSV): its statements are loaded as models beside the project, so lineage continues from a declaration into the job step that writes its table. Repeatable. Nothing is contacted.
     #[arg(long = "job-sql", value_name = "PATH")]
     job_sql: Vec<PathBuf>,
@@ -139,6 +142,12 @@ fn main() {
             std::process::exit(2);
         }
     }
+    if let Some(path) = &cli.boundary {
+        if let Err(error) = kumosql_pipeline::boundary::read_boundary_file(path) {
+            eprintln!("kumosql-mcp: --boundary: {error}");
+            std::process::exit(2);
+        }
+    }
     if !cli.job_sql.is_empty() {
         if cli.root.is_none() {
             eprintln!("kumosql-mcp: --job-sql needs a project");
@@ -183,6 +192,7 @@ fn main() {
         job_sql: cli.job_sql.clone(),
         fetch_views_billed: cli.fetch_views_billed,
         asset_index: cli.asset_index.clone(),
+        boundary: cli.boundary.clone(),
         principals: cli.principals.clone(),
         rules: cli.rules.clone(),
         reconcile_results: cli.reconcile_results.clone(),
