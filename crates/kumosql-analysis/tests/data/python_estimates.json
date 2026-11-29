@@ -1,0 +1,547 @@
+[
+ {
+  "stats": "python_stats_lookup.json.gz",
+  "label": "lookup",
+  "sql": "SELECT COUNT(*) FROM company AS c, movie_company AS mc, movie_link AS ml WHERE c.id = mc.company_id AND mc.movie_id = ml.movie_id AND c.name = 'big'",
+  "estimates": [
+   {
+    "fold": true,
+    "subset": [
+     "c"
+    ],
+    "estimate": 1.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "mc"
+    ],
+    "estimate": 600.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "ml"
+    ],
+    "estimate": 534.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "c",
+     "mc"
+    ],
+    "estimate": 60.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "mc",
+     "ml"
+    ],
+    "estimate": 534.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "c",
+     "mc",
+     "ml"
+    ],
+    "estimate": 480.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c"
+    ],
+    "estimate": 1.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "mc"
+    ],
+    "estimate": 600.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "ml"
+    ],
+    "estimate": 534.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c",
+     "mc"
+    ],
+    "estimate": 39.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "mc",
+     "ml"
+    ],
+    "estimate": 534.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c",
+     "mc",
+     "ml"
+    ],
+    "estimate": 34.71
+   }
+  ],
+  "plans": {
+   "fold_cout": 540.0,
+   "fold_hash": 1796.0,
+   "plain_cout": 73.71000000000001,
+   "plain_hash": 1287.71
+  }
+ },
+ {
+  "stats": "python_stats_chain.json.gz",
+  "label": "chain",
+  "sql": "SELECT COUNT(*) FROM kind_type AS kt, title AS t, movie_companies AS mc WHERE kt.id = t.kind_id AND t.id = mc.movie_id AND kt.kind = 'movie' AND t.year > 2000",
+  "estimates": [
+   {
+    "fold": true,
+    "subset": [
+     "kt"
+    ],
+    "estimate": 1.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "mc"
+    ],
+    "estimate": 349.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "t"
+    ],
+    "estimate": 380.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "kt",
+     "t"
+    ],
+    "estimate": 38.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "mc",
+     "t"
+    ],
+    "estimate": 221.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "kt",
+     "mc",
+     "t"
+    ],
+    "estimate": 190.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "kt"
+    ],
+    "estimate": 1.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "mc"
+    ],
+    "estimate": 349.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "t"
+    ],
+    "estimate": 380.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "kt",
+     "t"
+    ],
+    "estimate": 100.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "mc",
+     "t"
+    ],
+    "estimate": 239.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "kt",
+     "mc",
+     "t"
+    ],
+    "estimate": 62.89473684210526
+   }
+  ],
+  "plans": {
+   "fold_cout": 228.0,
+   "fold_hash": 1035.0,
+   "plain_cout": 162.89473684210526,
+   "plain_hash": 1093.8947368421052
+  }
+ },
+ {
+  "stats": "python_stats_sampled.json.gz",
+  "label": "star",
+  "sql": "SELECT COUNT(*) FROM users AS u, posts AS p, comments AS c, votes AS v WHERE p.owner = u.id AND c.user_id = u.id AND v.post_id = p.id AND u.rep > 10 AND c.score = 0 AND p.title LIKE 'a%'",
+  "estimates": [
+   {
+    "fold": true,
+    "subset": [
+     "c"
+    ],
+    "estimate": 460.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p"
+    ],
+    "estimate": 615.2
+   },
+   {
+    "fold": true,
+    "subset": [
+     "u"
+    ],
+    "estimate": 205.26666666666668
+   },
+   {
+    "fold": true,
+    "subset": [
+     "v"
+    ],
+    "estimate": 1500.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "c",
+     "u"
+    ],
+    "estimate": 292.29520731120726
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 446.648800602854
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "v"
+    ],
+    "estimate": 906.6196526610645
+   },
+   {
+    "fold": true,
+    "subset": [
+     "c",
+     "p",
+     "u"
+    ],
+    "estimate": 774.532556665304
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 656.5573266991418
+   },
+   {
+    "fold": true,
+    "subset": [
+     "c",
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 1500.5517501086147
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c"
+    ],
+    "estimate": 460.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p"
+    ],
+    "estimate": 615.2
+   },
+   {
+    "fold": false,
+    "subset": [
+     "u"
+    ],
+    "estimate": 205.26666666666668
+   },
+   {
+    "fold": false,
+    "subset": [
+     "v"
+    ],
+    "estimate": 1500.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c",
+     "u"
+    ],
+    "estimate": 358.21963066051137
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 500.77226858509715
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "v"
+    ],
+    "estimate": 1203.4714882103458
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c",
+     "p",
+     "u"
+    ],
+    "estimate": 810.6303253219512
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 979.6247518344892
+   },
+   {
+    "fold": false,
+    "subset": [
+     "c",
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 1585.7777698368743
+   }
+  ],
+  "plans": {
+   "fold_cout": 2567.379514085126,
+   "fold_hash": 7599.346138648793,
+   "plain_cout": 2754.627725819337,
+   "plain_hash": 8078.060971117596
+  }
+ },
+ {
+  "stats": "python_stats_sampled.json.gz",
+  "label": "active user",
+  "sql": "SELECT COUNT(*) FROM users AS u, posts AS p WHERE p.owner = u.id AND u.id = 0",
+  "estimates": [
+   {
+    "fold": true,
+    "subset": [
+     "p"
+    ],
+    "estimate": 1000.0000000000001
+   },
+   {
+    "fold": true,
+    "subset": [
+     "u"
+    ],
+    "estimate": 3.466666666666667
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 202.5216681866282
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p"
+    ],
+    "estimate": 1000.0000000000001
+   },
+   {
+    "fold": false,
+    "subset": [
+     "u"
+    ],
+    "estimate": 3.466666666666667
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 258.68276143230463
+   }
+  ],
+  "plans": {
+   "fold_cout": 202.5216681866282,
+   "fold_hash": 1209.4550015199618,
+   "plain_cout": 258.68276143230463,
+   "plain_hash": 1265.616094765638
+  }
+ },
+ {
+  "stats": "python_stats_sampled.json.gz",
+  "label": "no sampled row passes",
+  "sql": "SELECT COUNT(*) FROM users AS u, posts AS p, votes AS v WHERE p.owner = u.id AND v.post_id = p.id AND p.title = 'zz'",
+  "estimates": [
+   {
+    "fold": true,
+    "subset": [
+     "p"
+    ],
+    "estimate": 8.3
+   },
+   {
+    "fold": true,
+    "subset": [
+     "u"
+    ],
+    "estimate": 300.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "v"
+    ],
+    "estimate": 1500.0
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 8.3
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "v"
+    ],
+    "estimate": 3.5183165266106453
+   },
+   {
+    "fold": true,
+    "subset": [
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 3.5183165266106453
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p"
+    ],
+    "estimate": 8.3
+   },
+   {
+    "fold": false,
+    "subset": [
+     "u"
+    ],
+    "estimate": 300.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "v"
+    ],
+    "estimate": 1500.0
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "u"
+    ],
+    "estimate": 2.741971096512031
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "v"
+    ],
+    "estimate": 4.618815851761475
+   },
+   {
+    "fold": false,
+    "subset": [
+     "p",
+     "u",
+     "v"
+    ],
+    "estimate": 1.5258625982700678
+   }
+  ],
+  "plans": {
+   "fold_cout": 7.036633053221291,
+   "fold_hash": 1830.6732661064425,
+   "plain_cout": 4.267833694782099,
+   "plain_hash": 1826.351775887806
+  }
+ }
+]

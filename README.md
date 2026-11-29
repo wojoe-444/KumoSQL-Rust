@@ -12,6 +12,8 @@ A Rust port of [KumoSQL](https://github.com/wojoe-444/KumoSQL) for deterministic
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate dependency graph and feature map.
 
+The `kumosql_analysis::joinorder` library reads Python's versioned gzip statistics and earlier Rust JSON statistics. `collect_statistics_with` supports Python-style sampling and exact rows for frequent unique keys. `try_to_sql` applies a join plan to the original query and reports when a rewrite could change its meaning.
+
 ## Building & Testing
 
 ```sh
