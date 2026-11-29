@@ -240,6 +240,19 @@ pub fn workspace() -> kumosql_refactor::Workspace {
 
 // ---------------------------------------------------------------------------------- BigQuery
 
+/// `--max-bytes` of the data commands: a whole number of bytes above 0, refused when the command
+/// line is read (even for local files), so a cap of 0 or less never reaches BigQuery.
+pub fn positive_max_bytes(text: &str) -> Result<u64, String> {
+    let n: i128 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("--max-bytes must be a whole number of bytes, not {text:?}"))?;
+    if n <= 0 {
+        return Err("--max-bytes must be above 0".into());
+    }
+    u64::try_from(n).map_err(|_| "--max-bytes is too large".into())
+}
+
 /// The one door to BigQuery: built only for a command given an explicit `--project` (or
 /// `--planner-project`), with the byte cap of Settings unless `--max-bytes` overrides it.
 pub fn warehouse(max_bytes: Option<u64>) -> Result<kumosql_mcp::Warehouse, Failure> {

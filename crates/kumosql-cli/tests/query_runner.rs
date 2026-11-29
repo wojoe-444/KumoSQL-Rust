@@ -690,6 +690,40 @@ fn bigquery_refusals_map_to_their_exit_codes() {
         5,
         "byte_cap",
     );
+    // KumoSQL #971: a long non-ASCII error and output path stay within --summary-bytes, the
+    // newline included
+    let out_dir = env.path(&"東京_".repeat(20));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out_file = out_dir.join("résultat.json");
+    let fake = FakeBigQuery::start(Box::new(|_, path, _| {
+        if path.ends_with("/jobs") {
+            (200, planned("100", "PRECISE", "SELECT"))
+        } else {
+            (
+                400,
+                json!({"error": {"message": format!("エラー: {}", "東京é".repeat(120)),
+                                   "errors": [{"reason": "invalidQuery"}]}}),
+            )
+        }
+    }));
+    let run = fake.run(
+        &env,
+        &[
+            "q",
+            "run",
+            &sql,
+            "--project",
+            "p",
+            "-o",
+            out_file.to_str().unwrap(),
+            "--summary-bytes",
+            "1000",
+        ],
+    );
+    let s = failed(&run, 2, "sql");
+    assert!(run.stdout.len() <= 1000, "{} bytes", run.stdout.len());
+    assert_eq!(s["summary_truncated"], true, "{s}");
+    assert!(!s["error"]["message"].as_str().unwrap().is_empty());
     // nothing listening: a network error
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());

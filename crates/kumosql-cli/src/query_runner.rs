@@ -1817,10 +1817,78 @@ fn column_stats(name: &str, type_name: &str, values: &[&Q]) -> Q {
     entry
 }
 
-/// `summary` as one line of at most `cap` bytes: head rows go first, then top values, then column
-/// statistics, then the lists of notes. What was left out is counted in `summary_omitted`.
+/// The string at `path` in `summary` (`["error", "message"]` is the message of the error map).
+fn field_text(summary: &Q, path: &[&str]) -> Option<String> {
+    let mut at = summary;
+    for key in path {
+        at = at.get(key)?;
+    }
+    match at {
+        Q::Str(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn set_field_text(summary: &mut Q, path: &[&str], text: String) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut at = summary;
+    for key in parents {
+        match at.get_mut(key) {
+            Some(next) => at = next,
+            None => return,
+        }
+    }
+    at.set(last, text);
+}
+
+/// Cut the string at `path` to the longest prefix (binary search) that keeps the whole summary
+/// within `limit` bytes, or, on a first pass (`max_field_bytes > 0`), keeps the field's own JSON
+/// within `max_field_bytes`, so one huge field does not wipe out the others.
+fn fit_field(summary: &mut Q, path: &[&str], limit: usize, max_field_bytes: usize) {
+    let size = |s: &Q| s.dump(true).len();
+    let Some(text) = field_text(summary, path) else {
+        return;
+    };
+    if text.is_empty() || size(summary) <= limit {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    let mut best = String::new();
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let candidate = if mid == chars.len() {
+            text.clone()
+        } else if mid > 3 {
+            clip(&text, mid)
+        } else {
+            chars[..mid].iter().collect()
+        };
+        set_field_text(summary, path, candidate.clone());
+        let fits = size(summary) <= limit
+            || (max_field_bytes > 0
+                && Q::Str(candidate.clone()).dump(true).len() <= max_field_bytes);
+        if fits {
+            best = candidate;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    set_field_text(summary, path, best);
+}
+
+/// `summary` as one line of at most `cap` bytes, the newline after it included: head rows go
+/// first, then top values, then column statistics, then the lists of notes, then string fields
+/// too long to fit (the output path, the job id, the error message). What was left out is counted
+/// in `summary_omitted`.
 fn fit(summary: &mut Q, cap: usize) -> String {
     let size = |s: &Q| s.dump(true).len();
+    let cap = cap.saturating_sub(1); // the line's newline
     if size(summary) <= cap {
         return summary.dump(true);
     }
@@ -1892,6 +1960,14 @@ fn fit(summary: &mut Q, cap: usize) -> String {
             summary.set("output", clip(&output, 200));
         }
     }
+    // Text outside ASCII is written escaped (up to 12 bytes a character), so a clipped path or
+    // message can still be over: the first pass leaves each field some room, the second is the
+    // hard cap.
+    fit_field(summary, &["output"], cap, 160);
+    fit_field(summary, &["job_id"], cap, 80);
+    fit_field(summary, &["error", "message"], cap, 0);
+    fit_field(summary, &["output"], cap, 0);
+    fit_field(summary, &["job_id"], cap, 0);
     summary.dump(true)
 }
 
@@ -2371,8 +2447,42 @@ mod tests {
             ),
         );
         let line = fit(&mut big, 1000);
-        assert!(line.len() <= 1000, "{}", line.len());
+        assert!(line.len() < 1000, "{}", line.len());
         assert!(line.contains("\"summary_truncated\": true"));
+    }
+
+    #[test]
+    fn the_byte_cap_holds_with_non_ascii_error_path_and_job_id() {
+        // escaped, each of these characters takes 6 or 12 bytes
+        let mut summary = base_summary()
+            .with("exit_code", EXIT_SQL)
+            .with(
+                "error",
+                Q::map()
+                    .with("kind", "sql")
+                    .with("message", "東京é😀".repeat(100)),
+            )
+            .with(
+                "output",
+                format!("C:\\{}result.json", "日本語フォルダ\\".repeat(25)),
+            )
+            .with("job_id", format!("job_{}", "あ".repeat(100)));
+        let line = fit(&mut summary, 1000);
+        assert!(line.is_ascii());
+        assert!(
+            line.len() < 1000,
+            "{} bytes and a newline: {line}",
+            line.len()
+        );
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["summary_truncated"], true);
+        assert!(!parsed["error"]["message"].as_str().unwrap().is_empty());
+        assert!(!parsed["output"].as_str().unwrap().is_empty());
+        // the newline counts: a line exactly at the cap is cut
+        let mut exact = base_summary().with("output", "x".repeat(50));
+        let size = exact.dump(true).len();
+        assert!(!fit(&mut exact.clone(), size + 1).contains("summary_truncated"));
+        assert!(fit(&mut exact, size).contains("\"summary_truncated\": true"));
     }
 
     #[test]

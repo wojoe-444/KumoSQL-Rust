@@ -1621,14 +1621,16 @@ impl Planner<'_> {
         if self.options.edit_generated && written.iter().any(|f| f.generated) {
             warnings.push("generated files are edited by hand (--edit-generated): regenerate them when you can".to_string());
         }
-        let mut unknown: Vec<Value> = self
-            .index
-            .gaps(&[])
-            .into_iter()
-            .filter(|g| g.what == "references")
+        let gap_rows = self.index.reference_gaps();
+        let mut unknown: Vec<Value> = gap_rows
+            .iter()
             .take(20)
             .map(|g| json!({"what": format!("references in {}", g.scope), "reason": g.reason}))
             .collect();
+        if gap_rows.len() > 20 {
+            unknown.push(json!({"what": format!("{} more reference gap(s)", gap_rows.len() - 20),
+                                "reason": "more unscanned or unreadable files in the index were omitted from this list"}));
+        }
         unknown.push(json!({"what": "files outside the ingested folders",
                             "reason": "only the files the index searched are planned; --check searches the same folders again, so a reference added since the index read them is caught there"}));
         let roots = index_roots(self.index);
@@ -2346,9 +2348,12 @@ pub fn check(
     let (books_left, book_problems) =
         workbooks_left(&found_books.into_values().collect::<Vec<_>>(), renames);
     not_searched.extend(book_problems);
+    // A path that could not be searched (a folder that is gone, an unreadable file or workbook,
+    // a search cut short) may still hold an old name, so the check cannot pass over it.
     let passed = left.is_empty()
         && (options.ignore_generated || generated.is_empty())
-        && (options.ignore_workbooks || books_left.is_empty());
+        && (options.ignore_workbooks || books_left.is_empty())
+        && not_searched.is_empty();
     let counted = left.len()
         + if options.ignore_generated {
             0
@@ -2360,17 +2365,39 @@ pub fn check(
         } else {
             books_left.len()
         };
-    let answer = if passed {
-        format!(
-            "clean: no reference to the old name(s) is left in {files} file(s) under {} folder(s)",
-            roots.len()
+    let (check_status, answer) = if passed {
+        (
+            "clean",
+            format!(
+                "clean: no reference to the old name(s) is left in {files} file(s) under {} folder(s)",
+                roots.len()
+            ),
+        )
+    } else if counted == 0 {
+        let first = &not_searched[0];
+        (
+            "incomplete",
+            format!(
+                "incomplete: {} path(s) could not be searched ({}: {})",
+                not_searched.len(),
+                first.get("path").map(s_of).unwrap_or_default(),
+                s_of(&first["reason"])
+            ),
         )
     } else {
-        format!(
-            "{counted} old reference(s) left: {} in files, {} in generated files, {} workbook data source(s)",
-            left.len(),
-            generated.len(),
-            books_left.len()
+        let unsearched = if not_searched.is_empty() {
+            String::new()
+        } else {
+            format!("; {} path(s) not searched", not_searched.len())
+        };
+        (
+            "old references left",
+            format!(
+                "{counted} old reference(s) left: {} in files, {} in generated files, {} workbook data source(s){unsearched}",
+                left.len(),
+                generated.len(),
+                books_left.len()
+            ),
         )
     };
     let mut next = Vec::new();
@@ -2383,8 +2410,11 @@ pub fn check(
     if !books_left.is_empty() && !options.ignore_workbooks {
         next.push("change each workbook with the command listed under workbooks (or plan with --edit-workbooks); --ignore-workbooks lets the check pass over them".into());
     }
+    if !not_searched.is_empty() {
+        next.push("fix the missing or unreadable paths listed under not_searched (or pass --root for the moved folder) and run --check again".into());
+    }
     json!({
-        "check": if passed { "clean" } else { "old references left" },
+        "check": check_status,
         "passed": passed,
         "answer": answer,
         "renames": renames.iter().map(|r| json!({"old": r.old, "new": r.new_name()})).collect::<Vec<_>>(),
@@ -2659,6 +2689,15 @@ pub fn render_plan(plan: &Value, limit: usize) -> String {
         lines.push("warnings:".into());
         lines.extend(warnings.iter().map(|w| format!("  ! {}", s_of(w))));
     }
+    if let Some(unknown) = plan["unknown"].as_array().filter(|a| !a.is_empty()) {
+        lines.push(String::new());
+        lines.push("unknown:".into());
+        lines.extend(
+            unknown
+                .iter()
+                .map(|u| format!("  ? {}: {}", s_of(&u["what"]), s_of(&u["reason"]))),
+        );
+    }
     lines.push(String::new());
     lines.push("folders:".into());
     if let Some(locations) = plan["locations"].as_object() {
@@ -2788,6 +2827,12 @@ pub fn render_check(result: &Value, limit: usize) -> String {
                 .take(limit)
                 .map(|n| format!("  {}: {}", s_of(&n["path"]), s_of(&n["reason"]))),
         );
+        if not_searched.len() > limit {
+            lines.push(format!(
+                "  ... {} more (see --json)",
+                not_searched.len() - limit
+            ));
+        }
     }
     if let Some(roots) = result["searched"]["roots"]
         .as_object()

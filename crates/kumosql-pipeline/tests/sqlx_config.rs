@@ -420,3 +420,133 @@ fn bad_commands_say_what_is_wrong() {
         assert!(error.contains(message), "{command}: {error}");
     }
 }
+
+// ------------------------------------------------------------------ KumoSQL #971
+
+#[test]
+fn negated_type_filters_do_not_unlock_assertion_files() {
+    for where_ in [
+        "type != assertion",
+        "type not in (assertion)",
+        "not (type = assertion)",
+        "type != assertion or tags has \"dq\"",
+        "type not in (assertion) or tags has \"dq\"",
+        "not (type = assertion) or tags has \"dq\"",
+    ] {
+        let command = format!("tags += \"finance\" where {where_}");
+        assert!(
+            !parse_command(&command, false).unwrap().names_assertions(),
+            "{where_}"
+        );
+        let result = edit(ASSERTION.as_bytes(), &command);
+        assert_eq!(
+            (result.status.as_str(), result.category.as_str()),
+            ("skipped", "assertion"),
+            "{where_}: {}",
+            result.reason
+        );
+    }
+    for where_ in [
+        "type = assertion",
+        "type in (table, assertion)",
+        "not (type != assertion)",
+    ] {
+        let command = format!("tags += \"finance\" where {where_}");
+        assert!(
+            parse_command(&command, false).unwrap().names_assertions(),
+            "{where_}"
+        );
+        let result = edit(ASSERTION.as_bytes(), &command);
+        assert_eq!(result.status, "changed", "{where_}: {}", result.reason);
+    }
+}
+
+#[test]
+fn apply_saved_plan_rejects_backslashes_drives_and_escaping_paths() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join("definitions")).unwrap();
+    let inside = "config { type: \"table\" }\nSELECT 1\n";
+    std::fs::write(root.join("definitions/a.sqlx"), inside).unwrap();
+    let outside = dir.path().join("outside.sqlx");
+    std::fs::write(&outside, "config { type: \"table\" }\nSELECT 2\n").unwrap();
+    let outside_bytes = std::fs::read(&outside).unwrap();
+    let sha = |data: &[u8]| hex::encode(Sha256::digest(data));
+    let command = parse_command("tags += \"x\"", false).unwrap();
+    let outside_after = edit_file(&outside_bytes, "outside.sqlx", &command, 3).sha256_after;
+    let saved = |path: &str, before: &str, after: &str| {
+        serde_json::json!({"kind": PLAN_KIND, "version": PLAN_VERSION, "command": "tags += \"x\"",
+                           "files": [{"path": path, "sha256": before, "sha256_after": after}]})
+    };
+    let drive = dir
+        .path()
+        .components()
+        .next()
+        .and_then(|c| match c {
+            std::path::Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "C:".into());
+    for bad in [
+        "..\\outside.sqlx".to_string(),
+        "definitions\\a.sqlx".to_string(),
+        "definitions\\..\\..\\outside.sqlx".to_string(),
+        "C:definitions/a.sqlx".to_string(),
+        format!("{drive}\\outside.sqlx"),
+        "D:/outside.sqlx".to_string(),
+        "/outside.sqlx".to_string(),
+        "definitions/../../outside.sqlx".to_string(),
+        "./definitions/a.sqlx".to_string(),
+        "definitions//a.sqlx".to_string(),
+        "definitions/a.sqlx\0".to_string(),
+        String::new(),
+    ] {
+        let (written, _) =
+            apply_saved_plan(&root, &saved(&bad, &sha(&outside_bytes), &outside_after)).unwrap();
+        assert_eq!(written.len(), 1, "{bad:?}");
+        assert!(
+            !written[0].ok && written[0].reason.contains("not a path inside the project"),
+            "{bad:?}: {:?}",
+            written[0]
+        );
+        assert_eq!(std::fs::read(&outside).unwrap(), outside_bytes, "{bad:?}");
+    }
+
+    // a plain path inside the project is still applied
+    let inside_after = edit_file(inside.as_bytes(), "definitions/a.sqlx", &command, 3).sha256_after;
+    let (written, _) = apply_saved_plan(
+        &root,
+        &saved("definitions/a.sqlx", &sha(inside.as_bytes()), &inside_after),
+    )
+    .unwrap();
+    assert!(written[0].ok, "{:?}", written[0]);
+
+    // a link inside the project to a file outside it is refused too
+    let link = root.join("definitions/escape.sqlx");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let linked = false;
+    if !linked {
+        return; // no right to make links here (Windows without developer mode)
+    }
+    let (written, _) = apply_saved_plan(
+        &root,
+        &saved(
+            "definitions/escape.sqlx",
+            &sha(&outside_bytes),
+            &outside_after,
+        ),
+    )
+    .unwrap();
+    assert!(
+        !written[0].ok && written[0].reason.contains("not a path inside the project"),
+        "{:?}",
+        written[0]
+    );
+    assert_eq!(std::fs::read(&outside).unwrap(), outside_bytes);
+}

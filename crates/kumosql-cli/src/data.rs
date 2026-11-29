@@ -13,8 +13,8 @@ use kumosql_analysis::reconcile::{self, ReconcileError, ReconcileExecutor};
 use serde_json::{json, Value};
 
 use crate::common::{
-    emit, emit_json, explicit_project, fail, json_text, pairs, split_list, warehouse, Failure,
-    OrFail, Outcome, GATE, OK,
+    emit, emit_json, explicit_project, fail, json_text, pairs, positive_max_bytes, split_list,
+    warehouse, Failure, OrFail, Outcome, GATE, OK,
 };
 
 fn profile_failure(e: ProfileError) -> Failure {
@@ -84,7 +84,7 @@ pub struct ProfileArgs {
     #[arg(long)]
     pub project: Option<String>,
     /// BigQuery byte cap per query (default: Settings).
-    #[arg(long, value_name = "BYTES")]
+    #[arg(long, value_name = "BYTES", value_parser = positive_max_bytes, allow_negative_numbers = true)]
     pub max_bytes: Option<u64>,
     /// Profile a random share of the rows (above 0, at most 100).
     #[arg(long, value_name = "PERCENT")]
@@ -259,7 +259,7 @@ pub struct EngineArgs {
     #[arg(long)]
     pub project: Option<String>,
     /// BigQuery byte cap for the query (default: Settings).
-    #[arg(long, value_name = "BYTES")]
+    #[arg(long, value_name = "BYTES", value_parser = positive_max_bytes, allow_negative_numbers = true)]
     pub max_bytes: Option<u64>,
     /// Print the query and BigQuery's byte estimate; run nothing.
     #[arg(long)]

@@ -987,20 +987,32 @@ pub struct Command {
 
 impl Command {
     /// Whether the where clause names the `assertion` type, which lets assertion files be edited.
+    ///
+    /// Only a clause that selects assertions counts: `type != assertion`, `type not in
+    /// (assertion)` and `not (type = assertion)` exclude them, so they leave assertion files alone
+    /// (while `not (type != assertion)` selects them again).
     pub fn names_assertions(&self) -> bool {
-        fn names(condition: &Condition) -> bool {
+        fn names(condition: &Condition, negated: bool) -> bool {
             match condition {
-                Condition::And(parts) | Condition::Or(parts) => parts.iter().any(names),
-                Condition::Not(inner) => names(inner),
+                Condition::Not(inner) => names(inner, !negated),
+                Condition::And(parts) | Condition::Or(parts) => {
+                    parts.iter().any(|part| names(part, negated))
+                }
                 Condition::Compare {
-                    field, operands, ..
+                    op,
+                    field,
+                    operands,
+                    ..
                 } => {
-                    field.special == "type"
-                        && operands.iter().any(|o| *o == Val::Str("assertion".into()))
+                    if field.special != "type" {
+                        return false;
+                    }
+                    let excludes = negated != (op == "!=");
+                    !excludes && operands.iter().any(|o| *o == Val::Str("assertion".into()))
                 }
             }
         }
-        self.where_.as_ref().is_some_and(names)
+        self.where_.as_ref().is_some_and(|c| names(c, false))
     }
 
     pub fn uses_label_alias(&self) -> bool {
@@ -3040,6 +3052,17 @@ pub fn load_plan(path: &Path) -> Result<Value, String> {
     Ok(saved)
 }
 
+/// Whether a saved plan's `path` is a plain path inside the project, as plans write them: forward
+/// slashes only, no backslash, drive, colon or NUL, not absolute, and no empty, `.` or `..` part.
+fn safe_relative_project_path(relative: &str) -> bool {
+    !relative.is_empty()
+        && !relative.contains(['\\', ':', '\0'])
+        && !relative.starts_with('/')
+        && !relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
 /// Apply a saved plan: each listed file must still have the sha256 it had when planned, and the
 /// command must still give the planned bytes; files not in the plan are not touched.
 pub fn apply_saved_plan(
@@ -3059,14 +3082,24 @@ pub fn apply_saved_plan(
         .flatten()
     {
         let relative = entry.get("path").and_then(Value::as_str).unwrap_or("");
-        if relative.is_empty()
-            || relative.starts_with('/')
-            || relative.split('/').any(|p| p == "..")
-        {
+        if !safe_relative_project_path(relative) {
             out.push(written(relative, false, "not a path inside the project"));
             continue;
         }
         let path = base.join(relative);
+        // the file itself, after every link: a link inside the project to a file outside it is
+        // refused like a path that names one
+        match path.canonicalize() {
+            Ok(resolved) if resolved != base && resolved.starts_with(&base) => {}
+            Ok(_) => {
+                out.push(written(relative, false, "not a path inside the project"));
+                continue;
+            }
+            Err(e) => {
+                out.push(written(relative, false, format!("could not be read ({e})")));
+                continue;
+            }
+        }
         let data = match std::fs::read(&path) {
             Ok(d) => d,
             Err(e) => {

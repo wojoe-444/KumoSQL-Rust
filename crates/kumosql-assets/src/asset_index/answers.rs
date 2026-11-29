@@ -690,8 +690,15 @@ impl<'a> Asker<'a> {
                     &row.kind
                 },
             );
+            // Under `hide` every principal is shown as nothing, so the raw one keeps distinct
+            // principals apart (counted, never shown).
+            let identity = if self.mode == "hide" {
+                Some(row.principal.clone())
+            } else {
+                shown.clone()
+            };
             let item = items
-                .entry((shown.clone(), row.project.clone()))
+                .entry((identity, row.project.clone()))
                 .or_insert(Item {
                     principal: shown,
                     project: row.project.clone(),
@@ -1704,16 +1711,18 @@ impl<'a> Asker<'a> {
         for (what, reason) in problems {
             answer.unknown(what, reason);
         }
-        let mut gaps: Vec<&super::store::GapRow> = self
-            .index
-            .data
-            .gaps
-            .values()
-            .filter(|g| g.what == "references")
-            .collect();
-        gaps.sort_by(|a, b| a.scope.cmp(&b.scope));
-        for gap in gaps.into_iter().take(3) {
+        let gaps = self.index.reference_gaps();
+        for gap in gaps.iter().take(3) {
             answer.unknown(format!("references in {}", gap.scope), gap.reason.clone());
+        }
+        if gaps.len() > 3 {
+            answer.unknown(
+                "more reference gaps",
+                format!(
+                    "{} more reference gap(s) in the index were omitted",
+                    gaps.len() - 3
+                ),
+            );
         }
         let scanned = self.index.data.files.values().filter(|f| f.scanned).count();
         answer.unknown(

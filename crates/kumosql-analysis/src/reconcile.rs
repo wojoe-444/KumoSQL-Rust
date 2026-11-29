@@ -267,6 +267,7 @@ impl ReconcileExecutor for data_profile::BigQueryExecutor<'_> {
     }
 
     fn columns(&mut self, source: &str) -> Result<Vec<Column>, ReconcileError> {
+        self.check_cap()?;
         let sql = format!("SELECT * FROM {source} AS kumo_src");
         readonly(&sql, "the column lookup")?;
         let result = kumosql_bq::dry_run(

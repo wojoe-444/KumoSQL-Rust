@@ -192,3 +192,151 @@ fn store_markdown_and_key_observations() {
     assert!(from_join[1].verdict().starts_with("not a key"));
     let _ = BTreeMap::<String, String>::new();
 }
+
+// ------------------------------------------------------------------ BigQuery byte caps (KumoSQL #971)
+
+mod bigquery_caps {
+    use std::collections::BTreeMap;
+
+    use kumosql_analysis::data_profile::*;
+    use kumosql_bq::transport::HttpMethod;
+    use kumosql_bq::{Field, MockTransport, TokenProvider};
+    use serde_json::{json, Value};
+
+    fn planned() -> Value {
+        json!({"statistics": {"totalBytesProcessed": "1000", "query": {"statementType": "SELECT",
+               "schema": {"fields": [{"name": "x", "type": "INT64"}]}}}})
+    }
+
+    fn schema() -> BTreeMap<String, Vec<Field>> {
+        BTreeMap::from([(
+            "proj.ds.orders".to_string(),
+            vec![Field::new("id", "INT64"), Field::new("customer", "STRING")],
+        )])
+    }
+
+    fn approximate() -> ProfileOptions {
+        ProfileOptions {
+            approximate: true,
+            generated_at: Some("2026-11-28T00:00:00Z".into()),
+            ..ProfileOptions::default()
+        }
+    }
+
+    /// The three forms a real refusal over `maximumBytesBilled` takes: BigQuery's reason with its
+    /// usual message, the reason with any message, and the message alone.
+    fn refusals() -> Vec<Value> {
+        vec![
+            json!({"error": {"message": "Query exceeded limit for bytes billed: 10000000.",
+                             "errors": [{"reason": "bytesBilledLimitExceeded"}]}}),
+            json!({"error": {"message": "Custom limit error",
+                             "errors": [{"reason": "bytesBilledLimitExceeded"}]}}),
+            json!({"error": {"message": "Query exceeded limit for bytes billed: 10000000."}}),
+        ]
+    }
+
+    fn sent(mock: &MockTransport) -> Vec<String> {
+        mock.requests_to("/queries")
+            .iter()
+            .map(|r| {
+                r.body.as_ref().unwrap()["query"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_real_bytes_billed_limit_refusal_stops_without_retrying() {
+        let token: String = "test-token".into();
+        let token: &dyn TokenProvider = &token;
+        for refusal in refusals() {
+            // every query is refused: the first refusal ends the profile, nothing is retried
+            let mock = MockTransport::new();
+            mock.on(HttpMethod::Post, "/jobs", 200, planned());
+            mock.on(HttpMethod::Post, "/queries", 400, refusal.clone());
+            let mut executor =
+                BigQueryExecutor::new("bill-proj", &mock, token, 50_000_000, schema());
+            let error = profile_table("proj.ds.orders", &mut executor, &approximate()).unwrap_err();
+            assert!(
+                matches!(error, ProfileError::ByteCapExceeded(_)),
+                "{refusal}: {error:?}"
+            );
+            assert_eq!(
+                sent(&mock).len(),
+                1,
+                "{refusal}: never retried after a byte-cap refusal"
+            );
+
+            // an earlier error that is not a cap splits the chunk into single columns; the first
+            // of them refused over the cap is not retried exact, and the next is never sent
+            let mock = MockTransport::new();
+            mock.on(HttpMethod::Post, "/jobs", 200, planned());
+            let cap = refusal.clone();
+            mock.set_handler(move |request| {
+                if !request.path().ends_with("/queries") {
+                    return None;
+                }
+                let sql = request.body.as_ref()?["query"].as_str()?.to_string();
+                let body = if sql.contains("`id`") && sql.contains("`customer`") {
+                    json!({"error": {"message": "unsupported expression", "errors": [{"reason": "invalidQuery"}]}})
+                } else {
+                    cap.clone()
+                };
+                Some(Ok(kumosql_bq::transport::HttpResponse::new(400, body)))
+            });
+            let mut executor =
+                BigQueryExecutor::new("bill-proj", &mock, token, 50_000_000, schema());
+            let error = profile_table("proj.ds.orders", &mut executor, &approximate()).unwrap_err();
+            assert!(
+                matches!(error, ProfileError::ByteCapExceeded(_)),
+                "{refusal}: {error:?}"
+            );
+            let queries = sent(&mock);
+            assert_eq!(queries.len(), 2, "{refusal}: {queries:#?}");
+            assert!(queries[0].contains("`customer`") && !queries[1].contains("`customer`"));
+        }
+    }
+
+    #[test]
+    fn another_refusal_is_still_retried_column_by_column() {
+        let token: String = "test-token".into();
+        let token: &dyn TokenProvider = &token;
+        let mock = MockTransport::new();
+        mock.on(HttpMethod::Post, "/jobs", 200, planned());
+        mock.on(
+            HttpMethod::Post,
+            "/queries",
+            400,
+            json!({"error": {"message": "Capacity planning: unsupported expression",
+                             "errors": [{"reason": "invalidQuery"}]}}),
+        );
+        let mut executor = BigQueryExecutor::new("bill-proj", &mock, token, 50_000_000, schema());
+        let error = profile_table("proj.ds.orders", &mut executor, &approximate()).unwrap_err();
+        assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");
+        // the chunk, then each column approximate and exact, then the row count alone
+        assert_eq!(sent(&mock).len(), 6, "{:#?}", sent(&mock));
+    }
+
+    #[test]
+    fn the_byte_cap_must_be_above_zero() {
+        let token: String = "test-token".into();
+        let token: &dyn TokenProvider = &token;
+        let mock = MockTransport::new();
+        let mut executor = BigQueryExecutor::new("bill-proj", &mock, token, 0, schema());
+        let error = executor.check_cap().unwrap_err();
+        assert!(error.to_string().contains("above 0"), "{error}");
+        let error = profile_table("proj.ds.orders", &mut executor, &approximate()).unwrap_err();
+        assert!(
+            matches!(&error, ProfileError::Invalid(m) if m.contains("above 0")),
+            "{error:?}"
+        );
+        assert_eq!(mock.request_count(), 0, "nothing is sent under a cap of 0");
+        assert!(
+            BigQueryExecutor::new("bill-proj", &mock, token, 1, schema())
+                .check_cap()
+                .is_ok()
+        );
+    }
+}
