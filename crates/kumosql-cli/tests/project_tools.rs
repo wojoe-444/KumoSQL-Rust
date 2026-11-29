@@ -769,7 +769,7 @@ fn answer(reply: &Value) -> Value {
 fn mcp_boundary_traces_outside_producers_and_lists_consumers() {
     let env = Env::new();
     env.project("proj");
-    env.source_schema();
+    env.write("schema.json", &json!({"p.raw.orders": {"id": "INT64", "amount": "FLOAT64", "status": "STRING"}, "p.landing.orders_feed": {"id": "INT64"}}).to_string());
     env.write(
         "proj/definitions/orders_feed.sqlx",
         "config { type: \"declaration\", database: \"p\", schema: \"landing\", name: \"orders_feed\", columns: { id: \"key\" } }\n",
@@ -850,7 +850,10 @@ consumers:
         .unwrap()
         .starts_with("unknown"));
     let producer_impact = answer(&replies[4]);
-    assert_eq!(producer_impact["counts"]["outside_readers"], 1);
+    assert_eq!(
+        producer_impact["counts"]["outside_readers"], 1,
+        "{producer_impact}"
+    );
     assert_eq!(
         producer_impact["readers_outside_project"][0]["name"],
         "scheduled_query load_orders"
