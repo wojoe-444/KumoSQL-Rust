@@ -18,6 +18,8 @@
 //! * [`tie_determinism`]: results that depend on how ties are broken;
 //! * [`lift_subqueries`]: inline `FROM` subqueries lifted into CTEs;
 //! * [`containment`]: query containment (bags and sets);
+//! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
+//!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
 //! * [`synthetic`]: seeded synthetic datasets and a pluggable [`QueryRunner`] so an executing
 //!   evaluator (`kumosql-eval`) can confirm or refute results;
 //! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.
@@ -32,6 +34,7 @@ pub mod logic;
 pub mod schema;
 pub mod search;
 pub mod smt;
+pub mod sqlsolver;
 pub mod synthetic;
 pub mod tie_determinism;
 pub mod util;
