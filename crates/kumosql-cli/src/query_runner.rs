@@ -16,7 +16,12 @@
 //! ([`kumosql_types::run_static_checks`]), unknown columns with `--schema-snapshot`, then the free
 //! dry run (statement type, estimate and how exact it is) and the byte cap; the run itself carries
 //! `maximumBytesBilled`. `--file NAME=FILE` runs the same path offline on local CSV/TSV/JSON
-//! tables with the pure-Rust evaluator instead.
+//! tables with the pure-Rust evaluator instead, and `--duckdb PATH` on a local DuckDB database
+//! file (opened read-only) through the opt-in `duckdb` command-line program, with the BigQuery SQL
+//! translated for it: see [`duckdb`], which other commands can use to run their own read-only
+//! queries the same way.
+
+pub(crate) mod duckdb;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
@@ -44,13 +49,15 @@ Exit codes (q run):
   0   success (a --dry-run that planned is a success too)
   1   other: the results file could not be written, or an unexpected error
   2   SQL error: it does not parse, is not one read-only SELECT, a pre-flight check found an
-      error, or BigQuery (or the local evaluator) rejected it
+      error, it uses something --duckdb cannot translate, or BigQuery (or the local evaluator
+      or DuckDB) rejected it
   3   auth: no credentials, credentials refused, or access denied
   4   network: BigQuery could not be reached, timed out, or is busy (HTTP 5xx, rate or quota
       limits); the same query may work later
   5   byte cap: the dry-run estimate is over --max-bytes, or BigQuery refused the run under
       maximumBytesBilled
-  64  usage: a bad option, a missing or unreadable SQL file, or no billing project
+  64  usage: a bad option, a missing or unreadable SQL file, or no billing project (with
+      --duckdb: no DuckDB command-line program, or a database file it cannot open)
 
 stdout is exactly one line of ASCII JSON (the summary) on success and on failure; stderr is
 empty on success and one line on failure. READ-ONLY: anything but one SELECT is refused.
@@ -58,7 +65,8 @@ empty on success and one line on failure. READ-ONLY: anything but one SELECT is 
 Examples:
   kumosql q run query.sql -o result.json --project my-billing-project
   kumosql q run - --dry-run < query.sql
-  kumosql q run query.sql --summarize --file orders=orders.csv";
+  kumosql q run query.sql --summarize --file orders=orders.csv
+  kumosql q run query.sql --summarize --duckdb local.duckdb";
 
 /// BigQuery accepts GoogleSQL query text up to 1,024 KB.
 pub const MAX_SQL_CHARS: usize = 1_000_000;
@@ -181,6 +189,12 @@ pub struct RunArgs {
     /// Run offline on local files instead of BigQuery: NAME=FILE (.csv, .tsv, .json, .jsonl) makes table NAME; repeatable. The pure-Rust evaluator runs the query.
     #[arg(long = "file", value_name = "NAME=FILE")]
     pub files: Vec<String>,
+    /// Run on a local DuckDB database file instead of BigQuery (opened read-only; :memory: for none). Needs the DuckDB command-line program, 1.0 or newer (--duckdb-cli, KUMOSQL_DUCKDB_CLI, or duckdb on PATH). The BigQuery SQL is translated; a query with no sound translation is refused.
+    #[arg(long, value_name = "PATH", conflicts_with = "files")]
+    pub duckdb: Option<String>,
+    /// The DuckDB command-line program for --duckdb (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH).
+    #[arg(long, value_name = "PATH", requires = "duckdb")]
+    pub duckdb_cli: Option<PathBuf>,
     /// Column list in INFORMATION_SCHEMA.COLUMNS shape (CSV or JSON lines): unknown and ambiguous columns are caught before any request.
     #[arg(long, value_name = "FILE")]
     pub schema_snapshot: Option<PathBuf>,
@@ -1052,28 +1066,30 @@ fn snapshot_check(
 
 /// What planning learned. `bytes_accuracy` is `exact`, `upper_bound`, `lower_bound` or `unknown`,
 /// or `None` without an estimate.
-struct Plan {
-    columns: Vec<(String, String)>,
-    estimated_bytes: Option<u64>,
-    bytes_accuracy: Option<String>,
-    statement_type: Option<String>,
-    check: &'static str,
+pub(crate) struct Plan {
+    pub(crate) columns: Vec<(String, String)>,
+    pub(crate) estimated_bytes: Option<u64>,
+    pub(crate) bytes_accuracy: Option<String>,
+    pub(crate) statement_type: Option<String>,
+    pub(crate) check: &'static str,
 }
 
-struct QResult {
-    columns: Vec<(String, String)>,
-    rows: Vec<Vec<Q>>,
-    total_rows: Option<u64>,
-    truncated: bool,
-    bytes_processed: Option<u64>,
-    bytes_billed: Option<u64>,
-    job_id: Option<String>,
-    cache_hit: Option<bool>,
+/// A result: columns as `(name, type)`, the rows kept, and how many there were in all.
+pub(crate) struct QResult {
+    pub(crate) columns: Vec<(String, String)>,
+    pub(crate) rows: Vec<Vec<Q>>,
+    pub(crate) total_rows: Option<u64>,
+    pub(crate) truncated: bool,
+    pub(crate) bytes_processed: Option<u64>,
+    pub(crate) bytes_billed: Option<u64>,
+    pub(crate) job_id: Option<String>,
+    pub(crate) cache_hit: Option<bool>,
 }
 
 enum Runner {
     BigQuery(BigQueryRunner),
     Local(LocalRunner),
+    DuckDb(duckdb::DuckDbRunner),
 }
 
 impl Runner {
@@ -1081,13 +1097,14 @@ impl Runner {
         match self {
             Runner::BigQuery(_) => "bigquery",
             Runner::Local(_) => "local",
+            Runner::DuckDb(_) => "duckdb",
         }
     }
 
     fn max_bytes(&self) -> Option<u64> {
         match self {
             Runner::BigQuery(r) => Some(r.max_bytes),
-            Runner::Local(_) => None,
+            Runner::Local(_) | Runner::DuckDb(_) => None,
         }
     }
 
@@ -1095,6 +1112,7 @@ impl Runner {
         match self {
             Runner::BigQuery(r) => r.plan(sql),
             Runner::Local(r) => r.plan(sql),
+            Runner::DuckDb(r) => r.plan(sql),
         }
     }
 
@@ -1102,6 +1120,7 @@ impl Runner {
         match self {
             Runner::BigQuery(r) => r.run(sql, max_rows),
             Runner::Local(r) => r.run(sql, max_rows),
+            Runner::DuckDb(r) => r.run(sql, max_rows),
         }
     }
 }
@@ -2015,6 +2034,13 @@ fn size_words(count: u64) -> String {
 }
 
 fn make_runner(args: &RunArgs) -> Result<Runner, QError> {
+    if let Some(database) = &args.duckdb {
+        return Ok(Runner::DuckDb(duckdb::DuckDbRunner::open(
+            database,
+            args.duckdb_cli.as_deref(),
+            args.timeout,
+        )?));
+    }
     if !args.files.is_empty() {
         return Ok(Runner::Local(LocalRunner::open(&args.files)?));
     }
@@ -2080,7 +2106,9 @@ fn execute(args: &RunArgs, summary: &mut Q, checks: &mut Checks) -> Result<(), Q
         // first in the list, so a cut summary keeps them
         checks.warnings.extend(stdin_warnings(&sql, &piping_shell));
     }
-    let local = matches!(runner, Runner::Local(_));
+    // the offline backends run the parsed query, so it must parse; BigQuery's dry run decides
+    // for a query the parser cannot read
+    let local = !matches!(runner, Runner::BigQuery(_));
     let tree = preflight(
         &sql,
         !args.no_preflight,
@@ -2088,7 +2116,18 @@ fn execute(args: &RunArgs, summary: &mut Q, checks: &mut Checks) -> Result<(), Q
         local,
         checks,
     )?;
-    let plan = runner.plan(&sql)?;
+    let text = match (&runner, &tree) {
+        (Runner::DuckDb(_), Some(statement)) => duckdb::translate(statement).map_err(|what| {
+            sql_error(format!(
+                "the DuckDB backend cannot run this query without changing its meaning: it uses {what}"
+            ))
+        })?,
+        _ => sql.clone(),
+    };
+    let plan = runner.plan(&text)?;
+    if let Runner::DuckDb(duck) = &mut runner {
+        checks.not_checked.append(&mut duck.notes);
+    }
     checks.checked.push(plan.check.to_string());
     let statement = plan
         .statement_type
@@ -2156,7 +2195,7 @@ fn execute(args: &RunArgs, summary: &mut Q, checks: &mut Checks) -> Result<(), Q
         })?;
     }
     let max_rows = usize::try_from(args.max_rows).unwrap_or(usize::MAX);
-    let result = runner.run(&sql, max_rows)?;
+    let result = runner.run(&text, max_rows)?;
     let meta = Q::map()
         .with("row_count", result.rows.len())
         .with("total_rows", result.total_rows)
