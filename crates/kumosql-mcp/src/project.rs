@@ -59,6 +59,8 @@ pub struct Inputs {
     /// `--asset-index FILE`: the asset index the asset tools read (opened read-only); without it
     /// they read an index built in memory from the loaded project (its code only).
     pub asset_index: Option<PathBuf>,
+    /// `--boundary FILE`: declared producers and consumers outside the loaded project.
+    pub boundary: Option<PathBuf>,
     /// `--principals`: how job-history principals are shown (`show`, `redact` or `hide`; empty is
     /// `redact`).
     pub principals: String,
@@ -170,6 +172,16 @@ impl Project {
     pub fn with_inputs(mut self, inputs: Arc<Inputs>) -> Self {
         self.inputs = inputs;
         self
+    }
+
+    pub fn boundary(&self) -> Option<Arc<Result<kumosql_pipeline::boundary::Boundary, String>>> {
+        use kumosql_pipeline::boundary::{build_boundary, read_boundary_file};
+        let path = self.inputs.boundary.as_ref()?;
+        Some(self.memo("boundary", || {
+            read_boundary_file(path)
+                .and_then(|spec| build_boundary(spec, &self.pipeline))
+                .map_err(|error| error.to_string())
+        }))
     }
 
     /// Where an unexpected failure is logged (`ui.log` in the data folder, never in the project).

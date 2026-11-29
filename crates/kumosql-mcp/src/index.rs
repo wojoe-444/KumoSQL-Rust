@@ -330,6 +330,7 @@ impl Session {
         extra.extend(self.options.source_schema.clone());
         extra.extend(self.options.column_attributes.clone());
         extra.extend(self.settings.schema_snapshot.clone());
+        extra.extend(self.inputs.boundary.clone());
         // the job folders and histories are part of what the index is built from
         extra.extend(kumosql_pipeline::job_sql::job_files(&self.inputs.job_sql));
         let folders: Vec<PathBuf> = self
