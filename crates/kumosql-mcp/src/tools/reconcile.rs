@@ -850,7 +850,7 @@ fn read_result(path: &Path) -> Result<(Value, &'static str), String> {
         .map_err(|_| "it is not JSON".to_string())?;
     match kind_of(&data) {
         Some(kind) => Ok((data, kind)),
-        None => Err("it is not a saved reconciliation or rules-check result".into()),
+        None => Err("it is not a result from the reconciliation or rules-check APIs".into()),
     }
 }
 
