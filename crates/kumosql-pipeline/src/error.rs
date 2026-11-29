@@ -31,6 +31,12 @@ pub enum PipelineError {
     /// A boundary file cannot be used.
     #[error("boundary error: {0}")]
     Boundary(String),
+    /// More than one warehouse table matches a short report-impact target.
+    #[error("ambiguous report-impact table {reference:?}; use one of {candidates:?}")]
+    AmbiguousReportTable {
+        reference: String,
+        candidates: Vec<String>,
+    },
 
     /// An argument was out of range or malformed (an unknown change kind, a bad threshold).
     #[error("invalid input: {0}")]

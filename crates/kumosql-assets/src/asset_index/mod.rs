@@ -26,9 +26,11 @@
 
 pub mod answers;
 pub mod ingest;
+pub mod openmetadata;
 pub mod principals;
 pub mod references;
 pub mod rename;
+pub mod reports;
 pub mod store;
 
 pub use answers::{parse_since, Asker};

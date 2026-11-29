@@ -4,8 +4,8 @@
 //! column or table, walking what the pipeline analysis already knows: the models that read the
 //! target (from column consumption, so a column used only in a filter, join or grouping is found
 //! too) and the columns computed from it (lineage). Readers the analysis cannot read are never
-//! dropped: they are listed as [`UnknownReader`]s. Readers outside the pipeline (jobs, dashboards,
-//! unparsed scripts) are invisible here, so [`ChangeImpact::safe_to_delete`] is always `"unknown"`.
+//! dropped: they are listed as [`UnknownReader`]s. Callers can supply evidence about additional
+//! readers. [`ChangeImpact::safe_to_delete`] is always `"unknown"`.
 //!
 //! Job history adds readers no model declares ([`ObservedReader`]): history names tables, not
 //! columns, so their effect is `may_break` or `may_change`, never `breaks`.
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use crate::boundary::reports::{ReportDependencies, ReportEffect, ReportImpact};
 use crate::error::{PipelineError, Result};
 use crate::graph::{build_query_graph, GraphOptions, ObservedRead};
 use crate::pipeline::{reverse_hops, reverse_index, Pipeline};
@@ -133,7 +134,7 @@ pub struct ObservedReader {
 }
 
 /// The note that goes with `safe_to_delete`.
-pub const SAFE_TO_DELETE_NOTE: &str = "Not claimed. Readers outside the analysed pipeline (query history, dashboards, unparsed operations) are not visible, so an empty result is not evidence of safety.";
+pub const SAFE_TO_DELETE_NOTE: &str = "An empty result does not establish safety. Other readers may exist beyond the pipeline and the supplied external evidence.";
 
 /// The blast radius of one change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +147,9 @@ pub struct ChangeImpact {
     pub unknown: Vec<UnknownReader>,
     pub observed: Vec<ObservedReader>,
     pub observed_checked: bool,
+    /// Report readers identified from caller-supplied declarations, with their evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<ReportImpact>,
     /// The target is a model nothing in the pipeline reads (it may be read outside).
     pub terminal: bool,
     pub complete: bool,
@@ -282,6 +286,27 @@ pub fn assess_change_with(
     observed: &[ObservedRead],
     options: &ImpactOptions,
 ) -> Result<ChangeImpact> {
+    assess_change_with_reports(
+        pipeline,
+        kind,
+        table,
+        column,
+        observed,
+        options,
+        &ReportDependencies::default(),
+    )
+}
+
+/// Assess a change using both pipeline lineage and caller-supplied report reads.
+pub fn assess_change_with_reports(
+    pipeline: &Pipeline,
+    kind: ChangeKind,
+    table: &str,
+    column: Option<&str>,
+    observed: &[ObservedRead],
+    options: &ImpactOptions,
+    reports: &ReportDependencies,
+) -> Result<ChangeImpact> {
     if kind.needs_column() && column.is_none_or(|c| c.trim().is_empty()) {
         return Err(PipelineError::Invalid(format!(
             "{} needs a column",
@@ -293,8 +318,15 @@ pub fn assess_change_with(
     } else {
         column
     };
+    let report_column = column.map(str::trim);
+    let report_table = reports.resolve_table(pipeline, table)?;
     let a = pipeline.analysis();
-    let table = pipeline.resolve(table).unwrap_or_else(|| table.to_string());
+    let table = if !reports.declarations().is_empty() && report_table.split('.').count() == 3 {
+        pipeline.resolve_observed(&report_table)
+    } else {
+        pipeline.resolve(&report_table)
+    }
+    .unwrap_or_else(|| report_table.clone());
     let label = match column {
         Some(c) => format!("{table}.{c}"),
         None => table.clone(),
@@ -400,6 +432,7 @@ pub fn assess_change_with(
                 || readers_index.contains_key(&table)
                 || pipeline.source_schema.contains_key(&table)
                 || pipeline.sources.contains_key(&table)
+                || reports.reads_table(&report_table)
         }
     };
     let mut walk = Walk {
@@ -652,6 +685,28 @@ pub fn assess_change_with(
             }
         }
     }
+    let mut downstream_reports = BTreeMap::new();
+    if !reports.declarations().is_empty() {
+        downstream_reports.extend(
+            walk.unknown
+                .keys()
+                .map(|model| (model.to_ascii_lowercase(), ReportEffect::PossiblyAffected)),
+        );
+        downstream_reports.extend(walk.affected.values().map(|affected| {
+            let effect = if matches!(
+                affected.severity,
+                Severity::Breaks | Severity::BreaksIndirectly
+            ) {
+                ReportEffect::Affected
+            } else {
+                ReportEffect::PossiblyAffected
+            };
+            (affected.model.to_ascii_lowercase(), effect)
+        }));
+    }
+    let report_impact = reports.impacts(&report_table, report_column, &downstream_reports);
+
+    // Record project-wide analysis gaps without treating them as paths to imported reports.
     for (model, c) in &codes {
         if model.is_empty() || walk.affected.contains_key(*model) {
             continue;
@@ -791,6 +846,12 @@ pub fn assess_change_with(
     if !unknown.is_empty() {
         reasons.push("unknown_readers".into());
     }
+    if report_impact
+        .iter()
+        .any(|read| read.effect == ReportEffect::PossiblyAffected)
+    {
+        reasons.push("possible_report_impact".into());
+    }
     if !pipeline.completeness().view("impact") {
         reasons.push("analysis_gaps".into());
     }
@@ -805,6 +866,7 @@ pub fn assess_change_with(
         unknown,
         observed: observed_list,
         observed_checked,
+        reports: report_impact,
         terminal,
         complete: reasons.is_empty(),
         incomplete_reasons: reasons,

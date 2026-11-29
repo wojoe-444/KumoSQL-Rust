@@ -13,6 +13,7 @@
 | [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |
 | [Embedding MCP](mcp-server.md) | Expose bounded project-analysis tools over caller-owned streams |
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
+| [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
 | [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
 | [Testing and benchmarks](testing.md) | Run the Rust workspace checks and prover canary |
 
