@@ -910,6 +910,9 @@ pub fn search(
     let domains = Domains::new(&lits);
     let mut rng = StdRng::seed_from_u64(cfg.seed);
     for trial in 0..cfg.trials.max(1) {
+        if crate::deadline::expired() {
+            return None;
+        }
         let max_rows = cfg.max_rows.max(1);
         let rows_for = move |_: &TableSpec, rng: &mut StdRng| -> usize {
             match trial {

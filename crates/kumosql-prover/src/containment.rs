@@ -122,6 +122,7 @@ pub fn check_containment_with(
         counterexamples: false,
         conditional: false,
         search: *search,
+        ..SmtOptions::default()
     };
     if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0) {
         return r;
