@@ -49,6 +49,10 @@ pub enum ProfileError {
     /// BigQuery's dry run estimated more bytes than the cap allows; nothing was run.
     #[error("{0}")]
     ByteCapExceeded(String),
+    /// The engine was stopped (its time limit ran out): running the rest of the profile, or the
+    /// same query column by column, would only be stopped again.
+    #[error("{0}")]
+    Stopped(String),
 }
 
 fn invalid(text: impl Into<String>) -> ProfileError {
@@ -165,7 +169,7 @@ pub fn classify(type_name: &str) -> &'static str {
         Regex::new(r"^(STRING|VARCHAR|TEXT|CHAR|BPCHAR|NVARCHAR)$").expect("regex")
     });
     let temporal = TEMPORAL.get_or_init(|| {
-        Regex::new(r"^(DATE|DATETIME|TIME|TIMETZ|TIMESTAMP|TIMESTAMPTZ|TIMESTAMP_[A-Z]+)$")
+        Regex::new(r"^(DATE|DATETIME|TIME|TIMETZ|TIMESTAMP|TIMESTAMPTZ|TIMESTAMP_[A-Z]+|TIMESTAMP WITH(OUT)? TIME ZONE|TIME WITH(OUT)? TIME ZONE)$")
             .expect("regex")
     });
     if numeric.is_match(&base) {
@@ -290,7 +294,25 @@ fn trim_float(x: f64) -> String {
     text.trim_end_matches(".0").to_string()
 }
 
-fn stats_select(item: &Item, approximate: bool, values: bool, exact: bool) -> Vec<String> {
+/// How the statistics are written for an engine: exact (not BigQuery's approximate quantiles)
+/// and whether the mean, deviation and quartiles skip NaN and infinity (DuckDB raises on them).
+#[derive(Debug, Clone, Copy)]
+struct Flavor {
+    exact: bool,
+    finite_only: bool,
+}
+
+impl Flavor {
+    fn of(dialect: &str) -> Flavor {
+        Flavor {
+            exact: dialect != "bigquery",
+            finite_only: dialect == "duckdb",
+        }
+    }
+}
+
+fn stats_select(item: &Item, approximate: bool, values: bool, flavor: Flavor) -> Vec<String> {
+    let exact = flavor.exact;
     let col = item.alias();
     let p = format!("c{}_", item.index);
     if item.kind == "array" {
@@ -313,14 +335,23 @@ fn stats_select(item: &Item, approximate: bool, values: bool, exact: bool) -> Ve
     });
     match item.kind.as_str() {
         "numeric" => {
+            // DuckDB raises on STDDEV and quantiles over NaN or infinity (BigQuery returns NaN,
+            // which a profile reports as null), so those statistics read the finite values
+            let finite = if flavor.finite_only {
+                format!(
+                    "CASE WHEN IS_NAN(CAST({col} AS FLOAT64)) OR IS_INF(CAST({col} AS FLOAT64)) THEN NULL ELSE {col} END"
+                )
+            } else {
+                col.clone()
+            };
             parts.push(format!("MIN({col}) AS {p}min"));
             parts.push(format!("MAX({col}) AS {p}max"));
-            parts.push(format!("AVG({col}) AS {p}mean"));
-            parts.push(format!("STDDEV({col}) AS {p}sd"));
+            parts.push(format!("AVG({finite}) AS {p}mean"));
+            parts.push(format!("STDDEV({finite}) AS {p}sd"));
             for (suffix, step) in [("p25", 1), ("med", 2), ("p75", 3)] {
                 parts.push(format!(
                     "{} AS {p}{suffix}",
-                    quantile_expr(&col, step, exact)
+                    quantile_expr(&finite, step, exact)
                 ));
             }
         }
@@ -357,7 +388,7 @@ fn top_sql(chunk: &[&Item], base: &str, limit: usize) -> String {
 }
 
 fn stats_sql(
-    exact: bool,
+    flavor: Flavor,
     chunk: &[Item],
     table_sql: &str,
     sample: Option<f64>,
@@ -367,7 +398,12 @@ fn stats_sql(
 ) -> String {
     let mut parts = vec!["COUNT(*) AS rows_total".to_string()];
     for item in chunk {
-        parts.extend(stats_select(item, approximate && !exact, values, exact));
+        parts.extend(stats_select(
+            item,
+            approximate && !flavor.exact,
+            values,
+            flavor,
+        ));
     }
     format!(
         "SELECT {} FROM ({})",
@@ -1253,12 +1289,12 @@ pub fn profile_queries(
     options: &ProfileOptions,
 ) -> Result<Vec<String>, ProfileError> {
     let (sample, filter) = clean_options(options)?;
-    let exact = executor.dialect() != "bigquery";
+    let flavor = Flavor::of(executor.dialect());
     let table_sql = executor.table_sql(table)?;
     let (items, _) = plan(table, executor, options)?;
     let fits = |c: &[Item]| {
         stats_sql(
-            exact,
+            flavor,
             c,
             &table_sql,
             sample,
@@ -1277,7 +1313,7 @@ pub fn profile_queries(
     let mut out = Vec::new();
     for chunk in chunks {
         out.push(stats_sql(
-            exact,
+            flavor,
             &chunk,
             &table_sql,
             sample,
@@ -1304,7 +1340,8 @@ pub fn profile_table(
     options: &ProfileOptions,
 ) -> Result<DataProfile, ProfileError> {
     let (sample, filter) = clean_options(options)?;
-    let exact = executor.dialect() != "bigquery";
+    let flavor = Flavor::of(executor.dialect());
+    let exact = flavor.exact;
     let table_sql = executor.table_sql(table)?;
     let (items, mut skipped) = plan(table, executor, options)?;
     let mut notes = Vec::new();
@@ -1316,7 +1353,7 @@ pub fn profile_table(
                  approx: bool|
      -> Result<(BTreeMap<String, Json>, u64), ProfileError> {
         let sql = stats_sql(
-            exact,
+            flavor,
             chunk,
             &table_sql,
             sample,
@@ -1331,7 +1368,7 @@ pub fn profile_table(
     };
     let fits = |c: &[Item]| {
         stats_sql(
-            exact,
+            flavor,
             c,
             &table_sql,
             sample,
@@ -1348,6 +1385,7 @@ pub fn profile_table(
         match stats(executor, &chunk, options.approximate) {
             Ok((row, n)) => done.push((chunk.clone(), row, n)),
             Err(ProfileError::ByteCapExceeded(e)) => return Err(ProfileError::ByteCapExceeded(e)),
+            Err(ProfileError::Stopped(e)) => return Err(ProfileError::Stopped(e)),
             Err(_) => {
                 for one in chunk.iter().map(|i| vec![i.clone()]) {
                     let attempt = match stats(executor, &one, options.approximate) {
@@ -1361,6 +1399,7 @@ pub fn profile_table(
                         Err(ProfileError::ByteCapExceeded(e)) => {
                             return Err(ProfileError::ByteCapExceeded(e))
                         }
+                        Err(ProfileError::Stopped(e)) => return Err(ProfileError::Stopped(e)),
                         Err(inner) => skipped.push(BTreeMap::from([
                             ("name".to_string(), one[0].name.clone()),
                             ("reason".to_string(), "error".to_string()),
@@ -1396,6 +1435,7 @@ pub fn profile_table(
                 Err(ProfileError::ByteCapExceeded(e)) => {
                     return Err(ProfileError::ByteCapExceeded(e))
                 }
+                Err(ProfileError::Stopped(e)) => return Err(ProfileError::Stopped(e)),
                 Err(e) => notes.push(format!(
                     "most common values were skipped for {} column(s): {}",
                     part.len(),
@@ -1446,6 +1486,9 @@ pub fn profile_table(
     }
     if sample.is_some() {
         notes.push("sampled: counts describe the sample, not the whole table; most common value fractions are approximate".into());
+    }
+    if flavor.finite_only && items.iter().any(|i| i.kind == "numeric") {
+        notes.push("the mean, standard deviation and quartiles of numeric columns skip NaN and infinite values (DuckDB cannot compute them over those)".into());
     }
     if options.approximate && !exact {
         notes.push("distinct counts are approximate (APPROX_COUNT_DISTINCT) and quartiles use APPROX_QUANTILES".into());

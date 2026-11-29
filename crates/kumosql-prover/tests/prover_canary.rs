@@ -8,8 +8,11 @@
 //! * no pair the suites prove is refuted (an unsound counterexample);
 //! * every pair this prover proves today is still proven (the floor below), so a regression shows up here.
 //!
-//! The pairs are written for MySQL; those the BigQuery parser cannot read, or whose normal forms differ, stay
-//! Unknown and are listed as such, not counted as failures.
+//! The pairs are written for MySQL, Spark and Calcite. The prover reads BigQuery; with `extended_syntax` it also reads
+//! the Spark/Calcite constructs that desugar to BigQuery (`LEFT SEMI/ANTI JOIN`, `VALUES` tables, `SUBSTRING ... FROM
+//! ... FOR`), so every pair is run in both modes. Pairs whose equivalence rests on MySQL semantics (decimal `/` and
+//! literal arithmetic, `DATE(...) + INTERVAL '3' MONTH`, a literal GROUP BY ordinal) are not equivalent in BigQuery
+//! or not valid there, and stay Unknown with the reasons printed by the run.
 
 use std::collections::BTreeMap;
 
@@ -18,12 +21,21 @@ use kumosql_prover::{
 };
 use serde_json::Value;
 
-/// The pairs (family, index) this prover proves; anything else in the `proven` lists is Unknown today.
+/// The pairs (family, index) this prover proves reading BigQuery only; anything else in the `proven` lists is
+/// Unknown there.
 const PROVEN_FLOOR: &[(&str, &[u64])] = &[
-    ("calcite", &[0, 6]),
-    ("spark", &[0, 1, 6, 7, 8, 9, 10, 11, 12, 13]),
+    ("calcite", &[0, 4, 5, 6, 7, 14]),
+    ("spark", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
     ("tpcc", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
-    ("tpch", &[2]),
+    ("tpch", &[2, 12]),
+];
+
+/// The same with `extended_syntax`.
+const PROVEN_FLOOR_EXTENDED: &[(&str, &[u64])] = &[
+    ("calcite", &[0, 2, 3, 4, 5, 6, 7, 11, 13, 14]),
+    ("spark", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+    ("tpcc", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+    ("tpch", &[2, 12, 19]),
 ];
 
 fn canary() -> Value {
@@ -32,7 +44,7 @@ fn canary() -> Value {
 
 /// The family's tables as declared facts: columns with their types, NOT NULL columns, the primary key and every
 /// unique key (as the reference passes them).
-fn options(family: &Value) -> ProveOptions {
+fn options(family: &Value, extended: bool) -> ProveOptions {
     let mut schema = ProverSchema::new();
     for (name, table) in family["tables"].as_object().unwrap() {
         let columns: Vec<(&str, &str, bool)> = table["columns"]
@@ -65,6 +77,7 @@ fn options(family: &Value) -> ProveOptions {
     let mut options = ProveOptions::default().with_schema(schema);
     // the suites compare result bags, not output column names
     options.compare_names = false;
+    options.extended_syntax = extended;
     options
 }
 
@@ -99,12 +112,23 @@ fn the_canary_is_the_pinned_one() {
     );
 }
 
+/// Every family under both syntax settings.
+fn modes(data: &Value) -> Vec<(&String, &Value, bool)> {
+    let mut out = Vec::new();
+    for extended in [false, true] {
+        for (name, family) in data["families"].as_object().unwrap() {
+            out.push((name, family, extended));
+        }
+    }
+    out
+}
+
 #[test]
 fn a_pair_that_must_stay_unproven_is_never_proven() {
     let data = canary();
     let mut checked = 0;
-    for (name, family) in data["families"].as_object().unwrap() {
-        let options = options(family);
+    for (name, family, extended) in modes(&data) {
+        let options = options(family, extended);
         for case in pairs(family, "must_not_prove") {
             let (left, right) = (
                 case["left"].as_str().unwrap(),
@@ -115,7 +139,7 @@ fn a_pair_that_must_stay_unproven_is_never_proven() {
                 assert_ne!(
                     result.status,
                     EquivalenceStatus::Proven,
-                    "{name} pair {} was proved: {}\n{result:#?}",
+                    "{name} pair {} was proved (extended syntax: {extended}): {}\n{result:#?}",
                     case["index"],
                     case["reason"]
                 );
@@ -123,17 +147,26 @@ fn a_pair_that_must_stay_unproven_is_never_proven() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 4);
+    assert_eq!(checked, 8);
 }
 
 #[test]
 fn the_pairs_the_suites_prove_are_proven_or_unknown_never_refuted() {
+    run_proven(false, PROVEN_FLOOR);
+}
+
+#[test]
+fn the_pairs_the_suites_prove_with_spark_and_calcite_syntax() {
+    run_proven(true, PROVEN_FLOOR_EXTENDED);
+}
+
+fn run_proven(extended: bool, floor: &[(&str, &[u64])]) {
     let data = canary();
-    let floor: BTreeMap<&str, &[u64]> = PROVEN_FLOOR.iter().copied().collect();
+    let floor: BTreeMap<&str, &[u64]> = floor.iter().copied().collect();
     let mut proven: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut unknown = Vec::new();
     for (name, family) in data["families"].as_object().unwrap() {
-        let options = options(family);
+        let options = options(family, extended);
         for case in pairs(family, "proven") {
             let index = case["index"].as_u64().unwrap();
             let result = prove_equivalent(
@@ -169,4 +202,11 @@ fn the_pairs_the_suites_prove_are_proven_or_unknown_never_refuted() {
     let floor_total: usize = floor.values().map(|v| v.len()).sum();
     assert!(total >= floor_total, "{total} proven, floor {floor_total}");
     assert_eq!(total + unknown.len(), 49, "{unknown:#?}");
+    eprintln!(
+        "shared prover canary (extended syntax: {extended}): {total} proven, {} unknown",
+        unknown.len()
+    );
+    for pair in unknown {
+        eprintln!("  {pair}");
+    }
 }

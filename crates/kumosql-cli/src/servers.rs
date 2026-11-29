@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::Args;
 
-use crate::common::{fail, warehouse, Failure, Outcome, GATE, OK};
+use crate::common::{fail, warehouse, Failure, OrFail, Outcome, GATE, OK};
 
 // ---------------------------------------------------------------------------------- ui
 
@@ -129,9 +129,20 @@ pub struct SmokeArgs {
     /// Skip restarting the server to check what must survive a restart.
     #[arg(long)]
     pub no_second_start: bool,
+    /// Seconds the saved project may take to appear after restart.
+    #[arg(long, default_value = "20", value_name = "SECONDS", value_parser = second_start_limit)]
+    pub second_start_limit: Duration,
     /// Do not print one line per step.
     #[arg(long)]
     pub quiet: bool,
+}
+
+fn second_start_limit(text: &str) -> Result<Duration, String> {
+    text.parse::<f64>()
+        .ok()
+        .and_then(|value| Duration::try_from_secs_f64(value).ok())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| "expected a finite, positive number of seconds".to_string())
 }
 
 pub fn smoke(args: &SmokeArgs) -> Outcome {
@@ -151,6 +162,7 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
         timeout: Duration::from_secs_f64(args.timeout.max(1.0)),
         min_nodes: args.min_nodes,
         second_start: !args.no_second_start,
+        second_start_limit: args.second_start_limit,
         print: !args.quiet,
         ..kumosql_ui::SmokeOptions::default()
     };
@@ -177,6 +189,15 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
 pub struct McpArgs {
     /// Dataform project root, folder of .sql files, or compiled graph JSON (without it only saved data profiles are served).
     pub root: Option<PathBuf>,
+    /// Instead of a folder: load the specified Dataform Git repository.
+    #[arg(long, value_name = "URL", conflicts_with = "root")]
+    pub git: Option<String>,
+    /// With --git: the branch to load.
+    #[arg(long, requires = "git")]
+    pub branch: Option<String>,
+    /// With --git: fetch the latest commit instead of reusing the cached clone.
+    #[arg(long, requires = "git")]
+    pub refresh: bool,
     /// JSON mapping of source tables to columns, e.g. {"p.d.t": {"id": "INT64"}}.
     #[arg(long, value_name = "FILE")]
     pub source_schema: Option<PathBuf>,
@@ -195,6 +216,9 @@ pub struct McpArgs {
     /// Folder of Malloy files whose source primary_key states the grain of its table; read only, repeatable.
     #[arg(long, value_name = "DIR")]
     pub malloy: Vec<PathBuf>,
+    /// YAML or JSON with the producers and consumers outside the project. Only read.
+    #[arg(long, value_name = "FILE")]
+    pub boundary: Option<PathBuf>,
     /// A job folder (one SQL script per scheduled job plus a jobs.yaml manifest) or a BigQuery job-history export (JSON, JSON lines or CSV): its statements are loaded as models beside the project, so lineage continues from a declaration into the job step that writes its table. Repeatable. Nothing is contacted.
     #[arg(long = "job-sql", value_name = "PATH")]
     pub job_sql: Vec<PathBuf>,
@@ -231,6 +255,9 @@ pub struct McpArgs {
     /// Never reach BigQuery, even when a call asks for a dry run (those parts answer 'not checked').
     #[arg(long)]
     pub offline: bool,
+    /// The DuckDB command-line program that profile_table and join_profile run for a database inside the project folder (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH; nothing starts it unless a call names a database).
+    #[arg(long, value_name = "PATH")]
+    pub duckdb_cli: Option<PathBuf>,
 }
 
 fn mcp_warehouse(offline: bool) -> Option<Arc<kumosql_mcp::Warehouse>> {
@@ -277,9 +304,12 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         kumosql_assets::asset_index::AssetIndex::open_read_only(path)
             .map_err(|e| fail(format!("--asset-index: {e}")))?;
     }
+    if let Some(path) = &args.boundary {
+        kumosql_pipeline::boundary::read_boundary_file(path).or_fail("--boundary")?;
+    }
     check_job_sql(
         &args.job_sql,
-        args.root.is_some(),
+        args.root.is_some() || args.git.is_some(),
         "--job-sql needs a project",
     )?;
     if let Some(problem) =
@@ -287,7 +317,21 @@ pub fn mcp(args: &McpArgs) -> Outcome {
     {
         return Err(fail(problem));
     }
-    let source = args.root.as_deref().map(Source::from_path);
+    let source = if let Some(url) = &args.git {
+        use kumosql_pipeline::git_repo;
+        let remote = git_repo::parse_remote(url).or_fail("--git")?;
+        let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
+        let path = git_repo::sync(&remote, branch.as_deref(), args.refresh).or_fail("--git")?;
+        let commit = git_repo::git(&["rev-parse", "--verify", "HEAD"], Some(&path), None)
+            .or_fail("--git")?;
+        let commit = String::from_utf8(commit).or_fail("--git")?;
+        Some(Source::Git {
+            path,
+            commit: commit.trim().to_owned(),
+        })
+    } else {
+        args.root.as_deref().map(Source::from_path)
+    };
     let settings = Settings {
         root: source.as_ref().map(Source::folder),
         profiles_dir: args
@@ -299,6 +343,7 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         docs: args.docs.clone(),
         malloy: args.malloy.clone(),
         warehouse: mcp_warehouse(args.offline),
+        duckdb_cli: args.duckdb_cli.clone(),
     };
     let options = Options {
         source,
@@ -313,6 +358,7 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         job_sql: args.job_sql.clone(),
         fetch_views_billed: args.fetch_views_billed,
         asset_index: args.asset_index.clone(),
+        boundary: args.boundary.clone(),
         principals: args.principals.clone(),
         rules: args.rules.clone(),
         reconcile_results: args.reconcile_results.clone(),

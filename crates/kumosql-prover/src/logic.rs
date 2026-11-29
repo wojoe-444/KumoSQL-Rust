@@ -856,6 +856,9 @@ impl<'f> Solver<'f> {
         self.strings.sort();
         self.strings.dedup();
         match self.search(&formula, &mut assign, &mut nodes) {
+            Err(()) if crate::deadline::hit() => {
+                Decision::Unknown("the time limit was reached".into())
+            }
             Err(()) => Decision::Unknown("the search budget ran out".into()),
             Ok(None) => Decision::Holds,
             Ok(Some(model)) => Decision::Fails(self.witness(&model)),
@@ -869,7 +872,7 @@ impl<'f> Solver<'f> {
         nodes: &mut usize,
     ) -> Result<Option<Vec<Option<bool>>>, ()> {
         *nodes += 1;
-        if *nodes > MAX_NODES {
+        if *nodes > MAX_NODES || crate::deadline::tick() {
             return Err(());
         }
         match eval(f, assign) {

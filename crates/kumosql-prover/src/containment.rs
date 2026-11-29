@@ -122,6 +122,7 @@ pub fn check_containment_with(
         counterexamples: false,
         conditional: false,
         search: *search,
+        ..SmtOptions::default()
     };
     if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0) {
         return r;
@@ -268,6 +269,7 @@ fn stronger_filter(
         schema: opts.schema,
         ignore_row_order: true,
         compare_names: false,
+        ..CanonOptions::default()
     };
     let nc = canonicalize_query(n, &copts).ok()?;
     let bc = canonicalize_query(b, &copts).ok()?;

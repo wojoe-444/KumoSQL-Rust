@@ -380,6 +380,10 @@ pub struct SmtEquivalenceResult {
     pub diagnostics: Vec<String>,
     pub normalized_left: Option<String>,
     pub normalized_right: Option<String>,
+    /// The time limit ([`SmtOptions::timeout`]) passed before the prover finished, so
+    /// [`SmtStatus::Unknown`] means "not decided in time", not "no proof exists".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 
 impl SmtEquivalenceResult {
@@ -394,6 +398,7 @@ impl SmtEquivalenceResult {
             diagnostics: Vec::new(),
             normalized_left: None,
             normalized_right: None,
+            timed_out: false,
         }
     }
 
@@ -417,6 +422,15 @@ pub struct SmtOptions<'a> {
     /// Look for conditions (NOT NULL, unique, foreign keys) under which the pair is equivalent.
     pub conditional: bool,
     pub search: SearchConfig,
+    /// Read `+`, `-` and `*` as exact arithmetic (Python's `exact_arithmetic`): sums and products
+    /// that differ only in order or grouping compare equal. Every proof that used it lists
+    /// [`crate::exact::EXACT_ARITHMETIC_ASSUMPTION`]; operands that are visibly FLOAT64 or not
+    /// numbers are left alone (see [`crate::exact`]).
+    pub exact_arithmetic: bool,
+    /// Stop after this long. Work that is cut short is never read as a proof or a refutation: the
+    /// result is [`SmtStatus::Unknown`] with [`SmtEquivalenceResult::timed_out`] set, unless a
+    /// counterexample database was already found and checked. `None` (the default) is no limit.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Default for SmtOptions<'_> {
@@ -428,25 +442,46 @@ impl Default for SmtOptions<'_> {
             counterexamples: true,
             conditional: true,
             search: SearchConfig::default(),
+            exact_arithmetic: false,
+            timeout: None,
         }
     }
 }
 
 /// Prove two single queries equivalent (see the module docs).
 pub fn prove_equivalent_smt(left: &str, right: &str, opts: &SmtOptions) -> SmtEquivalenceResult {
-    let l = match kumosql_sql::parse_query(left) {
-        Ok(q) => q,
-        Err(e) => {
-            return SmtEquivalenceResult::unknown(format!("the left query does not parse: {e}"))
+    prove_with_parser(left, right, opts, kumosql_sql::parse_query)
+}
+
+/// Prove two single queries using the opt-in Spark/Calcite syntax translations.
+pub fn prove_equivalent_smt_extended(
+    left: &str,
+    right: &str,
+    opts: &SmtOptions,
+) -> SmtEquivalenceResult {
+    prove_with_parser(left, right, opts, kumosql_sql::parse_query_extended)
+}
+
+fn prove_with_parser(
+    left: &str,
+    right: &str,
+    opts: &SmtOptions,
+    parse: fn(&str) -> kumosql_sql::Result<Query>,
+) -> SmtEquivalenceResult {
+    // the limit covers everything from here, `prove_queries` included
+    let _limit = crate::deadline::scope(opts.timeout);
+    let parse_side = |sql: &str, side| {
+        if crate::deadline::expired() {
+            return Err(String::new());
         }
+        parse(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
     };
-    let r = match kumosql_sql::parse_query(right) {
-        Ok(q) => q,
-        Err(e) => {
-            return SmtEquivalenceResult::unknown(format!("the right query does not parse: {e}"))
-        }
-    };
-    prove_queries(&l, &r, opts)
+    let result =
+        match parse_side(left, "left").and_then(|l| parse_side(right, "right").map(|r| (l, r))) {
+            Ok((l, r)) => return prove_queries(&l, &r, opts),
+            Err(reason) => SmtEquivalenceResult::unknown(reason),
+        };
+    settle_deadline(result, opts)
 }
 
 /// Nondeterminism of a query: what blocks a proof, and what a proof must assume.
@@ -467,7 +502,19 @@ pub(crate) fn nondeterminism(
         assumptions.push(ROUTINE_ASSUMPTION.to_string());
     }
     if scan.inner_limits > 0 {
-        blocking.push("LIMIT inside a subquery can select different rows on each run".to_string());
+        // a LIMIT inside a subquery is stable when its ORDER BY covers a declared unique key
+        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let tied = report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
+        if tied || report.unsupported.is_some() {
+            blocking
+                .push("LIMIT inside a subquery can select different rows on each run".to_string());
+        } else {
+            assumptions.extend(report.judged_assuming);
+        }
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
         let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
@@ -494,6 +541,59 @@ pub(crate) fn nondeterminism(
 
 /// The prover on parsed queries.
 pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    let _limit = crate::deadline::scope(opts.timeout);
+    let result = if crate::deadline::expired() {
+        SmtEquivalenceResult::unknown("")
+    } else {
+        prove_queries_within(l, r, opts)
+    };
+    settle_deadline(result, opts)
+}
+
+/// What a result may claim after some step noticed the deadline had passed.
+///
+/// Every step that is cut short answers "no result" (not proven, no database found), so the
+/// answers below it are safe; this is the guard that makes it a rule rather than a property of
+/// each step. A counterexample was replayed on both queries in full, so it stands. Everything
+/// else (a proof, a conditional proof whose conditions are no longer known to be minimal, an
+/// unknown whose reason was a symptom of the cut) becomes [`SmtStatus::Unknown`] with
+/// [`SmtEquivalenceResult::timed_out`].
+fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {
+    if !crate::deadline::expired() {
+        return result;
+    }
+    if result.status == SmtStatus::NotEquivalent {
+        result.conditions.clear();
+        return result;
+    }
+    let limit = match opts.timeout {
+        Some(t) => format!("the {} ms time limit", t.as_millis()),
+        None => "the time limit".to_string(),
+    };
+    if result.status != SmtStatus::Unknown {
+        result.diagnostics.push(format!(
+            "a {} result was reached after {limit} had passed in some step, and is not reported",
+            match result.status {
+                SmtStatus::Proven => "proven",
+                SmtStatus::ProvenConditionally => "conditionally proven",
+                _ => "decided",
+            }
+        ));
+    } else if !result.reason.is_empty() {
+        let last = format!("last reason before the limit: {}", result.reason);
+        result.diagnostics.push(last);
+    }
+    result.status = SmtStatus::Unknown;
+    result.reason = format!("timed out: {limit} was reached before the pair was proven or refuted");
+    result.method = None;
+    result.counterexample = None;
+    result.assumptions.clear();
+    result.conditions.clear();
+    result.timed_out = true;
+    result
+}
+
+fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
     let (lb, la) = nondeterminism(l, opts.schema);
     let (rb, ra) = nondeterminism(r, opts.schema);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
@@ -505,6 +605,9 @@ pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceR
         return out;
     }
     let mut assumptions: Vec<String> = crate::util::dedup(la.into_iter().chain(ra));
+    if opts.exact_arithmetic {
+        assumptions.push(crate::exact::EXACT_ARITHMETIC_ASSUMPTION.to_string());
+    }
     // output columns that differ by name or count are different results
     if let (Some(ln), Some(rn)) = (output_columns(l), output_columns(r)) {
         if ln.len() != rn.len() {
@@ -528,6 +631,28 @@ pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceR
             ));
             out.status = SmtStatus::NotEquivalent;
             return out;
+        }
+    }
+    if opts.ignore_row_order {
+        if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {
+            return SmtEquivalenceResult {
+                status: SmtStatus::Proven,
+                reason,
+                method: Some("closed query evaluation".into()),
+                counterexample: None,
+                assumptions: crate::util::dedup(
+                    assumptions.into_iter().chain([
+                        "queries that read no data are evaluated exactly by the bounded evaluator"
+                            .to_string(),
+                        ERRORS_ASSUMPTION.to_string(),
+                    ]),
+                ),
+                conditions: Vec::new(),
+                diagnostics: Vec::new(),
+                normalized_left: None,
+                normalized_right: None,
+                timed_out: false,
+            };
         }
     }
     let proof = static_proof(l, r, opts.schema, opts);
@@ -556,6 +681,7 @@ pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceR
             diagnostics,
             normalized_left: proof.normalized.as_ref().map(|n| n.0.clone()),
             normalized_right: proof.normalized.as_ref().map(|n| n.1.clone()),
+            timed_out: false,
         };
     }
     let mut result = SmtEquivalenceResult::unknown(proof.reason.clone());
@@ -609,10 +735,32 @@ pub(crate) fn static_proof(
     schema: Option<&ProverSchema>,
     opts: &SmtOptions,
 ) -> StaticProof {
+    let plain = static_proof_with(l, r, schema, opts, false);
+    if plain.proven {
+        return plain;
+    }
+    // a second reading that also takes the columns a WHERE equality fixes as constants
+    let fixed = static_proof_with(l, r, schema, opts, true);
+    if fixed.proven {
+        fixed
+    } else {
+        plain
+    }
+}
+
+fn static_proof_with(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+    opts: &SmtOptions,
+    propagate_constants: bool,
+) -> StaticProof {
     let copts = CanonOptions {
         schema,
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
+        propagate_constants,
+        exact_arithmetic: opts.exact_arithmetic,
     };
     let lc = match canonicalize_query(l, &copts) {
         Ok(c) => c,
@@ -821,7 +969,7 @@ fn facts_for(
                 facts.not_null.insert(term.clone());
                 texts.push(format!("{key}.{c} is NOT NULL (declared)"));
             }
-            match table.type_of(&c) {
+            match table.base_type_of(&c).as_deref() {
                 Some("INT64") => {
                     facts.integer.insert(term.clone());
                     facts.exact.insert(term);
@@ -1066,6 +1214,8 @@ fn conditional_proof(
         schema: opts.schema,
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
+        exact_arithmetic: opts.exact_arithmetic,
+        ..CanonOptions::default()
     };
     let lc = canonicalize_query(l, &copts).ok()?;
     let rc = canonicalize_query(r, &copts).ok()?;

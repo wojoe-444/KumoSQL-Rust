@@ -1,6 +1,6 @@
 "use strict";
 
-/* Evidence vocabulary shared by the workspace and the roadmap views (#15, #16).
+/* Evidence vocabulary shared by the workspace, graph, cost and change reports.
    Every changed result carries exactly one label; checks list what supports it.
    Proof and planner checks are separate kinds and never merge into one line. */
 

@@ -196,10 +196,11 @@ pub const ORDERS: &str =
     "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n";
 
 /// Every subcommand of the unified binary.
-pub const COMMANDS: [&str; 37] = [
+pub const COMMANDS: [&str; 38] = [
     "lift-subqueries",
     "prove-sql-equivalent",
     "prove-sql-smt",
+    "prove-sql-sqlsolver",
     "rewrite-sql",
     "pipeline-report",
     "dry-run",

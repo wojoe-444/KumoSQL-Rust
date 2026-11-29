@@ -1,28 +1,31 @@
 //! Join ordering and cardinality estimation for select-project-join queries.
 //!
 //! * [`parse_join_query`]: the join graph of a query (relations, per-relation filters, equi-join
-//!   edges, residual multi-relation predicates).
+//!   edges, residual multi-relation predicates). Only queries whose joins can be reordered
+//!   without changing the result are accepted (inner / cross joins of plain tables); outer joins,
+//!   `USING`, `NATURAL` and the like are refused with a reason.
 //! * [`Statistics`]: offline statistics gathered from the data itself (never from query results):
-//!   per table a row count and a uniform sample; per join-key domain (columns joined to each
-//!   other, by union-find) bins over the key values, the most frequent values getting a bin each
-//!   and the rest split into ranges of equal total frequency; per key column and bin the number of
-//!   rows and of distinct values.
+//!   per table a row count and a uniform sample, preceded by the rows whose unique key is a
+//!   frequent join value, stored in full; per join-key domain (columns joined to each other, by
+//!   union-find) bins over the key values, the most frequent values getting a bin each and the
+//!   rest split into ranges of equal total frequency; per key column and bin the number of rows
+//!   and of distinct values. Saved as versioned, validated, gzip-compressed JSON that the Python
+//!   implementation reads and writes too ([`Statistics::save`], [`Statistics::load`]).
 //! * [`FactorEstimator`]: estimates for connected sub-joins (FactorJoin, Wu et al., SIGMOD 2023,
 //!   simplified to sample-based per-bin filter rates): a relation's filtered size comes from its
-//!   filters run on the stored rows; each equivalence class of joined columns is joined bin by
-//!   bin, rows spread evenly over the distinct values of a bin; classes are independent.
+//!   filters run on the stored rows; lookups (a relation joined through one unique column) fold
+//!   into the relation they describe, repeatedly, so a filter crosses joins; each equivalence
+//!   class of joined columns is joined bin by bin, rows spread evenly over the distinct values
+//!   of a bin; classes are independent.
 //! * [`optimize`]: DPccp over connected sub-graph / complement pairs (no cross products) under
 //!   the `cout` or `hash` cost model; very large graphs fall back to [`greedy`].
+//!   [`to_sql`] / [`try_to_sql`] rewrite the FROM and WHERE clauses of the original statement.
 //! * [`query_features`], [`query_over_view_features`], [`build_features`]: scan, join and write
 //!   work of a query, of the query over a stored view, and of building the view.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_eval::{evaluate, Database, EvalOptions, EvalType, Table, Value};
 use kumosql_sql::ast::*;
-use kumosql_sql::printer::expr_to_sql;
-use rand::seq::SliceRandom;
-use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use crate::sqlutil;
@@ -142,17 +145,32 @@ fn qualifier_of(e: &Expr) -> Option<(String, String)> {
     }
 }
 
-/// Parse a select-project-join query into a join graph.
-pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
+/// The select-project-join shape of a query, read once for [`parse_join_query`] and again for
+/// [`try_to_sql`], so both see the same relations and conjuncts.
+struct Scan {
+    query: Query,
+    /// alias -> table (lower case).
+    tables: BTreeMap<String, String>,
+    /// alias -> the table factor as written (schema path, alias case, ...).
+    factors: BTreeMap<String, TableFactor>,
+    /// Aliases in FROM order.
+    order: Vec<String>,
+    /// The WHERE conjuncts, then the ON conjuncts, as written.
+    nodes: Vec<Expr>,
+}
+
+fn scan(sql: &str) -> Result<Scan, String> {
     let q =
         kumosql_sql::parse_query(sql.trim().trim_end_matches(';')).map_err(|e| e.to_string())?;
+    if q.with.is_some() || q.is_pipe() {
+        return Err("only plain SELECT queries are supported".into());
+    }
     let SetExpr::Select(select) = &q.body else {
         return Err("only SELECT queries are supported".into());
     };
-    if q.with.is_some() {
-        return Err("only SELECT queries are supported".into());
-    }
     let mut tables = BTreeMap::new();
+    let mut factors = BTreeMap::new();
+    let mut order = Vec::new();
     let mut nodes: Vec<Expr> = sqlutil::split_and_opt(select.where_clause.as_ref())
         .into_iter()
         .cloned()
@@ -161,6 +179,24 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         for (factor, join) in std::iter::once((&t.relation, None))
             .chain(t.joins.iter().map(|j| (&j.relation, Some(j))))
         {
+            if let Some(join) = join {
+                // Only inner joins can be reordered without changing the result; an outer join
+                // decides which rows survive, USING / NATURAL merge columns.
+                match join.kind {
+                    JoinKind::Inner | JoinKind::Cross => {}
+                    JoinKind::Left | JoinKind::Right | JoinKind::Full => {
+                        return Err("outer joins are not supported: reordering them changes \
+                                    the result"
+                            .into());
+                    }
+                }
+                if join.natural {
+                    return Err("NATURAL JOIN is not supported; write the join with ON".into());
+                }
+                if matches!(join.constraint, JoinConstraint::Using(_)) {
+                    return Err("JOIN ... USING is not supported; write the join with ON".into());
+                }
+            }
             let TableFactor::Table { name, alias, .. } = factor else {
                 return Err("derived tables are not supported".into());
             };
@@ -174,7 +210,11 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
                 .as_ref()
                 .map(|a| a.value.to_lowercase())
                 .unwrap_or_else(|| table.clone());
-            tables.insert(alias, table);
+            if tables.insert(alias.clone(), table).is_some() {
+                return Err(format!("relation name {alias} is used twice"));
+            }
+            factors.insert(alias.clone(), factor.clone());
+            order.push(alias);
             if let Some(Join {
                 constraint: JoinConstraint::On(on),
                 ..
@@ -184,6 +224,46 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
             }
         }
     }
+    Ok(Scan {
+        query: q.clone(),
+        tables,
+        factors,
+        order,
+        nodes,
+    })
+}
+
+/// `left.col = right.col` between two different relations of `tables`, from a lower-cased node.
+fn edge_of(node: &Expr, tables: &BTreeMap<String, String>) -> Option<Edge> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = node.unnested()
+    else {
+        return None;
+    };
+    let ((lt, lc), (rt, rc)) = (qualifier_of(left)?, qualifier_of(right)?);
+    (lt != rt && tables.contains_key(&lt) && tables.contains_key(&rt)).then_some(Edge {
+        left: lt,
+        left_col: lc,
+        right: rt,
+        right_col: rc,
+    })
+}
+
+/// Parse a select-project-join query into a join graph.
+///
+/// Only queries whose joins can be reordered without changing their result are accepted: plain
+/// tables joined by inner / cross joins, comma lists and WHERE. Outer joins, `JOIN ... USING`,
+/// `NATURAL JOIN`, derived tables, CTEs, set operations and pipe syntax are refused here, before
+/// any planning.
+pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
+    let scan = scan(sql)?;
+    let SetExpr::Select(select) = &scan.query.body else {
+        return Err("only SELECT queries are supported".into());
+    };
+    let tables = scan.tables.clone();
     let single = if tables.len() == 1 {
         tables.keys().next().cloned()
     } else {
@@ -193,29 +273,15 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         tables.keys().map(|a| (a.clone(), Vec::new())).collect();
     let mut edges = Vec::new();
     let mut residual = Vec::new();
-    for mut node in nodes {
+    for mut node in scan.nodes.iter().cloned() {
         lower_columns(&mut node);
         let refs: BTreeSet<String> = sqlutil::columns_of(&node)
             .iter()
             .filter_map(|c| qualifier_of(c).map(|(t, _)| t).or_else(|| single.clone()))
             .collect();
-        if let Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Eq,
-            right,
-        } = node.unnested()
-        {
-            if let (Some((lt, lc)), Some((rt, rc))) = (qualifier_of(left), qualifier_of(right)) {
-                if lt != rt && tables.contains_key(&lt) && tables.contains_key(&rt) {
-                    edges.push(Edge {
-                        left: lt,
-                        left_col: lc,
-                        right: rt,
-                        right_col: rc,
-                    });
-                    continue;
-                }
-            }
+        if let Some(edge) = edge_of(&node, &tables) {
+            edges.push(edge);
+            continue;
         }
         if refs.len() == 1 {
             let alias = refs.into_iter().next().expect("one");
@@ -226,6 +292,7 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
             return Err(format!("unknown relation {alias}"));
         }
         if refs.is_empty() {
+            // Estimation reads no relation for it; `to_sql` keeps it in the WHERE clause.
             continue;
         }
         residual.push((refs, node));
@@ -239,590 +306,26 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         select: select.projection.clone(),
         group_by: select.group_by.clone(),
         having: select.having.clone(),
-        order_by: q.order_by.clone(),
-        limit: q.limit.clone(),
+        order_by: scan.query.order_by.clone(),
+        limit: scan.query.limit.clone(),
     })
 }
 
-// ------------------------------------------------------------------ statistics
+// ------------------------------------------------------------------ statistics, predicates, estimator
 
-/// A stored scalar.
-#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Scalar {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Str(String),
-}
+mod estimator;
+mod legacy;
+mod predicates;
+mod scalar;
+mod stats;
 
-impl Scalar {
-    fn key(&self) -> String {
-        match self {
-            Scalar::Null => "n".into(),
-            Scalar::Bool(b) => format!("b{b}"),
-            Scalar::Int(i) => format!("i{i:020}"),
-            Scalar::Float(f) => format!("f{f}"),
-            Scalar::Str(s) => format!("s{s}"),
-        }
-    }
-
-    fn to_value(&self) -> Value {
-        match self {
-            Scalar::Null => Value::Null,
-            Scalar::Bool(b) => Value::Bool(*b),
-            Scalar::Int(i) => Value::Int64(*i),
-            Scalar::Float(f) => Value::Float64(*f),
-            Scalar::Str(s) => Value::String(s.clone()),
-        }
-    }
-
-    fn eval_type(&self) -> Option<EvalType> {
-        match self {
-            Scalar::Null => None,
-            Scalar::Bool(_) => Some(EvalType::Bool),
-            Scalar::Int(_) => Some(EvalType::Int64),
-            Scalar::Float(_) => Some(EvalType::Float64),
-            Scalar::Str(_) => Some(EvalType::String),
-        }
-    }
-
-    fn cmp_order(&self, other: &Scalar) -> std::cmp::Ordering {
-        match (self, other) {
-            (Scalar::Int(a), Scalar::Int(b)) => a.cmp(b),
-            (Scalar::Int(a), Scalar::Float(b)) => (*a as f64)
-                .partial_cmp(b)
-                .unwrap_or(std::cmp::Ordering::Equal),
-            (Scalar::Float(a), Scalar::Int(b)) => a
-                .partial_cmp(&(*b as f64))
-                .unwrap_or(std::cmp::Ordering::Equal),
-            (Scalar::Float(a), Scalar::Float(b)) => {
-                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-            }
-            _ => self.key().cmp(&other.key()),
-        }
-    }
-}
-
-/// A join-key domain: the frequent values with a bin each, and range bounds for the rest.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Domain {
-    pub name: String,
-    /// value key -> bin id.
-    pub heavy: BTreeMap<String, usize>,
-    /// Upper bounds of the range bins (values sorted).
-    pub bounds: Vec<Scalar>,
-    pub nbins: usize,
-}
-
-impl Domain {
-    pub fn bin(&self, value: &Scalar) -> Option<usize> {
-        if *value == Scalar::Null {
-            return None;
-        }
-        if let Some(b) = self.heavy.get(&value.key()) {
-            return Some(*b);
-        }
-        let i = self
-            .bounds
-            .partition_point(|b| b.cmp_order(value) == std::cmp::Ordering::Less);
-        Some(self.heavy.len() + i.min(self.bounds.len().saturating_sub(1)))
-    }
-}
-
-/// Rows and distinct values per bin of one key column.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct KeyStats {
-    pub domain: String,
-    pub count: Vec<f64>,
-    pub distinct: Vec<f64>,
-    /// Bin of each stored row (`None` for NULL).
-    pub sample_bins: Vec<Option<usize>>,
-}
-
-/// Statistics of one table.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TableStats {
-    pub name: String,
-    pub rows: u64,
-    pub columns: Vec<String>,
-    /// A uniform sample (the whole table when small).
-    pub sample: Vec<Vec<Scalar>>,
-    /// Table rows each stored row stands for.
-    pub weight: f64,
-    pub keys: BTreeMap<String, KeyStats>,
-}
-
-impl TableStats {
-    pub fn exact(&self) -> bool {
-        self.weight == 1.0
-    }
-}
-
-/// Everything an estimator needs at planning time.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Statistics {
-    pub tables: BTreeMap<String, TableStats>,
-    pub domains: BTreeMap<String, Domain>,
-}
-
-impl Statistics {
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
-    }
-
-    pub fn from_json(text: &str) -> Result<Statistics, String> {
-        serde_json::from_str(text).map_err(|e| format!("not a statistics file: {e}"))
-    }
-
-    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        std::fs::write(path, self.to_json())
-    }
-
-    pub fn load(path: &std::path::Path) -> Result<Statistics, String> {
-        Statistics::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
-    }
-}
-
-/// Join-key domains: columns joined to each other share one, by union-find.
-pub fn key_domains(
-    pairs: &[((String, String), (String, String))],
-) -> BTreeMap<(String, String), String> {
-    let mut parent: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
-    fn find(
-        parent: &mut BTreeMap<(String, String), (String, String)>,
-        x: (String, String),
-    ) -> (String, String) {
-        parent.entry(x.clone()).or_insert_with(|| x.clone());
-        let mut current = x;
-        loop {
-            let p = parent[&current].clone();
-            if p == current {
-                return current;
-            }
-            current = p;
-        }
-    }
-    for (a, b) in pairs {
-        let (ra, rb) = (find(&mut parent, a.clone()), find(&mut parent, b.clone()));
-        if ra != rb {
-            parent.insert(ra, rb);
-        }
-    }
-    let members: Vec<(String, String)> = parent.keys().cloned().collect();
-    members
-        .into_iter()
-        .map(|m| {
-            let root = find(&mut parent, m.clone());
-            (m, format!("{}.{}", root.0, root.1))
-        })
-        .collect()
-}
-
-/// Table data for [`collect_statistics`]: columns and rows.
-pub type TableData = (Vec<String>, Vec<Vec<Scalar>>);
-
-/// Options of [`collect_statistics`].
-#[derive(Debug, Clone)]
-pub struct StatsOptions {
-    pub sample_size: usize,
-    pub nbins: usize,
-    pub heavy: usize,
-    pub seed: u64,
-}
-
-impl Default for StatsOptions {
-    fn default() -> Self {
-        StatsOptions {
-            sample_size: 2000,
-            nbins: 32,
-            heavy: 8,
-            seed: 0,
-        }
-    }
-}
-
-/// Gather statistics from the data of `tables`, binning the key columns of `joins`
-/// (`(table, column)` pairs that are joined to each other).
-pub fn collect_statistics(
-    tables: &BTreeMap<String, TableData>,
-    joins: &[((String, String), (String, String))],
-    options: &StatsOptions,
-) -> Statistics {
-    let domains_of = key_domains(joins);
-    let mut by_domain: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for (member, domain) in &domains_of {
-        by_domain
-            .entry(domain.clone())
-            .or_default()
-            .push(member.clone());
-    }
-    let column_values = |table: &str, column: &str| -> Vec<Scalar> {
-        tables
-            .get(table)
-            .and_then(|(cols, rows)| {
-                let i = cols.iter().position(|c| c.eq_ignore_ascii_case(column))?;
-                Some(
-                    rows.iter()
-                        .map(|r| r.get(i).cloned().unwrap_or(Scalar::Null))
-                        .collect(),
-                )
-            })
-            .unwrap_or_default()
-    };
-    let mut domains = BTreeMap::new();
-    for (name, members) in &by_domain {
-        let mut freq: BTreeMap<String, (Scalar, usize)> = BTreeMap::new();
-        for (t, c) in members {
-            for v in column_values(t, c) {
-                if v != Scalar::Null {
-                    freq.entry(v.key()).or_insert((v, 0)).1 += 1;
-                }
-            }
-        }
-        let mut by_count: Vec<(String, Scalar, usize)> = freq
-            .iter()
-            .map(|(k, (v, n))| (k.clone(), v.clone(), *n))
-            .collect();
-        by_count.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-        let heavy_n = options.heavy.min(options.nbins / 2).min(by_count.len());
-        let heavy: BTreeMap<String, usize> = by_count
-            .iter()
-            .take(heavy_n)
-            .enumerate()
-            .map(|(i, (k, _, _))| (k.clone(), i))
-            .collect();
-        let mut rest: Vec<(Scalar, usize)> = by_count
-            .iter()
-            .skip(heavy_n)
-            .map(|(_, v, n)| (v.clone(), *n))
-            .collect();
-        rest.sort_by(|a, b| a.0.cmp_order(&b.0));
-        let ranges = (options.nbins - heavy_n).max(1);
-        let total: usize = rest.iter().map(|(_, n)| n).sum();
-        let per = (total as f64 / ranges as f64).max(1.0);
-        let mut bounds = Vec::new();
-        let mut acc = 0.0;
-        for (v, n) in &rest {
-            acc += *n as f64;
-            if acc >= per * (bounds.len() + 1) as f64 && bounds.len() + 1 < ranges {
-                bounds.push(v.clone());
-            }
-        }
-        if let Some((last, _)) = rest.last() {
-            bounds.push(last.clone());
-        }
-        let nbins = heavy.len() + bounds.len().max(1);
-        domains.insert(
-            name.clone(),
-            Domain {
-                name: name.clone(),
-                heavy,
-                bounds,
-                nbins,
-            },
-        );
-    }
-    let mut rng = rand::rngs::StdRng::seed_from_u64(options.seed);
-    let mut out = BTreeMap::new();
-    for (name, (columns, rows)) in tables {
-        let (sample, weight) = if rows.len() <= options.sample_size {
-            (rows.clone(), 1.0)
-        } else {
-            let mut indexes: Vec<usize> = (0..rows.len()).collect();
-            indexes.shuffle(&mut rng);
-            indexes.truncate(options.sample_size);
-            indexes.sort_unstable();
-            (
-                indexes.iter().map(|i| rows[*i].clone()).collect(),
-                rows.len() as f64 / options.sample_size as f64,
-            )
-        };
-        let mut keys = BTreeMap::new();
-        for (i, column) in columns.iter().enumerate() {
-            let Some(domain_name) = domains_of
-                .get(&(name.clone(), column.to_lowercase()))
-                .or_else(|| domains_of.get(&(name.clone(), column.clone())))
-            else {
-                continue;
-            };
-            let domain = &domains[domain_name];
-            let mut count = vec![0.0; domain.nbins];
-            let mut distinct_sets: Vec<BTreeSet<String>> = vec![BTreeSet::new(); domain.nbins];
-            for row in rows {
-                let v = row.get(i).cloned().unwrap_or(Scalar::Null);
-                if let Some(b) = domain.bin(&v) {
-                    let b = b.min(domain.nbins - 1);
-                    count[b] += 1.0;
-                    distinct_sets[b].insert(v.key());
-                }
-            }
-            let sample_bins = sample
-                .iter()
-                .map(|r| {
-                    domain
-                        .bin(r.get(i).unwrap_or(&Scalar::Null))
-                        .map(|b| b.min(domain.nbins - 1))
-                })
-                .collect();
-            keys.insert(
-                column.to_lowercase(),
-                KeyStats {
-                    domain: domain_name.clone(),
-                    count,
-                    distinct: distinct_sets.iter().map(|s| s.len() as f64).collect(),
-                    sample_bins,
-                },
-            );
-        }
-        out.insert(
-            name.clone(),
-            TableStats {
-                name: name.clone(),
-                rows: rows.len() as u64,
-                columns: columns.iter().map(|c| c.to_lowercase()).collect(),
-                sample,
-                weight,
-                keys,
-            },
-        );
-    }
-    Statistics {
-        tables: out,
-        domains,
-    }
-}
-
-// ------------------------------------------------------------------ predicates
-
-/// Which stored rows of a table pass all `filters` (run on the pure-Rust evaluator).
-pub fn passing_rows(ts: &TableStats, alias: &str, filters: &[Expr]) -> Option<Vec<bool>> {
-    if filters.is_empty() {
-        return None;
-    }
-    let types: Vec<(String, EvalType)> = ts
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let t = ts
-                .sample
-                .iter()
-                .find_map(|r| r.get(i).and_then(Scalar::eval_type))
-                .unwrap_or(EvalType::String);
-            (c.clone(), t)
-        })
-        .collect();
-    let mut columns = types.clone();
-    columns.push(("__kumo_row".into(), EvalType::Int64));
-    let rows: Vec<Vec<Value>> = ts
-        .sample
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let mut values: Vec<Value> = r
-                .iter()
-                .zip(types.iter())
-                .map(|(s, (_, t))| match (s.to_value(), t) {
-                    (Value::Int64(x), EvalType::Float64) => Value::Float64(x as f64),
-                    (v, _) => v,
-                })
-                .collect();
-            values.push(Value::Int64(i as i64));
-            values
-        })
-        .collect();
-    let mut db = Database::new();
-    db.add("__kumo_sample", Table::new(columns, rows));
-    let condition = filters
-        .iter()
-        .map(|f| format!("({})", expr_to_sql(f)))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let sql =
-        format!("SELECT __kumo_row, COALESCE({condition}, FALSE) FROM __kumo_sample AS {alias}");
-    let result = evaluate(&sql, &db, &EvalOptions::default()).ok()?;
-    let mut out = vec![false; ts.sample.len()];
-    for row in result.rows {
-        if let (Value::Int64(i), Value::Bool(b)) = (&row[0], &row[1]) {
-            out[*i as usize] = *b;
-        }
-    }
-    Some(out)
-}
-
-// ------------------------------------------------------------------ estimator
-
-/// A cardinality function for sub-joins.
-pub trait Estimator {
-    fn estimate(&mut self, query: &JoinQuery, subset: &BTreeSet<String>) -> f64;
-}
-
-#[derive(Debug, Clone)]
-struct Rel {
-    rows: f64,
-    /// column -> (count per bin, distinct per bin).
-    bins: BTreeMap<String, (Vec<f64>, Vec<f64>)>,
-}
-
-/// Binned join estimates from [`Statistics`] (see the module docs).
-pub struct FactorEstimator<'s> {
-    stats: &'s Statistics,
-    shrink: f64,
-    rels: BTreeMap<String, Rel>,
-    cache: BTreeMap<Vec<String>, f64>,
-    query_sql: Option<String>,
-}
-
-impl<'s> FactorEstimator<'s> {
-    pub fn new(stats: &'s Statistics) -> Self {
-        FactorEstimator {
-            stats,
-            shrink: 4.0,
-            rels: BTreeMap::new(),
-            cache: BTreeMap::new(),
-            query_sql: None,
-        }
-    }
-
-    fn rel(&mut self, query: &JoinQuery, alias: &str) -> Rel {
-        if let Some(r) = self.rels.get(alias) {
-            return r.clone();
-        }
-        let table = &query.tables[alias];
-        let Some(ts) = self.stats.tables.get(table) else {
-            return Rel {
-                rows: 0.0,
-                bins: BTreeMap::new(),
-            };
-        };
-        let filters = query.filters.get(alias).cloned().unwrap_or_default();
-        let passed = passing_rows(ts, alias, &filters);
-        let n = ts.sample.len().max(1) as f64;
-        let hits = passed
-            .as_ref()
-            .map_or(n, |p| p.iter().filter(|x| **x).count() as f64);
-        let overall = if passed.is_none() {
-            1.0
-        } else if hits > 0.0 {
-            hits / n
-        } else {
-            (0.5 / n).min(1.0)
-        };
-        let rows = ts.rows as f64 * overall;
-        let mut bins = BTreeMap::new();
-        for (column, ks) in &ts.keys {
-            let mut count = Vec::with_capacity(ks.count.len());
-            let mut distinct = Vec::with_capacity(ks.count.len());
-            for b in 0..ks.count.len() {
-                let (mut in_bin, mut pass_bin) = (0.0, 0.0);
-                for (i, sb) in ks.sample_bins.iter().enumerate() {
-                    if *sb == Some(b) {
-                        in_bin += 1.0;
-                        if passed.as_ref().map_or(true, |p| p[i]) {
-                            pass_bin += 1.0;
-                        }
-                    }
-                }
-                let share = if passed.is_none() {
-                    1.0
-                } else {
-                    (pass_bin + self.shrink * overall) / (in_bin + self.shrink)
-                };
-                let c = ks.count[b] * share;
-                count.push(c);
-                distinct.push(ks.distinct[b].min(c.max(if c > 0.0 { 1.0 } else { 0.0 })));
-            }
-            bins.insert(column.clone(), (count, distinct));
-        }
-        let rel = Rel { rows, bins };
-        self.rels.insert(alias.to_string(), rel.clone());
-        rel
-    }
-
-    fn classes(query: &JoinQuery, subset: &BTreeSet<String>) -> Vec<Vec<(String, String)>> {
-        let pairs: Vec<((String, String), (String, String))> = query
-            .edges_within(subset)
-            .iter()
-            .map(|e| {
-                (
-                    (e.left.clone(), e.left_col.clone()),
-                    (e.right.clone(), e.right_col.clone()),
-                )
-            })
-            .collect();
-        let mut classes: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        for (member, domain) in key_domains(&pairs) {
-            classes.entry(domain).or_default().push(member);
-        }
-        classes.into_values().collect()
-    }
-}
-
-impl Estimator for FactorEstimator<'_> {
-    fn estimate(&mut self, query: &JoinQuery, subset: &BTreeSet<String>) -> f64 {
-        if self.query_sql.as_deref() != Some(query.sql.as_str()) {
-            self.query_sql = Some(query.sql.clone());
-            self.rels.clear();
-            self.cache.clear();
-        }
-        let key: Vec<String> = subset.iter().cloned().collect();
-        if let Some(v) = self.cache.get(&key) {
-            return *v;
-        }
-        let rels: BTreeMap<String, Rel> = subset
-            .iter()
-            .map(|a| (a.clone(), self.rel(query, a)))
-            .collect();
-        let mut est: f64 = rels.values().map(|r| r.rows).product();
-        for members in Self::classes(query, subset) {
-            if est == 0.0 {
-                break;
-            }
-            let vecs: Vec<(Vec<f64>, Vec<f64>)> = members
-                .iter()
-                .map(|(a, c)| {
-                    rels[a].bins.get(c).cloned().unwrap_or_else(|| {
-                        let r = rels[a].rows;
-                        (vec![r], vec![r.max(1.0)])
-                    })
-                })
-                .collect();
-            let k = vecs.len() as i32;
-            let nb = vecs.iter().map(|v| v.0.len()).min().unwrap_or(0);
-            let mut total = 0.0;
-            for b in 0..nb {
-                let mut prod = 1.0;
-                let mut dmax: f64 = 0.0;
-                for (count, distinct) in &vecs {
-                    if count[b] <= 0.0 {
-                        prod = 0.0;
-                        break;
-                    }
-                    prod *= count[b];
-                    dmax = dmax.max(distinct[b]);
-                }
-                if prod > 0.0 {
-                    total += prod / dmax.max(1.0).powi(k - 1);
-                }
-            }
-            let denom: f64 = members.iter().map(|(a, _)| rels[a].rows).product();
-            est = if denom == 0.0 {
-                0.0
-            } else {
-                est * total / denom
-            };
-        }
-        for (refs, _) in &query.residual {
-            if refs.is_subset(subset) {
-                est /= 3.0;
-            }
-        }
-        self.cache.insert(key, est);
-        est
-    }
-}
+pub use estimator::{Estimator, FactorEstimator};
+pub use predicates::passing_rows;
+pub use scalar::Scalar;
+pub use stats::{
+    collect_statistics, collect_statistics_with, key_domains, table_data, Binning, CollectOptions,
+    Domain, KeyStats, Statistics, StatsOptions, TableData, TableStats, STATS_VERSION,
+};
 
 // ------------------------------------------------------------------ planner
 
@@ -1035,89 +538,177 @@ pub fn plan_cost(plan: &Plan, card: &mut dyn FnMut(&BTreeSet<String>) -> f64, mo
     plan_cost(l, card, model) + plan_cost(r, card, model) + step
 }
 
-/// The query with its FROM clause rewritten as the plan's explicit join tree.
+/// The query with the plan's explicit join tree.
+///
+/// The original statement is edited as a syntax tree, so DISTINCT,
+/// QUALIFY, windows, GROUP BY (ALL, ROLLUP, ...), HAVING, ORDER BY (NULLS FIRST / LAST,
+/// COLLATE), LIMIT / OFFSET, the select list and table names as written (schema paths, aliases,
+/// time travel) are kept. The equi-joins move into the ON clauses of the plan; every other
+/// predicate (constants, unqualified columns, several relations, subqueries) stays in WHERE.
+///
+/// When the plan cannot be applied safely (see [`try_to_sql`]) the original SQL is returned
+/// unchanged, which is always correct; use [`try_to_sql`] to learn why.
 pub fn to_sql(query: &JoinQuery, plan: &Plan) -> String {
-    let mut used: BTreeSet<usize> = BTreeSet::new();
-    fn build(query: &JoinQuery, p: &Plan, used: &mut BTreeSet<usize>) -> String {
-        let (Some(l), Some(r)) = (&p.left, &p.right) else {
-            let alias = p.aliases.iter().next().cloned().unwrap_or_default();
-            return format!("`{}` AS `{alias}`", query.tables[&alias]);
-        };
-        let mut left = build(query, l, used);
-        let mut right = build(query, r, used);
-        let mut conds: Vec<String> = query
-            .edges_between(&l.aliases, &r.aliases)
-            .iter()
-            .map(|e| {
-                format!(
-                    "`{}`.`{}` = `{}`.`{}`",
-                    e.left, e.left_col, e.right, e.right_col
-                )
-            })
-            .collect();
-        for (k, (refs, node)) in query.residual.iter().enumerate() {
-            if !used.contains(&k) && refs.is_subset(&p.aliases) {
-                used.insert(k);
-                conds.push(expr_to_sql(node));
+    try_to_sql(query, plan).unwrap_or_else(|_| query.sql.clone())
+}
+
+struct JoinConditionScope<'a> {
+    aliases: &'a BTreeSet<&'a str>,
+    needs_original_scope: bool,
+}
+
+impl Visitor for JoinConditionScope<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if let Some(parts) = expr.column_parts() {
+            self.needs_original_scope |=
+                parts.len() < 2 || !self.aliases.contains(parts[0].to_lowercase().as_str());
+        }
+    }
+
+    fn visit_query(&mut self, _: &Query) {
+        self.needs_original_scope = true;
+    }
+}
+
+/// [`to_sql`], or why the plan cannot be applied: the plan does not cover exactly the query's
+/// relations, the query no longer matches its text, or a rewrite may change name binding, evaluation,
+/// or output column order.
+pub fn try_to_sql(query: &JoinQuery, plan: &Plan) -> Result<String, String> {
+    let scan = scan(&query.sql)?;
+    if scan.tables != query.tables {
+        return Err("the join graph does not match the query text".into());
+    }
+    let aliases: BTreeSet<String> = scan.tables.keys().cloned().collect();
+    if plan.aliases != aliases {
+        return Err("the plan does not cover the query's relations".into());
+    }
+    if aliases.len() > 1 {
+        let scan = kumosql_prover::volatile::scan_query(&scan.query);
+        if !scan.per_row.is_empty() || !scan.routines.is_empty() {
+            return Err("volatile and unknown routines cannot be reordered safely".into());
+        }
+    }
+    // Moving an ON predicate into WHERE can give an unqualified name or correlated query a
+    // wider scope. With three or more relations we cannot assume it binds the same way.
+    if aliases.len() > 2 {
+        if let SetExpr::Select(select) = &scan.query.body {
+            let mut names = scan.order.iter().map(String::as_str);
+            for table in &select.from {
+                let mut bound: BTreeSet<&str> = names.next().into_iter().collect();
+                for join in &table.joins {
+                    bound.extend(names.next());
+                    if let JoinConstraint::On(on) = &join.constraint {
+                        let mut scope = JoinConditionScope {
+                            aliases: &bound,
+                            needs_original_scope: false,
+                        };
+                        walk_expr(on, &mut scope);
+                        if scope.needs_original_scope {
+                            return Err(
+                                "an ON predicate may bind differently outside its original join"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             }
         }
-        if !l.is_leaf() {
-            left = format!("({left})");
+    }
+    // Split the conjuncts the way parse_join_query did.
+    let mut edges: Vec<(Edge, Expr)> = Vec::new();
+    let mut kept: Vec<Expr> = Vec::new();
+    for node in &scan.nodes {
+        let mut lowered = node.clone();
+        lower_columns(&mut lowered);
+        match edge_of(&lowered, &scan.tables) {
+            Some(edge) => edges.push((edge, node.clone())),
+            None => kept.push(node.clone()),
         }
-        if !r.is_leaf() {
-            right = format!("({right})");
-        }
-        let on = if conds.is_empty() {
-            "TRUE".to_string()
-        } else {
-            conds.join(" AND ")
+    }
+    if edges.iter().map(|(e, _)| e).ne(query.edges.iter()) {
+        return Err("the join graph does not match the query text".into());
+    }
+
+    fn build(
+        p: &Plan,
+        factors: &BTreeMap<String, TableFactor>,
+        edges: &[(Edge, Expr)],
+        leaves: &mut Vec<String>,
+    ) -> Result<TableWithJoins, String> {
+        let (Some(l), Some(r)) = (&p.left, &p.right) else {
+            let alias = match p.aliases.iter().collect::<Vec<_>>().as_slice() {
+                [alias] => (*alias).clone(),
+                _ => return Err("the plan has a leaf that is not one relation".into()),
+            };
+            leaves.push(alias.clone());
+            let relation = factors
+                .get(&alias)
+                .cloned()
+                .ok_or_else(|| format!("unknown relation {alias}"))?;
+            return Ok(TableWithJoins {
+                relation,
+                joins: Vec::new(),
+            });
         };
-        format!("{left} JOIN {right} ON {on}")
+        if !l.aliases.is_disjoint(&r.aliases) || l.aliases.union(&r.aliases).ne(p.aliases.iter()) {
+            return Err("the plan joins overlapping relations".into());
+        }
+        let mut left = build(l, factors, edges, leaves)?;
+        let right = build(r, factors, edges, leaves)?;
+        let conds: Vec<Expr> = edges
+            .iter()
+            .filter(|(e, _)| {
+                (l.aliases.contains(&e.left) && r.aliases.contains(&e.right))
+                    || (l.aliases.contains(&e.right) && r.aliases.contains(&e.left))
+            })
+            .map(|(_, expr)| expr.clone())
+            .collect();
+        let relation = if right.joins.is_empty() {
+            right.relation
+        } else {
+            TableFactor::NestedJoin {
+                table: Box::new(right),
+                alias: None,
+            }
+        };
+        let (kind, constraint) = match sqlutil::and_all(conds) {
+            Some(on) => (JoinKind::Inner, JoinConstraint::On(on)),
+            None => (JoinKind::Cross, JoinConstraint::None),
+        };
+        left.joins.push(Join {
+            kind,
+            natural: false,
+            relation,
+            constraint,
+        });
+        Ok(left)
     }
-    let tree = build(query, plan, &mut used);
-    let filters: Vec<String> = query.filters.values().flatten().map(expr_to_sql).collect();
-    let select = if query.select.is_empty() {
-        "COUNT(*)".to_string()
-    } else {
-        let s = Select::new(query.select.clone());
-        let text = kumosql_sql::printer::query_to_sql_compact(&Query::from_select(s));
-        text.trim_start_matches("SELECT ").to_string()
+
+    let mut leaves = Vec::new();
+    let from = build(plan, &scan.factors, &edges, &mut leaves)?;
+    let mut sorted = leaves.clone();
+    sorted.sort();
+    if sorted.windows(2).any(|w| w[0] == w[1]) || sorted.len() != aliases.len() {
+        return Err("the plan lists a relation twice".into());
+    }
+
+    let mut rewritten = scan.query;
+    let SetExpr::Select(select) = &mut rewritten.body else {
+        return Err("only SELECT queries are supported".into());
     };
-    let mut sql = format!("SELECT {select} FROM {tree}");
-    if !filters.is_empty() {
-        sql.push_str(&format!(" WHERE {}", filters.join(" AND ")));
-    }
-    if let Some(GroupBy::Items(items)) = &query.group_by {
-        let g: Vec<String> = items
+    if leaves != scan.order
+        && select
+            .projection
             .iter()
-            .filter_map(|i| match i {
-                GroupByItem::Expr(e) => Some(expr_to_sql(e)),
-                _ => None,
-            })
-            .collect();
-        sql.push_str(&format!(" GROUP BY {}", g.join(", ")));
+            .any(|i| matches!(i, SelectItem::Wildcard(_)))
+    {
+        return Err(
+            "SELECT * lists the columns in FROM order and the plan changes that order".into(),
+        );
     }
-    if let Some(h) = &query.having {
-        sql.push_str(&format!(" HAVING {}", expr_to_sql(h)));
-    }
-    if !query.order_by.is_empty() {
-        let o: Vec<String> = query
-            .order_by
-            .iter()
-            .map(|o| {
-                format!(
-                    "{}{}",
-                    expr_to_sql(&o.expr),
-                    if o.asc == Some(false) { " DESC" } else { "" }
-                )
-            })
-            .collect();
-        sql.push_str(&format!(" ORDER BY {}", o.join(", ")));
-    }
-    if let Some(l) = &query.limit {
-        sql.push_str(&format!(" LIMIT {}", expr_to_sql(&l.count)));
-    }
-    sql
+    select.from = vec![from];
+    select.where_clause = sqlutil::and_all(kept);
+    Ok(kumosql_sql::printer::query_to_sql_compact(&rewritten))
 }
 
 // ------------------------------------------------------------------ view cost

@@ -103,6 +103,11 @@ pub struct ProveOptions {
     pub oracle: Option<Arc<dyn QueryRunner + Send + Sync>>,
     /// Seeds the oracle runs on.
     pub oracle_seeds: Vec<u64>,
+    /// Read Spark/Calcite constructs BigQuery lacks (`LEFT SEMI/ANTI JOIN`, `(VALUES ...)`,
+    /// `SUBSTRING(x FROM a FOR b)`, `$` in names) as the BigQuery SQL they desugar to, see
+    /// [`kumosql_sql::parse_statements_extended`]. Off by default: the prover then reads
+    /// BigQuery only.
+    pub extended_syntax: bool,
 }
 
 impl Default for ProveOptions {
@@ -116,6 +121,7 @@ impl Default for ProveOptions {
             search: SearchConfig::default(),
             oracle: None,
             oracle_seeds: (0..8).collect(),
+            extended_syntax: false,
         }
     }
 }
@@ -130,6 +136,7 @@ impl std::fmt::Debug for ProveOptions {
             .field("conditional", &self.conditional)
             .field("search", &self.search)
             .field("oracle", &self.oracle.is_some())
+            .field("extended_syntax", &self.extended_syntax)
             .finish()
     }
 }
@@ -148,6 +155,7 @@ impl ProveOptions {
             counterexamples: self.counterexamples,
             conditional: self.conditional,
             search: self.search,
+            ..SmtOptions::default()
         }
     }
 }
@@ -175,8 +183,8 @@ fn masked_pair(left: &str, right: &str) -> Result<(String, String, bool), String
     Ok((l, r, dynamic))
 }
 
-fn single_query(sql: &str, side: &str) -> Result<Query, String> {
-    let statements = kumosql_sql::parse_statements(sql)
+fn single_query(sql: &str, side: &str, extended: bool) -> Result<Query, String> {
+    let statements = statement_parser(extended)(sql)
         .map_err(|e| format!("the {side} query does not parse: {e}"))?;
     match <[Statement; 1]>::try_from(statements) {
         Ok([Statement::Query(q)]) => Ok(*q),
@@ -190,17 +198,25 @@ fn single_query(sql: &str, side: &str) -> Result<Query, String> {
     }
 }
 
+fn statement_parser(extended: bool) -> fn(&str) -> kumosql_sql::Result<Vec<Statement>> {
+    if extended {
+        kumosql_sql::parse_statements_extended
+    } else {
+        kumosql_sql::parse_statements
+    }
+}
+
 /// Prove two queries equivalent.
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (l_sql, r_sql, dynamic) = match masked_pair(left, right) {
         Ok(x) => x,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
-    let l = match single_query(&l_sql, "left") {
+    let l = match single_query(&l_sql, "left", opts.extended_syntax) {
         Ok(q) => q,
         Err(e) => return EquivalenceResult::unknown(e),
     };
-    let r = match single_query(&r_sql, "right") {
+    let r = match single_query(&r_sql, "right", opts.extended_syntax) {
         Ok(q) => q,
         Err(e) => return EquivalenceResult::unknown(e),
     };
@@ -432,11 +448,12 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         Ok(x) => x,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
-    let ls = match kumosql_sql::parse_statements(&l_sql) {
+    let parse = statement_parser(opts.extended_syntax);
+    let ls = match parse(&l_sql) {
         Ok(s) => s,
         Err(e) => return EquivalenceResult::unknown(format!("the left SQL does not parse: {e}")),
     };
-    let rs = match kumosql_sql::parse_statements(&r_sql) {
+    let rs = match parse(&r_sql) {
         Ok(s) => s,
         Err(e) => return EquivalenceResult::unknown(format!("the right SQL does not parse: {e}")),
     };
@@ -499,7 +516,7 @@ pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
             return None;
         }
         kumosql_sql::validate_readonly_query(sql).ok()?;
-        single_query(sql, "verified").ok()?;
+        single_query(sql, "verified", false).ok()?;
     }
     Some(format!(
         "WITH

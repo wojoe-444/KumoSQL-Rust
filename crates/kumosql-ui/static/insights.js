@@ -1,7 +1,7 @@
 "use strict";
 
 /* Query graph, cost and change report views.
-   Each view reads one JSON endpoint (see docs/ui-roadmap.md) built from what the
+   Each view reads one JSON endpoint built from what the
    server has loaded: the project, its job history and, for change reports, a
    comparison with another branch. When something is missing the endpoint answers
    `empty: true` and this page says what to load. */

@@ -101,6 +101,7 @@ pub fn find_difference_surface(
         counterexamples: false,
         conditional: false,
         search: opts.search,
+        ..SmtOptions::default()
     };
     if static_proof(&l, &r, smt.schema, &smt).proven {
         return None;
@@ -408,6 +409,7 @@ fn filter_surface(l: &Query, r: &Query, opts: &SmtOptions) -> Option<DifferenceS
         schema: opts.schema,
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
+        ..crate::canonical::CanonOptions::default()
     };
     let lc = crate::canonical::canonicalize_query(l, &copts).ok()?;
     let rc = crate::canonical::canonicalize_query(r, &copts).ok()?;

@@ -14,6 +14,7 @@ kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.1.0" }
 kumosql-assets = { path = "crates/kumosql-assets", version = "0.1.0" }
 kumosql-bq = { path = "crates/kumosql-bq", version = "0.1.0", default-features = false }
 kumosql-core = { path = "crates/kumosql-core", version = "0.1.0" }
+kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.1.0" }
 kumosql-eval = { path = "crates/kumosql-eval", version = "0.1.0" }
 kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.1.0" }
 kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.1.0" }

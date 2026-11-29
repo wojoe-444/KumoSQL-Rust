@@ -19,6 +19,4 @@ sha2.workspace = true
 hex.workspace = true
 rand.workspace = true
 rust_decimal.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

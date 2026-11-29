@@ -24,6 +24,7 @@ kumosql-types.workspace = true
 kumosql-prover.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-analysis.workspace = true
+kumosql-duckdb.workspace = true
 kumosql-rewrite.workspace = true
 kumosql-assets.workspace = true
 kumosql-bq.workspace = true

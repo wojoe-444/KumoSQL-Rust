@@ -13,6 +13,8 @@ kumosql-sql.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-prover.workspace = true
 kumosql-eval.workspace = true
+# The one contained DuckDB backend (the optional duckdb command-line program; no C build).
+kumosql-duckdb.workspace = true
 # Only the offline parts and the bounded-query API: the HTTP transport stays out.
 kumosql-bq.workspace = true
 serde.workspace = true
@@ -24,6 +26,8 @@ regex.workspace = true
 indexmap.workspace = true
 sha2.workspace = true
 hex.workspace = true
+# gzip for the saved statistics (the pure-Rust backend, as in kumosql-assets)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 chrono.workspace = true
 rand.workspace = true
 
