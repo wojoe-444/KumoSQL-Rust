@@ -17,6 +17,9 @@
 //! * [`difference_surface`]: verified "equivalent except when P" predicates;
 //! * [`tie_determinism`]: results that depend on how ties are broken;
 //! * [`lift_subqueries`]: inline `FROM` subqueries lifted into CTEs;
+//! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
+//!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,
+//!   `VALUES` tables) as the BigQuery SQL they desugar to;
 //! * [`containment`]: query containment (bags and sets);
 //! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
 //!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
@@ -25,6 +28,7 @@
 //! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.
 
 pub mod canonical;
+mod closed;
 pub mod containment;
 pub mod difference_surface;
 pub mod equivalence;
@@ -59,8 +63,8 @@ pub use logic::{Decision, PredicateFacts, Witness};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{
-    prove_equivalent_smt, Condition, ConditionKind, Counterexample, SmtEquivalenceResult,
-    SmtOptions, SmtStatus,
+    prove_equivalent_smt, prove_equivalent_smt_extended, Condition, ConditionKind, Counterexample,
+    SmtEquivalenceResult, SmtOptions, SmtStatus,
 };
 pub use synthetic::{
     check_result_equivalence, check_result_equivalence_with_runner, generate_synthetic_dataset,

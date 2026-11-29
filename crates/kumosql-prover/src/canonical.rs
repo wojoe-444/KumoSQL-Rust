@@ -80,6 +80,9 @@ pub struct CanonOptions<'a> {
     pub ignore_row_order: bool,
     /// Keep the root query's output column names.
     pub compare_names: bool,
+    /// Also read columns a `WHERE` equality fixes as constants in plain selects. Off by default: it
+    /// makes forms that a predicate proof relates (`c = s + 5` against `c = 8`) differ.
+    pub propagate_constants: bool,
 }
 
 impl Default for CanonOptions<'_> {
@@ -88,6 +91,7 @@ impl Default for CanonOptions<'_> {
             schema: None,
             ignore_row_order: true,
             compare_names: true,
+            propagate_constants: false,
         }
     }
 }
@@ -1358,6 +1362,35 @@ impl<'a> Canon<'a> {
                 None => break,
             }
         }
+        if let Some(merged) = self.merge_limited_projection(&q, pos) {
+            q = merged;
+            self.step("projection over an ordered LIMIT subquery moved inside it");
+        }
+        // what an EXISTS subquery selects does not matter, unless it aggregates (one row always)
+        if pos == Pos::Exists && q.order_by.is_empty() && q.pipes.is_empty() {
+            if let SetExpr::Select(s) = &mut q.body {
+                let plain = !s.distinct
+                    && s.select_as.is_none()
+                    && s.group_by.is_none()
+                    && s.having.is_none()
+                    && s.qualify.is_none()
+                    && s.window.is_empty()
+                    && !s.projection.iter().any(|i| match i {
+                        SelectItem::Expr { expr, .. } => {
+                            contains_aggregate(expr) || contains_window(expr)
+                        }
+                        _ => false,
+                    });
+                let one = [SelectItem::Expr {
+                    expr: Expr::Literal(Literal::int(1)),
+                    alias: None,
+                }];
+                if plain && s.projection.as_slice() != one {
+                    s.projection = one.to_vec();
+                    self.step("EXISTS subquery selects 1");
+                }
+            }
+        }
         // a parenthesized body alone
         if q.order_by.is_empty() && q.limit.is_none() {
             if let SetExpr::Query(inner) = &q.body {
@@ -1368,11 +1401,172 @@ impl<'a> Canon<'a> {
         Ok(q)
     }
 
+    /// `SELECT f(a.x) FROM (SELECT ... FROM t ORDER BY k LIMIT n OFFSET m) AS a` is
+    /// `SELECT f(t.x) FROM t ORDER BY k LIMIT n OFFSET m`: a row-wise projection commutes with
+    /// the ordered limit when the outer query only projects (no filter, grouping, `DISTINCT` or
+    /// `ORDER BY` of its own) and the inner `ORDER BY` reads table columns.
+    fn merge_limited_projection(&mut self, q: &Query, pos: Pos) -> Option<Query> {
+        if q.with.is_some() || !q.pipes.is_empty() || !q.order_by.is_empty() || q.limit.is_some() {
+            return None;
+        }
+        let SetExpr::Select(s) = &q.body else {
+            return None;
+        };
+        if s.distinct
+            || s.select_as.is_some()
+            || s.where_clause.is_some()
+            || s.group_by.is_some()
+            || s.having.is_some()
+            || s.qualify.is_some()
+            || !s.window.is_empty()
+            || s.from.len() != 1
+            || !s.from[0].joins.is_empty()
+        {
+            return None;
+        }
+        let TableFactor::Derived {
+            subquery,
+            alias: Some(alias),
+            sample: None,
+        } = &s.from[0].relation
+        else {
+            return None;
+        };
+        let alias = alias.value.clone();
+        if subquery.with.is_some()
+            || !subquery.pipes.is_empty()
+            || subquery.order_by.is_empty()
+            || subquery.limit.is_none()
+        {
+            return None;
+        }
+        let SetExpr::Select(inner) = &subquery.body else {
+            return None;
+        };
+        if inner.distinct
+            || inner.select_as.is_some()
+            || inner.group_by.is_some()
+            || inner.having.is_some()
+            || inner.qualify.is_some()
+            || !inner.window.is_empty()
+            || inner.from.len() != 1
+            || !inner.from[0].joins.is_empty()
+        {
+            return None;
+        }
+        // the inner ORDER BY must read columns by their table, not output names
+        let mut qualified = true;
+        for o in &subquery.order_by {
+            if crate::util::contains_subquery(&o.expr) {
+                qualified = false;
+            }
+            crate::util::visit_shallow(&o.expr, &mut |e: &Expr| {
+                if matches!(e, Expr::Identifier(_)) {
+                    qualified = false;
+                }
+            });
+        }
+        if !qualified {
+            return None;
+        }
+        // what each column of the derived table is
+        let star_source = match inner.projection.as_slice() {
+            [SelectItem::Wildcard(o)] if o.except.is_empty() && o.replace.is_empty() => {
+                match &inner.from[0].relation {
+                    TableFactor::Table { alias: Some(a), .. } => Some(a.value.clone()),
+                    _ => return None,
+                }
+            }
+            _ => None,
+        };
+        let mut columns: HashMap<String, Expr> = HashMap::new();
+        if star_source.is_none() {
+            for item in &inner.projection {
+                match item {
+                    SelectItem::Expr {
+                        expr,
+                        alias: Some(a),
+                    } if !contains_aggregate(expr)
+                        && !contains_window(expr)
+                        && !crate::util::contains_subquery(expr) =>
+                    {
+                        if columns.insert(a.value.clone(), expr.clone()).is_some() {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        let mut outer = (**s).clone();
+        let mut ok = true;
+        for item in &mut outer.projection {
+            match item {
+                SelectItem::Expr { expr, alias } => {
+                    if contains_aggregate(expr)
+                        || contains_window(expr)
+                        || crate::util::contains_subquery(expr)
+                    {
+                        ok = false;
+                    }
+                    // an unaliased column keeps its name outside the root
+                    if alias.is_none() && pos != Pos::Root {
+                        if let Expr::CompoundIdentifier(parts) = expr.unnested() {
+                            if parts.len() == 2 {
+                                *alias = Some(parts[1].clone());
+                            }
+                        }
+                    }
+                }
+                _ => ok = false,
+            }
+        }
+        if !ok {
+            return None;
+        }
+        let lookup = |c: &str| -> Option<Expr> {
+            match &star_source {
+                Some(src) => Some(Expr::CompoundIdentifier(vec![
+                    Ident::new(src.clone()),
+                    Ident::new(c.to_string()),
+                ])),
+                None => columns.get(c).cloned(),
+            }
+        };
+        if !Self::replace_alias_reads(&mut outer, &mut [], &alias, &lookup) {
+            return None;
+        }
+        let mut body = (**inner).clone();
+        body.projection = outer.projection;
+        self.aliases.remove(&alias);
+        Some(Query {
+            with: None,
+            body: SetExpr::Select(Box::new(body)),
+            order_by: subquery.order_by.clone(),
+            limit: subquery.limit.clone(),
+            pipes: Vec::new(),
+        })
+    }
+
     fn norm_set_expr(&mut self, body: SetExpr) -> CResult<SetExpr> {
         match body {
-            SetExpr::Select(s) => Ok(SetExpr::Select(Box::new(
-                self.norm_select(*s, &mut Vec::new())?,
-            ))),
+            SetExpr::Select(s) => {
+                let s = self.norm_select(*s, &mut Vec::new())?;
+                // `SELECT * FROM (inner)` as a branch is `inner`
+                let as_query = Query::from_body(SetExpr::Select(Box::new(s)));
+                match identity_inner(&as_query) {
+                    Some(inner)
+                        if inner.order_by.is_empty()
+                            && inner.limit.is_none()
+                            && inner.with.is_none()
+                            && inner.pipes.is_empty() =>
+                    {
+                        self.step("identity projection over a subquery removed");
+                        Ok(inner.body)
+                    }
+                    _ => Ok(as_query.body),
+                }
+            }
             SetExpr::Query(q) => {
                 let inner = self.norm_query(*q, Pos::Branch)?;
                 if inner.order_by.is_empty() && inner.limit.is_none() && inner.with.is_none() {
@@ -1584,6 +1778,7 @@ impl<'a> Canon<'a> {
             from.push(self.norm_twj(t)?);
         }
         s.from = from;
+        self.expand_star(&mut s);
         s.where_clause = match s.where_clause.take() {
             Some(e) => Some(self.norm_expr(e)?),
             None => None,
@@ -1603,9 +1798,9 @@ impl<'a> Canon<'a> {
             });
         }
         s.projection = projection;
-        if let Some(GroupBy::Items(items)) = s.group_by.take() {
+        if let Some(GroupBy::Items(items)) = &mut s.group_by {
             let mut out = Vec::new();
-            for item in items {
+            for item in std::mem::take(items) {
                 out.push(match item {
                     GroupByItem::Expr(e) => GroupByItem::Expr(self.norm_expr(e)?),
                     GroupByItem::Rollup(es) => GroupByItem::Rollup(self.norm_exprs(es)?),
@@ -1613,7 +1808,7 @@ impl<'a> Canon<'a> {
                     other => other,
                 });
             }
-            s.group_by = Some(GroupBy::Items(out));
+            *items = out;
         }
         s.having = match s.having.take() {
             Some(e) => Some(self.norm_expr(e)?),
@@ -1629,8 +1824,14 @@ impl<'a> Canon<'a> {
         self.eliminate_joins(&mut s, order_by);
         self.flatten_inner_joins(&mut s)?;
         if self.unresolved.is_empty() {
-            while self.absorb_one(&mut s, order_by)? {
-                self.flatten_inner_joins(&mut s)?;
+            loop {
+                if self.absorb_one(&mut s, order_by)? || self.absorb_join_operand(&mut s, order_by)
+                {
+                    self.flatten_inner_joins(&mut s)?;
+                    self.left_to_inner_by_rejection(&mut s);
+                } else {
+                    break;
+                }
             }
         }
         self.group_by_and_distinct(&mut s);
@@ -1656,7 +1857,249 @@ impl<'a> Canon<'a> {
             let w = self.norm_expr(w)?;
             s.where_clause = (!is_true_lit(&w)).then_some(w);
         }
+        if self.opts.propagate_constants {
+            self.propagate_constants(&mut s);
+        }
+        self.aggregates_over_nothing(&mut s);
+        // in these filters a NULL is as good as FALSE
+        for slot in [&mut s.where_clause, &mut s.having, &mut s.qualify] {
+            if let Some(e) = slot.take() {
+                *slot = Some(self.drop_implied_not_null(e));
+            }
+        }
+        for t in &mut s.from {
+            for j in &mut t.joins {
+                if let JoinConstraint::On(e) = &mut j.constraint {
+                    *e = self.drop_implied_not_null(e.clone());
+                }
+            }
+        }
         Ok(s)
+    }
+
+    /// `SELECT *` over one base table whose columns the schema declares lists them
+    /// (`SELECT t.a AS a, t.b AS b`): the same columns in the same order.
+    fn expand_star(&mut self, s: &mut Select) {
+        if s.from.len() != 1 || !s.from[0].joins.is_empty() {
+            return;
+        }
+        let TableFactor::Table {
+            alias: Some(alias),
+            system_time: None,
+            sample: None,
+            ..
+        } = &s.from[0].relation
+        else {
+            return;
+        };
+        let alias = alias.value.clone();
+        let plain = |o: &WildcardOptions| o.except.is_empty() && o.replace.is_empty();
+        if !s.projection.iter().any(|i| match i {
+            SelectItem::Wildcard(o) => plain(o),
+            SelectItem::QualifiedWildcard {
+                qualifier: Expr::Identifier(q),
+                options,
+            } => q.value == alias && plain(options),
+            _ => false,
+        }) {
+            return;
+        }
+        let Some((key, table)) = self.table_of(&alias) else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        if table.columns.is_empty() || !table.columns.iter().all(|c| seen.insert(c.clone())) {
+            return;
+        }
+        let columns: Vec<SelectItem> = table
+            .columns
+            .iter()
+            .map(|c| SelectItem::Expr {
+                expr: Expr::CompoundIdentifier(vec![
+                    Ident::new(alias.clone()),
+                    Ident::new(c.clone()),
+                ]),
+                alias: Some(Ident::new(c.clone())),
+            })
+            .collect();
+        let mut out = Vec::new();
+        for item in std::mem::take(&mut s.projection) {
+            match &item {
+                SelectItem::Wildcard(o) if plain(o) => out.extend(columns.iter().cloned()),
+                SelectItem::QualifiedWildcard {
+                    qualifier: Expr::Identifier(q),
+                    options,
+                } if q.value == alias && plain(options) => out.extend(columns.iter().cloned()),
+                _ => out.push(item),
+            }
+        }
+        s.projection = out;
+        self.assume(format!("{key} has exactly its declared columns (declared)"));
+        self.step("SELECT * listed as the table's declared columns");
+    }
+
+    /// `WHERE c = 10` (or `c IS NULL`) on a declared INT64 column fixes what a plain select
+    /// reads from `c`: the projection reads `10` (or `NULL`, which is INT64) instead.
+    fn propagate_constants(&mut self, s: &mut Select) {
+        if s.group_by.is_some()
+            || s.having.is_some()
+            || s.qualify.is_some()
+            || !s.window.is_empty()
+            || s.select_as.is_some()
+        {
+            return;
+        }
+        let Some(w) = s.where_clause.clone() else {
+            return;
+        };
+        let aggregated = s.projection.iter().any(|i| match i {
+            SelectItem::Expr { expr, .. } => contains_aggregate(expr) || contains_window(expr),
+            _ => true,
+        });
+        if aggregated {
+            return;
+        }
+        let mut fixed: Vec<(Expr, Expr, String)> = Vec::new();
+        for c in split_conjuncts(&w) {
+            let (col, value) = match c.unnested() {
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } => match (int_value(left), int_value(right)) {
+                    (None, Some(v)) => ((**left).clone(), int_expr(v)),
+                    (Some(v), None) => ((**right).clone(), int_expr(v)),
+                    _ => continue,
+                },
+                Expr::IsNull {
+                    expr,
+                    negated: false,
+                } => ((**expr).clone(), Expr::null()),
+                _ => continue,
+            };
+            let Some(fact) = self.exact_column(&col) else {
+                continue;
+            };
+            if !fact.ends_with(" holds INT64 values (declared type)") {
+                continue;
+            }
+            fixed.push((col.unnested().clone(), value, fact));
+        }
+        if fixed.is_empty() {
+            return;
+        }
+        let mut used = Vec::new();
+        for item in &mut s.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                walk_expr_mut(expr, false, &mut |x| {
+                    if let Some((_, value, fact)) = fixed.iter().find(|(c, _, _)| c == x) {
+                        *x = value.clone();
+                        used.push(fact.clone());
+                    }
+                });
+            }
+        }
+        if !used.is_empty() {
+            for fact in used {
+                self.assume(fact);
+            }
+            self.step("columns fixed by the WHERE clause read as constants");
+        }
+    }
+
+    /// `SELECT COUNT(*), SUM(x) FROM t WHERE FALSE` returns the one row `0, NULL`: a grand-total
+    /// aggregate over no rows. Only plain aggregate calls (no `OVER`) and constants are read.
+    fn aggregates_over_nothing(&mut self, s: &mut Select) {
+        if !matches!(&s.where_clause, Some(w) if is_false_lit(w) || is_null_lit(w))
+            || s.group_by.is_some()
+            || s.having.is_some()
+            || s.qualify.is_some()
+            || s.distinct
+            || s.select_as.is_some()
+            || !s.window.is_empty()
+            || s.from.is_empty()
+        {
+            return;
+        }
+        let mut out = Vec::new();
+        let mut aggregated = false;
+        for item in &s.projection {
+            let SelectItem::Expr { expr, alias } = item else {
+                return;
+            };
+            let value = match expr.unnested() {
+                Expr::Function(f)
+                    if f.over.is_none()
+                        && f.name.0.len() == 1
+                        && f.order_by.is_empty()
+                        && f.limit.is_none()
+                        && f.having.is_none()
+                        && f.args.iter().all(|a| match a {
+                            FunctionArg::Expr(x) => !crate::util::contains_subquery(x),
+                            FunctionArg::Wildcard => true,
+                            _ => false,
+                        }) =>
+                {
+                    aggregated = true;
+                    match f.upper_name().as_str() {
+                        "COUNT" | "COUNTIF" => Expr::Literal(Literal::int(0)),
+                        "SUM" | "AVG" | "MIN" | "MAX" | "ANY_VALUE" | "LOGICAL_AND"
+                        | "LOGICAL_OR" => Expr::null(),
+                        _ => return,
+                    }
+                }
+                other if is_constant(other) && !matches!(other, Expr::Parameter(_)) => {
+                    other.clone()
+                }
+                _ => return,
+            };
+            out.push(SelectItem::Expr {
+                expr: value,
+                alias: alias.clone(),
+            });
+        }
+        // without an aggregate the select returns no rows, not one
+        if !aggregated {
+            return;
+        }
+        s.projection = out;
+        s.from.clear();
+        s.where_clause = None;
+        self.step("aggregates over no rows replaced by their value (0 for COUNT, NULL otherwise)");
+    }
+
+    /// In a filter (`WHERE`, `ON`, `HAVING`, `QUALIFY`) `x IS NOT NULL` is redundant next to a
+    /// conjunct that is NULL or FALSE whenever `x` is NULL (a comparison, `IN` or `LIKE` with `x` as
+    /// an operand): the row is dropped either way.
+    fn drop_implied_not_null(&mut self, e: Expr) -> Expr {
+        let parts = split_conjuncts(&e);
+        if parts.len() < 2 {
+            return e;
+        }
+        let keep: Vec<bool> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match p.unnested() {
+                Expr::IsNull {
+                    expr: x,
+                    negated: true,
+                } => !parts
+                    .iter()
+                    .enumerate()
+                    .any(|(j, q)| j != i && rejects_null_operand(q, x)),
+                _ => true,
+            })
+            .collect();
+        if keep.iter().all(|k| *k) {
+            return e;
+        }
+        self.step("IS NOT NULL dropped next to a predicate that rejects NULL");
+        let kept: Vec<Expr> = parts
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(p, k)| k.then_some(p))
+            .collect();
+        and_all(kept).expect("a conjunct is kept")
     }
 
     fn norm_exprs(&mut self, es: Vec<Expr>) -> CResult<Vec<Expr>> {
@@ -1996,7 +2439,7 @@ impl<'a> Canon<'a> {
                 continue;
             };
             let alias = alias.value.clone();
-            let Some(inner) = mergeable(subquery) else {
+            let Some(inner) = mergeable(subquery).or_else(|| mergeable_joined(subquery)) else {
                 continue;
             };
             // what each output column of the derived table is
@@ -2041,7 +2484,7 @@ impl<'a> Canon<'a> {
             for item in &s.projection {
                 match item {
                     SelectItem::Wildcard(o) => {
-                        if s.from.len() != 1 || !o.except.is_empty() {
+                        if s.from.len() != 1 || !o.except.is_empty() || !o.replace.is_empty() {
                             ok = false;
                             break;
                         }
@@ -2065,7 +2508,7 @@ impl<'a> Canon<'a> {
                             projection.push(item.clone());
                             continue;
                         }
-                        if !options.except.is_empty() {
+                        if !options.except.is_empty() || !options.replace.is_empty() {
                             ok = false;
                             break;
                         }
@@ -2200,6 +2643,239 @@ impl<'a> Canon<'a> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Replace every read of the derived table `alias` by the expression its column stands for.
+    /// `false` when some read could not be replaced (a bare `alias`, an unknown column).
+    fn replace_alias_reads(
+        s: &mut Select,
+        order_by: &mut [OrderByExpr],
+        alias: &str,
+        columns: &dyn Fn(&str) -> Option<Expr>,
+    ) -> bool {
+        let mut failed = false;
+        let mut rewrite = |e: &mut Expr| {
+            walk_expr_mut(e, true, &mut |x| {
+                let hit = match x {
+                    Expr::CompoundIdentifier(parts) if parts[0].value == alias => {
+                        Some(parts.clone())
+                    }
+                    Expr::Identifier(id) if id.value == alias => {
+                        failed = true;
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(parts) = hit {
+                    match (parts.len() == 2)
+                        .then(|| columns(&parts[1].value))
+                        .flatten()
+                    {
+                        Some(new) => *x = new,
+                        None => failed = true,
+                    }
+                }
+            });
+        };
+        for item in &mut s.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                rewrite(expr);
+            }
+        }
+        for e in s
+            .where_clause
+            .iter_mut()
+            .chain(s.having.iter_mut())
+            .chain(s.qualify.iter_mut())
+        {
+            rewrite(e);
+        }
+        if let Some(GroupBy::Items(items)) = &mut s.group_by {
+            for item in items {
+                match item {
+                    GroupByItem::Expr(e) => rewrite(e),
+                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
+                        es.iter_mut().for_each(&mut rewrite)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for o in order_by.iter_mut() {
+            rewrite(&mut o.expr);
+        }
+        for t in &mut s.from {
+            for j in &mut t.joins {
+                if let JoinConstraint::On(e) = &mut j.constraint {
+                    rewrite(e);
+                }
+            }
+        }
+        !failed
+    }
+
+    /// Merge a derived table that is an operand of a join chain into the chain:
+    ///
+    /// * the null-supplied side of a `LEFT JOIN` when it is a filtered projection of one table
+    ///   (`LEFT JOIN (SELECT a, b FROM t WHERE p) AS d ON c` is `LEFT JOIN t ON c AND p`: a row
+    ///   of `t` that fails `p` matches nothing, as in the derived table). Its columns must be
+    ///   plain columns, so an unmatched row still reads NULL;
+    /// * the first (preserved) operand of a chain of inner and left joins when it is a select
+    ///   of one table: its filter moves to `WHERE` and its expressions replace its columns.
+    fn absorb_join_operand(&mut self, s: &mut Select, order_by: &mut [OrderByExpr]) -> bool {
+        // A wildcard can observe the operand's column set and order. A named window can
+        // reference its alias outside the expressions rewritten by replace_alias_reads.
+        if !s.window.is_empty()
+            || s.projection
+                .iter()
+                .any(|i| !matches!(i, SelectItem::Expr { .. }))
+        {
+            return false;
+        }
+        for ti in 0..s.from.len() {
+            let chain = &s.from[ti];
+            if chain.joins.is_empty()
+                || chain.joins.iter().any(|j| {
+                    j.natural
+                        || matches!(j.constraint, JoinConstraint::Using(_))
+                        || !matches!(j.kind, JoinKind::Inner | JoinKind::Left)
+                })
+            {
+                continue;
+            }
+            // position 0 is the first relation, k + 1 the k-th join's
+            for pos in 0..=chain.joins.len() {
+                let factor = if pos == 0 {
+                    &chain.relation
+                } else {
+                    &chain.joins[pos - 1].relation
+                };
+                let TableFactor::Derived {
+                    subquery,
+                    alias: Some(alias),
+                    sample: None,
+                } = factor
+                else {
+                    continue;
+                };
+                let alias = alias.value.clone();
+                let Some(inner) = mergeable(subquery) else {
+                    continue;
+                };
+                if inner.from.len() != 1
+                    || !inner.from[0].joins.is_empty()
+                    || !matches!(
+                        inner.from[0].relation,
+                        TableFactor::Table { .. } | TableFactor::Derived { .. }
+                    )
+                {
+                    continue;
+                }
+                let preserved = pos == 0;
+                if !preserved && chain.joins[pos - 1].kind != JoinKind::Left {
+                    continue;
+                }
+                let mut columns: HashMap<String, Expr> = HashMap::new();
+                let mut ok = true;
+                for item in &inner.projection {
+                    match item {
+                        SelectItem::Expr {
+                            expr,
+                            alias: Some(a),
+                        } => {
+                            let plain = matches!(expr.unnested(), Expr::CompoundIdentifier(p) if p.len() == 2);
+                            if (!preserved && !plain)
+                                || columns.insert(a.value.clone(), expr.clone()).is_some()
+                            {
+                                ok = false;
+                            }
+                        }
+                        _ => ok = false,
+                    }
+                }
+                let filter = inner.where_clause.clone();
+                if !ok
+                    || filter.as_ref().is_some_and(crate::util::contains_subquery)
+                    || (!preserved
+                        && columns.values().any(|c| {
+                            // the filter and the columns read the inner table only (it is one table)
+                            !matches!(c.unnested(), Expr::CompoundIdentifier(_))
+                        }))
+                {
+                    continue;
+                }
+                let table = inner.from[0].relation.clone();
+                let mut candidate = s.clone();
+                let mut new_order = order_by.to_vec();
+                if !Self::replace_alias_reads(&mut candidate, &mut new_order, &alias, &|c| {
+                    columns.get(c).cloned()
+                }) {
+                    continue;
+                }
+                {
+                    let chain = &mut candidate.from[ti];
+                    if preserved {
+                        chain.relation = table;
+                        if let Some(f) = filter {
+                            let mut all: Vec<Expr> =
+                                candidate.where_clause.take().into_iter().collect();
+                            all.push(f);
+                            candidate.where_clause = and_all(all);
+                        }
+                    } else {
+                        let j = &mut chain.joins[pos - 1];
+                        j.relation = table;
+                        if let Some(f) = filter {
+                            j.constraint =
+                                match std::mem::replace(&mut j.constraint, JoinConstraint::None) {
+                                    JoinConstraint::On(on) => {
+                                        JoinConstraint::On(Expr::binary(on, BinaryOperator::And, f))
+                                    }
+                                    _ => JoinConstraint::On(f),
+                                };
+                        }
+                    }
+                }
+                // the rewritten expressions are normalized again by the caller's loop
+                for item in &mut candidate.projection {
+                    if let SelectItem::Expr { expr, .. } = item {
+                        match self.norm_expr(expr.clone()) {
+                            Ok(e) => *expr = e,
+                            Err(_) => return false,
+                        }
+                    }
+                }
+                for e in candidate
+                    .where_clause
+                    .iter_mut()
+                    .chain(candidate.having.iter_mut())
+                    .chain(candidate.qualify.iter_mut())
+                {
+                    match self.norm_expr(e.clone()) {
+                        Ok(x) => *e = x,
+                        Err(_) => return false,
+                    }
+                }
+                for t in &mut candidate.from {
+                    for j in &mut t.joins {
+                        if let JoinConstraint::On(e) = &mut j.constraint {
+                            match self.norm_expr(e.clone()) {
+                                Ok(x) => *e = x,
+                                Err(_) => return false,
+                            }
+                        }
+                    }
+                }
+                for (slot, new) in order_by.iter_mut().zip(new_order) {
+                    *slot = new;
+                }
+                *s = candidate;
+                self.aliases.remove(&alias);
+                self.step("derived table merged into a join chain");
+                return true;
+            }
+        }
+        false
     }
 
     // ----------------------------------------------------- grouping and DISTINCT
@@ -2355,7 +3031,14 @@ impl<'a> Canon<'a> {
             Expr::Identifier(id) => Expr::Identifier(id),
             Expr::Literal(lit) => Expr::Literal(norm_literal(lit)),
             Expr::Subquery(q) => Expr::Subquery(Box::new(self.norm_query(*q, Pos::Scalar)?)),
-            Expr::Exists(q) => Expr::Exists(Box::new(self.norm_query(*q, Pos::Exists)?)),
+            Expr::Exists(q) => {
+                let q = self.norm_query(*q, Pos::Exists)?;
+                if provably_empty(&q) {
+                    self.step("EXISTS over a provably empty query is FALSE");
+                    return Ok(bool_lit(false));
+                }
+                Expr::Exists(Box::new(q))
+            }
             Expr::ArraySubquery(q) => {
                 Expr::ArraySubquery(Box::new(self.norm_query(*q, Pos::Array)?))
             }
@@ -2363,11 +3046,20 @@ impl<'a> Canon<'a> {
                 expr,
                 subquery,
                 negated,
-            } => Expr::InSubquery {
-                expr: Box::new(self.norm_expr(*expr)?),
-                subquery: Box::new(self.norm_query(*subquery, Pos::InSubquery)?),
-                negated,
-            },
+            } => {
+                let x = self.norm_expr(*expr)?;
+                let q = self.norm_query(*subquery, Pos::InSubquery)?;
+                // x IN (no rows) is FALSE and x NOT IN (no rows) is TRUE, even for a NULL x
+                if provably_empty(&q) && cannot_fail(&x) {
+                    self.step("IN over a provably empty query is FALSE");
+                    return Ok(bool_lit(negated));
+                }
+                Expr::InSubquery {
+                    expr: Box::new(x),
+                    subquery: Box::new(q),
+                    negated,
+                }
+            }
             Expr::Between {
                 expr,
                 negated,
@@ -2649,7 +3341,84 @@ impl<'a> Canon<'a> {
             self.step("constants folded");
             return folded;
         }
+        if let Some(e) = self.reassociate_offsets(&l, op, &r) {
+            self.step("constant offsets of a declared exact column combined");
+            return e;
+        }
+        // `c + x` is `x + c` and `c * x` is `x * c` in every numeric type
+        if matches!(op, BinaryOperator::Plus | BinaryOperator::Multiply)
+            && is_number_literal(&l)
+            && !is_constant(&r)
+        {
+            self.step("numeric literal moved to the right of a commutative operator");
+            return Expr::binary(r, op, l);
+        }
         Expr::binary(l, op, r)
+    }
+
+    /// The declared exact numeric type (`INT64`, `NUMERIC`, `BIGNUMERIC`) of a base-table column
+    /// read as `alias.column`, with the fact it rests on.
+    fn exact_column(&self, e: &Expr) -> Option<String> {
+        let Expr::CompoundIdentifier(parts) = e.unnested() else {
+            return None;
+        };
+        if parts.len() != 2 {
+            return None;
+        }
+        let (key, table) = self.table_of(&parts[0].value)?;
+        let column = parts[1].value.to_lowercase();
+        match table.base_type_of(&column).as_deref() {
+            Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC")) => {
+                Some(format!("{key}.{column} holds {t} values (declared type)"))
+            }
+            _ => None,
+        }
+    }
+
+    /// `(x + k1) + k2` as `x + (k1 + k2)` for an exact column `x` and integer constants of one
+    /// sign: the partial sum moves monotonically, so the combined sum overflows exactly when the
+    /// original does. Constants of opposite signs (`x + 5 - 3`) are left alone, since the
+    /// intermediate value can overflow where the final one does not, and FLOAT64 sums round.
+    fn reassociate_offsets(&mut self, l: &Expr, op: BinaryOperator, r: &Expr) -> Option<Expr> {
+        let (base, k) = match op {
+            BinaryOperator::Plus => match (int_value(l), int_value(r)) {
+                (_, Some(c)) => (l, c),
+                (Some(c), _) => (r, c),
+                _ => return None,
+            },
+            BinaryOperator::Minus => (l, int_value(r)?.checked_neg()?),
+            _ => return None,
+        };
+        let (x, k0) = match base.unnested() {
+            Expr::BinaryOp {
+                left,
+                op: inner @ (BinaryOperator::Plus | BinaryOperator::Minus),
+                right,
+            } => {
+                let c = int_value(right)?;
+                let c = if *inner == BinaryOperator::Plus {
+                    c
+                } else {
+                    c.checked_neg()?
+                };
+                (&**left, c)
+            }
+            other => (other, 0),
+        };
+        let fact = self.exact_column(x)?;
+        if k0 != 0 && k != 0 && (k0 < 0) != (k < 0) {
+            return None;
+        }
+        let total = k0.checked_add(k)?;
+        if total == i64::MIN {
+            return None;
+        }
+        self.assume(fact);
+        Some(match total {
+            0 => x.clone(),
+            t if t > 0 => Expr::binary(x.clone(), BinaryOperator::Plus, int_expr(t)),
+            t => Expr::binary(x.clone(), BinaryOperator::Minus, int_expr(-t)),
+        })
     }
 
     fn norm_function(&mut self, f: Function) -> CResult<Expr> {
@@ -2874,6 +3643,19 @@ fn ordinal(text: &str, projection: &[SelectItem]) -> CResult<Expr> {
     }
 }
 
+/// Whether `q` is NULL or FALSE whenever the expression `x` is NULL because `x` is a direct
+/// operand of a comparison, `IN` or `LIKE` (all NULL on a NULL operand).
+fn rejects_null_operand(q: &Expr, x: &Expr) -> bool {
+    let x = x.unnested();
+    match q.unnested() {
+        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+            left.unnested() == x || right.unnested() == x
+        }
+        Expr::InList { expr, .. } | Expr::Like { expr, .. } => expr.unnested() == x,
+        _ => false,
+    }
+}
+
 fn is_comparison(op: BinaryOperator) -> bool {
     matches!(
         op,
@@ -3020,6 +3802,30 @@ fn mergeable(q: &Query) -> Option<&Select> {
         && s.projection.iter().all(|i| match i {
             SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
             _ => true,
+        });
+    simple.then_some(s)
+}
+
+/// Like [`mergeable`], for a query reading one FROM item that holds joins
+/// (`SELECT a, b FROM x LEFT JOIN y ON ...`): it is spliced into the outer FROM unchanged.
+fn mergeable_joined(q: &Query) -> Option<&Select> {
+    if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(s) = &q.body else {
+        return None;
+    };
+    let simple = !s.distinct
+        && s.select_as.is_none()
+        && s.group_by.is_none()
+        && s.having.is_none()
+        && s.qualify.is_none()
+        && s.window.is_empty()
+        && s.from.len() == 1
+        && !matches!(s.from[0].relation, TableFactor::NestedJoin { .. })
+        && s.projection.iter().all(|i| match i {
+            SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
+            _ => false,
         });
     simple.then_some(s)
 }
@@ -3360,6 +4166,68 @@ pub(crate) fn int_value(e: &Expr) -> Option<i64> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Whether a query returns no rows whatever the data: a plain select whose `WHERE` is FALSE or
+/// NULL and that is not a grand-total aggregate (those return one row over empty input), or a
+/// set operation that is empty for sure.
+pub(crate) fn provably_empty(q: &Query) -> bool {
+    q.pipes.is_empty() && q.with.is_none() && set_expr_empty(&q.body)
+}
+
+fn set_expr_empty(b: &SetExpr) -> bool {
+    match b {
+        SetExpr::Select(s) => select_empty(s),
+        SetExpr::Query(q) => provably_empty(q),
+        SetExpr::SetOperation {
+            op,
+            left,
+            right,
+            corresponding: None,
+            ..
+        } => match op {
+            SetOperator::Union => set_expr_empty(left) && set_expr_empty(right),
+            SetOperator::Intersect => set_expr_empty(left) || set_expr_empty(right),
+            SetOperator::Except => set_expr_empty(left),
+        },
+        _ => false,
+    }
+}
+
+fn select_empty(s: &Select) -> bool {
+    if !matches!(&s.where_clause, Some(w) if is_false_lit(w) || is_null_lit(w)) {
+        return false;
+    }
+    match &s.group_by {
+        // grouped rows come from input rows; a grand-total grouping set returns one row
+        Some(GroupBy::Items(items)) => {
+            !items.is_empty() && items.iter().all(|i| matches!(i, GroupByItem::Expr(_)))
+        }
+        Some(GroupBy::All) => false,
+        // a HAVING without GROUP BY makes the select a grand-total aggregate too
+        None => {
+            s.having.is_none()
+                && !s.projection.iter().any(|i| match i {
+                    SelectItem::Expr { expr, .. } => crate::util::contains_aggregate(expr),
+                    _ => false,
+                })
+        }
+    }
+}
+
+/// An integer or float literal (`-3` included).
+fn is_number_literal(e: &Expr) -> bool {
+    match e.unnested() {
+        Expr::Literal(Literal::Int(_) | Literal::Float(_)) => true,
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => matches!(
+            expr.unnested(),
+            Expr::Literal(Literal::Int(_) | Literal::Float(_))
+        ),
+        _ => false,
     }
 }
 

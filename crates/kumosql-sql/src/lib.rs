@@ -25,7 +25,8 @@ pub use ast::*;
 pub use error::{Result, SqlError};
 pub use formatting::{complexity, format_sql, Complexity, ComplexityBand, FormatPreferences};
 pub use parser::{
-    parse_data_type, parse_expr, parse_query, parse_script, parse_statement, parse_statements,
+    parse_data_type, parse_expr, parse_query, parse_query_extended, parse_script, parse_statement,
+    parse_statements, parse_statements_extended,
 };
 pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};

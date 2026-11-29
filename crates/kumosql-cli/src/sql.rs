@@ -85,6 +85,9 @@ pub struct ProveArgs {
     /// Also require the same ORDER BY on both queries (rows tied on its keys may still come back in either order).
     #[arg(long)]
     pub respect_row_order: bool,
+    /// Read supported Spark and Calcite syntax as equivalent BigQuery constructs.
+    #[arg(long)]
+    pub extended_syntax: bool,
     /// Write generated BigQuery SQL that compares the two result bags (not their order).
     #[arg(long, value_name = "FILE")]
     pub verifier_sql: Option<PathBuf>,
@@ -132,6 +135,7 @@ pub fn prove(args: &ProveArgs) -> Outcome {
     let mut options = kumosql_prover::ProveOptions {
         ignore_row_order: !args.respect_row_order,
         conditional: args.conditional,
+        extended_syntax: args.extended_syntax,
         ..kumosql_prover::ProveOptions::default()
     };
     if let Some(path) = &args.schema {
@@ -270,6 +274,9 @@ pub struct SmtArgs {
     /// Compare rows in order (both queries need an equivalent ORDER BY).
     #[arg(long)]
     pub respect_row_order: bool,
+    /// Read supported Spark and Calcite syntax as equivalent BigQuery constructs.
+    #[arg(long)]
+    pub extended_syntax: bool,
 }
 
 pub fn smt(args: &SmtArgs) -> Outcome {
@@ -285,7 +292,11 @@ pub fn smt(args: &SmtArgs) -> Outcome {
         conditional: args.conditional,
         ..kumosql_prover::SmtOptions::default()
     };
-    let result = kumosql_prover::prove_equivalent_smt(&left, &right, &options);
+    let result = if args.extended_syntax {
+        kumosql_prover::prove_equivalent_smt_extended(&left, &right, &options)
+    } else {
+        kumosql_prover::prove_equivalent_smt(&left, &right, &options)
+    };
     // with --conditional, facts under which an unproven pair is equivalent make it conditional
     let conditional = result.conditionally_proven()
         || (args.conditional && !result.proven() && !result.conditions.is_empty());
