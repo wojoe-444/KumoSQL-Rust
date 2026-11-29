@@ -680,7 +680,7 @@ pub fn equivalence_list(
     Ok(Value::Array(
         saved::load_all(dir)
             .iter()
-            .filter(|e| status.map_or(true, |s| e.status.eq_ignore_ascii_case(s)))
+            .filter(|e| status.is_none_or(|s| e.status.eq_ignore_ascii_case(s)))
             .map(|e| {
                 let mut v = e.to_json();
                 v["label"] = json!(e.label());

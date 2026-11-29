@@ -82,7 +82,7 @@ fn selection(data: Option<&Value>, label: &str) -> Result<Selection, String> {
         };
         if items
             .iter()
-            .any(|i| i.as_str().map_or(true, |s| s.trim().is_empty()))
+            .any(|i| i.as_str().is_none_or(|s| s.trim().is_empty()))
         {
             return Err(format!("{label}.{field} must be a list of names"));
         }
@@ -259,7 +259,7 @@ pub fn combined_pipeline(
 ) -> (Pipeline, BTreeMap<String, String>) {
     let changed: BTreeSet<String> = candidate
         .iter()
-        .filter(|(k, sql)| pipeline.models.get(*k).map_or(true, |m| m.sql != **sql))
+        .filter(|(k, sql)| pipeline.models.get(*k).is_none_or(|m| m.sql != **sql))
         .map(|(k, _)| k.clone())
         .collect();
     let mut affected = changed.clone();

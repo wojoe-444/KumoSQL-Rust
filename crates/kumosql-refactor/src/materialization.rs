@@ -90,7 +90,7 @@ pub struct Template {
 
 impl Template {
     pub fn new(id: &str, runs_per_day: f64, options: Vec<RunOption>) -> Result<Self, String> {
-        if options.first().map_or(true, |o| !o.requires.is_empty()) {
+        if options.first().is_none_or(|o| !o.requires.is_empty()) {
             return Err(format!("{id}: the first option must need no stored model"));
         }
         Ok(Template {
@@ -316,11 +316,11 @@ pub fn select(
         .iter()
         .filter(|c| c.evidence.proven())
         .map(|c| c.id.clone())
-        .filter(|id| allowed.map_or(true, |a| a.contains(id)))
+        .filter(|id| allowed.is_none_or(|a| a.contains(id)))
         .collect();
     let baseline = problem.daily_cost(&[]);
     let mut evaluated = 0;
-    let fits = |chosen: &[String]| budget_bytes.map_or(true, |b| problem.storage(chosen) <= b);
+    let fits = |chosen: &[String]| budget_bytes.is_none_or(|b| problem.storage(chosen) <= b);
     if problem.facility_shaped() {
         // a change that saves nothing alone saves nothing in any company (submodularity)
         pool.retain(|id| problem.saving(std::slice::from_ref(id)) > 0.0);
@@ -393,7 +393,7 @@ fn greedy(
             } else {
                 gain
             };
-            if best.as_ref().map_or(true, |b| score > b.0) {
+            if best.as_ref().is_none_or(|b| score > b.0) {
                 best = Some((score, id.clone(), gain));
             }
         }

@@ -231,7 +231,7 @@ fn shape(graph: &Graph, aliases: &BTreeSet<String>) -> (Shape, Vec<String>) {
             tables: order.iter().map(|a| graph.tables[a].clone()).collect(),
             edges: edges.into_iter().collect(),
         };
-        if best.as_ref().map_or(true, |(b, _)| candidate < *b) {
+        if best.as_ref().is_none_or(|(b, _)| candidate < *b) {
             best = Some((candidate, order));
         }
     }

@@ -1114,7 +1114,7 @@ fn describe(variants: &mut [Group]) {
                 continue;
             }
             let rank = (distance(&snapshot[number], other), other_number);
-            if best.map_or(true, |b| rank < b) {
+            if best.is_none_or(|b| rank < b) {
                 best = Some(rank);
             }
         }

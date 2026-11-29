@@ -276,7 +276,7 @@ pub fn plan_output_comparison(
             }
         }
     }
-    let selected = |k: &str| options.models.as_ref().map_or(true, |s| s.contains(k));
+    let selected = |k: &str| options.models.as_ref().is_none_or(|s| s.contains(k));
     let one_sided = |key: &str, b: String, a: String, p: &Pipeline| -> TableComparison {
         let columns = p.output_columns(key);
         TableComparison {

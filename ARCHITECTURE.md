@@ -63,14 +63,14 @@ Each crate depends only on crates above it; there are no cycles. The edges, from
 | `kumosql-assets` | core, sql, pipeline, refactor |
 | `kumosql-mcp` | core, sql, types, prover, pipeline, analysis, duckdb, rewrite, assets, bq |
 | `kumosql-ui` | core, sql, prover, pipeline, rewrite, analysis, refactor, bq |
-| `kumosql-cli` | core, sql, types, eval, duckdb, prover, pipeline, rewrite, analysis, refactor, assets, mcp, ui, bq (with `reqwest-transport`) |
+| `kumosql` (in `crates/kumosql-cli`) | core, sql, types, eval, duckdb, prover, pipeline, rewrite, analysis, refactor, assets, mcp, ui, bq (with `reqwest-transport`) |
 
 In build order: `core` → `bq`, `sql` → `types`, `eval`, `duckdb`, `prover` → `pipeline` → `rewrite` →
 `analysis` → `refactor` → `assets`, `ui` → `mcp` → `cli`.
 
 ## The `kumosql` binary
 
-`kumosql-cli` is a thin layer: each subcommand reads its inputs, calls the library and prints the result.
+The `kumosql` package is a thin layer: each subcommand reads its inputs, calls the library and prints the result.
 
 | Module | Commands | Libraries |
 | --- | --- | --- |

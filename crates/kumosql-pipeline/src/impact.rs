@@ -282,7 +282,7 @@ pub fn assess_change_with(
     observed: &[ObservedRead],
     options: &ImpactOptions,
 ) -> Result<ChangeImpact> {
-    if kind.needs_column() && column.map_or(true, |c| c.trim().is_empty()) {
+    if kind.needs_column() && column.is_none_or(|c| c.trim().is_empty()) {
         return Err(PipelineError::Invalid(format!(
             "{} needs a column",
             kind.as_str()
@@ -368,7 +368,7 @@ pub fn assess_change_with(
         if c.contains("unresolved_template") {
             return Some("unresolved_template".into());
         }
-        if c.contains("cycle") && a.consumed.get(model).map_or(true, |s| s.is_empty()) {
+        if c.contains("cycle") && a.consumed.get(model).is_none_or(|s| s.is_empty()) {
             return Some("cycle".into());
         }
         if a.skipped.contains(model) {
@@ -480,7 +480,7 @@ pub fn assess_change_with(
                 } else if let Some(words) = a.script_reads.get(&reader).and_then(|m| m.get(name)) {
                     if words
                         .as_ref()
-                        .map_or(true, |w| w.iter().any(|x| wanted.contains(x)))
+                        .is_none_or(|w| w.iter().any(|x| wanted.contains(x)))
                     {
                         walk.unknown
                             .entry(reader)
@@ -744,8 +744,8 @@ pub fn assess_change_with(
         }
     }
 
-    let in_scope = |m: &str| options.scope.as_ref().map_or(true, |s| s.contains(m));
-    let is_owned = |m: &str| options.owned.as_ref().map_or(true, |s| s.contains(m));
+    let in_scope = |m: &str| options.scope.as_ref().is_none_or(|s| s.contains(m));
+    let is_owned = |m: &str| options.owned.as_ref().is_none_or(|s| s.contains(m));
     let all: BTreeSet<String> = walk
         .affected
         .keys()
@@ -782,8 +782,8 @@ pub fn assess_change_with(
         })
         .collect();
     observed_list.sort_by(|x, y| x.distance.cmp(&y.distance).then(x.model.cmp(&y.model)));
-    let terminal = pipeline.models.contains_key(&table)
-        && downstream.get(&table).map_or(true, |d| d.is_empty());
+    let terminal =
+        pipeline.models.contains_key(&table) && downstream.get(&table).is_none_or(|d| d.is_empty());
     let mut reasons = Vec::new();
     if !target_known {
         reasons.push("target_not_found".to_string());

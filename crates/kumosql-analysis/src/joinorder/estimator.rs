@@ -566,7 +566,7 @@ impl<'s> FactorEstimator<'s> {
                         !self.is_unique(&query.tables[&m.0], &m.1),
                         m.0.clone(),
                     );
-                    if chosen.as_ref().map_or(true, |(best, _)| links > *best) {
+                    if chosen.as_ref().is_none_or(|(best, _)| links > *best) {
                         chosen = Some((links, m.clone()));
                     }
                 }

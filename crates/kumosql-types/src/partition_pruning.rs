@@ -1620,7 +1620,7 @@ fn windows_read<'q>(
     let mut read: HashSet<String> = HashSet::new();
     let mut collect = |e: &Expr| {
         for c in columns(e) {
-            if c.table.map_or(true, |t| t.to_lowercase() == alias) {
+            if c.table.is_none_or(|t| t.to_lowercase() == alias) {
                 read.insert(c.name.to_lowercase());
             }
         }

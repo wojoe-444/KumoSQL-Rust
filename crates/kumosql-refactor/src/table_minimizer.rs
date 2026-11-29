@@ -1106,7 +1106,7 @@ fn check(
         if setup.unchanged(state, key) {
             continue;
         }
-        if after.get(key).map_or(true, Vec::is_empty) || after.get(key) != before.get(key) {
+        if after.get(key).is_none_or(Vec::is_empty) || after.get(key) != before.get(key) {
             if setup.checked.contains(key) && kept_in_order(after.get(key), before.get(key)) {
                 continue;
             }

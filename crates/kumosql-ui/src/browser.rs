@@ -967,7 +967,7 @@ mod tests {
         assert!(Socket::parse(&frame[..4]).is_none());
         // a 16-bit length
         let mut long = vec![0x81, 126, 0x01, 0x00];
-        long.extend(std::iter::repeat(b'x').take(256));
+        long.extend(std::iter::repeat_n(b'x', 256));
         let (_, _, payload, used) = Socket::parse(&long).unwrap();
         assert_eq!((payload.len(), used), (256, 260));
         // a masked frame is unmasked

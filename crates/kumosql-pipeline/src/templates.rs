@@ -66,7 +66,7 @@ impl RefResolver {
             .flatten()
             .filter(|t| {
                 let c = self.coordinates(t);
-                schema.map_or(true, |s| c.schema == s) && database.map_or(true, |d| c.database == d)
+                schema.is_none_or(|s| c.schema == s) && database.is_none_or(|d| c.database == d)
             })
             .cloned()
             .collect()

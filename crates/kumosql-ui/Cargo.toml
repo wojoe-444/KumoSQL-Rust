@@ -15,14 +15,14 @@ default = ["network"]
 network = ["dep:reqwest", "kumosql-bq/reqwest-transport"]
 
 [dependencies]
-kumosql-core = { path = "../kumosql-core" }
-kumosql-sql = { path = "../kumosql-sql" }
-kumosql-prover = { path = "../kumosql-prover" }
-kumosql-pipeline = { path = "../kumosql-pipeline" }
-kumosql-rewrite = { path = "../kumosql-rewrite" }
-kumosql-analysis = { path = "../kumosql-analysis" }
-kumosql-refactor = { path = "../kumosql-refactor" }
-kumosql-bq = { path = "../kumosql-bq", default-features = false }
+kumosql-core.workspace = true
+kumosql-sql.workspace = true
+kumosql-prover.workspace = true
+kumosql-pipeline.workspace = true
+kumosql-rewrite.workspace = true
+kumosql-analysis.workspace = true
+kumosql-refactor.workspace = true
+kumosql-bq.workspace = true
 axum.workspace = true
 # The workspace's explicit, Windows-GNU-safe feature list (never tokio's `full`).
 tokio.workspace = true

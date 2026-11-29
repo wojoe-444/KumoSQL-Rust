@@ -130,7 +130,7 @@ pub fn tick() -> bool {
     }
     let n = TICKS.get().wrapping_add(1);
     TICKS.set(n);
-    n % CHECK_EVERY == 0 && expired()
+    n.is_multiple_of(CHECK_EVERY) && expired()
 }
 
 /// Whether some check has seen the deadline pass since the outermost [`scope`] began.

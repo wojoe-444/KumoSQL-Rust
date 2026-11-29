@@ -541,7 +541,7 @@ pub fn find_near_duplicates(
     options: &NearOptions,
 ) -> Vec<NearDuplicateCluster> {
     let bands = options.bands.max(1);
-    let num_perm = if options.num_perm % bands == 0 {
+    let num_perm = if options.num_perm.is_multiple_of(bands) {
         options.num_perm
     } else {
         bands * (options.num_perm / bands).max(1)
@@ -1351,7 +1351,7 @@ fn render_item(item: &SelectItem) -> String {
                 Some(a)
                     if expr
                         .implicit_name()
-                        .map_or(true, |n| !n.eq_ignore_ascii_case(&a.value)) =>
+                        .is_none_or(|n| !n.eq_ignore_ascii_case(&a.value)) =>
                 {
                     format!("{text} AS {}", a.value.to_lowercase())
                 }

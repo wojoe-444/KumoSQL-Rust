@@ -651,7 +651,7 @@ impl<'k> Collector<'k> {
                 .entry(stamp.clone())
                 .or_insert_with(|| moment(&stamp));
             if let Some(m) = moment {
-                if self.exported.map_or(true, |e| m > e) {
+                if self.exported.is_none_or(|e| m > e) {
                     self.exported = Some(m);
                 }
             }
@@ -660,7 +660,7 @@ impl<'k> Collector<'k> {
         let name = (catalog.clone(), schema.clone(), table.clone());
         let keep = self.keep;
         let wanted = *self.wanted.entry(name).or_insert_with(|| {
-            !table.is_empty() && keep.map_or(true, |k| k(&catalog, &schema, &table))
+            !table.is_empty() && keep.is_none_or(|k| k(&catalog, &schema, &table))
         });
         if !wanted {
             if table.is_empty() {

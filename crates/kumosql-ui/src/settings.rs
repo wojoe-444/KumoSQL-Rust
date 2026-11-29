@@ -490,7 +490,7 @@ fn search_for(state: &StateStore, url: &str) -> Value {
 /// only and never calls the Dataform API on its own.
 pub fn workflow_summary(state: &StateStore, url: &str, refresh: bool) -> Value {
     let mut base = search_for(state, url);
-    if base["projects"].as_array().map_or(true, Vec::is_empty) {
+    if base["projects"].as_array().is_none_or(Vec::is_empty) {
         base["state"] = json!("needs_projects");
         base["message"] = json!("Choose the Google Cloud projects Dataform runs in under Settings, BigQuery projects, or set them for this repository.");
         return base;

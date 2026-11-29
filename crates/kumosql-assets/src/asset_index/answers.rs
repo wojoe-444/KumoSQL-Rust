@@ -214,10 +214,10 @@ impl<'a> Asker<'a> {
                 .or_insert((0, None, None));
             entry.0 += 1;
             if let Some(created) = &job.created {
-                if entry.1.as_ref().map_or(true, |f| created < f) {
+                if entry.1.as_ref().is_none_or(|f| created < f) {
                     entry.1 = Some(created.clone());
                 }
-                if entry.2.as_ref().map_or(true, |l| created > l) {
+                if entry.2.as_ref().is_none_or(|l| created > l) {
                     entry.2 = Some(created.clone());
                 }
             }
@@ -562,12 +562,11 @@ impl<'a> Asker<'a> {
             }
             row.jobs += edge.count;
             if !edge.first_seen.is_empty()
-                && row.first.as_ref().map_or(true, |f| &edge.first_seen < f)
+                && row.first.as_ref().is_none_or(|f| &edge.first_seen < f)
             {
                 row.first = Some(edge.first_seen.clone());
             }
-            if !edge.last_seen.is_empty() && row.last.as_ref().map_or(true, |l| &edge.last_seen > l)
-            {
+            if !edge.last_seen.is_empty() && row.last.as_ref().is_none_or(|l| &edge.last_seen > l) {
                 row.last = Some(edge.last_seen.clone());
             }
             if edge.confidence < row.confidence {
@@ -815,10 +814,10 @@ impl<'a> Asker<'a> {
                 });
             group.jobs.insert(job.job_key.clone());
             if let Some(created) = &job.created {
-                if group.first.as_ref().map_or(true, |f| created < f) {
+                if group.first.as_ref().is_none_or(|f| created < f) {
                     group.first = Some(created.clone());
                 }
-                if group.last.as_ref().map_or(true, |l| created > l) {
+                if group.last.as_ref().is_none_or(|l| created > l) {
                     group.last = Some(created.clone());
                 }
             }
@@ -1428,7 +1427,7 @@ impl<'a> Asker<'a> {
             .columns
             .values()
             .filter(|c| c.column_folded == folded)
-            .filter(|c| keys.as_ref().map_or(true, |k| k.contains(&c.asset)))
+            .filter(|c| keys.as_ref().is_none_or(|k| k.contains(&c.asset)))
             .filter_map(|c| data.assets.get(&c.asset).map(|a| (c, a.name.clone())))
             .collect();
         rows.sort_by(|a, b| (&a.0.asset, &a.0.origin).cmp(&(&b.0.asset, &b.0.origin)));

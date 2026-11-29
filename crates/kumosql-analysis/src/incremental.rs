@@ -2307,7 +2307,7 @@ pub fn prove_full_rerun_merge(
         .iter()
         .all(|k| projected_as(s, k).is_some_and(|p| p.eq_ignore_ascii_case(k)));
     let filter_ok = |e: Option<&Expr>| -> bool {
-        e.map_or(true, |w| {
+        e.is_none_or(|w| {
             !sqlutil::has_subquery(w)
                 && sqlutil::columns_of(w)
                     .iter()

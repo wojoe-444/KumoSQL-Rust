@@ -184,7 +184,7 @@ impl TableName {
             && self
                 .dataset
                 .as_deref()
-                .map_or(true, |d| d.eq_ignore_ascii_case("_session"))
+                .is_none_or(|d| d.eq_ignore_ascii_case("_session"))
     }
 }
 

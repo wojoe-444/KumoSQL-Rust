@@ -1064,7 +1064,7 @@ fn condition_of<'e>(plain: &'e Expr, wrapped: &'e Expr) -> Option<&'e Expr> {
         else_result,
     } = wrapped
     {
-        if branches.len() == 1 && else_result.as_deref().map_or(true, is_null) {
+        if branches.len() == 1 && else_result.as_deref().is_none_or(is_null) {
             let value = &branches[0].result;
             let star = matches!(plain, Expr::Identifier(i) if i.value == "*")
                 || matches!(bare(value), Expr::Literal(_)) && is_count_star(plain);
@@ -1076,7 +1076,7 @@ fn condition_of<'e>(plain: &'e Expr, wrapped: &'e Expr) -> Option<&'e Expr> {
     if let Some((name, args)) = function_args(wrapped) {
         if name == "IF"
             && args.len() >= 2
-            && args.get(2).map_or(true, |d| is_null(d))
+            && args.get(2).is_none_or(|d| is_null(d))
             && same(args[1], plain)
         {
             return Some(args[0]);
@@ -1983,7 +1983,7 @@ fn build_term(term: &str, items: Vec<Definition>, saved: &[Declaration]) -> Term
                     &earlier.number.to_string(),
                 );
                 let rank = (r.cost, order_of(&r.kind), earlier.number);
-                if best.as_ref().map_or(true, |b| rank < b.0) {
+                if best.as_ref().is_none_or(|b| rank < b.0) {
                     best = Some((rank, earlier.number, r));
                 }
             }

@@ -213,11 +213,11 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         if !word.is_empty() && !row.name().to_lowercase().contains(&word) {
             return false;
         }
-        min_reads.map_or(true, |m| row.reads >= m)
-            && max_reads.map_or(true, |m| row.reads <= m)
-            && min_readers.map_or(true, |m| row.readers >= m)
-            && max_readers.map_or(true, |m| row.readers <= m)
-            && min_depth.map_or(true, |m| row.depth >= m)
+        min_reads.is_none_or(|m| row.reads >= m)
+            && max_reads.is_none_or(|m| row.reads <= m)
+            && min_readers.is_none_or(|m| row.readers >= m)
+            && max_readers.is_none_or(|m| row.readers <= m)
+            && min_depth.is_none_or(|m| row.depth >= m)
     };
     let mut matched: Vec<&Row> = all.iter().filter(|r| keep(r)).collect();
     match sort {

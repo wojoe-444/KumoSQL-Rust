@@ -1519,9 +1519,7 @@ impl<'q> Analysis<'q> {
         let ppart = parent_partition.and_then(|p| kumosql_sql::parse_expr(p).ok());
         let aligned = ppart.as_ref().is_some_and(|p| pnorm == norm(p))
             || (over_watermark(&over, watermark)
-                && ppart
-                    .as_ref()
-                    .map_or(true, |p| over_watermark(p, watermark)));
+                && ppart.as_ref().is_none_or(|p| over_watermark(p, watermark)));
         Ok((aligned, over))
     }
 

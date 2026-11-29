@@ -8,6 +8,6 @@ repository.workspace = true
 description = "One contained, read-only DuckDB backend for KumoSQL-Rust: GoogleSQL translated for DuckDB from the parsed tree, run through the optional duckdb command-line program with external access off and a time limit, typed rows back. No C build dependencies."
 
 [dependencies]
-kumosql-sql = { path = "../kumosql-sql" }
+kumosql-sql.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

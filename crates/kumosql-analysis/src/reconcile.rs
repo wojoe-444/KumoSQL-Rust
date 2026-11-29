@@ -405,8 +405,8 @@ pub struct Link {
 impl Link {
     pub fn missing(&self) -> bool {
         self.status.trim().eq_ignore_ascii_case("missing")
-            || self.left.as_deref().map_or(true, str::is_empty)
-            || self.right.as_deref().map_or(true, str::is_empty)
+            || self.left.as_deref().is_none_or(str::is_empty)
+            || self.right.as_deref().is_none_or(str::is_empty)
     }
 }
 

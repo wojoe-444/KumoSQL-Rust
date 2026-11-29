@@ -517,7 +517,7 @@ fn plan_only(p: &Project, table: &str, key: Option<&str>, opts: &ProfileOptions)
         .filter(|c| {
             opts.include
                 .as_ref()
-                .map_or(true, |inc| inc.iter().any(|i| i.eq_ignore_ascii_case(c)))
+                .is_none_or(|inc| inc.iter().any(|i| i.eq_ignore_ascii_case(c)))
         })
         .collect();
     let queries = if chosen.is_empty() {

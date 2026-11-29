@@ -110,7 +110,7 @@ fn one_row_join_kept_when_its_value_matters() {
         "WITH w1 AS (SELECT COUNT(*) AS c FROM s) SELECT t.a FROM t CROSS JOIN w1 WHERE w1.c >= 1";
     let out = optimize(sql, &catalog(), &OptimizeOptions::default());
     assert!(
-        out.sql.as_deref().map_or(true, |s| s.contains("w1")),
+        out.sql.as_deref().is_none_or(|s| s.contains("w1")),
         "{out:?}"
     );
 }

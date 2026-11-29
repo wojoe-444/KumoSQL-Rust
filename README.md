@@ -16,19 +16,24 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate dependency graph and featur
 
 The `kumosql_analysis::joinorder` library reads Python's versioned gzip statistics and earlier Rust JSON statistics. `collect_statistics_with` supports Python-style sampling and exact rows for frequent unique keys. `try_to_sql` applies a join plan to the original query and reports when a rewrite could change its meaning.
 
+## Installing
+
+Install the CLI from crates.io with `cargo install kumosql` and run `kumosql --help`. The published release is 0.1.0; build from this repository for changes made since then.
+To reproduce the release's dependency versions, use `cargo install kumosql --locked`.
+
 ## Building & Testing
 
 ```sh
 cargo test --workspace
 cargo build --release          # the binary is target/release/kumosql
-cargo install --path crates/kumosql-cli
+cargo install --path crates/kumosql-cli --locked
 ```
 
-The workspace is pure Rust (no C build dependencies) and builds on Rust 1.80 or newer. Cryptography (the RS256
+The workspace requires Rust 1.90 or newer. Cryptography (the RS256
 service-account signer), the IANA time-zone database and BIGNUMERIC arithmetic are pure-Rust crates (`rsa`,
-`chrono-tz`, `num-bigint`), so no OpenSSL, `ring`, system tz files or C compiler are involved; the only platform
-library used is the TLS stack of the opt-in HTTPS transport (`reqwest`'s default TLS: SChannel on Windows, OpenSSL on
-Linux).
+`chrono-tz`, `num-bigint`). The opt-in HTTPS transport uses the platform TLS stack: SChannel on Windows,
+Security Framework on macOS, and OpenSSL on Linux. On Linux, building the CLI can require the OpenSSL development
+package and `pkg-config` (for example, `libssl-dev` and `pkg-config` on Debian/Ubuntu).
 
 CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 warnings` and `cargo test --workspace` on Ubuntu and Windows (MSVC, and GNU as an informational job). Every test runs

@@ -350,7 +350,7 @@ fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
         .chain(pipeline.sources.iter().map(|(k, t)| (k.clone(), t.clone())))
         .filter(|(_, t)| {
             t.name.eq_ignore_ascii_case(&name)
-                && schema.as_ref().map_or(true, |s| {
+                && schema.as_ref().is_none_or(|s| {
                     let effective = if t.schema.is_empty() {
                         &pipeline.default_dataset
                     } else {

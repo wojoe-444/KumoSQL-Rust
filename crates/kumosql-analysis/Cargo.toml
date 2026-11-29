@@ -4,18 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Table profiles, grain and roles, duplicate and near-duplicate logic, expression search, overlaps, rollups, model reuse, incremental checks, join ordering, data profiling, output fingerprints and keyed reconciliation for KumoSQL-Rust"
 
 [dependencies]
-kumosql-core = { path = "../kumosql-core" }
-kumosql-sql = { path = "../kumosql-sql" }
-kumosql-pipeline = { path = "../kumosql-pipeline" }
-kumosql-prover = { path = "../kumosql-prover" }
-kumosql-eval = { path = "../kumosql-eval" }
+kumosql-core.workspace = true
+kumosql-sql.workspace = true
+kumosql-pipeline.workspace = true
+kumosql-prover.workspace = true
+kumosql-eval.workspace = true
 # The one contained DuckDB backend (the optional duckdb command-line program; no C build).
-kumosql-duckdb = { path = "../kumosql-duckdb" }
+kumosql-duckdb.workspace = true
 # Only the offline parts and the bounded-query API: the HTTP transport stays out.
-kumosql-bq = { path = "../kumosql-bq", default-features = false }
+kumosql-bq.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

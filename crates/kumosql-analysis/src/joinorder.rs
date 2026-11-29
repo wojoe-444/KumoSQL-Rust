@@ -437,7 +437,7 @@ pub fn optimize(
                     if !query.edges_between(&l.aliases, &r.aliases).is_empty() {
                         let (step, swap) = join_cost(model, out, l, r);
                         let cost = l.cost + r.cost + step;
-                        if chosen.as_ref().map_or(true, |c| cost < c.cost) {
+                        if chosen.as_ref().is_none_or(|c| cost < c.cost) {
                             let (left, right) = if swap {
                                 (r.clone(), l.clone())
                             } else {
@@ -489,7 +489,7 @@ pub fn greedy(
                     plans[i].aliases.union(&plans[j].aliases).cloned().collect();
                 let out = card(&union).max(0.0);
                 let (step, swap) = join_cost(model, out, &plans[i], &plans[j]);
-                if best.as_ref().map_or(true, |b| (out, step) < b.0) {
+                if best.as_ref().is_none_or(|b| (out, step) < b.0) {
                     best = Some(((out, step), i, j, swap));
                 }
             }

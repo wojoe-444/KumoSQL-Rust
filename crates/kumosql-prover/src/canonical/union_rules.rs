@@ -431,7 +431,7 @@ impl Canon<'_> {
             branches.iter().map(|b| branch_keys(b)).collect();
         if branches.iter().zip(&branch_key_lists).any(|(b, keys)| {
             keys.as_ref()
-                .map_or(true, |keys| keys.iter().any(|key| !cannot_fail(key)))
+                .is_none_or(|keys| keys.iter().any(|key| !cannot_fail(key)))
                 || b.having.is_some()
                 || b.from.is_empty()
         }) {

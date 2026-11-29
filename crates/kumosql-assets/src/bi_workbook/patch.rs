@@ -719,7 +719,7 @@ fn encoding_field(doc: &Document, encoding: usize) -> Option<(String, String)> {
             }
             let scope = t.parent(element);
             if t.local(h) == "worksheet"
-                && scope.map_or(true, |s| t.get(s, "datasource") != Some(ds_name.as_str()))
+                && scope.is_none_or(|s| t.get(s, "datasource") != Some(ds_name.as_str()))
             {
                 continue;
             }

@@ -235,9 +235,9 @@ fn peel(node: &Expr) -> (&Expr, Vec<String>) {
                     node = args[0];
                 } else if name == "IF"
                     && args.len() >= 2
-                    && args.get(2).map_or(true, |e| {
-                        matches!(e.unnested(), Expr::Literal(Literal::Null))
-                    })
+                    && args
+                        .get(2)
+                        .is_none_or(|e| matches!(e.unnested(), Expr::Literal(Literal::Null)))
                 {
                     node = args[1];
                 } else {
