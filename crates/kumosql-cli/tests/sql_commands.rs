@@ -260,6 +260,266 @@ fn prove_sql_smt_prints_json_with_exit_codes() {
     .expect(0);
 }
 
+const EXACT_ASSUMPTION: &str = "+, - and * are exact (no FLOAT64 rounding or INT64 overflow)";
+
+fn assumptions(run: &common::Run) -> Vec<String> {
+    run.json()["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn prove_sql_smt_exact_arithmetic_is_opt_in_and_lists_what_it_assumes() {
+    let env = Env::new();
+    let (left, right) = (
+        "SELECT (a + b) + c AS s FROM t",
+        "SELECT a + (b + c) AS s FROM t",
+    );
+    // the default reads + - * as the arithmetic they are: no reordering, no assumption
+    let default = env.run(&["prove-sql-smt", left, right]);
+    default.expect(2);
+    assert_eq!(default.json()["status"], "unknown");
+    assert!(assumptions(&default).is_empty());
+    assert!(default.json().get("timed_out").is_none());
+
+    let exact = env.run(&["prove-sql-smt", "--exact-arithmetic", left, right]);
+    exact.expect(0);
+    assert_eq!(exact.json()["status"], "proven");
+    let listed = assumptions(&exact);
+    assert!(listed.iter().any(|a| a == EXACT_ASSUMPTION), "{listed:?}");
+    assert!(
+        listed.iter().any(|a| a.contains("not declared")),
+        "{listed:?}"
+    );
+
+    // near misses stay as they are: a NULL that cancels, FLOAT64, dates and strings
+    for (l, r, code, status) in [
+        (
+            "SELECT a + b - b AS s FROM t",
+            "SELECT a AS s FROM t",
+            2,
+            "not_equivalent",
+        ),
+        (
+            "SELECT a - a AS s FROM t",
+            "SELECT 0 AS s FROM t",
+            2,
+            "not_equivalent",
+        ),
+        (
+            "SELECT f + 0.1 + 0.2 AS s FROM t",
+            "SELECT f + (0.1 + 0.2) AS s FROM t",
+            2,
+            "unknown",
+        ),
+        (
+            "SELECT a * 1.0 AS s FROM t",
+            "SELECT a AS s FROM t",
+            2,
+            "unknown",
+        ),
+        (
+            "SELECT a / b + c + d AS s FROM t",
+            "SELECT a / b + (c + d) AS s FROM t",
+            2,
+            "unknown",
+        ),
+        (
+            "SELECT 'x' + a + b AS s FROM t",
+            "SELECT 'x' + (a + b) AS s FROM t",
+            2,
+            "unknown",
+        ),
+    ] {
+        let run = env.run(&["prove-sql-smt", "--exact-arithmetic", l, r]);
+        run.expect(code);
+        assert_eq!(run.json()["status"], status, "{l} / {r}");
+    }
+
+    // declared types decide: a DATE or FLOAT64 operand is never read as an exact number
+    let schema = env.write(
+        "types.json",
+        r#"{"t": {"a": "INT64", "b": "FLOAT64", "c": "INT64", "d": "DATE"}}"#,
+    );
+    let schema = schema.to_str().unwrap();
+    env.run(&[
+        "prove-sql-smt",
+        "--exact-arithmetic",
+        "--schema",
+        schema,
+        left,
+        right,
+    ])
+    .expect(2);
+    env.run(&[
+        "prove-sql-smt",
+        "--exact-arithmetic",
+        "--schema",
+        schema,
+        "SELECT (a + c) + a AS s FROM t",
+        "SELECT a + (a + c) AS s FROM t",
+    ])
+    .expect(0);
+    env.run(&[
+        "prove-sql-smt",
+        "--exact-arithmetic",
+        "--schema",
+        schema,
+        "SELECT (d + 1) + 1 AS s FROM t",
+        "SELECT d + 2 AS s FROM t",
+    ])
+    .expect(2);
+}
+
+#[test]
+fn prove_sql_smt_exact_arithmetic_works_with_the_other_options() {
+    let env = Env::new();
+    let run = env.run(&[
+        "prove-sql-smt",
+        "--exact-arithmetic",
+        "--extended-syntax",
+        "--timeout-ms",
+        "60000",
+        "SELECT x + (y + 1) AS s FROM (VALUES (1, 2)) AS v(x, y)",
+        "SELECT (1 + y) + x AS s FROM (VALUES (1, 2)) AS v(x, y)",
+    ]);
+    run.expect(0);
+    assert_eq!(run.json()["status"], "proven");
+    // without --extended-syntax the VALUES table does not parse, exact arithmetic or not
+    env.run(&[
+        "prove-sql-smt",
+        "--exact-arithmetic",
+        "SELECT x + (y + 1) AS s FROM (VALUES (1, 2)) AS v(x, y)",
+        "SELECT (1 + y) + x AS s FROM (VALUES (1, 2)) AS v(x, y)",
+    ])
+    .expect(2);
+}
+
+/// A pair the predicate search needs seconds for in a debug build.
+fn slow_pair() -> (String, String) {
+    let clause: Vec<String> = (1..=14)
+        .map(|i| format!("(c{i} < c{n} OR c{n} < c{i} OR c{i} = c{n})", n = i + 1))
+        .collect();
+    let w = clause.join(" AND ");
+    (
+        format!("SELECT x FROM t WHERE {w} AND x > 5"),
+        format!("SELECT x FROM t WHERE x > 5 AND {w} AND x > 4"),
+    )
+}
+
+#[test]
+fn prove_sql_smt_timeout_ms_bounds_the_work_and_never_decides_for_a_timeout() {
+    let env = Env::new();
+    let (left, right) = slow_pair();
+    // Unbounded, this pair takes ten seconds or more in a debug build; `timed_out` says the limit
+    // cut it. (Wall time is not asserted here: it includes starting the process, which a loaded
+    // machine can delay. The in-process prover tests assert the bound.)
+    let run = env.run(&["prove-sql-smt", "--timeout-ms", "150", &left, &right]);
+    run.expect(2);
+    let value = run.json();
+    assert_eq!(value["status"], "unknown");
+    assert_eq!(value["timed_out"], true);
+    assert!(
+        value["reason"].as_str().unwrap().contains("150 ms"),
+        "{value}"
+    );
+    assert!(value.get("counterexample").is_none() && value.get("conditions").is_none());
+
+    // --conditional and --explain-difference are cut by the same limit
+    let run = env.run(&[
+        "prove-sql-smt",
+        "--timeout-ms",
+        "150",
+        "--conditional",
+        "--explain-difference",
+        &left,
+        &right,
+    ]);
+    run.expect(2);
+    assert_eq!(run.json()["status"], "unknown");
+    assert!(run.json().get("conditions").is_none());
+
+    // a limit that is not reached changes nothing, and neither does the default (5000 ms)
+    for args in [
+        vec!["--timeout-ms", "60000"],
+        vec!["--timeout-ms", "4294967295"],
+        vec![],
+    ] {
+        let mut command = vec!["prove-sql-smt"];
+        command.extend(args);
+        command.extend([
+            "SELECT a FROM t WHERE a > 1 AND b = 2",
+            "SELECT a FROM t WHERE b = 2 AND a > 1",
+        ]);
+        let run = env.run(&command);
+        run.expect(0);
+        assert_eq!(run.json()["status"], "proven");
+        assert!(run.json().get("timed_out").is_none());
+    }
+    // a refutation found in time keeps its database
+    let run = env.run(&[
+        "prove-sql-smt",
+        "--timeout-ms",
+        "60000",
+        "SELECT a FROM t WHERE a > 1",
+        "SELECT a FROM t WHERE a > 2",
+        "--explain-difference",
+    ]);
+    run.expect(2);
+    assert_eq!(run.json()["status"], "not_equivalent");
+    assert_eq!(
+        run.json()["except_when"]["predicate_sql"],
+        "a > 1 AND a <= 2"
+    );
+}
+
+#[test]
+fn prove_sql_smt_rejects_unreasonable_timeouts_before_any_work() {
+    let env = Env::new();
+    for bad in [
+        "0",
+        "-5",
+        "-0",
+        "abc",
+        "",
+        "1.5",
+        "1e3",
+        "+5",
+        "5ms",
+        "4294967296",
+        "99999999999999999999999",
+    ] {
+        let run = env.run(&["prove-sql-smt", "SELECT 1", "SELECT 1", "--timeout-ms", bad]);
+        run.expect(2);
+        assert!(run.stdout.is_empty(), "{bad:?}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("--timeout-ms")
+                && run
+                    .stderr
+                    .contains("a whole number of milliseconds from 1 to 4294967295"),
+            "{bad:?}: {}",
+            run.stderr
+        );
+    }
+    // a value is required, and the equals form is the same flag
+    env.run(&["prove-sql-smt", "SELECT 1", "SELECT 1", "--timeout-ms"])
+        .expect(2);
+    env.run(&["prove-sql-smt", "SELECT 1", "SELECT 1", "--timeout-ms=0"])
+        .expect(2);
+    env.run(&["prove-sql-smt", "SELECT 1", "SELECT 1", "--timeout-ms=1"])
+        .expect(0);
+    // both are listed in --help with their limits
+    let help = env.run(&["prove-sql-smt", "--help"]);
+    help.expect(0);
+    assert!(help.stdout.contains("--exact-arithmetic"));
+    assert!(help.stdout.contains("--timeout-ms <MS>"));
+    assert!(help.stdout.contains("[default: 5000]"));
+    assert!(help.stdout.contains("4294967295"));
+}
+
 #[test]
 fn prover_commands_accept_extended_syntax_only_when_requested() {
     let env = Env::new();

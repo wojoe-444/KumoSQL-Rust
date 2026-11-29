@@ -83,6 +83,10 @@ pub struct CanonOptions<'a> {
     /// Also read columns a `WHERE` equality fixes as constants in plain selects. Off by default: it
     /// makes forms that a predicate proof relates (`c = s + 5` against `c = 8`) differ.
     pub propagate_constants: bool,
+    /// Read `+`, `-` and `*` as exact arithmetic: a tree of them becomes a sum of products in a
+    /// fixed order (see [`crate::exact`]). Off by default: FLOAT64 sums round and INT64 sums
+    /// overflow, so reordering them changes results.
+    pub exact_arithmetic: bool,
 }
 
 impl Default for CanonOptions<'_> {
@@ -92,6 +96,7 @@ impl Default for CanonOptions<'_> {
             ignore_row_order: true,
             compare_names: true,
             propagate_constants: false,
+            exact_arithmetic: false,
         }
     }
 }
@@ -1311,6 +1316,9 @@ impl<'a> Canon<'a> {
     // ----------------------------------------------------------- normalization
 
     fn norm_query(&mut self, q: Query, pos: Pos) -> CResult<Query> {
+        if crate::deadline::tick() {
+            return unsupported("the time limit was reached");
+        }
         let mut q = q;
         let body = std::mem::replace(
             &mut q.body,
@@ -3026,6 +3034,9 @@ impl<'a> Canon<'a> {
     // ----------------------------------------------------------- expressions
 
     fn norm_expr(&mut self, e: Expr) -> CResult<Expr> {
+        if crate::deadline::tick() {
+            return unsupported("the time limit was reached");
+        }
         Ok(match e {
             Expr::Nested(inner) => return self.norm_expr(*inner),
             Expr::Identifier(id) => Expr::Identifier(id),
@@ -3128,6 +3139,17 @@ impl<'a> Canon<'a> {
             ) =>
             {
                 self.norm_expr(*expr)?
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Minus,
+                expr,
+            } if self.opts.exact_arithmetic => {
+                let x = self.norm_expr(*expr)?;
+                let negated = Expr::UnaryOp {
+                    op: UnaryOperator::Minus,
+                    expr: Box::new(x),
+                };
+                self.exact_normalize(&negated).unwrap_or(negated)
             }
             Expr::BinaryOp { left, op, right }
                 if matches!(op, BinaryOperator::And | BinaryOperator::Or) =>
@@ -3337,6 +3359,14 @@ impl<'a> Canon<'a> {
             }
             return Expr::binary(l, op, r);
         }
+        if matches!(
+            op,
+            BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+        ) {
+            if let Some(e) = self.exact_normalize(&Expr::binary(l.clone(), op, r.clone())) {
+                return e;
+            }
+        }
         if let Some(folded) = fold_arithmetic(&l, op, &r) {
             self.step("constants folded");
             return folded;
@@ -3354,6 +3384,50 @@ impl<'a> Canon<'a> {
             return Expr::binary(r, op, l);
         }
         Expr::binary(l, op, r)
+    }
+
+    /// How a column reference reads under `--exact-arithmetic`: a declared INT64, NUMERIC or
+    /// BIGNUMERIC column is exact, a column declared anything else is not, and one without a
+    /// declared type is assumed to be.
+    fn exact_class_of_column(&self, e: &Expr) -> crate::exact::Class {
+        use crate::exact::Class;
+        if let Expr::CompoundIdentifier(parts) = e {
+            if parts.len() == 2 {
+                if let Some((_, table)) = self.table_of(&parts[0].value) {
+                    if let Some(t) = table.base_type_of(&parts[1].value.to_lowercase()) {
+                        return if matches!(t.as_str(), "INT64" | "NUMERIC" | "BIGNUMERIC") {
+                            Class::Exact
+                        } else {
+                            Class::Reject
+                        };
+                    }
+                }
+            }
+        }
+        Class::Assumed
+    }
+
+    /// The exact-arithmetic normal form of `+`, `-`, `*` and unary `-` tree `e` (`None` when the
+    /// option is off or an operand is not visibly an exact number).
+    fn exact_normalize(&mut self, e: &Expr) -> Option<Expr> {
+        if !self.opts.exact_arithmetic {
+            return None;
+        }
+        let out = {
+            let column = |x: &Expr| self.exact_class_of_column(x);
+            crate::exact::normalize(e, &column)?
+        };
+        if out.expr != *e {
+            self.step("sums, differences and products normalized as exact polynomials");
+            self.assume(crate::exact::FIXED_POINT_ASSUMPTION);
+            if out.assumed {
+                self.assume(crate::exact::OPERAND_ASSUMPTION);
+            }
+            if out.reordered {
+                self.assume(crate::exact::ORDER_ASSUMPTION);
+            }
+        }
+        Some(out.expr)
     }
 
     /// The declared exact numeric type (`INT64`, `NUMERIC`, `BIGNUMERIC`) of a base-table column

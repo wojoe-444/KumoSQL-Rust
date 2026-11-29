@@ -101,6 +101,7 @@ pub fn find_difference_surface(
         counterexamples: false,
         conditional: false,
         search: opts.search,
+        ..SmtOptions::default()
     };
     if static_proof(&l, &r, smt.schema, &smt).proven {
         return None;

@@ -155,6 +155,7 @@ impl ProveOptions {
             counterexamples: self.counterexamples,
             conditional: self.conditional,
             search: self.search,
+            ..SmtOptions::default()
         }
     }
 }
