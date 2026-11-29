@@ -18,15 +18,15 @@ name = "kumosql-mcp"
 path = "src/main.rs"
 
 [dependencies]
-kumosql-core = { path = "../kumosql-core" }
-kumosql-sql = { path = "../kumosql-sql" }
-kumosql-types = { path = "../kumosql-types" }
-kumosql-prover = { path = "../kumosql-prover" }
-kumosql-pipeline = { path = "../kumosql-pipeline" }
-kumosql-analysis = { path = "../kumosql-analysis" }
-kumosql-rewrite = { path = "../kumosql-rewrite" }
-kumosql-assets = { path = "../kumosql-assets" }
-kumosql-bq = { path = "../kumosql-bq", default-features = false }
+kumosql-core.workspace = true
+kumosql-sql.workspace = true
+kumosql-types.workspace = true
+kumosql-prover.workspace = true
+kumosql-pipeline.workspace = true
+kumosql-analysis.workspace = true
+kumosql-rewrite.workspace = true
+kumosql-assets.workspace = true
+kumosql-bq.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true

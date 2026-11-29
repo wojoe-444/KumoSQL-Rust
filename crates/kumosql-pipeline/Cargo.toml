@@ -4,15 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Whole-pipeline analysis for Dataform projects and folders of BigQuery SQL: loading (folders, compiled graphs, git objects), dependency graphs, column lineage with row filters, change impact, coverage gates and repository checks for KumoSQL-Rust"
 
 [dependencies]
-kumosql-core = { path = "../kumosql-core" }
-kumosql-sql = { path = "../kumosql-sql" }
+kumosql-core.workspace = true
+kumosql-sql.workspace = true
 # Only the offline parts (schema fields, identity of tables): the HTTP transport stays out.
-kumosql-bq = { path = "../kumosql-bq", default-features = false }
+kumosql-bq.workspace = true
 # Ratio and partition-pruning rules (pure SQL analysis; no transport).
-kumosql-types = { path = "../kumosql-types" }
+kumosql-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

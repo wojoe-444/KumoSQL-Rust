@@ -5,11 +5,25 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 
 [workspace.dependencies]
+kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.1.0" }
+kumosql-assets = { path = "crates/kumosql-assets", version = "0.1.0" }
+kumosql-bq = { path = "crates/kumosql-bq", version = "0.1.0", default-features = false }
+kumosql-core = { path = "crates/kumosql-core", version = "0.1.0" }
+kumosql-eval = { path = "crates/kumosql-eval", version = "0.1.0" }
+kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.1.0" }
+kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.1.0" }
+kumosql-prover = { path = "crates/kumosql-prover", version = "0.1.0" }
+kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.1.0" }
+kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.1.0" }
+kumosql-sql = { path = "crates/kumosql-sql", version = "0.1.0" }
+kumosql-types = { path = "crates/kumosql-types", version = "0.1.0" }
+kumosql-ui = { path = "crates/kumosql-ui", version = "0.1.0" }
+
 # Serialization & data formats
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

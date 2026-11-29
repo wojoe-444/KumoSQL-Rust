@@ -4,15 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Verified SQL rewriting for KumoSQL-Rust: a deterministic rule registry (cleanup rules, CTE inlining, subquery lifting, formatting), a driver that edits only the tokens a rule changed, step-by-step equivalence verification with opt-in planner and synthetic-data evidence, query simplification, filter pushdown advice and a proof-gated optimizer"
 
 [dependencies]
-kumosql-sql = { path = "../kumosql-sql" }
-kumosql-prover = { path = "../kumosql-prover" }
-kumosql-eval = { path = "../kumosql-eval" }
+kumosql-sql.workspace = true
+kumosql-prover.workspace = true
+kumosql-eval.workspace = true
 # Only the offline parts: callers bring the transport, so nothing here ever opens a connection.
-kumosql-bq = { path = "../kumosql-bq", default-features = false }
-kumosql-pipeline = { path = "../kumosql-pipeline" }
+kumosql-bq.workspace = true
+kumosql-pipeline.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
