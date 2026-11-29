@@ -446,11 +446,12 @@ fn smoke_blocks_ssh_for_a_repository_unless_allowed() {
 }
 
 #[test]
-fn smoke_drives_a_real_browser_when_one_is_installed() {
-    let Ok((path, name)) = kumosql_ui::browser::find_browser(&kumosql_ui::BrowserMode::Auto) else {
-        eprintln!("skipped: no browser is installed");
+fn smoke_drives_a_real_browser_when_enabled() {
+    if std::env::var("KUMOSQL_TEST_BROWSER").as_deref() != Ok("1") {
         return;
-    };
+    }
+    let (path, name) = kumosql_ui::browser::find_browser(&kumosql_ui::BrowserMode::Auto)
+        .expect("KUMOSQL_TEST_BROWSER=1 needs Chromium");
     let env = Env::new();
     // by name, and by path in the `=` form
     for args in [
@@ -471,8 +472,9 @@ fn smoke_drives_a_real_browser_when_one_is_installed() {
             "60",
         ]);
         let run = env.run(&full);
-        run.expect(0);
-        let names = step_names(&smoke_report(&env, &work));
+        let report = smoke_report(&env, &work);
+        assert_eq!(run.code, 0, "{}\n{report}", run.stderr);
+        let names = step_names(&report);
         assert!(
             names.contains(&"browser available".to_string()),
             "{name}: {names:?}"

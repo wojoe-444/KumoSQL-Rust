@@ -979,8 +979,8 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_is_not_a_browser_fails_clearly_after_one_retry() {
-        // git refuses the browser's flags and exits at once, with and without the sandbox flag
+    fn a_program_that_is_not_a_browser_reports_startup_failure() {
+        // git refuses the browser's flags and exits before opening a debugging port.
         let Some(git) = on_path(&["git"]).into_iter().next() else {
             eprintln!("skipped: git is not on PATH");
             return;

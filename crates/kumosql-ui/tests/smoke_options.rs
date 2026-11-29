@@ -76,13 +76,10 @@ fn step<'a>(report: &'a SmokeReport, name: &str) -> Option<&'a smoke::SmokeStep>
 }
 
 fn a_browser() -> Option<(PathBuf, String)> {
-    match find_browser(&BrowserMode::Auto) {
-        Ok(found) => Some(found),
-        Err(error) => {
-            eprintln!("skipped: no browser is installed ({error})");
-            None
-        }
+    if std::env::var("KUMOSQL_TEST_BROWSER").as_deref() != Ok("1") {
+        return None;
     }
+    Some(find_browser(&BrowserMode::Auto).expect("KUMOSQL_TEST_BROWSER=1 needs Chromium"))
 }
 
 #[test]
@@ -154,8 +151,13 @@ fn the_fixture_passes_in_a_real_browser_with_a_screenshot_of_every_page() {
         browser: BrowserMode::Auto,
         ..options(work.path())
     });
-    assert!(report.ok(), "{:?}", report.failures());
     let available = step(&report, "browser available").expect("a browser was started");
+    assert!(
+        report.ok(),
+        "{:?}\nBrowser: {}",
+        report.failures(),
+        available.detail
+    );
     assert!(available.ok && !available.detail.is_empty());
     for name in [
         "page Workspace (/)",

@@ -8,6 +8,8 @@ The port audit uses [Python KumoSQL at `6ab36e9a`](https://github.com/wojoe-444/
 
 The Rust workspace tests exercise the CLI, the MCP tools on the same 106-model Dataform project used by Python, and the browser server smoke test. The shared prover canary checks 49 pairs that the pinned Python version proves and four negative controls. Run `cargo test -p kumosql-prover --test prover_canary -- --nocapture` to see which pairs Rust proves. Rust proved 27 pairs at `1a703fd`. It now proves 37 with BigQuery parsing and 43 with the optional syntax enabled. The four negative controls stay unproven in both modes.
 
+`KUMOSQL_TEST_BROWSER=1` enables the real-browser tests on machines with a working Chromium-based browser. Windows MSVC CI runs those tests. Every CI platform runs the offline smoke tests.
+
 `prove-sql-equivalent` and `prove-sql-smt` accept `--extended-syntax`. It translates supported Spark and Calcite forms, including semi and anti joins with unambiguous predicates, `VALUES` tables, `SUBSTRING ... FROM ... FOR`, and `$` at the start of or inside identifiers. The six shared pairs that remain unknown depend on dialect-specific numeric, date, or grouping semantics. Rust applies BigQuery semantics and uses a different proof engine from Python's Z3 prover.
 
 `prove-sql-smt --exact-arithmetic` normalizes supported `+`, `-` and `*` expressions under stated rounding and overflow assumptions. It preserves numeric type promotion and NULL propagation and excludes visibly floating-point operands. `--timeout-ms` sets a cooperative wall-clock deadline across proof and difference searches. The default is 5000 ms. An undecided run that reaches the deadline reports `unknown` with `timed_out`. A counterexample already checked against both queries remains valid.
