@@ -20,6 +20,7 @@ kumosql-prover = { path = "../kumosql-prover" }
 kumosql-pipeline = { path = "../kumosql-pipeline" }
 kumosql-rewrite = { path = "../kumosql-rewrite" }
 kumosql-analysis = { path = "../kumosql-analysis" }
+kumosql-duckdb = { path = "../kumosql-duckdb" }
 kumosql-refactor = { path = "../kumosql-refactor" }
 kumosql-mcp = { path = "../kumosql-mcp" }
 kumosql-ui = { path = "../kumosql-ui" }

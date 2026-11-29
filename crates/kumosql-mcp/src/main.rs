@@ -81,6 +81,9 @@ struct Cli {
     /// Never reach BigQuery, even when a call asks for a dry run (those parts answer 'not checked').
     #[arg(long)]
     offline: bool,
+    /// The DuckDB command-line program that profile_table and join_profile run for a database inside the project folder (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH; nothing starts it unless a call names a database).
+    #[arg(long, value_name = "PATH")]
+    duckdb_cli: Option<PathBuf>,
     /// Serve only the saved data profiles as resources (the profile-mcp server).
     #[arg(long)]
     profiles_only: bool,
@@ -178,6 +181,7 @@ fn main() {
         docs: cli.docs.clone(),
         malloy: cli.malloy.clone(),
         warehouse: if cli.offline { None } else { warehouse() },
+        duckdb_cli: cli.duckdb_cli.clone(),
     };
     let options = Options {
         source,

@@ -1,4 +1,4 @@
-//! BigQuery (GoogleSQL) to DuckDB: the SQL subset `q run --duckdb` can run without changing what
+//! BigQuery (GoogleSQL) to DuckDB: the SQL subset the DuckDB backend can run without changing what
 //! the query means.
 //!
 //! This is an allowlist over the parsed statement, not a transpiler: every construct, function and
@@ -26,6 +26,13 @@
 //! * `DAYOFWEEK` is 1 for Sunday;
 //! * `CAST(x AS INT64)` rounds halves away from zero (DuckDB rounds them to even).
 //!
+//! Two entry points share the one translator. [`translate`] is the strict one `q run --duckdb`
+//! uses on a person's query. [`translate_generated`] is for the SQL KumoSQL writes itself (data
+//! profiles, reconciliation, key checks, join profiles); it also accepts the few constructs those
+//! generators emit and that have a sound DuckDB form: `TABLESAMPLE SYSTEM`, `CROSS JOIN UNNEST`,
+//! `STRUCT(x AS name)`, `TO_JSON_STRING`, `ARRAY_AGG(x IGNORE NULLS ORDER BY .. LIMIT n)`,
+//! `array[SAFE_OFFSET(i)]`, `GREATEST`/`LEAST` and `IS_NAN`/`IS_INF`. Anything else is still refused.
+//!
 //! The output is one line: strings with control characters use `E'..'` escapes, so the text can
 //! never carry a line that starts with a DuckDB shell dot command.
 
@@ -40,12 +47,22 @@ fn no<T>(what: impl Into<String>) -> Result<T, Unsupported> {
     Err(what.into())
 }
 
-/// The DuckDB text of a query, or the reason there is none.
+/// The DuckDB text of a person's query, or the reason there is none.
 pub fn translate(statement: &Statement) -> Out {
+    translate_as(statement, false)
+}
+
+/// The DuckDB text of a query KumoSQL generated itself: [`translate`] plus the few constructs
+/// the generators write (see the module notes).
+pub fn translate_generated(statement: &Statement) -> Out {
+    translate_as(statement, true)
+}
+
+fn translate_as(statement: &Statement, generated: bool) -> Out {
     let Statement::Query(query) = statement else {
         return no("anything but a SELECT");
     };
-    let text = Translator.query(query)?;
+    let text = Translator { generated }.query(query)?;
     if text.contains(['\n', '\r', '\0']) || text.len() > MAX_TEXT {
         return no("a query that is too large to translate");
     }
@@ -90,7 +107,10 @@ pub fn string_literal(value: &str) -> Out {
     Ok(out)
 }
 
-struct Translator;
+struct Translator {
+    /// Also accept what KumoSQL's own query generators write.
+    generated: bool,
+}
 
 impl Translator {
     // ------------------------------------------------------------------------ queries
@@ -356,6 +376,27 @@ impl Translator {
         Ok(out)
     }
 
+    /// `TABLESAMPLE SYSTEM (p PERCENT)` as DuckDB's Bernoulli sample of the same share. Only the
+    /// generated queries sample, and only by percent; the result of a sample is random either way.
+    fn sample(&self, sample: &Option<TableSample>) -> Out {
+        let Some(sample) = sample else {
+            return Ok(String::new());
+        };
+        if !self.generated {
+            return no("TABLESAMPLE");
+        }
+        let share = match &sample.size {
+            Expr::Literal(Literal::Int(text)) if all_digits(text) => text.clone(),
+            Expr::Literal(Literal::Float(text)) if is_float_text(text) => text.clone(),
+            _ => return no("TABLESAMPLE with anything but a number"),
+        };
+        if !sample.method.value.eq_ignore_ascii_case("SYSTEM") || sample.unit != SampleUnit::Percent
+        {
+            return no("this TABLESAMPLE");
+        }
+        Ok(format!(" TABLESAMPLE bernoulli ({share} PERCENT)"))
+    }
+
     fn alias(&self, alias: &Option<Ident>) -> Out {
         match alias {
             Some(alias) => Ok(format!(" AS {}", quote_ident(&alias.value)?)),
@@ -374,15 +415,17 @@ impl Translator {
                 if system_time.is_some() {
                     return no("FOR SYSTEM_TIME AS OF");
                 }
-                if sample.is_some() {
-                    return no("TABLESAMPLE");
-                }
                 let parts = name.parts();
                 if parts.is_empty() {
                     return no("a table without a name");
                 }
                 let quoted: Result<Vec<String>, _> = parts.iter().map(|p| quote_ident(p)).collect();
-                Ok(format!("{}{}", quoted?.join("."), self.alias(alias)?))
+                Ok(format!(
+                    "{}{}{}",
+                    quoted?.join("."),
+                    self.alias(alias)?,
+                    self.sample(sample)?
+                ))
             }
             TableFactor::Derived {
                 subquery,
@@ -394,7 +437,29 @@ impl Translator {
                 }
                 Ok(format!("({}){}", self.query(subquery)?, self.alias(alias)?))
             }
-            TableFactor::Unnest { .. } => no("UNNEST"),
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                if !self.generated {
+                    return no("UNNEST");
+                }
+                if with_offset.is_some() {
+                    return no("UNNEST ... WITH OFFSET");
+                }
+                // BigQuery names the element column by the alias; DuckDB names the table, so the
+                // alias is the column and the table gets a name of its own
+                let alias = alias
+                    .as_ref()
+                    .ok_or_else(|| "UNNEST without an alias".to_string())?;
+                let column = quote_ident(&alias.value)?;
+                let table = quote_ident(&format!("kumo_unnest_{}", alias.value))?;
+                Ok(format!(
+                    "UNNEST({}) AS {table}({column})",
+                    self.expr(array)?
+                ))
+            }
             TableFactor::TableFunction { function, .. } => {
                 no(format!("the table function {}", function.name.dotted()))
             }
@@ -560,6 +625,29 @@ impl Translator {
                 }
                 self.extract(part, expr)
             }
+            Expr::Struct { fields, typed } if self.generated && typed.is_none() => {
+                let mut seen: Vec<String> = Vec::new();
+                let mut parts = Vec::new();
+                for field in fields {
+                    let alias = field
+                        .alias
+                        .as_ref()
+                        .ok_or_else(|| "STRUCT values with an unnamed field".to_string())?;
+                    if seen.iter().any(|s| s.eq_ignore_ascii_case(&alias.value)) {
+                        return no("STRUCT values with a repeated field name");
+                    }
+                    seen.push(alias.value.clone());
+                    parts.push(format!(
+                        "{} := {}",
+                        quote_ident(&alias.value)?,
+                        self.expr(&field.expr)?
+                    ));
+                }
+                if parts.is_empty() {
+                    return no("STRUCT values without fields");
+                }
+                Ok(format!("struct_pack({})", parts.join(", ")))
+            }
             Expr::Struct { .. } | Expr::Tuple(_) => no("STRUCT values"),
             Expr::Array {
                 elements,
@@ -573,6 +661,22 @@ impl Translator {
                 Ok(format!("[{}]", items?.join(", ")))
             }
             Expr::ArraySubquery(_) => no("ARRAY(SELECT ...)"),
+            // SAFE_OFFSET / SAFE_ORDINAL are NULL out of range, as DuckDB's list_extract (a negative
+            // index counts from the end there, so it is closed off); OFFSET and ORDINAL raise in
+            // BigQuery, so they stay refused
+            Expr::Subscript { expr, kind, index }
+                if self.generated
+                    && matches!(kind, SubscriptKind::SafeOffset | SubscriptKind::SafeOrdinal) =>
+            {
+                let (array, index) = (self.expr(expr)?, self.expr(index)?);
+                let (first, shift) = match kind {
+                    SubscriptKind::SafeOffset => (0, " + 1"),
+                    _ => (1, ""),
+                };
+                Ok(format!(
+                    "CASE WHEN {index} < {first} THEN NULL ELSE list_extract({array}, {index}{shift}) END"
+                ))
+            }
             Expr::Subscript { .. } => no("array subscripts (OFFSET, ORDINAL, SAFE_OFFSET, [i])"),
             Expr::FieldAccess { expr, field } => Ok(format!(
                 "struct_extract({}, {})",
@@ -689,6 +793,9 @@ impl Translator {
 
     fn function(&self, function: &Function) -> Out {
         let name = function.upper_name();
+        if self.generated && name == "ARRAY_AGG" {
+            return self.array_agg(function);
+        }
         let plain = function
             .args
             .iter()
@@ -787,10 +894,47 @@ impl Translator {
         self.scalar(&name, &args, function)
     }
 
+    /// `ARRAY_AGG(x IGNORE NULLS [ORDER BY ..] [LIMIT n])`: the non-NULL values in order, the first
+    /// `n` of them; NULL when there are none, as BigQuery. Without IGNORE NULLS BigQuery raises for
+    /// a NULL element, which has no equivalent here.
+    fn array_agg(&self, function: &Function) -> Out {
+        let [FunctionArg::Expr(arg)] = function.args.as_slice() else {
+            return no("ARRAY_AGG with this argument");
+        };
+        if function.over.is_some()
+            || function.distinct
+            || function.having.is_some()
+            || function.null_treatment != Some(NullTreatment::IgnoreNulls)
+        {
+            return no(
+                "ARRAY_AGG in this form (only ARRAY_AGG(x IGNORE NULLS [ORDER BY ..] [LIMIT n]))",
+            );
+        }
+        let value = self.expr(arg)?;
+        let order = if function.order_by.is_empty() {
+            String::new()
+        } else {
+            format!(" ORDER BY {}", self.order_by(&function.order_by, false)?)
+        };
+        let list = format!("list({value}{order}) FILTER (WHERE ({value} IS NOT NULL))");
+        match &function.limit {
+            Some(limit) => Ok(format!(
+                "list_slice({list}, 1, {})",
+                self.count(limit, "ARRAY_AGG ... LIMIT")?
+            )),
+            None => Ok(list),
+        }
+    }
+
     fn scalar(&self, name: &str, args: &[String], function: &Function) -> Out {
         if let Some((duck, min, max)) = scalar(name) {
             check_arity(name, args, min, max)?;
             return Ok(format!("{duck}({})", args.join(", ")));
+        }
+        if self.generated {
+            if let Some(text) = generated_scalar(name, args)? {
+                return Ok(text);
+            }
         }
         let exprs: Vec<&Expr> = function
             .args
@@ -904,6 +1048,37 @@ impl Translator {
             FrameBound::Following(e) => format!("{} FOLLOWING", self.expr(e)?),
         })
     }
+}
+
+/// The scalar functions only generated queries use.
+fn generated_scalar(name: &str, args: &[String]) -> Result<Option<String>, Unsupported> {
+    Ok(Some(match name {
+        // BigQuery writes a NULL as the JSON text null; DuckDB's to_json gives SQL NULL
+        "TO_JSON_STRING" => {
+            check_arity(name, args, 1, 1)?;
+            format!("COALESCE(CAST(to_json({}) AS VARCHAR), 'null')", args[0])
+        }
+        "IS_NAN" => {
+            check_arity(name, args, 1, 1)?;
+            format!("isnan(CAST({} AS DOUBLE))", args[0])
+        }
+        "IS_INF" => {
+            check_arity(name, args, 1, 1)?;
+            format!("isinf(CAST({} AS DOUBLE))", args[0])
+        }
+        // a NULL argument makes the result NULL in BigQuery; DuckDB's greatest/least skip it
+        "GREATEST" | "LEAST" => {
+            check_arity(name, args, 2, usize::MAX)?;
+            let any_null: Vec<String> = args.iter().map(|a| format!("{a} IS NULL")).collect();
+            format!(
+                "CASE WHEN {} THEN NULL ELSE {}({}) END",
+                any_null.join(" OR "),
+                name.to_ascii_lowercase(),
+                args.join(", ")
+            )
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn all_digits(text: &str) -> bool {
@@ -1022,6 +1197,11 @@ mod tests {
     fn go(sql: &str) -> Result<String, String> {
         let statement = kumosql_sql::parse_statement(sql).expect("parses");
         translate(&statement)
+    }
+
+    fn generated(sql: &str) -> Result<String, String> {
+        let statement = kumosql_sql::parse_statement(sql).expect("parses");
+        translate_generated(&statement)
     }
 
     #[test]
@@ -1205,5 +1385,114 @@ mod tests {
     fn only_a_query_translates() {
         let statement = kumosql_sql::parse_statement("DELETE FROM t WHERE TRUE").unwrap();
         assert_eq!(translate(&statement).unwrap_err(), "anything but a SELECT");
+        assert_eq!(
+            translate_generated(&statement).unwrap_err(),
+            "anything but a SELECT"
+        );
+    }
+
+    /// What only generated queries may use: each is refused in a person's query by the same name
+    /// it always had, and has its DuckDB form in a generated one.
+    #[test]
+    fn generated_queries_may_use_what_the_generators_write_and_a_persons_may_not() {
+        for (sql, strict, generated_text) in [
+            (
+                "SELECT a FROM t TABLESAMPLE SYSTEM (10 PERCENT)",
+                "TABLESAMPLE",
+                "SELECT \"a\" FROM \"t\" TABLESAMPLE bernoulli (10 PERCENT)",
+            ),
+            (
+                "SELECT e1 FROM t CROSS JOIN UNNEST(tags) AS e1",
+                "UNNEST",
+                "SELECT \"e1\" FROM \"t\" CROSS JOIN UNNEST(\"tags\") AS \"kumo_unnest_e1\"(\"e1\")",
+            ),
+            (
+                "SELECT TO_JSON_STRING(s) FROM t",
+                "the function TO_JSON_STRING",
+                "SELECT COALESCE(CAST(to_json(\"s\") AS VARCHAR), 'null') FROM \"t\"",
+            ),
+            (
+                "SELECT STRUCT(a AS x, b AS y) FROM t",
+                "STRUCT values",
+                "SELECT struct_pack(\"x\" := \"a\", \"y\" := \"b\") FROM \"t\"",
+            ),
+            (
+                "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY k DESC LIMIT 3) FROM t",
+                "ARRAY_AGG ... LIMIT",
+                "SELECT list_slice(list(\"x\" ORDER BY \"k\" DESC) FILTER (WHERE (\"x\" IS NOT NULL)), 1, 3) FROM \"t\"",
+            ),
+            (
+                "SELECT ARRAY_AGG(x IGNORE NULLS)[SAFE_OFFSET(1)] FROM t",
+                "array subscripts",
+                "SELECT CASE WHEN 1 < 0 THEN NULL ELSE list_extract(list(\"x\") FILTER (WHERE (\"x\" IS NOT NULL)), 1 + 1) END FROM \"t\"",
+            ),
+            (
+                "SELECT GREATEST(a, 2) FROM t",
+                "the function GREATEST",
+                "SELECT CASE WHEN \"a\" IS NULL OR 2 IS NULL THEN NULL ELSE greatest(\"a\", 2) END FROM \"t\"",
+            ),
+            (
+                "SELECT IS_NAN(a), IS_INF(a) FROM t",
+                "the function IS_NAN",
+                "SELECT isnan(CAST(\"a\" AS DOUBLE)), isinf(CAST(\"a\" AS DOUBLE)) FROM \"t\"",
+            ),
+        ] {
+            let error = go(sql).expect_err(sql);
+            assert!(error.contains(strict), "{sql}: {error}");
+            assert_eq!(generated(sql).unwrap(), generated_text, "{sql}");
+        }
+    }
+
+    #[test]
+    fn generated_queries_still_refuse_what_has_no_sound_translation() {
+        for (sql, what) in [
+            // BigQuery raises for a NULL element; DuckDB would not
+            ("SELECT ARRAY_AGG(x) FROM t", "ARRAY_AGG in this form"),
+            (
+                "SELECT ARRAY_AGG(DISTINCT x IGNORE NULLS) FROM t",
+                "ARRAY_AGG in this form",
+            ),
+            // OFFSET and ORDINAL raise out of range in BigQuery
+            ("SELECT a[OFFSET(1)] FROM t", "array subscripts"),
+            ("SELECT a[ORDINAL(1)] FROM t", "array subscripts"),
+            ("SELECT STRUCT(a, b) FROM t", "unnamed field"),
+            (
+                "SELECT STRUCT(a AS x, b AS X) FROM t",
+                "repeated field name",
+            ),
+            ("SELECT * FROM t, UNNEST(a) AS e WITH OFFSET", "WITH OFFSET"),
+            ("SELECT * FROM t, UNNEST(a)", "without an alias"),
+            (
+                "SELECT a FROM t TABLESAMPLE SYSTEM (10 ROWS)",
+                "this TABLESAMPLE",
+            ),
+            (
+                "SELECT a FROM t TABLESAMPLE RESERVOIR (10 PERCENT)",
+                "this TABLESAMPLE",
+            ),
+            ("SELECT LOG(a) FROM t", "the function LOG"),
+            ("SELECT a FROM READ_CSV('x.csv')", "the table function"),
+            (
+                "SELECT TO_JSON_STRING(a, TRUE) FROM t",
+                "TO_JSON_STRING with 2 arguments",
+            ),
+            ("SELECT GREATEST(a) FROM t", "GREATEST with 1 arguments"),
+        ] {
+            let error = generated(sql).expect_err(sql);
+            assert!(error.contains(what), "{sql}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_generated_query_is_still_one_line_of_quoted_names() {
+        let text = generated(
+            "WITH l AS (SELECT a AS `odd \"name`, 1 AS m FROM `p.d.t` AS s) SELECT COUNTIF(m = 1) AS n FROM l",
+        )
+        .unwrap();
+        assert!(!text.contains('\n'));
+        assert_eq!(
+            text,
+            "WITH \"l\" AS (SELECT \"a\" AS \"odd \"\"name\", 1 AS \"m\" FROM \"p\".\"d\".\"t\" AS \"s\") SELECT count(*) FILTER (WHERE (\"m\" = 1)) AS \"n\" FROM \"l\""
+        );
     }
 }

@@ -41,6 +41,10 @@ pub struct Settings {
     pub malloy: Vec<PathBuf>,
     /// BigQuery, used only by calls that ask for it.
     pub warehouse: Option<Arc<Warehouse>>,
+    /// The DuckDB command-line program that `profile_table duckdb=...` and `join_profile
+    /// duckdb=...` run (default: `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`). Nothing starts
+    /// it unless a call names a DuckDB database inside the project folder.
+    pub duckdb_cli: Option<PathBuf>,
 }
 
 /// What the server was started with besides [`Settings`]: the inputs of the tools added with

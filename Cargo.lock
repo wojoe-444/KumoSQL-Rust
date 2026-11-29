@@ -973,6 +973,7 @@ dependencies = [
  "indexmap",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-duckdb",
  "kumosql-eval",
  "kumosql-pipeline",
  "kumosql-prover",
@@ -1047,6 +1048,7 @@ dependencies = [
  "kumosql-assets",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-duckdb",
  "kumosql-eval",
  "kumosql-mcp",
  "kumosql-pipeline",
@@ -1073,6 +1075,15 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kumosql-duckdb"
+version = "0.1.0"
+dependencies = [
+ "kumosql-sql",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1110,6 +1121,7 @@ dependencies = [
  "kumosql-assets",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-duckdb",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-rewrite",

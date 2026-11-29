@@ -255,6 +255,9 @@ pub struct McpArgs {
     /// Never reach BigQuery, even when a call asks for a dry run (those parts answer 'not checked').
     #[arg(long)]
     pub offline: bool,
+    /// The DuckDB command-line program that profile_table and join_profile run for a database inside the project folder (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH; nothing starts it unless a call names a database).
+    #[arg(long, value_name = "PATH")]
+    pub duckdb_cli: Option<PathBuf>,
 }
 
 fn mcp_warehouse(offline: bool) -> Option<Arc<kumosql_mcp::Warehouse>> {
@@ -340,6 +343,7 @@ pub fn mcp(args: &McpArgs) -> Outcome {
         docs: args.docs.clone(),
         malloy: args.malloy.clone(),
         warehouse: mcp_warehouse(args.offline),
+        duckdb_cli: args.duckdb_cli.clone(),
     };
     let options = Options {
         source,

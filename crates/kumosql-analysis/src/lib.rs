@@ -43,6 +43,7 @@
 pub mod audit_columns;
 pub mod crosswalk;
 pub mod data_profile;
+pub mod duckdb_executor;
 pub mod duplicates;
 pub mod equivalences;
 pub mod expression_search;
