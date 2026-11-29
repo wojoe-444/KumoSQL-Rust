@@ -886,7 +886,7 @@ mod tests {
         let runner = DuckDbRunner::open(":memory:", Some(Path::new("cli-that-is-not-run")), 5.0);
         // opening probes the CLI version, which does not exist here
         assert!(runner.is_err());
-        let sandbox = Sandbox::new().unwrap();
+        let sandbox = scratch_folder().unwrap();
         let runner = DuckDbRunner {
             cli: PathBuf::from("duckdb"),
             database: Some(PathBuf::from("/data/shop.duckdb")),
