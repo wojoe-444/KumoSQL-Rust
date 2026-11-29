@@ -1,7 +1,9 @@
 //! Join ordering and cardinality estimation for select-project-join queries.
 //!
 //! * [`parse_join_query`]: the join graph of a query (relations, per-relation filters, equi-join
-//!   edges, residual multi-relation predicates).
+//!   edges, residual multi-relation predicates). Only queries whose joins can be reordered
+//!   without changing the result are accepted (inner / cross joins of plain tables); outer joins,
+//!   `USING`, `NATURAL` and the like are refused with a reason.
 //! * [`Statistics`]: offline statistics gathered from the data itself (never from query results):
 //!   per table a row count and a uniform sample, preceded by the rows whose unique key is a
 //!   frequent join value, stored in full; per join-key domain (columns joined to each other, by
@@ -17,13 +19,13 @@
 //!   of a bin; classes are independent.
 //! * [`optimize`]: DPccp over connected sub-graph / complement pairs (no cross products) under
 //!   the `cout` or `hash` cost model; very large graphs fall back to [`greedy`].
+//!   [`to_sql`] / [`try_to_sql`] rewrite the FROM and WHERE clauses of the original statement.
 //! * [`query_features`], [`query_over_view_features`], [`build_features`]: scan, join and write
 //!   work of a query, of the query over a stored view, and of building the view.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_sql::ast::*;
-use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
 use crate::sqlutil;
@@ -143,17 +145,32 @@ fn qualifier_of(e: &Expr) -> Option<(String, String)> {
     }
 }
 
-/// Parse a select-project-join query into a join graph.
-pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
+/// The select-project-join shape of a query, read once for [`parse_join_query`] and again for
+/// [`try_to_sql`], so both see the same relations and conjuncts.
+struct Scan {
+    query: Query,
+    /// alias -> table (lower case).
+    tables: BTreeMap<String, String>,
+    /// alias -> the table factor as written (schema path, alias case, ...).
+    factors: BTreeMap<String, TableFactor>,
+    /// Aliases in FROM order.
+    order: Vec<String>,
+    /// The WHERE conjuncts, then the ON conjuncts, as written.
+    nodes: Vec<Expr>,
+}
+
+fn scan(sql: &str) -> Result<Scan, String> {
     let q =
         kumosql_sql::parse_query(sql.trim().trim_end_matches(';')).map_err(|e| e.to_string())?;
+    if q.with.is_some() || q.is_pipe() {
+        return Err("only plain SELECT queries are supported".into());
+    }
     let SetExpr::Select(select) = &q.body else {
         return Err("only SELECT queries are supported".into());
     };
-    if q.with.is_some() {
-        return Err("only SELECT queries are supported".into());
-    }
     let mut tables = BTreeMap::new();
+    let mut factors = BTreeMap::new();
+    let mut order = Vec::new();
     let mut nodes: Vec<Expr> = sqlutil::split_and_opt(select.where_clause.as_ref())
         .into_iter()
         .cloned()
@@ -162,6 +179,24 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         for (factor, join) in std::iter::once((&t.relation, None))
             .chain(t.joins.iter().map(|j| (&j.relation, Some(j))))
         {
+            if let Some(join) = join {
+                // Only inner joins can be reordered without changing the result; an outer join
+                // decides which rows survive, USING / NATURAL merge columns.
+                match join.kind {
+                    JoinKind::Inner | JoinKind::Cross => {}
+                    JoinKind::Left | JoinKind::Right | JoinKind::Full => {
+                        return Err("outer joins are not supported: reordering them changes \
+                                    the result"
+                            .into());
+                    }
+                }
+                if join.natural {
+                    return Err("NATURAL JOIN is not supported; write the join with ON".into());
+                }
+                if matches!(join.constraint, JoinConstraint::Using(_)) {
+                    return Err("JOIN ... USING is not supported; write the join with ON".into());
+                }
+            }
             let TableFactor::Table { name, alias, .. } = factor else {
                 return Err("derived tables are not supported".into());
             };
@@ -175,7 +210,11 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
                 .as_ref()
                 .map(|a| a.value.to_lowercase())
                 .unwrap_or_else(|| table.clone());
-            tables.insert(alias, table);
+            if tables.insert(alias.clone(), table).is_some() {
+                return Err(format!("relation name {alias} is used twice"));
+            }
+            factors.insert(alias.clone(), factor.clone());
+            order.push(alias);
             if let Some(Join {
                 constraint: JoinConstraint::On(on),
                 ..
@@ -185,6 +224,46 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
             }
         }
     }
+    Ok(Scan {
+        query: q.clone(),
+        tables,
+        factors,
+        order,
+        nodes,
+    })
+}
+
+/// `left.col = right.col` between two different relations of `tables`, from a lower-cased node.
+fn edge_of(node: &Expr, tables: &BTreeMap<String, String>) -> Option<Edge> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = node.unnested()
+    else {
+        return None;
+    };
+    let ((lt, lc), (rt, rc)) = (qualifier_of(left)?, qualifier_of(right)?);
+    (lt != rt && tables.contains_key(&lt) && tables.contains_key(&rt)).then_some(Edge {
+        left: lt,
+        left_col: lc,
+        right: rt,
+        right_col: rc,
+    })
+}
+
+/// Parse a select-project-join query into a join graph.
+///
+/// Only queries whose joins can be reordered without changing their result are accepted: plain
+/// tables joined by inner / cross joins, comma lists and WHERE. Outer joins, `JOIN ... USING`,
+/// `NATURAL JOIN`, derived tables, CTEs, set operations and pipe syntax are refused here, before
+/// any planning.
+pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
+    let scan = scan(sql)?;
+    let SetExpr::Select(select) = &scan.query.body else {
+        return Err("only SELECT queries are supported".into());
+    };
+    let tables = scan.tables.clone();
     let single = if tables.len() == 1 {
         tables.keys().next().cloned()
     } else {
@@ -194,29 +273,15 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         tables.keys().map(|a| (a.clone(), Vec::new())).collect();
     let mut edges = Vec::new();
     let mut residual = Vec::new();
-    for mut node in nodes {
+    for mut node in scan.nodes.iter().cloned() {
         lower_columns(&mut node);
         let refs: BTreeSet<String> = sqlutil::columns_of(&node)
             .iter()
             .filter_map(|c| qualifier_of(c).map(|(t, _)| t).or_else(|| single.clone()))
             .collect();
-        if let Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Eq,
-            right,
-        } = node.unnested()
-        {
-            if let (Some((lt, lc)), Some((rt, rc))) = (qualifier_of(left), qualifier_of(right)) {
-                if lt != rt && tables.contains_key(&lt) && tables.contains_key(&rt) {
-                    edges.push(Edge {
-                        left: lt,
-                        left_col: lc,
-                        right: rt,
-                        right_col: rc,
-                    });
-                    continue;
-                }
-            }
+        if let Some(edge) = edge_of(&node, &tables) {
+            edges.push(edge);
+            continue;
         }
         if refs.len() == 1 {
             let alias = refs.into_iter().next().expect("one");
@@ -227,6 +292,7 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
             return Err(format!("unknown relation {alias}"));
         }
         if refs.is_empty() {
+            // Estimation reads no relation for it; `to_sql` keeps it in the WHERE clause.
             continue;
         }
         residual.push((refs, node));
@@ -240,14 +306,15 @@ pub fn parse_join_query(sql: &str) -> Result<JoinQuery, String> {
         select: select.projection.clone(),
         group_by: select.group_by.clone(),
         having: select.having.clone(),
-        order_by: q.order_by.clone(),
-        limit: q.limit.clone(),
+        order_by: scan.query.order_by.clone(),
+        limit: scan.query.limit.clone(),
     })
 }
 
 // ------------------------------------------------------------------ statistics, predicates, estimator
 
 mod estimator;
+mod legacy;
 mod predicates;
 mod scalar;
 mod stats;
@@ -256,8 +323,8 @@ pub use estimator::{Estimator, FactorEstimator};
 pub use predicates::passing_rows;
 pub use scalar::Scalar;
 pub use stats::{
-    collect_statistics, key_domains, table_data, Binning, Domain, KeyStats, Statistics,
-    StatsOptions, TableData, TableStats, STATS_VERSION,
+    collect_statistics, collect_statistics_with, key_domains, table_data, Binning, CollectOptions,
+    Domain, KeyStats, Statistics, StatsOptions, TableData, TableStats, STATS_VERSION,
 };
 
 // ------------------------------------------------------------------ planner
@@ -471,89 +538,177 @@ pub fn plan_cost(plan: &Plan, card: &mut dyn FnMut(&BTreeSet<String>) -> f64, mo
     plan_cost(l, card, model) + plan_cost(r, card, model) + step
 }
 
-/// The query with its FROM clause rewritten as the plan's explicit join tree.
+/// The query with the plan's explicit join tree.
+///
+/// The original statement is edited as a syntax tree, so DISTINCT,
+/// QUALIFY, windows, GROUP BY (ALL, ROLLUP, ...), HAVING, ORDER BY (NULLS FIRST / LAST,
+/// COLLATE), LIMIT / OFFSET, the select list and table names as written (schema paths, aliases,
+/// time travel) are kept. The equi-joins move into the ON clauses of the plan; every other
+/// predicate (constants, unqualified columns, several relations, subqueries) stays in WHERE.
+///
+/// When the plan cannot be applied safely (see [`try_to_sql`]) the original SQL is returned
+/// unchanged, which is always correct; use [`try_to_sql`] to learn why.
 pub fn to_sql(query: &JoinQuery, plan: &Plan) -> String {
-    let mut used: BTreeSet<usize> = BTreeSet::new();
-    fn build(query: &JoinQuery, p: &Plan, used: &mut BTreeSet<usize>) -> String {
-        let (Some(l), Some(r)) = (&p.left, &p.right) else {
-            let alias = p.aliases.iter().next().cloned().unwrap_or_default();
-            return format!("`{}` AS `{alias}`", query.tables[&alias]);
-        };
-        let mut left = build(query, l, used);
-        let mut right = build(query, r, used);
-        let mut conds: Vec<String> = query
-            .edges_between(&l.aliases, &r.aliases)
-            .iter()
-            .map(|e| {
-                format!(
-                    "`{}`.`{}` = `{}`.`{}`",
-                    e.left, e.left_col, e.right, e.right_col
-                )
-            })
-            .collect();
-        for (k, (refs, node)) in query.residual.iter().enumerate() {
-            if !used.contains(&k) && refs.is_subset(&p.aliases) {
-                used.insert(k);
-                conds.push(expr_to_sql(node));
+    try_to_sql(query, plan).unwrap_or_else(|_| query.sql.clone())
+}
+
+struct JoinConditionScope<'a> {
+    aliases: &'a BTreeSet<&'a str>,
+    needs_original_scope: bool,
+}
+
+impl Visitor for JoinConditionScope<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if let Some(parts) = expr.column_parts() {
+            self.needs_original_scope |=
+                parts.len() < 2 || !self.aliases.contains(parts[0].to_lowercase().as_str());
+        }
+    }
+
+    fn visit_query(&mut self, _: &Query) {
+        self.needs_original_scope = true;
+    }
+}
+
+/// [`to_sql`], or why the plan cannot be applied: the plan does not cover exactly the query's
+/// relations, the query no longer matches its text, or a rewrite may change name binding, evaluation,
+/// or output column order.
+pub fn try_to_sql(query: &JoinQuery, plan: &Plan) -> Result<String, String> {
+    let scan = scan(&query.sql)?;
+    if scan.tables != query.tables {
+        return Err("the join graph does not match the query text".into());
+    }
+    let aliases: BTreeSet<String> = scan.tables.keys().cloned().collect();
+    if plan.aliases != aliases {
+        return Err("the plan does not cover the query's relations".into());
+    }
+    if aliases.len() > 1 {
+        let scan = kumosql_prover::volatile::scan_query(&scan.query);
+        if !scan.per_row.is_empty() || !scan.routines.is_empty() {
+            return Err("volatile and unknown routines cannot be reordered safely".into());
+        }
+    }
+    // Moving an ON predicate into WHERE can give an unqualified name or correlated query a
+    // wider scope. With three or more relations we cannot assume it binds the same way.
+    if aliases.len() > 2 {
+        if let SetExpr::Select(select) = &scan.query.body {
+            let mut names = scan.order.iter().map(String::as_str);
+            for table in &select.from {
+                let mut bound: BTreeSet<&str> = names.next().into_iter().collect();
+                for join in &table.joins {
+                    bound.extend(names.next());
+                    if let JoinConstraint::On(on) = &join.constraint {
+                        let mut scope = JoinConditionScope {
+                            aliases: &bound,
+                            needs_original_scope: false,
+                        };
+                        walk_expr(on, &mut scope);
+                        if scope.needs_original_scope {
+                            return Err(
+                                "an ON predicate may bind differently outside its original join"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             }
         }
-        if !l.is_leaf() {
-            left = format!("({left})");
+    }
+    // Split the conjuncts the way parse_join_query did.
+    let mut edges: Vec<(Edge, Expr)> = Vec::new();
+    let mut kept: Vec<Expr> = Vec::new();
+    for node in &scan.nodes {
+        let mut lowered = node.clone();
+        lower_columns(&mut lowered);
+        match edge_of(&lowered, &scan.tables) {
+            Some(edge) => edges.push((edge, node.clone())),
+            None => kept.push(node.clone()),
         }
-        if !r.is_leaf() {
-            right = format!("({right})");
-        }
-        let on = if conds.is_empty() {
-            "TRUE".to_string()
-        } else {
-            conds.join(" AND ")
+    }
+    if edges.iter().map(|(e, _)| e).ne(query.edges.iter()) {
+        return Err("the join graph does not match the query text".into());
+    }
+
+    fn build(
+        p: &Plan,
+        factors: &BTreeMap<String, TableFactor>,
+        edges: &[(Edge, Expr)],
+        leaves: &mut Vec<String>,
+    ) -> Result<TableWithJoins, String> {
+        let (Some(l), Some(r)) = (&p.left, &p.right) else {
+            let alias = match p.aliases.iter().collect::<Vec<_>>().as_slice() {
+                [alias] => (*alias).clone(),
+                _ => return Err("the plan has a leaf that is not one relation".into()),
+            };
+            leaves.push(alias.clone());
+            let relation = factors
+                .get(&alias)
+                .cloned()
+                .ok_or_else(|| format!("unknown relation {alias}"))?;
+            return Ok(TableWithJoins {
+                relation,
+                joins: Vec::new(),
+            });
         };
-        format!("{left} JOIN {right} ON {on}")
+        if !l.aliases.is_disjoint(&r.aliases) || l.aliases.union(&r.aliases).ne(p.aliases.iter()) {
+            return Err("the plan joins overlapping relations".into());
+        }
+        let mut left = build(l, factors, edges, leaves)?;
+        let right = build(r, factors, edges, leaves)?;
+        let conds: Vec<Expr> = edges
+            .iter()
+            .filter(|(e, _)| {
+                (l.aliases.contains(&e.left) && r.aliases.contains(&e.right))
+                    || (l.aliases.contains(&e.right) && r.aliases.contains(&e.left))
+            })
+            .map(|(_, expr)| expr.clone())
+            .collect();
+        let relation = if right.joins.is_empty() {
+            right.relation
+        } else {
+            TableFactor::NestedJoin {
+                table: Box::new(right),
+                alias: None,
+            }
+        };
+        let (kind, constraint) = match sqlutil::and_all(conds) {
+            Some(on) => (JoinKind::Inner, JoinConstraint::On(on)),
+            None => (JoinKind::Cross, JoinConstraint::None),
+        };
+        left.joins.push(Join {
+            kind,
+            natural: false,
+            relation,
+            constraint,
+        });
+        Ok(left)
     }
-    let tree = build(query, plan, &mut used);
-    let filters: Vec<String> = query.filters.values().flatten().map(expr_to_sql).collect();
-    let select = if query.select.is_empty() {
-        "COUNT(*)".to_string()
-    } else {
-        let s = Select::new(query.select.clone());
-        let text = kumosql_sql::printer::query_to_sql_compact(&Query::from_select(s));
-        text.trim_start_matches("SELECT ").to_string()
+
+    let mut leaves = Vec::new();
+    let from = build(plan, &scan.factors, &edges, &mut leaves)?;
+    let mut sorted = leaves.clone();
+    sorted.sort();
+    if sorted.windows(2).any(|w| w[0] == w[1]) || sorted.len() != aliases.len() {
+        return Err("the plan lists a relation twice".into());
+    }
+
+    let mut rewritten = scan.query;
+    let SetExpr::Select(select) = &mut rewritten.body else {
+        return Err("only SELECT queries are supported".into());
     };
-    let mut sql = format!("SELECT {select} FROM {tree}");
-    if !filters.is_empty() {
-        sql.push_str(&format!(" WHERE {}", filters.join(" AND ")));
-    }
-    if let Some(GroupBy::Items(items)) = &query.group_by {
-        let g: Vec<String> = items
+    if leaves != scan.order
+        && select
+            .projection
             .iter()
-            .filter_map(|i| match i {
-                GroupByItem::Expr(e) => Some(expr_to_sql(e)),
-                _ => None,
-            })
-            .collect();
-        sql.push_str(&format!(" GROUP BY {}", g.join(", ")));
+            .any(|i| matches!(i, SelectItem::Wildcard(_)))
+    {
+        return Err(
+            "SELECT * lists the columns in FROM order and the plan changes that order".into(),
+        );
     }
-    if let Some(h) = &query.having {
-        sql.push_str(&format!(" HAVING {}", expr_to_sql(h)));
-    }
-    if !query.order_by.is_empty() {
-        let o: Vec<String> = query
-            .order_by
-            .iter()
-            .map(|o| {
-                format!(
-                    "{}{}",
-                    expr_to_sql(&o.expr),
-                    if o.asc == Some(false) { " DESC" } else { "" }
-                )
-            })
-            .collect();
-        sql.push_str(&format!(" ORDER BY {}", o.join(", ")));
-    }
-    if let Some(l) = &query.limit {
-        sql.push_str(&format!(" LIMIT {}", expr_to_sql(&l.count)));
-    }
-    sql
+    select.from = vec![from];
+    select.where_clause = sqlutil::and_all(kept);
+    Ok(kumosql_sql::printer::query_to_sql_compact(&rewritten))
 }
 
 // ------------------------------------------------------------------ view cost

@@ -13,7 +13,9 @@
 //! The saved form is gzip-compressed JSON with a version field, the same file the Python
 //! implementation writes. [`Statistics::load`] validates its fields, scalar types, domain
 //! references and bin sizes before use; pickles and anything else that is not this format are
-//! refused and must be collected again.
+//! refused and must be collected again. Files written by earlier Rust versions (plain JSON
+//! without a version field, see [`super::legacy`]) are converted and validated on load; they
+//! are saved in the versioned form from then on.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -260,8 +262,12 @@ impl Statistics {
         Ok(data)
     }
 
-    /// Read and validate the JSON document of the saved form.
+    /// Read and validate the JSON document of the saved form (or of the older Rust form, which
+    /// is converted).
     pub fn from_json_value(value: &Json) -> Result<Statistics, String> {
+        if super::legacy::is_legacy(value) {
+            return super::legacy::from_legacy_json(value);
+        }
         let data = fields(value, &["version", "tables", "domains", "column_domain"])?;
         if integer(&data["version"], i64::MIN)? != STATS_VERSION {
             return Err("unsupported statistics version".into());
@@ -419,12 +425,17 @@ impl Statistics {
         Ok(stats)
     }
 
-    /// The saved form as JSON text.
-    pub fn to_json(&self) -> Result<String, String> {
+    /// The saved form as JSON text. Returns an empty string if serialization fails.
+    pub fn to_json(&self) -> String {
+        self.try_to_json().unwrap_or_default()
+    }
+
+    /// The saved form as JSON text, with an error if a value cannot be stored.
+    pub fn try_to_json(&self) -> Result<String, String> {
         serde_json::to_string(&self.to_json_value()?).map_err(|e| e.to_string())
     }
 
-    /// Read statistics from JSON text, validating them.
+    /// Read statistics from JSON text (versioned, or the older Rust form), validating them.
     pub fn from_json(text: &str) -> Result<Statistics, String> {
         let value: Json =
             serde_json::from_str(text).map_err(|e| format!("not a statistics file: {e}"))?;
@@ -433,7 +444,7 @@ impl Statistics {
 
     /// The saved form: gzip-compressed JSON.
     pub fn to_gzip(&self) -> Result<Vec<u8>, String> {
-        let text = self.to_json()?;
+        let text = self.try_to_json()?;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder
             .write_all(text.as_bytes())
@@ -462,13 +473,33 @@ impl Statistics {
     }
 
     /// Write the saved form (gzip-compressed JSON) to `path`.
-    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
-        std::fs::write(path, self.to_gzip()?).map_err(|e| e.to_string())
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let bytes = self
+            .to_gzip()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        std::fs::write(path, bytes)
     }
 
-    /// Read statistics saved by [`Statistics::save`] or by the Python implementation.
+    /// Read statistics saved by [`Statistics::save`], by the Python implementation or by an
+    /// earlier Rust version.
     pub fn load(path: &std::path::Path) -> Result<Statistics, String> {
         Statistics::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)
+    }
+}
+
+/// The saved form as a serde value (the versioned document); deserializing accepts it and the
+/// older Rust form.
+impl serde::Serialize for Statistics {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let json = self.to_json_value().map_err(serde::ser::Error::custom)?;
+        serde::Serialize::serialize(&json, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Statistics {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Statistics, D::Error> {
+        let json = <Json as serde::Deserialize>::deserialize(deserializer)?;
+        Statistics::from_json_value(&json).map_err(serde::de::Error::custom)
     }
 }
 
@@ -491,7 +522,7 @@ fn floats(values: &[f64]) -> Result<Json, String> {
     ))
 }
 
-fn fields<'a>(value: &'a Json, keys: &[&str]) -> Result<&'a Map<String, Json>, String> {
+pub(super) fn fields<'a>(value: &'a Json, keys: &[&str]) -> Result<&'a Map<String, Json>, String> {
     match value.as_object() {
         Some(obj) if obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)) => {
             Ok(obj)
@@ -500,20 +531,20 @@ fn fields<'a>(value: &'a Json, keys: &[&str]) -> Result<&'a Map<String, Json>, S
     }
 }
 
-fn mapping(value: &Json) -> Result<&Map<String, Json>, String> {
+pub(super) fn mapping(value: &Json) -> Result<&Map<String, Json>, String> {
     value
         .as_object()
         .ok_or_else(|| "invalid statistics mapping".to_string())
 }
 
-fn integer(value: &Json, minimum: i64) -> Result<i64, String> {
+pub(super) fn integer(value: &Json, minimum: i64) -> Result<i64, String> {
     match value.as_i64() {
         Some(i) if i >= minimum => Ok(i),
         _ => Err("invalid statistics integer".into()),
     }
 }
 
-fn number(value: &Json, minimum: f64) -> Result<f64, String> {
+pub(super) fn number(value: &Json, minimum: f64) -> Result<f64, String> {
     match value {
         Json::Number(n) => match n.as_f64() {
             Some(f) if f.is_finite() && f >= minimum => Ok(f),
@@ -523,7 +554,7 @@ fn number(value: &Json, minimum: f64) -> Result<f64, String> {
     }
 }
 
-fn list(value: &Json) -> Result<&Vec<Json>, String> {
+pub(super) fn list(value: &Json) -> Result<&Vec<Json>, String> {
     value
         .as_array()
         .ok_or_else(|| "invalid statistics list".to_string())
@@ -587,9 +618,9 @@ pub fn table_data(table: &Table) -> Result<TableData, String> {
     Ok((columns, rows))
 }
 
-/// Options of [`collect_statistics`].
+/// Options of [`collect_statistics_with`] (the Python implementation's collector).
 #[derive(Debug, Clone)]
-pub struct StatsOptions {
+pub struct CollectOptions {
     /// Rows stored per table (the whole table when it is smaller).
     pub sample_rows: usize,
     /// Key values that get a bin each (the most frequent ones).
@@ -598,16 +629,61 @@ pub struct StatsOptions {
     pub range_bins: usize,
     pub seed: u64,
     pub binning: Binning,
+    /// Store in full the rows of a large table whose unique key is a frequent join value
+    /// (see the module documentation).
+    pub pin_rows: bool,
 }
 
-impl Default for StatsOptions {
+impl Default for CollectOptions {
     fn default() -> Self {
-        StatsOptions {
+        CollectOptions {
             sample_rows: 100_000,
             heavy_bins: 2000,
             range_bins: 1000,
             seed: 42,
             binning: Binning::Range,
+            pin_rows: true,
+        }
+    }
+}
+
+/// Options of [`collect_statistics`], as they were before the Python-compatible collector:
+/// kept so existing struct literals and callers keep compiling and meaning the same.
+/// [`CollectOptions`] has the full set.
+#[derive(Debug, Clone)]
+pub struct StatsOptions {
+    /// Rows stored per table (the whole table when it is smaller).
+    pub sample_size: usize,
+    /// Bins per join-key domain, frequent values included.
+    pub nbins: usize,
+    /// Frequent key values that get a bin each (at most half of `nbins`).
+    pub heavy: usize,
+    pub seed: u64,
+}
+
+impl Default for StatsOptions {
+    fn default() -> Self {
+        StatsOptions {
+            sample_size: 2000,
+            nbins: 32,
+            heavy: 8,
+            seed: 0,
+        }
+    }
+}
+
+impl StatsOptions {
+    /// The same request for the full collector: a uniform sample of `sample_size` rows (no
+    /// pinned rows), `min(heavy, nbins / 2)` frequent values and the other bins as ranges.
+    pub fn to_collect_options(&self) -> CollectOptions {
+        let heavy_bins = self.heavy.min(self.nbins / 2);
+        CollectOptions {
+            sample_rows: self.sample_size,
+            heavy_bins,
+            range_bins: self.nbins.saturating_sub(heavy_bins).max(1),
+            seed: self.seed,
+            binning: Binning::Range,
+            pin_rows: false,
         }
     }
 }
@@ -644,12 +720,22 @@ impl Binner {
 }
 
 /// Gather statistics from the data of `tables`, binning the key columns of `joins` (`(table,
-/// column)` pairs that are joined to each other). Names are matched case-insensitively and stored
-/// in lower case.
+/// column)` pairs that are joined to each other), as [`StatsOptions`] asks: a uniform row
+/// sample, frequent values and range bins. Names are matched case-insensitively and stored in
+/// lower case. [`collect_statistics_with`] takes the full set of options.
 pub fn collect_statistics(
     tables: &BTreeMap<String, TableData>,
     joins: &[((String, String), (String, String))],
     options: &StatsOptions,
+) -> Statistics {
+    collect_statistics_with(tables, joins, &options.to_collect_options())
+}
+
+/// Gather statistics like [`collect_statistics`], with the options of the Python collector.
+pub fn collect_statistics_with(
+    tables: &BTreeMap<String, TableData>,
+    joins: &[((String, String), (String, String))],
+    options: &CollectOptions,
 ) -> Statistics {
     let lower = |(t, c): &(String, String)| (t.to_lowercase(), c.to_lowercase());
     let joins: Vec<((String, String), (String, String))> =
@@ -785,7 +871,7 @@ pub fn collect_statistics(
         // Rows whose unique key is a frequent join value are stored in full: one such row (say,
         // a very active user) decides a large share of many joins.
         let mut pin: Option<(usize, String)> = None;
-        if rows.len() > options.sample_rows {
+        if options.pin_rows && rows.len() > options.sample_rows {
             for c in &key_cols {
                 let per = &counts[*c];
                 if per.len() == rows.len() && per.iter().all(|(_, n)| *n == 1) {

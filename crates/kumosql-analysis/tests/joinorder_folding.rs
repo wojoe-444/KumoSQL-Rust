@@ -89,12 +89,12 @@ fn full_stats(
     tables: &BTreeMap<String, TableData>,
     joins: &[((String, String), (String, String))],
 ) -> Statistics {
-    collect_statistics(
+    collect_statistics_with(
         tables,
         joins,
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 1_000_000,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     )
 }
@@ -220,14 +220,14 @@ fn lookup_filters_fold_into_the_table_they_describe() {
     let all = set(&["c", "mc", "ml"]);
     let truth = exact_count(&q, &full_stats(&tables, &joins), &all);
     assert_eq!(truth, 2000.0);
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &joins,
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 10_000,
             heavy_bins: 0,
             range_bins: 20,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     let folded = FactorEstimator::new(&stats).estimate(&q, &all);
@@ -286,14 +286,14 @@ fn folding_repeats_so_a_filter_crosses_two_joins() {
     let all = set(&["kt", "t", "mc"]);
     let truth = exact_count(&q, &full_stats(&tables, &joins), &all);
     assert_eq!(truth, 3000.0);
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &joins,
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 10_000,
             heavy_bins: 0,
             range_bins: 20,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     let folded = FactorEstimator::new(&stats).estimate(&q, &all);
@@ -309,15 +309,15 @@ fn folding_repeats_so_a_filter_crosses_two_joins() {
 fn a_lookup_that_is_not_unique_is_not_folded() {
     // `ml.movie_id` is not unique, so nothing folds and fold on/off agree.
     let tables = company_data();
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &[pair(
             ("movie_company", "movie_id"),
             ("movie_link", "movie_id"),
         )],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 10_000,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     let q = parse_join_query(
@@ -355,14 +355,14 @@ fn skewed_data() -> BTreeMap<String, TableData> {
 }
 
 fn skewed_stats(tables: &BTreeMap<String, TableData>) -> Statistics {
-    collect_statistics(
+    collect_statistics_with(
         tables,
         &[pair(("posts", "owner"), ("users", "id"))],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 100,
             heavy_bins: 3,
             range_bins: 10,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     )
 }
@@ -394,14 +394,14 @@ fn rows_with_a_frequent_unique_key_are_stored_in_full() {
     assert!((posts.weight - 12.0).abs() < 1e-9);
     assert!(posts.keys["owner"].exact_bins.is_empty());
     // a table that fits in the sample is stored whole and nothing is pinned
-    let small = collect_statistics(
+    let small = collect_statistics_with(
         &tables,
         &[pair(("posts", "owner"), ("users", "id"))],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 500,
             heavy_bins: 3,
             range_bins: 10,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     assert_eq!(small.tables["users"].pinned, 0);
@@ -433,7 +433,7 @@ fn predicates_follow_sql_three_valued_logic() {
         vec![int(1), text("zxy"), int(0), int(4), Scalar::Null], // e <> 'no' is unknown
     ];
     let tables = BTreeMap::from([("t".to_string(), (names(&["a", "b", "c", "d", "e"]), rows))]);
-    let stats = collect_statistics(&tables, &[], &StatsOptions::default());
+    let stats = collect_statistics_with(&tables, &[], &CollectOptions::default());
     let q = parse_join_query(
         "SELECT * FROM t WHERE t.a IN (1, 2) AND t.b LIKE '%x_' AND NOT t.c IS NULL AND t.d BETWEEN 3 AND 5 AND t.e <> 'no'",
     )
@@ -449,7 +449,7 @@ fn predicates_follow_sql_three_valued_logic() {
         vec![Scalar::Null, int(5)],
     ];
     let tables = BTreeMap::from([("t".to_string(), (names(&["a", "c"]), rows))]);
-    let stats = collect_statistics(&tables, &[], &StatsOptions::default());
+    let stats = collect_statistics_with(&tables, &[], &CollectOptions::default());
     let or = parse_join_query("SELECT * FROM t WHERE t.a = 1 OR t.c > 0").unwrap();
     assert_eq!(
         passing_rows(&stats.tables["t"], "t", &or.filters["t"]).unwrap(),
@@ -469,14 +469,14 @@ fn predicates_follow_sql_three_valued_logic() {
 fn no_sampled_row_passing_gives_half_a_sampled_row_not_zero() {
     let tables = skewed_data();
     // sampled (not exact) posts, and a filter nothing matches
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &[pair(("posts", "owner"), ("users", "id"))],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 100,
             heavy_bins: 0,
             range_bins: 10,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     let q = parse_join_query("SELECT COUNT(*) FROM posts AS p WHERE p.title = 'zz'").unwrap();
@@ -645,14 +645,14 @@ fn estimates_stay_close_to_the_true_sub_join_sizes() {
     let tables = star_data(300, 1200, 2000, 3000);
     let q = parse_join_query(STAR).unwrap();
     let full = full_stats(&tables, &star_joins());
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &star_joins(),
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 500,
             heavy_bins: 5,
             range_bins: 10,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     assert_eq!(stats.tables["users"].pinned, 0); // users fit in the sample

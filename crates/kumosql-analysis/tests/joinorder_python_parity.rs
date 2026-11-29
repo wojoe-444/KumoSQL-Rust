@@ -167,17 +167,17 @@ fn collecting_the_lookup_scenario_gives_what_python_collected() {
     ]
     .into_iter()
     .collect();
-    let collected = collect_statistics(
+    let collected = collect_statistics_with(
         &tables,
         &[
             pair(("movie_company", "company_id"), ("company", "id")),
             pair(("movie_company", "movie_id"), ("movie_link", "movie_id")),
         ],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 10_000,
             heavy_bins: 0,
             range_bins: 8,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     assert_same(
@@ -226,17 +226,17 @@ fn collecting_the_chain_scenario_gives_what_python_collected() {
     ]
     .into_iter()
     .collect();
-    let collected = collect_statistics(
+    let collected = collect_statistics_with(
         &tables,
         &[
             pair(("title", "kind_id"), ("kind_type", "id")),
             pair(("title", "id"), ("movie_companies", "movie_id")),
         ],
-        &StatsOptions {
+        &CollectOptions {
             sample_rows: 10_000,
             heavy_bins: 0,
             range_bins: 8,
-            ..StatsOptions::default()
+            ..CollectOptions::default()
         },
     );
     assert_same(

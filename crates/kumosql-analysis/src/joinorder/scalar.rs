@@ -10,7 +10,7 @@ use serde_json::{Map, Number, Value as Json};
 
 /// A stored scalar: null, boolean, integer, finite float, decimal, string, bytes, date, time,
 /// datetime (with or without a zone) or duration.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub enum Scalar {
     Null,
     Bool(bool),
@@ -32,6 +32,22 @@ pub enum Scalar {
         seconds: i64,
         micros: i64,
     },
+}
+
+/// The tagged JSON form (see [`Scalar::to_json`]); plain JSON for the kinds earlier versions
+/// stored.
+impl serde::Serialize for Scalar {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let json = self.to_json().map_err(serde::ser::Error::custom)?;
+        serde::Serialize::serialize(&json, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Scalar {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Scalar, D::Error> {
+        let json = <Json as serde::Deserialize>::deserialize(deserializer)?;
+        Scalar::from_json(&json).map_err(serde::de::Error::custom)
+    }
 }
 
 const MICROS_PER_SECOND: i64 = 1_000_000;

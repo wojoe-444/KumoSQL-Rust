@@ -154,10 +154,7 @@ fn saved_files_are_versioned_gzip_json_that_round_trips() {
     let back = Statistics::load(&path).unwrap();
     assert_eq!(back, stats);
     // plain JSON text is read too
-    assert_eq!(
-        Statistics::from_json(&stats.to_json().unwrap()).unwrap(),
-        stats
-    );
+    assert_eq!(Statistics::from_json(&stats.to_json()).unwrap(), stats);
 }
 
 #[test]
@@ -199,13 +196,13 @@ fn collected_statistics_round_trip_with_every_kind_of_value() {
         ),
         ("posts".to_string(), (vec!["owner".to_string()], posts)),
     ]);
-    let stats = collect_statistics(
+    let stats = collect_statistics_with(
         &tables,
         &[(
             ("posts".into(), "owner".into()),
             ("users".into(), "id".into()),
         )],
-        &StatsOptions::default(),
+        &CollectOptions::default(),
     );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.json.gz");
@@ -379,7 +376,7 @@ fn unsupported_values_are_rejected_on_save() {
         "nothing is written for a statistics set that would not load"
     );
     stats.tables.get_mut("users").unwrap().sample[0][1] = Scalar::Decimal("Infinity".into());
-    assert!(stats.to_json().is_err());
+    assert!(stats.try_to_json().is_err());
     // a stored value that is not valid statistics shape is refused too
     stats.tables.get_mut("users").unwrap().sample[0][1] = Scalar::Null;
     stats
@@ -391,7 +388,7 @@ fn unsupported_values_are_rejected_on_save() {
         .unwrap()
         .count
         .pop();
-    assert!(stats.to_json().is_err());
+    assert!(stats.try_to_json().is_err());
 }
 
 #[test]
@@ -425,14 +422,14 @@ fn heavy_keys_and_range_bins_cover_every_row_once() {
         ("u".to_string(), "k".to_string()),
     )];
     for binning in [Binning::Range, Binning::Degree] {
-        let stats = collect_statistics(
+        let stats = collect_statistics_with(
             &tables,
             &joins,
-            &StatsOptions {
+            &CollectOptions {
                 heavy_bins: 2,
                 range_bins: 4,
                 binning,
-                ..StatsOptions::default()
+                ..CollectOptions::default()
             },
         );
         let domain = &stats.domains["t.k"];
@@ -455,10 +452,7 @@ fn heavy_keys_and_range_bins_cover_every_row_once() {
         assert_eq!(us.count.iter().sum::<f64>(), 1.0);
         assert_eq!(us.sample_bins, vec![Some(0), None]);
         // the file survives its own validation
-        assert_eq!(
-            Statistics::from_json(&stats.to_json().unwrap()).unwrap(),
-            stats
-        );
+        assert_eq!(Statistics::from_json(&stats.to_json()).unwrap(), stats);
     }
 }
 
@@ -514,7 +508,7 @@ fn evaluator_tables_feed_statistics_and_typed_filters_run_on_them() {
     assert_eq!(data.1[0][2], Scalar::Decimal("1.5".into()));
 
     let tables = BTreeMap::from([("t".to_string(), data)]);
-    let stats = collect_statistics(&tables, &[], &StatsOptions::default());
+    let stats = collect_statistics_with(&tables, &[], &CollectOptions::default());
     // typed values survive the saved form
     let back = Statistics::from_bytes(&stats.to_gzip().unwrap()).unwrap();
     assert_eq!(back, stats);
