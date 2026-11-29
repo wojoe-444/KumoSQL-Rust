@@ -181,7 +181,7 @@ impl<'a> Asker<'a> {
         }
         if self.index.is_empty() {
             return Err(ToolError::new("the asset index is empty")
-                .with_next("Ingest a source first: kumosql assets ingest dataform|sql-jobs|jobs|workbooks|notebooks PATH."));
+                .with_next("Load a source through the asset_index::ingest APIs first."));
         }
         if let Some(first) = close.first() {
             return Err(ToolError::new(format!(
@@ -302,7 +302,7 @@ impl<'a> Asker<'a> {
         if history.sources == 0 && covered.is_empty() {
             answer.unknown(
                 format!("observed {what}"),
-                "no job history in the index, so only code is listed; ingest an INFORMATION_SCHEMA.JOBS export (kumosql assets ingest jobs FILE)",
+                "no job history in the index, so only code is listed; pass an INFORMATION_SCHEMA.JOBS export to asset_index::ingest::ingest_jobs",
             );
             return;
         }

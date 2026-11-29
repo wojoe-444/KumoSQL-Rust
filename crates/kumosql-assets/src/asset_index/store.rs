@@ -738,7 +738,7 @@ impl AssetIndex {
         let path = path.as_ref();
         if !path.is_file() {
             return err(format!(
-                "no asset index at {}; build one with: kumosql assets ingest ...",
+                "no asset index at {}; build one through the asset_index::ingest APIs",
                 path.display()
             ));
         }

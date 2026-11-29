@@ -84,8 +84,11 @@ pub fn inside(p: &Project, text: &str) -> Result<PathBuf, ToolError> {
         root.join(path)
     };
     if !crate::cache::is_inside(&full, root) {
-        return Err(ToolError::new("that file is outside the project folder")
-            .with_next("Only files inside the project folder can be profiled here; kumosql profile-table --file reads any file."));
+        return Err(
+            ToolError::new("that file is outside the project folder").with_next(
+                "Use analysis::data_profile::LocalExecutor to profile files outside the project.",
+            ),
+        );
     }
     if !full.is_file() {
         return Err(ToolError::new("no such file in the project folder")
@@ -93,7 +96,7 @@ pub fn inside(p: &Project, text: &str) -> Result<PathBuf, ToolError> {
     }
     if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > MAX_LOCAL_BYTES {
         return Err(ToolError::new("the file is over 500 MB")
-            .with_next("Profile a sample: kumosql profile-table --file ... --sample-percent 10."));
+            .with_next("Use the sample_percent argument to profile a sample."));
     }
     Ok(full)
 }
@@ -160,7 +163,7 @@ pub fn duckdb_executor(p: &Project, file: &str) -> Result<DuckDbExecutor, ToolEr
 pub fn duckdb_failure(error: &DuckDbError) -> ToolError {
     let next = match error.kind {
         ErrorKind::Usage => "A DuckDB database needs the DuckDB command-line program (1.0 or newer, https://duckdb.org/install) on PATH or named by KUMOSQL_DUCKDB_CLI, and a database file DuckDB can open.",
-        ErrorKind::Timeout => "Narrow the table (columns=..., sample_percent=...) or use kumosql profile-table --duckdb with --timeout.",
+        ErrorKind::Timeout => "Narrow the table (columns=..., sample_percent=...), or set a timeout on the DuckDB executor in Rust.",
         _ => "Check the database file and the table name.",
     };
     ToolError::new(format!(
@@ -372,7 +375,7 @@ fn profile_answer(
             answer.next("check_query now judges joins on these columns from the saved profile (no extra call); describe_table points at it. join_profile measures a join of two tables.");
         }
         None if ran_on.starts_with("local") => answer.next(
-            "This local run was not saved: a local copy need not hold the warehouse table's rows. kumosql profile-table saves a profile that describe_table then points at.",
+            "A local copy may differ from the warehouse table. To make a chosen profile available to describe_table, use analysis::data_profile::save_profile.",
         ),
         None => answer.next("Nothing was saved (save=false, or the profile folder lies inside the project, where the server never writes)."),
     }

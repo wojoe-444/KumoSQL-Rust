@@ -277,6 +277,7 @@ fn serve_loads_a_project_and_writes_only_json_rpc_to_the_output_stream() {
     let f = common::fixture();
     let before = common::snapshot_tree(f.root());
     let session = Session::new(common::settings(&f, false), common::options(&f));
+    session.start();
     let mut input = Vec::new();
     for message in [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),

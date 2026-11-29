@@ -1022,11 +1022,11 @@ impl<'a> Evidence<'a> {
             return join_call;
         }
         let saved = if columns.len() == 1 || pairs.is_empty() {
-            format!("kumosql profile-table {full} --columns {names}")
+            format!("save a profile of {full} for columns {names}")
         } else {
-            format!("{join_call} on kumosql mcp")
+            join_call
         };
-        format!("kumosql key-check {full} --key {names} --dry-run, then without --dry-run (it saves nothing; {saved} saves a measurement the next check-malloy reads)")
+        format!("Use analysis::key_check to check {full} on {names}. To provide evidence for the next Malloy check, {saved}.")
     }
 }
 

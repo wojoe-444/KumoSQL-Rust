@@ -4,15 +4,15 @@
 //! A migration (an old sandbox rebuilt as a Dataform mart, say) leaves three kinds of record
 //! behind, and an agent should not have to read any of them whole:
 //!
-//! * the saved **crosswalk** (`kumosql equivalence add`, [`kumosql_analysis::equivalences`]):
+//! * the saved **crosswalk** ([`kumosql_analysis::equivalences`]):
 //!   which column of an old table is which column of a new one (`equal`), which pairs are known to
 //!   differ (`differs`) and which have no counterpart (`missing`). `crosswalk_lookup` answers with
 //!   [`kumosql_analysis::equivalences::lookup`];
 //! * **known-difference rules** ([`kumosql_analysis::reconcile_rules`]): named SQL predicates for
-//!   rows that are expected to differ, kept in the rules files given to `reconcile --rules`.
+//!   rows that are expected to differ, kept in the rules files loaded for reconciliation.
 //!   `rules_list` lists them;
-//! * **reconcile results**: the JSON that `kumosql reconcile` and `rules check` print, saved with
-//!   `-o FILE`. `reconcile_summary` sums one up, or lists several.
+//! * **reconcile results**: serialized results from the reconciliation and rules APIs.
+//!   `reconcile_summary` sums one up, or lists several.
 //!
 //! None of these tools runs a query, reaches a network or writes a file. They read the saved store
 //! in the data folder, the files named when the server starts (`--rules`, `--reconcile-results`:
@@ -43,9 +43,9 @@ pub const RESULT_SUFFIXES: &[&str] = &["json"];
 /// A sample key value is table data: quoted and clipped, as `profile_table` does.
 const SAMPLE_VALUE_CHARS: usize = 24;
 
-const NOTHING_SAVED: &str = "kumosql reconcile --left OLD --right NEW --key KEY --rules RULES --dry-run prints the query and its byte \
-estimate without running it; without --dry-run it runs one read-only query (on BigQuery under the byte cap), and -o FILE saves the \
-result. Start the server with --reconcile-results FILE (a file or a folder) to read it here.";
+const NOTHING_SAVED: &str =
+    "Use analysis::reconcile::plan_reconcile to inspect the query and reconcile to run it. \
+Save the result as JSON and set Inputs::reconcile_results to its file or folder.";
 
 // ------------------------------------------------------------------ files
 
@@ -572,7 +572,7 @@ fn rules_tool() -> Tool {
     Tool {
         name: "rules_list",
         title: "List known-difference rules",
-        description: "Which differences between two tables are already explained? Lists the known-difference rules of kumosql reconcile \
+        description: "Which differences between two tables are already explained? Lists the known-difference rules used in reconciliation \
 (name, predicate, when it was verified and on how many rows) in the order they are tried (the first that holds explains a row), from \
 the rules files given at start (--rules) or a rules file inside the project folder. name=... shows one rule in full with the crosswalk \
 entries it explains; column=... keeps the rules about a column. Reads files only; runs no query.",
@@ -600,7 +600,8 @@ fn rules_list(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         );
         answer.field("verdict", "no_rules_file");
         answer.unknown("known-difference rules", "no rules file was given: start the server with --rules FILE (a file or a folder), or pass file=<a rules file inside the project folder>");
-        answer.next("The format is in docs/reconcile.md (Known-difference rules); kumosql reconcile --rules FILE uses the same file.");
+        answer
+            .next("Use analysis::reconcile_rules::load_rules to read the same rule files in Rust.");
         return Ok(answer);
     }
     let mut rules: Vec<(String, usize, KnownDiffRule)> = Vec::new();
@@ -849,9 +850,7 @@ fn read_result(path: &Path) -> Result<(Value, &'static str), String> {
         .map_err(|_| "it is not JSON".to_string())?;
     match kind_of(&data) {
         Some(kind) => Ok((data, kind)),
-        None => Err(
-            "it is not a result of kumosql reconcile or rules check (saved with -o FILE)".into(),
-        ),
+        None => Err("it is not a saved reconciliation or rules-check result".into()),
     }
 }
 
@@ -998,7 +997,7 @@ fn reconcile_summary(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         let path = chosen(p, text, &known, "result file", "--reconcile-results")?;
         let (data, kind) = read_result(&path).map_err(|problem| {
             ToolError::new(format!("{}: {problem}", label(p, &path)))
-                .with_next("Save a result with kumosql reconcile ... -o FILE and name that file.")
+                .with_next("Save a reconciliation result as JSON and name that file.")
         })?;
         return Ok(summary_of(p, &path, &data, kind, samples, offset));
     }
@@ -1395,12 +1394,12 @@ fn reconciled(
         if !samples_included {
             answer.unknown(
                 "which keys are unexplained",
-                "the reconciliation ran without --include-samples, so no key was saved (key values can be sensitive)",
+                "the reconciliation ran with sampling disabled, so no key was saved (key values can be sensitive)",
             );
         }
         answer.next(format!(
-            "kumosql reconcile --left {} --right {} --key {} --rules RULES --include-samples --dry-run prints the query and its byte \
-estimate (repeat the first run's --map and --tolerance); without --dry-run, -o FILE runs and saves it.",
+            "Use plan_reconcile for {} and {} on {} with the same mapping and tolerance. Enable include_samples if needed. \
+Estimate using your executor before calling reconcile and saving the result.",
             as_arg(left),
             as_arg(right),
             if keys.is_empty() {
@@ -1409,7 +1408,7 @@ estimate (repeat the first run's --map and --tolerance); without --dry-run, -o F
                 keys.join(",")
             }
         ));
-        answer.next("A difference that is agreed becomes a rule (docs/reconcile.md, Known-difference rules); rules_list shows the rules there are.");
+        answer.next("Record agreed differences with the known-difference rules API. Use rules_list to see saved rules.");
     }
     let has_map = data
         .get("column_map")

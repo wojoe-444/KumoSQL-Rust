@@ -440,7 +440,7 @@ pub fn resolve_pairs(
                 ));
             } else if !lenient {
                 return err(format!(
-                    "{} is not a table the asset index knows; ingest the project that defines or reads it (kumosql assets ingest ...)",
+                    "{} is not a table the asset index knows; ingest the project that defines or reads it through asset_index::ingest",
                     py_repr(old_text)
                 ));
             }
@@ -2402,7 +2402,7 @@ pub fn check(
     };
     let mut next = Vec::new();
     if !left.is_empty() {
-        next.push("plan again (kumosql assets refresh, then rename-asset --plan) to rename what is left, or edit it by hand".to_string());
+        next.push("refresh the asset index and generate a new rename plan, or edit the remaining references by hand".to_string());
     }
     if !generated.is_empty() && !options.ignore_generated {
         next.push("regenerate the generated files (dbt compile, dataform compile), or plan with --edit-generated; --ignore-generated lets the check pass over them".into());
@@ -2738,7 +2738,9 @@ pub fn render_plan(plan: &Value, limit: usize) -> String {
             let reason = s_of(&r["reason"]);
             reason.contains("changed since") || reason.contains("cannot be read now")
         }) {
-            lines.push("Read the changed files again (kumosql assets refresh, or plan with --rescan) and plan again.".into());
+            lines.push(
+                "Refresh the asset index or enable rescanning, then generate a new plan.".into(),
+            );
         }
     }
     lines.join("\n")
@@ -2870,7 +2872,8 @@ pub fn render_apply(result: &Value, plan: &Value) -> String {
             )
         }));
         lines.push(
-            "Plan again (kumosql assets refresh, or --rescan) and apply the new plan.".into(),
+            "Refresh the asset index or enable rescanning, then generate and apply a new plan."
+                .into(),
         );
         return lines.join("\n");
     }

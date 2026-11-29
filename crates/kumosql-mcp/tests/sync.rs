@@ -551,7 +551,7 @@ fn reconcile_summary_sums_up_a_saved_result_and_never_runs_a_query() {
     assert!(one["answer"].as_str().unwrap().starts_with(
         "orders vs stg_orders on order_id: 995 joined rows, 980 matched, 12 explained by rules, 3 unexplained"
     ));
-    assert!(text(&one["next"]).contains("--include-samples --dry-run"));
+    assert!(text(&one["next"]).contains("plan_reconcile"));
     let samples = ask(
         &p,
         "reconcile_summary",
@@ -1399,6 +1399,7 @@ fn serve_writes_json_rpc_without_saving_a_cache_when_disabled() {
         options,
         inputs(outside.path()),
     );
+    session.start();
     let mut input = Vec::new();
     writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "trace_column", "arguments": {"table": "report", "column": "total"}}})).unwrap();
     writeln!(

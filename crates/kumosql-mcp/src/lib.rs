@@ -4,8 +4,8 @@
 //! It loads a project once (a Dataform folder, a folder of `.sql` files or the JSON of
 //! `dataform compile --json`), keeps it in memory and answers **one question per call** with a
 //! **bounded answer**: about 2 KB by default, with counts, what it could not determine and why, a
-//! next step, and the argument that asks for more. It also serves the data profiles saved by
-//! `profile-table` as read-only resources.
+//! next step, and the argument that asks for more. It also serves saved data profiles as read-only
+//! resources.
 //!
 //! * [`protocol`]: JSON-RPC 2.0, one message per line on stdin/stdout; logs go to stderr only.
 //! * [`index`]: the background build (`initialize` answers at once), `index warming` answers,
