@@ -45,6 +45,38 @@ fn pipeline_report_describes_the_whole_project() {
 }
 
 #[test]
+fn pipeline_report_includes_duplicates_and_honors_thresholds() {
+    let env = Env::new();
+    let sql = "SELECT o.id, o.customer_id, o.amount, o.created_at FROM `proj.raw.orders` AS o JOIN `proj.raw.customers` AS c ON o.customer_id = c.id WHERE o.amount > 0";
+    env.write("copies/copy_a.sql", sql);
+    env.write("copies/copy_b.sql", sql);
+    env.write("copies/variant.sql", &format!("{sql} AND c.country = 'US'"));
+
+    let run = env.run(&["pipeline-report", "copies"]);
+    run.expect(0);
+    let report = run.json();
+    let duplicates = report["duplicates"].as_array().unwrap();
+    assert_eq!(duplicates.len(), 1);
+    let occurrences = duplicates[0]["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences[0].as_str().unwrap().ends_with("copy_a (query)"));
+    assert_eq!(report["near_duplicates"].as_array().unwrap().len(), 1);
+
+    let strict = env.run(&["pipeline-report", "copies", "--similarity", "1"]);
+    strict.expect(0);
+    assert_eq!(strict.json()["duplicates"], report["duplicates"]);
+    assert_eq!(strict.json()["near_duplicates"], json!([]));
+
+    let large = env.run(&["pipeline-report", "copies", "--min-nodes", "10000"]);
+    large.expect(0);
+    assert_eq!(large.json()["duplicates"], json!([]));
+    assert_eq!(large.json()["near_duplicates"], json!([]));
+
+    env.run(&["pipeline-report", "copies", "--similarity", "NaN"])
+        .expect(2);
+}
+
+#[test]
 fn pipeline_report_assesses_a_change() {
     let env = Env::new();
     env.project("proj");

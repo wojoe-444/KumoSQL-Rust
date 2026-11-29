@@ -98,6 +98,12 @@ pub struct PipelineArgs {
     /// YAML or JSON file naming the jobs outside the repository that build sources (producers) and the semantic models and dashboards that read outputs (consumers). Adds a boundary section to the report (or to the --assess result). Nothing it names is contacted.
     #[arg(long, value_name = "FILE")]
     pub boundary: Option<PathBuf>,
+    /// Smallest SELECT subtree to report as a duplicate.
+    #[arg(long, default_value_t = 12)]
+    pub min_nodes: usize,
+    /// Smallest tree similarity (0-1) to report as a near-duplicate.
+    #[arg(long, default_value_t = 0.7)]
+    pub similarity: f64,
     /// Limit the report to the models of a saved scope (see `kumosql scopes`).
     #[arg(long, value_name = "NAME")]
     pub scope: Option<String>,
@@ -250,6 +256,9 @@ fn apply_scope(report: &mut Value, name: &str, keys: &BTreeSet<String>) {
 }
 
 pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
+    if !(0.0..=1.0).contains(&args.similarity) {
+        return Err(fail("--similarity must be between 0 and 1"));
+    }
     let root = match (&args.root, &args.git) {
         (Some(root), None) => root.clone(),
         (None, Some(url)) => {
@@ -348,6 +357,12 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         }
         apply_scope(&mut report, name, keys);
     }
+    add_duplicate_sections(
+        &mut report,
+        &pipeline,
+        args,
+        scope.as_ref().map(|(_, keys)| keys),
+    );
     if let Some(count) = report["diagnostic_summary"]["assets_not_analyzed"].as_u64() {
         if count > 0 {
             eprintln!(
@@ -376,6 +391,43 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         }
     }
     Ok(OK)
+}
+
+fn add_duplicate_sections(
+    report: &mut Value,
+    pipeline: &kumosql_pipeline::Pipeline,
+    args: &PipelineArgs,
+    scope: Option<&BTreeSet<String>>,
+) {
+    use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
+
+    let in_scope = |model: &str| scope.map_or(true, |keys| keys.contains(model));
+    let duplicates: Vec<Value> = duplicate_selects(pipeline, args.min_nodes)
+        .into_iter()
+        .filter(|group| group.occurrences.iter().any(|o| in_scope(&o.model)))
+        .map(|group| {
+            json!({
+                "fingerprint": group.fingerprint,
+                "node_count": group.node_count,
+                "sql": group.sql,
+                "occurrences": group.occurrences.iter().map(|o| format!("{} ({})", o.model, o.location)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let near_duplicates: Vec<Value> =
+        near_duplicate_selects(pipeline, args.min_nodes, args.similarity)
+            .into_iter()
+            .filter(|cluster| {
+                cluster
+                    .variants
+                    .iter()
+                    .flat_map(|variant| &variant.occurrences)
+                    .any(|(model, _)| in_scope(model))
+            })
+            .map(|cluster| cluster.to_json())
+            .collect();
+    report["duplicates"] = json!(duplicates);
+    report["near_duplicates"] = json!(near_duplicates);
 }
 
 // ---------------------------------------------------------------------------------- compare-outputs
