@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The unified `kumosql` command line: every KumoSQL-Rust tool (proving, rewriting, pipeline reports, change reports, refactors, profiling, reconciliation, the MCP servers and the local UI) behind one binary with consistent exit codes"
+description = "The unified `kumosql` command line: every KumoSQL-Rust tool (proving, rewriting, pipeline reports, change reports, refactors, profiling, reconciliation, key checks, one-query runs, workbooks, notebooks, the asset index and renames, SQLX config edits, Malloy checks, definition conflicts, the MCP servers and the local UI) behind one binary with consistent exit codes"
 
 [[bin]]
 name = "kumosql"
@@ -23,6 +23,7 @@ kumosql-analysis = { path = "../kumosql-analysis" }
 kumosql-refactor = { path = "../kumosql-refactor" }
 kumosql-mcp = { path = "../kumosql-mcp" }
 kumosql-ui = { path = "../kumosql-ui" }
+kumosql-assets = { path = "../kumosql-assets" }
 # The real HTTPS transport is compiled in, but nothing reaches BigQuery or Dataform unless a
 # command is given an explicit opt-in flag (--project, --planner-project, ...).
 kumosql-bq = { path = "../kumosql-bq", features = ["reqwest-transport"] }
@@ -33,6 +34,11 @@ serde.workspace = true
 serde_json.workspace = true
 csv.workspace = true
 indexmap.workspace = true
+# q run: a UTC stamp in the default results file name, the stdin garbling checks (patterns and the
+# Windows-1252 round trip). All pure Rust and already in the workspace.
+chrono.workspace = true
+regex.workspace = true
+encoding_rs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

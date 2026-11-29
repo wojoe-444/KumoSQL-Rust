@@ -196,7 +196,7 @@ pub const ORDERS: &str =
     "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n";
 
 /// Every subcommand of the unified binary.
-pub const COMMANDS: [&str; 28] = [
+pub const COMMANDS: [&str; 37] = [
     "lift-subqueries",
     "prove-sql-equivalent",
     "prove-sql-smt",
@@ -225,7 +225,42 @@ pub const COMMANDS: [&str; 28] = [
     "reconcile",
     "rules",
     "eval",
+    "q",
+    "workbook",
+    "notebook",
+    "assets",
+    "rename-asset",
+    "sqlx-config",
+    "check-malloy",
+    "definition-conflicts",
+    "key-check",
 ];
+
+/// A fixture file of the kumosql-assets crate's own tests (a Tableau workbook, a notebook).
+pub fn assets_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("kumosql-assets")
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+/// Run with raw `input` bytes on standard input (for byte-order marks and text that is not UTF-8).
+pub fn run_with_bytes(env: &Env, args: &[&str], input: &[u8]) -> Run {
+    let mut child = env
+        .command(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kumosql");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input).unwrap();
+    }
+    Run::from(child.wait_with_output().unwrap())
+}
 
 /// Send JSON-RPC lines to an MCP server command, close its input and return every answer.
 pub fn mcp_session(env: &Env, args: &[&str], requests: &[Value]) -> (Vec<Value>, Run) {

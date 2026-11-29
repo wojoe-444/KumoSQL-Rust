@@ -139,7 +139,7 @@ pub enum EquivalenceCommand {
         #[arg(long)]
         column: Option<String>,
     },
-    /// Save LEFT ≡ RIGHT (whole tables, or LEFTCOL=RIGHTCOL column pairs); only `equal` entries ever enter a proof.
+    /// Save LEFT == RIGHT (whole tables, or LEFTCOL=RIGHTCOL column pairs); only `equal` entries ever enter a proof.
     Add {
         /// A table; - when only RIGHT exists (with --status missing).
         left: String,
@@ -170,33 +170,37 @@ pub enum EquivalenceCommand {
         /// Only the entries from this left table.
         #[arg(long)]
         left: Option<String>,
-        /// Only entries of this status (default: equal).
+        /// Only entries of this status (default: every status).
         #[arg(long, value_enum)]
         status: Option<EquivalenceStatus>,
     },
-}
-
-fn names_table(entry: &kumosql_ui::equivalences::Equivalence, table: &str) -> bool {
-    let wanted = table.trim().trim_matches('`').to_lowercase();
-    [&entry.left, &entry.right].iter().any(|side| {
-        side.as_deref().is_some_and(|name| {
-            let name = name.to_lowercase();
-            name == wanted || name.ends_with(&format!(".{wanted}"))
-        })
-    })
-}
-
-fn names_column(entry: &kumosql_ui::equivalences::Equivalence, column: &str) -> bool {
-    let wanted = column.trim().to_lowercase();
-    entry.columns.iter().any(|(a, b)| {
-        [a, b]
-            .iter()
-            .any(|c| c.as_deref().is_some_and(|c| c.to_lowercase() == wanted))
-    })
+    /// Propose column pairs between two sets of tables from what each column means; prints ranked candidates as JSON and never saves them (save one with equivalence add).
+    Suggest {
+        /// Dataform or SQL folder, or compiled graph JSON.
+        #[arg(long, value_name = "DIR")]
+        project: PathBuf,
+        /// The left tables: names, datasets, folders, prefixes or globs, comma-separated or repeated.
+        #[arg(long, value_name = "SPEC", required = true)]
+        left: Vec<String>,
+        /// The right tables, as --left.
+        #[arg(long, value_name = "SPEC", required = true)]
+        right: Vec<String>,
+        /// Source schema JSON, as for pipeline-report.
+        #[arg(long, value_name = "FILE")]
+        source_schema: Option<PathBuf>,
+        /// The most suggestions to print.
+        #[arg(long, default_value_t = kumosql_analysis::crosswalk::DEFAULT_TOP, value_name = "N")]
+        top: usize,
+        /// The lowest score to print.
+        #[arg(long, default_value_t = kumosql_analysis::crosswalk::DEFAULT_MIN_SCORE, value_name = "X")]
+        min_score: f64,
+    },
 }
 
 pub fn equivalence(args: &EquivalenceArgs) -> Outcome {
-    use kumosql_ui::equivalences;
+    use kumosql_refactor::pipeline_equivalence::{
+        equivalence_add, equivalence_list, equivalence_remove, equivalence_suggest,
+    };
     let dir = data_dir();
     match &args.command {
         EquivalenceCommand::List {
@@ -204,18 +208,14 @@ pub fn equivalence(args: &EquivalenceArgs) -> Outcome {
             table,
             column,
         } => {
-            let entries: Vec<Value> = equivalences::load_all(&dir)
-                .iter()
-                .filter(|e| status.map_or(true, |s| e.status == s.as_str()))
-                .filter(|e| table.as_deref().map_or(true, |t| names_table(e, t)))
-                .filter(|e| column.as_deref().map_or(true, |c| names_column(e, c)))
-                .map(|e| {
-                    let mut v = e.to_json();
-                    v["label"] = json!(e.label());
-                    v
-                })
-                .collect();
-            emit_json(&Value::Array(entries), None)?;
+            let entries = equivalence_list(
+                &dir,
+                status.map(EquivalenceStatus::as_str),
+                table.as_deref(),
+                column.as_deref(),
+            )
+            .map_err(fail)?;
+            emit_json(&entries, None)?;
         }
         EquivalenceCommand::Add {
             left,
@@ -227,31 +227,43 @@ pub fn equivalence(args: &EquivalenceArgs) -> Outcome {
             evidence,
             verified_at,
         } => {
-            let mut pairs = Vec::new();
-            for pair in columns {
-                let (a, b) = pair
-                    .split_once('=')
-                    .ok_or_else(|| fail("write column pairs as LEFTCOL=RIGHTCOL"))?;
-                pairs.push(json!([a.trim(), b.trim()]));
-            }
-            let item = json!({
-                "left": left, "right": right, "columns": pairs, "whole": whole,
-                "status": status.as_str(), "explanation": explanation, "evidence": evidence,
-                "verified_at": verified_at,
-            });
-            let saved = equivalences::add(&dir, &item).map_err(fail)?;
+            let saved = equivalence_add(
+                &dir,
+                left,
+                right,
+                columns,
+                *whole,
+                status.as_str(),
+                explanation.as_deref(),
+                evidence.as_deref(),
+                verified_at.as_deref(),
+            )
+            .map_err(fail)?;
             println!("saved {}", saved.label());
+        }
+        EquivalenceCommand::Suggest {
+            project,
+            left,
+            right,
+            source_schema,
+            top,
+            min_score,
+        } => {
+            let pipeline = load_pipeline(project, source_schema.as_deref())?;
+            let result = equivalence_suggest(&pipeline, left, right, &dir, Some(*top), *min_score)
+                .map_err(fail)?;
+            emit_json(&result, None)?;
         }
         EquivalenceCommand::Remove {
             right,
             left,
             status,
         } => {
-            let removed = equivalences::remove(
+            let removed = equivalence_remove(
                 &dir,
-                &json!(right),
-                &left.as_ref().map_or(Value::Null, |l| json!(l)),
-                &status.map_or(Value::Null, |s| json!(s.as_str())),
+                right,
+                left.as_deref(),
+                status.map(EquivalenceStatus::as_str),
             )
             .map_err(fail)?;
             println!(

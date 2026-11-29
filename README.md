@@ -1,6 +1,6 @@
 # KumoSQL-Rust
 
-A full Rust rebuild of [KumoSQL](https://github.com/wojoe-444/KumoSQL): deterministic, test-verified BigQuery SQL and Dataform analysis, column-level lineage, change impact, equivalence proving, pure-Rust GoogleSQL evaluation, verified SQL rewrites, table profiling, reconciliation, an agent-facing MCP server, and a local browser UI — compiled to a fast, self-contained Rust binary.
+A full Rust rebuild of [KumoSQL](https://github.com/wojoe-444/KumoSQL): deterministic, test-verified BigQuery SQL and Dataform analysis, column-level lineage (into scheduled jobs too), change impact, equivalence proving, pure-Rust GoogleSQL evaluation, verified SQL rewrites, table profiling, reconciliation and key checks, one-query runs that behave the same in every shell, Tableau workbooks and Jupyter notebooks as text, a local data-asset index with table renames across code and docs, SQLX config edits, Malloy and definition checks, an agent-facing MCP server, and a local browser UI — compiled to a fast, self-contained Rust binary.
 
 ## Core Questions
 
@@ -94,52 +94,96 @@ kumosql reconcile --file l=old.csv --file r=new.csv --left l --right r --key id
 # Run a query on local data
 kumosql eval "SELECT status, COUNT(*) AS n FROM shop.orders GROUP BY status" --table shop.orders=orders.csv
 
+# One read-only query, the same in PowerShell, cmd and bash: one ASCII JSON line, the rows in a file
+kumosql q run query.sql -o result.json --project my-billing-project
+kumosql q run - --dry-run --project my-billing-project < query.sql
+kumosql q run query.sql --summarize --file orders=orders.csv      # offline, on local tables
+
+# Is this a key? Does this join fan out?
+kumosql key-check orders --key id --join customers --file orders=orders.csv --file customers=customers.csv
+
+# Workbooks, notebooks, the asset index and renames
+kumosql workbook find sales.twb "Profit Ratio"
+kumosql notebook timeline analysis.ipynb --errors-only
+kumosql assets ingest dataform path/to/project && kumosql assets readers sales.orders --since 90d
+kumosql rename-asset sales.orders orders_v2 --plan -o rename.json && kumosql rename-asset --apply rename.json
+
+# Edit SQLX config blocks (a preview unless --apply), check Malloy and definitions
+kumosql sqlx-config edit path/to/project 'tags += "finance" where type in (table, view)'
+kumosql check-malloy semantic/ --project path/to/project
+kumosql definition-conflicts --project path/to/project
+
 # The agent-facing MCP server and the local browser UI
-kumosql mcp path/to/project
+kumosql mcp path/to/project --job-sql path/to/jobs --asset-index assets.json
 kumosql ui --project path/to/project
 ```
 
 ## The `kumosql` command line
 
-Every tool lives behind one binary, `kumosql <COMMAND>`. `kumosql --help` lists the commands and
-`kumosql <COMMAND> --help` a command's options; `--help` only prints text and never does any work.
+Every tool lives behind one binary, `kumosql <COMMAND>`: 37 commands, listed below. `kumosql --help`
+lists them and `kumosql <COMMAND> --help` a command's options; `--help` only prints text, never does
+any work, and is plain ASCII, so it prints on a cp1252 console.
 
 ### Inputs
 
 * **SQL arguments** (`lift-subqueries`, `prove-*`, `rewrite-sql`, `dry-run`, `eval`) take a `.sql`
   or `.sqlx` file, `-` for standard input, or the SQL text itself
-  (`kumosql prove-sql-smt "SELECT 1" "SELECT 1"`).
+  (`kumosql prove-sql-smt "SELECT 1" "SELECT 1"`). `q run` takes only a file or `-`: SQL in an
+  argument is cut at its first line by some shells, so it is never read from one.
 * **Projects** are a Dataform project folder, a folder of `.sql` files, or the JSON of
   `dataform compile --json`. Source columns can be declared with `--source-schema FILE`
-  (`{"p.d.t": {"id": "INT64"}}`, JSON or YAML).
+  (`{"p.d.t": {"id": "INT64"}}`, JSON or YAML). `--job-sql PATH` (`pipeline-report`, `mcp`, `ui`)
+  loads a folder of scheduled-job SQL (scripts plus a `jobs.yaml` manifest) or a BigQuery
+  job-history export beside the project, so lineage continues from a declaration into the job
+  step that writes its table.
 * **JSON output**: commands that report structured results print JSON (pretty-printed, keys in a
   stable order); the text-first commands take `--json` (`lift-subqueries`, `prove-sql-equivalent`,
-  `rewrite-sql`, `dry-run`, `eval`, `incremental-report`, `scopes fields`). Progress and
-  diagnostics go to standard error, so standard output is always one document.
+  `rewrite-sql`, `dry-run`, `eval`, `incremental-report`, `scopes fields`, `workbook`, `notebook`,
+  `rename-asset`, `sqlx-config`, `check-malloy`, `definition-conflicts`). Progress and diagnostics
+  go to standard error, so standard output is always one document.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success: proven, verified, unchanged, every row matched or explained, the gate passed. |
+| `1` | Nothing matches (`workbook find`, an `assets` question about a name the index does not know; the JSON says what to ask instead), or old names are left (`rename-asset --apply` / `--check`). |
 | `2` | An error (invalid arguments, unreadable input, a parse error), or a proof that was not found: disproven, a counterexample, or unknown. |
-| `3` | A check the command ran did not pass: a release gate failed, a rewrite or refactor is unproven, a proof holds only under conditions, rows are unexplained, rules are stale, a byte cap was exceeded, outputs differ. |
+| `3` | A check the command ran did not pass: a release gate failed, a rewrite or refactor is unproven, a proof holds only under conditions, rows are unexplained, rules are stale, a key is not a key, a Malloy key or column is contradicted, a patch, edit or rename was refused, a byte cap was exceeded, outputs differ. |
 | `4` | Idempotence failed: running the rewrite rules on their own output changed it again. |
+
+`q run` has its own codes, so a script can tell what to do next from the code alone:
+
+| Code | `q run` |
+| --- | --- |
+| `0` | Success (a `--dry-run` that planned is a success too). |
+| `1` | Other: the results file could not be written, or an unexpected error. |
+| `2` | SQL error: it does not parse, is not one read-only `SELECT`, a pre-flight check found an error, or BigQuery (or the local evaluator) rejected it. |
+| `3` | Auth: no credentials, credentials refused, or access denied. |
+| `4` | Network: BigQuery could not be reached, timed out, or is busy (HTTP 5xx, rate or quota limits); the same query may work later. |
+| `5` | Byte cap: the dry-run estimate is over `--max-bytes`, or BigQuery refused the run under `maximumBytesBilled`. |
+| `64` | Usage: a bad option, a missing or unreadable SQL file, or no billing project. |
 
 ### Safety defaults
 
 * **Nothing reaches the network unless a flag asks for it.** BigQuery is contacted only with an
-  explicit `--project` (`dry-run`, `profile-table`, `reconcile`, `rules check`) or
-  `--planner-project` (`rewrite-sql`); the Dataform API only with `workflow-configs --project`;
-  git remotes only with `--git` / `--repo`. Every BigQuery query is one read-only `SELECT`, dry-run
-  first and refused over the byte cap (`--max-bytes`, else Settings). `mcp --offline` and
-  `ui --offline` turn the opt-in calls off entirely.
-* **Nothing edits a project folder** except `reduce-project --write`, which applies a patch only
-  when the reduction verified. `-o/--output`, `--patch`, `--csv`, `--comment-out` and friends write
-  only the file you name.
+  explicit `--project` (`dry-run`, `profile-table`, `reconcile`, `rules check`, `key-check`),
+  `--planner-project` (`rewrite-sql`) or `--fetch-schema` (`pipeline-report`, view definitions
+  through the free `tables.get`; `--fetch-views-billed` adds the billed `INFORMATION_SCHEMA.VIEWS`
+  lookup), and by `q run`, whose whole job is one query (in `--project`, else the billing project
+  chosen in Settings; `--file` runs it offline). The Dataform API only with
+  `workflow-configs --project`; git remotes only with `--git` / `--repo`. Every BigQuery query is
+  one read-only `SELECT`, dry-run first and refused over the byte cap (`--max-bytes`, else
+  Settings). `mcp --offline` and `ui --offline` turn the opt-in calls off entirely.
+* **Nothing edits a project folder** except `reduce-project --write` (only when the reduction
+  verified), `sqlx-config edit --apply` (each file checked against its planned sha256 and read back),
+  `rename-asset --apply` (all or nothing on each file's sha256, then a check) and
+  `workbook patch --apply` (a patch verified by parsing the result again). `-o/--output`, `--patch`,
+  `--plan`, `--csv`, `--comment-out` and friends write only the file you name.
 * **Saved state lives in KumoSQL's data folder** (`KUMOSQL_HOME`, else the platform data
-  directory): scopes, refactor choices, equivalences and data profiles. Point `KUMOSQL_HOME` at a
-  scratch folder to keep a run isolated.
+  directory): scopes, refactor choices, equivalences and the crosswalk, data profiles, the asset
+  index (`asset-index/assets.json`) and the MCP server's analysed-index cache. Point `KUMOSQL_HOME`
+  at a scratch folder to keep a run isolated.
 
 ### Commands
 
@@ -159,10 +203,10 @@ Every tool lives behind one binary, `kumosql <COMMAND>`. `kumosql --help` lists 
 
 | Command | What it does | Exit codes |
 | --- | --- | --- |
-| `pipeline-report ROOT` (or `--git URL [--branch B] [--refresh]`) | The whole-pipeline report: models, sources, order, cycles, reads and writes, dead columns, column lineage, diagnostics, graph, completeness and coverage. `--source-schema`, `--observed-reads FILE`, `--scope NAME`, `-o FILE`. `--assess drop_column\|rename_column\|change_expression\|drop_table --target T` lists what a change affects (`safe_to_delete` is never claimed). `--sample-impact N [--seed S]` writes a review sheet; `--verdicts FILE` scores it. Release gates: `--min-coverage`, `--min-columns-traced`, `--min-accuracy`, `--min-precision`, `--min-recall`, `--min-sample-size`, `--require-complete`, `--thresholds FILE`. | 0, 2, 3 gate failed |
+| `pipeline-report ROOT` (or `--git URL [--branch B] [--refresh]`) | The whole-pipeline report: models, sources, order, cycles, reads and writes, dead columns, column lineage, diagnostics, graph, completeness and coverage. `--source-schema`, `--observed-reads FILE`, `--scope NAME`, `-o FILE`. `--job-sql PATH` (repeatable) adds scheduled-job steps as models; views the saved BigQuery catalog knows stop a trace as `opaque_view`, and `--fetch-schema [--fetch-views-billed]` reads their definitions instead. `--boundary FILE` adds the producers and consumers outside the repository (a `boundary` section, also in `--assess`). `--assess drop_column\|rename_column\|change_expression\|drop_table --target T` lists what a change affects (`safe_to_delete` is never claimed). `--sample-impact N [--seed S]` writes a review sheet; `--verdicts FILE` scores it. Release gates: `--min-coverage`, `--min-columns-traced`, `--min-accuracy`, `--min-precision`, `--min-recall`, `--min-sample-size`, `--require-complete`, `--thresholds FILE`. | 0, 2, 3 gate failed |
 | `compare-outputs compare\|fingerprint\|drilldown ROOT` | BigQuery SQL comparing every model's output before and after a refactor (`--after-root`, `--before-/--after-project`, `-dataset`, `-dataset-suffix`, `-table-prefix`, `-table-suffix`, `--models`, `--ignore-column`, `--normalize COL=TEMPLATE`, `--where MODEL=PREDICATE`; `fingerprint --side`, `drilldown --model M --keys K --columns C --limit N`). | 0, 2 |
-| `compare-outputs summarize RESULTS [AFTER]` | Summarise the exported results (or two saved fingerprint snapshots) per model. | 0 all match, 2 no rows, 3 a model differs |
-| `incremental-report ROOT [--seeds N] [--limit N] [--source-schema FILE] [--json]` | Check each incremental model against its full refresh under the append-only, late-and-duplicate and mutable contracts (evaluator-backed counterexample search). | 0, 2 |
+| `compare-outputs summarize RESULTS [AFTER] [--previous FILE]` | Summarise the exported results (or two saved fingerprint snapshots) per model, then suggest audit columns (load timestamps whose checksum alone changed) to skip with `--ignore-column`; `--previous` (an earlier run) confirms a suggestion (low to high confidence). Suggestions are never applied. | 0 all match, 2 no rows, 3 a model differs |
+| `incremental-report ROOT [--seeds N] [--limit N] [--source-schema FILE] [--json]` | Check each incremental model against its full refresh under the append-only, late-and-duplicate and mutable contracts (evaluator-backed counterexample search). `--advise` instead says, for each full-refresh table, which incremental pattern it could use and what blocks it, with a Dataform sketch and per-run cost figures (`--table-bytes FILE`, `--changed-fraction F`). | 0, 2 |
 | `change-report BASE HEAD` | Behavior, cost and consumer changes between two snapshots, with each model's evidence label. `--cost FILE`, `--base-source-schema`, `--head-source-schema`, `--scope`, `--no-overlaps`, `--explain-differences`, `--title`, `-o`. | 0, 2 |
 | `ci-check REPORT` | Render a change report (`-` for stdin) as a check JSON (`--check-out FILE`) and a Markdown comment (`--comment-out FILE`). `--fail-on-unproven`. | 0, 3 failure with `--exit-code` |
 | `scopes list\|add\|remove\|fields` | Saved scopes: `add NAME --field FIELD=V1,V2` or `--rule JSON` / `--rule-file FILE` (nested `all`/`any`/`not`), `--applies-to`; `fields [--root ROOT] [--observed-reads FILE]` lists the fields a rule can use. | 0, 2 |
@@ -176,7 +220,7 @@ Every move is kept only when each observable output is proved equal; results are
 | --- | --- | --- |
 | `prove-tables LEFT RIGHT --project DIR [--no-conditional]` | Prove two models of a project return the same rows (layer by layer, then inlined). | 0 equivalent, 2 not proven, 3 conditional |
 | `consolidate-tables DIR TARGET TABLE... [--stable-selection]` | Fold intermediate tables into a target and prove the target unchanged; refused (with the outside readers) when another model still reads a folded table. | 0 proven, 2 refused or error, 3 unproven |
-| `equivalence list\|add\|remove` | Saved column equivalences (`equal`, the only status a proof may assume) and crosswalk records (`differs`, `missing`): `add LEFT RIGHT [L=R ...] [--whole] [--status S] [--explanation] [--evidence] [--verified-at]`, `list [--status] [--table] [--column]`, `remove RIGHT [--left] [--status]`. | 0, 2 |
+| `equivalence list\|add\|remove\|suggest` | Saved column equivalences (`equal`, the only status a proof may assume) and crosswalk records (`differs`, `missing`): `add LEFT RIGHT [L=R ...] [--whole] [--status S] [--explanation RULE] [--evidence TEXT] [--verified-at YYYY-MM-DD]` (`-` for a table with no counterpart), `list [--status] [--table] [--column]`, `remove RIGHT [--left] [--status]` (default: every status). `suggest --project DIR --left SPEC --right SPEC [--source-schema] [--top N] [--min-score X]` ranks candidate pairs from what each column means (names, datasets, folders, prefixes or globs as specs) and saves nothing. | 0, 2 |
 | `refactor DIR [--protect M] [--editable M] [--protect-scope S] [--editable-scope S] [--save]` | Search proved-safe moves (drop, merge, inline, rewrite) and print the Pareto front over complexity and model count. `--save` keeps the choices in the data folder. `--max-states`, `--max-seconds`. | 0, 2 |
 | `minimize-tables CASE.json` | The lowest-complexity table set keeping every protected table (`{"tables", "protected", "sources", "dialect", "incremental"}`; `-` for stdin). `--max-seconds`. | 0, 2 |
 | `reduce-project DIR --keep NAME...` | The smallest project that still produces the kept outputs, as a proved patch: `--patch FILE` (`-` for stdout), `--keep-assertions`, `--strict`, `--drop-only`, `--no-factor`, `--table-type view\|table`, `--max-seconds`. **`--write` is the only option that edits a project folder**, and only when the reduction verified. | 0 verified, 2, 3 not verified |
@@ -187,16 +231,43 @@ Every move is kept only when each observable output is proved equal; results are
 | Command | What it does | Exit codes |
 | --- | --- | --- |
 | `profile-table [TABLE] --file FILE` or `--project P` | Row count and per-column nulls, distinct values, min/max/mean, quartiles, string lengths and top values; saved under `data-profiles` for agents (`--name`, `--no-save`, `--profiles DIR`). `--format summary\|json`, `-o`, `--columns`, `--exclude`, `--sample-percent`, `--row-filter`, `--top-values`, `--no-values`, `--approximate`, `--dry-run`, `--max-bytes`. | 0, 2, 3 over the byte cap |
-| `reconcile --left L --right R --key K` | Compare two tables (names, `.sql` files or `SELECT` queries) joined on a key in one read-only query: keys only on each side, NULL-safe value mismatches with float tolerances (`--float-tolerance`, `--float-relative`, `--tolerance COL=ABS[:REL]`), crosswalks (`--map`), known-difference rules (`--rules FILE`), `--ignore`, `--include-samples`. Run offline with `--file NAME=FILE`, or on BigQuery with `--project`. `--sql-only`, `--dry-run`, `-o`. | 0 all matched or explained, 2, 3 unexplained rows or over the byte cap |
+| `reconcile --left L --right R --key K` | Compare two tables (names, `.sql` files or `SELECT` queries) joined on a key in one read-only query: keys only on each side, NULL-safe value mismatches with float tolerances (`--float-tolerance`, `--float-relative`, `--tolerance COL=ABS[:REL]\|COL=exact`), crosswalks (`--map FILE`, or `--map saved` for the saved `equal`, `differs` and `missing` entries linking the two tables), known-difference rules (`--rules FILE`), `--ignore`, `--include-samples`. The result proposes audit columns (load timestamps) to `--ignore`, never applied. Run offline with `--file NAME=FILE`, or on BigQuery with `--project`. `--sql-only`, `--dry-run`, `-o`. | 0 all matched or explained, 2, 3 unexplained rows or over the byte cap |
 | `rules list --rules FILE` / `rules check --rules FILE ...` | Print known-difference rules, or re-run them on current data and flag rules that no longer explain any row or grew beyond `--growth-factor` / `--min-growth`. | 0 all ok, 2, 3 flagged |
+| `key-check TABLE --key COLS [--join OTHER [--on A=B,...]]` | Is this a key? In one read-only query: how many key values repeat and how many rows they cover, the largest groups (sizes; key values only with `--include-samples`, `--top N`), the NULLs per key column and, with `--join`, how the join fans out and what it leaves unmatched each way. Offline with `--file NAME=FILE`, or on BigQuery with `--project`; `--sql-only`, `--dry-run`, `--max-bytes`, `-o`. | 0 a key (and the join repeats no row), 2, 3 not a key or over the byte cap |
+
+#### One query run
+
+| Command | What it does | Exit codes |
+| --- | --- | --- |
+| `q run FILE\|-` (alias `query run`) | Run one read-only `SELECT` the same way in PowerShell, cmd and bash. The SQL comes from a file or standard input: a UTF-8 or UTF-16 byte-order mark is removed, Windows line ends become `\n`, input that is not text is refused with the fix for the shell, and signs of garbling (U+FFFD, Windows-1252 mojibake, a `?` next to a letter piped by Windows PowerShell 5.1) are the first warnings. Standard output is exactly one line of ASCII JSON in a fixed shape (`status`, `exit_code`, `error`, `backend`, `rows`, `total_rows`, `truncated`, `bytes_estimated`, `bytes_accuracy` = `exact`/`upper_bound`/`lower_bound`/`unknown`, `within_cap`, `job_id`, `output`, `checked`, `not_checked`, `warnings`, ...); stderr is empty on success and one line on failure. Before any job: the read-only check, the BigQuery static checks (a reserved word as an alias, ...; `--no-preflight` skips them), unknown columns with `--schema-snapshot FILE`, the free dry run (statement type and estimate) and the byte cap (`--max-bytes 10GB`, passed as `maximumBytesBilled`). The rows go to `-o FILE` (`--format json\|csv`; default a new file in the temp folder), at most `--max-rows N`; `--summarize` adds column statistics and the first `--head N` rows within the hard `--summary-bytes` cap. `--dry-run` plans only. `--project`, `--location`, `--timeout`; `--file NAME=FILE` runs offline on local tables with the pure-Rust evaluator. | 0, 1, 2, 3, 4, 5, 64 (see above) |
+
+#### BI workbooks, notebooks and the asset index
+
+| Command | What it does | Exit codes |
+| --- | --- | --- |
+| `workbook show\|find\|tables FILE` | A Tableau workbook (`.twb`, `.twbx`) as compact text (`show [--sheet S] [--datasource D] [--max-chars N] [--sql-lines N]`), which sheets use a field and its formula (`find FILE FIELD [--datasource D]`) or who reads a warehouse table (`find FILE --table T`), and the tables each data source reads, custom SQL parsed (`tables`). `--json` everywhere. Only prints. | 0, 1 nothing matches, 2 |
+| `workbook patch FILE rename-field\|swap-datasource\|set-color\|set-format ...` | Change a workbook in place at exact byte spans, then parse the result again and check the XML and the structured view changed exactly as intended: `rename-field FIELD NEW [--datasource]`, `swap-datasource DS [--project] [--dataset] [--billing-project] [--table OLD=NEW] [--column OLD=NEW]`, `set-color --color #rrggbb (--sheet S \| --field F --member M)`, `set-format FIELD FORMAT [--sheet]`. A preview with the diff unless `--apply` (edit FILE; a `.twbx` keeps every other member byte for byte) or `--output PATH` (a copy). `--json`, `--max-diff-lines`. | 0, 2, 3 refused (nothing written) |
+| `notebook timeline FILE` | A Jupyter notebook as a timeline of cells, outputs and errors, each cut to a few lines with a note of what was cut, under the hard `--max-chars` cap: `--cells 3,7-12,40-`, `--errors-only`, `--source-lines`, `--markdown-lines`, `--output-lines`, `--json`. Only prints. | 0, 2 |
+| `assets ingest dataform\|sql-jobs\|jobs\|workbooks\|notebooks\|boundary\|docs ...`, `assets refresh`, `assets sources` (alias `status`) | Build the local asset index (one JSON file; `--index FILE`, default `asset-index/assets.json` in the data folder): Dataform projects or compiled graphs (`--source-schema`, `--no-git`, `--scan DIR`), scheduled-job SQL folders (`--manifest`, `--project`, `--dataset`), job-history exports (`--covers P`, `--unavailable P=REASON`), workbooks, notebooks, boundary files and docs folders; `--hash-principals` stores job principals only as salted hashes. `refresh` reads every recorded source again. Writes only the index file. | 0, 2 |
+| `assets writers\|readers\|freshness\|owner\|where-defined\|references ...` | One bounded JSON answer (about 2 KB, `--max-bytes`, `--offset`) that lists what it could not see: what writes a table, who reads it (`--since 90d`, `--outside-project`, `--no-code`), when it was last loaded and whether it is late, who owns it, which tables define a column (`--table`), every place a name is used (`--kind`, `--no-generated`, `--exact` for rename offsets). `--principals show\|redact\|hide`. Only reads. | 0, 1 unknown name, 2 no index |
+| `rename-asset OLD NEW [OLD NEW ...] [--pairs FILE]` | Rename tables in SQLX, SQL, Malloy, notebooks, YAML, JSON, Markdown and generated files from the references the index recorded. `--plan` (the default; `-o PLAN.json` saves it) only reads; `--apply [PLAN]` writes every edit, all or nothing on each file's sha256, then checks; `--check [PLAN]` searches again and doubles as a CI check (`--root DIR` with names needs no index). `--edit-generated`, `--include-ambiguous`, `--edit-workbooks` (through the verified `swap-datasource` patch), `--rescan`, `--ignore-generated`, `--ignore-workbooks`, `--json`, `--limit`. | 0 planned / applied and clean / check passed, 1 old references left, 2, 3 refused |
+
+#### Project files
+
+| Command | What it does | Exit codes |
+| --- | --- | --- |
+| `sqlx-config show PROJECT 'PATHS where COND'` | The `.sqlx` files a where clause selects, with the config values of the paths named (default: type, name, tags, labels; `labels.KEY` is `bigquery.labels.KEY`). `--files GLOB`, `--limit N`, `--json`, `--command-file FILE\|-` (no shell can change the quotes). Only prints. | 0, 2 |
+| `sqlx-config edit PROJECT 'EDIT where COND'` | Plan an edit (`tags += "x"`, `labels.team = "finance"`, ...) on every selected file, keeping every byte the edit does not change, and print a unified diff and a summary (`--stat`, `--context N`). A preview unless `--apply`; `--plan FILE` saves the plan with each file's sha256, and `--apply --plan FILE` writes exactly that plan, refusing any file that changed since. Assertion files only when the where clause names `type in (assertion)`. | 0, 2, 3 a file refused |
+| `check-malloy PATH [--project DIR]` | Check a Malloy model offline: structural problems (a join `with` a source without `primary_key`, join cycles, duplicate names, undefined sources and fields) and, against the project's derived and declared grain, the saved data and join profiles, a `--schema-snapshot` and the declared columns, primary keys that are not the grain, `join_one` joins that fan out, missing columns and sums or averages of ratio columns. Each finding is contradicted, unconfirmed (with the `key-check` that would measure it) or confirmed. `--source-schema`, `--docs`, `--column-attributes` (with `--project`), `--assume-grain T=COLS`, `--profiles`, `--json`. | 0 nothing contradicted, 2, 3 something contradicted |
+| `definition-conflicts --project DIR` | Business terms (column names) that models, or Malloy measures of the same name (`--malloy DIR`), define differently: the same name, a different number, with how the definitions differ and the saved equivalences that name them (`--equivalences FILE`, default the data folder's). `--include-keys`, `--variants`, `--term NAME`, `--limit N`, `--json`. Offline, read only. | 0, 2 |
 
 #### Servers
 
 | Command | What it does |
 | --- | --- |
-| `mcp [ROOT]` | The read-only stdio MCP server (JSON-RPC 2.0, one message per line; logs on stderr): 14 bounded tools over one loaded project plus the saved profiles as resources. `--source-schema`, `--schema-snapshot`, `--assume-grain TABLE=COL[,COL]`, `--column-attributes`, `--docs`, `--malloy`, `--profiles`, `--cache-dir`, `--no-cache`, `--refresh-interval`, `--warm-wait`, `--offline`. |
+| `mcp [ROOT]` | The read-only stdio MCP server (JSON-RPC 2.0, one message per line; logs on stderr): 24 bounded analyst tools over one loaded project (`describe_table`, `trace_column` hop by hop into scheduled jobs, `impact`, `find_existing`, `find_tables`, `compare_queries`, `check_query`, `profile_table`, `list_tables`, `clean_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the asset questions `writers`, `readers`, `freshness`, `owner`, `where_defined`, `references`, `check_malloy`, `crosswalk_lookup`, `rules_list`, `reconcile_summary`) plus the saved profiles as resources. `--source-schema`, `--schema-snapshot`, `--assume-grain TABLE=COL[,COL]`, `--column-attributes`, `--docs`, `--malloy`, `--job-sql PATH`, `--fetch-views-billed`, `--asset-index FILE` (answers the asset questions even with no project), `--principals redact\|show\|hide`, `--rules PATH`, `--reconcile-results PATH`, `--profiles`, `--cache-dir`, `--no-cache` (analyse cold every time), `--refresh-interval`, `--warm-wait`, `--offline`. Bad inputs fail at start. |
 | `profile-mcp [--profiles DIR]` | Saved data profiles as read-only MCP resources (no tools, never queries anything). |
-| `ui` | The local browser UI on `127.0.0.1` (Host/Origin checks, a per-process session token, no CORS). `--port N` (`0` picks one), `--print-port` (`PORT <n>` as the first stdout line), `--exit-on-stdin-close`, `--no-browser`, `--project DIR` or `--git URL [--branch] [--refresh]`, `--jobs FILE`, `--home DIR`, `--offline`, `--verbose`. |
+| `ui` | The local browser UI on `127.0.0.1` (Host/Origin checks, a per-process session token, no CORS). `--port N` (`0` picks one), `--print-port` (`PORT <n>` as the first stdout line), `--exit-on-stdin-close`, `--no-browser`, `--project DIR` or `--git URL [--branch] [--refresh]`, `--jobs FILE`, `--job-sql PATH` (with `--project`), `--home DIR`, `--offline`, `--verbose`. |
 | `smoke` | End-to-end smoke test of the UI server over the built-in fixture, fully offline (or `--repo URL [--branch B]`). `--work-dir`, `--keep`, `--timeout`, `--min-nodes`, `--forbid-dataset`, `--no-second-start`, `--quiet`. Exit 0 passed, 3 failed. |
 
 Register the MCP server with a client as the command `kumosql mcp /path/to/project`, for example:

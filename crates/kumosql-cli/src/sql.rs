@@ -786,7 +786,8 @@ fn scalar(text: &str) -> Value {
     }
 }
 
-fn records_from_file(path: &Path) -> Result<Vec<Record>, Failure> {
+/// The rows of a local .csv, .tsv, .json (array of objects) or .jsonl file, types inferred.
+pub(crate) fn records_from_file(path: &Path) -> Result<Vec<Record>, Failure> {
     let text = read_text(path)?;
     let ext = path
         .extension()
