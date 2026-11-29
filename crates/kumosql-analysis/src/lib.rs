@@ -18,8 +18,9 @@
 //!   [`view_candidates`] (join shapes a workload shares).
 //! * **Incremental models**: [`incremental`] (SQLX reading, an evaluator-backed simulator of
 //!   Dataform's append and merge, contract-driven counterexample search and proof rules).
-//! * **Join ordering**: [`joinorder`] (join graph, offline statistics, binned estimates,
-//!   DPccp/greedy planning and view-cost features).
+//! * **Join ordering**: [`joinorder`] (join graph, offline statistics with stored frequent-key
+//!   rows and a validated gzip-JSON file shared with the Python implementation, binned
+//!   estimates with lookup folding, DPccp/greedy planning and view-cost features).
 //! * **Data**: [`data_profile`] (profile SQL under the read-only and byte-cap guards, local
 //!   CSV/TSV/JSON profiling, saved profiles and key observations), [`fingerprint`] (cheap
 //!   before/after output comparison SQL), [`reconcile`] and [`reconcile_rules`] (one keyed
