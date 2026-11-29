@@ -78,8 +78,8 @@ pub use graph::{
     GraphResult, ObservedRead,
 };
 pub use impact::{
-    assess_change, assess_change_with, AffectedModel, ChangeImpact, ChangeKind, ImpactOptions,
-    ObservedReader, Severity, UnknownReader, Via,
+    assess_change, assess_change_with, assess_change_with_reports, AffectedModel, ChangeImpact,
+    ChangeKind, ImpactOptions, ObservedReader, Severity, UnknownReader, Via,
 };
 pub use lineage::LineageLimits;
 pub use lineage_filters::{extract_model_filters, ModelFilters};

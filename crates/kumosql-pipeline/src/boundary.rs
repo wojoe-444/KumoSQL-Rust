@@ -34,6 +34,9 @@ use crate::impact::ChangeKind;
 use crate::pipeline::Pipeline;
 use crate::types::ColumnRef;
 
+pub mod reports;
+use reports::ReportDependencies;
+
 /// Bytes of one SQL or scanned file read at most.
 pub const MAX_FILE_BYTES: u64 = 2_000_000;
 /// Bytes of the boundary file itself.
@@ -563,6 +566,8 @@ pub struct Boundary {
     pub spec: BoundarySpec,
     /// Producers by the source key they build.
     pub producers: BTreeMap<String, Producer>,
+    /// Structured reporting dependencies attached by the caller.
+    pub report_dependencies: ReportDependencies,
 }
 
 /// Check the spec against the project: every producer table is a source the project does not build.
@@ -593,7 +598,11 @@ pub fn build_boundary(spec: BoundarySpec, pipeline: &Pipeline) -> Result<Boundar
         }
     }
     problems.check("boundary file")?;
-    Ok(Boundary { spec, producers })
+    Ok(Boundary {
+        spec,
+        producers,
+        report_dependencies: ReportDependencies::default(),
+    })
 }
 
 fn matches_table(written: &str, key: &str) -> bool {
@@ -609,6 +618,33 @@ fn matches_table(written: &str, key: &str) -> bool {
 }
 
 impl Boundary {
+    /// Attach structured declarations to use alongside this boundary.
+    pub fn with_report_dependencies(mut self, reports: ReportDependencies) -> Self {
+        self.report_dependencies.extend(reports);
+        self
+    }
+
+    /// Run the pipeline's change-impact analysis with the attached report declarations.
+    pub fn assess_change(
+        &self,
+        pipeline: &Pipeline,
+        kind: ChangeKind,
+        table: &str,
+        column: Option<&str>,
+        observed: &[crate::graph::ObservedRead],
+        options: &crate::impact::ImpactOptions,
+    ) -> Result<crate::impact::ChangeImpact> {
+        crate::impact::assess_change_with_reports(
+            pipeline,
+            kind,
+            table,
+            column,
+            observed,
+            options,
+            &self.report_dependencies,
+        )
+    }
+
     /// The producer of a source, if the boundary names one.
     pub fn producer_of(&self, key: &str) -> Option<&Producer> {
         self.producers.get(key)
