@@ -1,13 +1,15 @@
 # Getting started with KumoSQL-Rust
 
-From the root of the Rust checkout, install the CLI with Cargo. The workspace declares Rust 1.80 as its minimum version. See the [Windows build notes](../README.md#windows) for linker setup.
+Install the published CLI with Cargo.
 
 ```sh
-cargo install --locked --path crates/kumosql-cli
+cargo install kumosql --locked
 kumosql --help
 ```
 
-To run the CLI from the checkout without installing it, use `cargo run --locked -p kumosql-cli --` followed by the same arguments.
+For the version in this repository, run `cargo install --locked --path crates/kumosql-cli` from the checkout. To run it without installing, use `cargo run --locked -p kumosql --` followed by the same arguments.
+
+See [Building and testing](../README.md#building--testing) for the minimum Rust version and platform dependencies.
 
 ## Prove a small SQL change
 
