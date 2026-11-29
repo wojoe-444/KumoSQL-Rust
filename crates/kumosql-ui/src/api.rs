@@ -804,18 +804,16 @@ fn post(app: &Arc<App>, request: &ApiRequest) -> Answer {
         "/api/equivalences/remove" => {
             let dir = app.data_dir();
             let removed = if request.body.get("entry").is_some() {
+                // exactly one saved entry, as GET listed it (a row's Remove button)
                 equivalences::remove_entry(&dir, request.field("entry"))
             } else {
-                let status_value = request
-                    .body
-                    .get("status")
-                    .cloned()
-                    .unwrap_or(json!("equal"));
-                equivalences::remove(
+                // every entry of one status for a table, as `equivalence remove` does: equal when
+                // the status is left out, every status when it is null
+                equivalences::remove_status(
                     &dir,
                     request.field("right"),
                     request.field("left"),
-                    &status_value,
+                    request.body.get("status"),
                 )
             }
             .map_err(bad)?;
@@ -1120,7 +1118,7 @@ fn run_refactor(app: &Arc<App>, ws: &kumosql_refactor::Workspace, request: &ApiR
     let worker = Arc::clone(app);
     let pipeline = Arc::clone(&current.pipeline);
     std::thread::Builder::new()
-        .name("refactor-search".into())
+        .name("kumosql-refactor-search".into())
         .spawn(move || {
             let cancel = Arc::clone(&worker.refactor.cancel);
             let progress_app = Arc::clone(&worker);
@@ -1135,9 +1133,12 @@ fn run_refactor(app: &Arc<App>, ws: &kumosql_refactor::Workspace, request: &ApiR
                     progress_app.refactor.update(|s| s["line"] = json!(line))
                 })),
             };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                refactor::search(&pipeline, &roles, &options)
-            }));
+            let outcome = crate::console::catch(|| refactor::search(&pipeline, &roles, &options));
+            if let Err(failure) = &outcome {
+                worker
+                    .console
+                    .report_failure("the refactor search stopped unexpectedly", failure);
+            }
             worker.refactor.update(|s| match outcome {
                 Ok(result) => {
                     s["state"] = json!(if result.stopped == "cancel" {

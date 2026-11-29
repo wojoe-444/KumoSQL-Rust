@@ -92,8 +92,21 @@ impl UiServer {
                 .say(&format!("Loaded repository ({} files)", loaded.files));
         }
         if let Some(root) = &options.project {
-            live::load_folder(&app, root)
+            // with the scheduled-job SQL beside it, and the views it reads (their definitions
+            // only when the schema lookup is on in Settings)
+            let loaded = live::load_folder_with(&app, root, &options.job_sql)
                 .map_err(|e| UiError(format!("could not load project: {e}")))?;
+            let steps = loaded
+                .pipeline
+                .models
+                .values()
+                .filter(|m| m.job_id.is_some())
+                .count();
+            if !options.job_sql.is_empty() {
+                app.console.say(&format!(
+                    "Loaded job SQL beside the project ({steps} job steps)"
+                ));
+            }
         }
         if let Some(jobs) = &options.jobs {
             let text = std::fs::read_to_string(jobs)
@@ -227,6 +240,9 @@ impl Drop for UiServer {
 /// Run the UI as the terminal command does: print `PORT <n>` first when asked, the banner, open
 /// a browser unless told not to, stop on Ctrl+C (or, when asked, when standard input closes).
 pub fn run(options: UiOptions) -> Result<(), UiError> {
+    // the UI saves settings, also when a program that embeds it calls `run` itself (KumoSQL #964:
+    // only KumoSQL's commands, the UI and programs that opted in change the real saved state)
+    kumosql_core::state::allow_writes(true);
     let server = UiServer::start_with(options.clone(), true)?;
     if options.print_port {
         use std::io::Write;
@@ -388,13 +404,44 @@ async fn route(app: &Arc<App>, parts: &Parts, body: Body, path: &str, query: &st
 
 async fn blocking(app: &Arc<App>, request: ApiRequest) -> Reply {
     let worker = Arc::clone(app);
-    match tokio::task::spawn_blocking(move || api::handle(&worker, &request)).await {
-        Ok(reply) => reply,
-        Err(error) => {
-            app.console.error(&format!(
-                "request handling failed (the browser got an error): {error}"
-            ));
-            Reply::error(500, "the request failed unexpectedly; see ui.log")
+    let failure = match tokio::task::spawn_blocking(move || {
+        crate::console::catch(|| api::handle(&worker, &request))
+    })
+    .await
+    {
+        Ok(Ok(reply)) => return reply,
+        Ok(Err(failure)) => failure,
+        Err(error) => crate::console::Failure::of_error(&error),
+    };
+    // the panic's message (which can hold SQL, a table or a folder) is never logged or answered
+    let place = app.console.report_failure(
+        "request handling failed (the browser got an error)",
+        &failure.with_code("KS-REQUEST"),
+    );
+    Reply::error(
+        500,
+        format!("the request failed unexpectedly at {place}; see ui.log"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_terminal_command_opts_in_to_saving_settings() {
+        kumosql_core::state::allow_writes(false);
+        let home = tempfile::tempdir().unwrap();
+        // returns before any server starts
+        let error = run(UiOptions {
+            job_sql: vec![home.path().join("jobs")],
+            ..UiOptions::isolated(home.path())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "--job-sql needs --project");
+        if std::env::var_os("KUMOSQL_HOME").is_none() {
+            // a test binary is no KumoSQL command, so only the opt-in allows writes here
+            assert!(kumosql_core::state::writes_allowed());
         }
     }
 }

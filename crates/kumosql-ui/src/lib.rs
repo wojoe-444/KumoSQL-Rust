@@ -15,6 +15,13 @@
 //! * [`api`], [`live`], [`insights`], [`settings`], [`equivalences`], [`github`]: the endpoints.
 //!   A project loads in two stages: the graph is served as soon as the models are parsed, and the
 //!   slow repeated-work and shared-logic searches run on a background thread (`GET /api/status`).
+//!   A `--project` folder can bring scheduled-job SQL beside it ([`UiOptions::job_sql`]); a view
+//!   the saved BigQuery catalog knows stops lineage as `opaque_view`, and its definition is read
+//!   only behind the schema-lookup opt-in ([`live::with_views`]). The saved crosswalk
+//!   (`equivalences.json`, `crosswalk.json`) is `kumosql_analysis::equivalences`'.
+//! * [`console`]: the console and `ui.log`; an unexpected failure (a panic in a request or a
+//!   background task) is logged once with its kind and place, never its message
+//!   ([`console::Console::log_failure`]).
 //! * [`smoke`]: the laptop-replica smoke test over a fixture project, fully offline.
 //!
 //! Engineering rules: nothing is written into a user's project folder, settings and caches live
