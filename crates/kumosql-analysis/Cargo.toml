@@ -12,6 +12,8 @@ kumosql-sql = { path = "../kumosql-sql" }
 kumosql-pipeline = { path = "../kumosql-pipeline" }
 kumosql-prover = { path = "../kumosql-prover" }
 kumosql-eval = { path = "../kumosql-eval" }
+# The one contained DuckDB backend (the optional duckdb command-line program; no C build).
+kumosql-duckdb = { path = "../kumosql-duckdb" }
 # Only the offline parts and the bounded-query API: the HTTP transport stays out.
 kumosql-bq = { path = "../kumosql-bq", default-features = false }
 serde.workspace = true

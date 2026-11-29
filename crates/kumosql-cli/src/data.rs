@@ -1,14 +1,16 @@
 //! Commands over table data: `profile-table`, `reconcile`, `rules` and `key-check`.
 //!
-//! Local files (`--file`) run offline on the pure-Rust evaluator. BigQuery runs only with an
-//! explicit `--project`: one read-only query at a time, dry-run first and refused over the byte
-//! cap (`--max-bytes`, else Settings).
+//! Local files (`--file`) run offline on the pure-Rust evaluator. A local DuckDB database
+//! (`--duckdb PATH`) runs offline through the optional `duckdb` command-line program, read-only
+//! (see `kumosql-duckdb`). BigQuery runs only with an explicit `--project`: one read-only query at a
+//! time, dry-run first and refused over the byte cap (`--max-bytes`, else Settings).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_analysis::data_profile::{self, LocalExecutor, ProfileError};
+use kumosql_analysis::duckdb_executor::{self, DuckDbExecutor};
 use kumosql_analysis::reconcile::{self, ReconcileError, ReconcileExecutor};
 use serde_json::{json, Value};
 
@@ -20,7 +22,7 @@ use crate::common::{
 fn profile_failure(e: ProfileError) -> Failure {
     match e {
         ProfileError::ByteCapExceeded(m) => Failure::new(GATE, m),
-        ProfileError::Invalid(m) => fail(m),
+        ProfileError::Invalid(m) | ProfileError::Stopped(m) => fail(m),
     }
 }
 
@@ -58,6 +60,32 @@ fn table_name_for(path: &Path) -> String {
     }
 }
 
+/// `--timeout`: seconds, above 0 and at most 6 hours.
+fn parse_timeout(text: &str) -> Result<f64, String> {
+    let seconds: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("--timeout must be a number of seconds, not {text:?}"))?;
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > 21_600.0 {
+        return Err("--timeout must be above 0 and at most 21600 seconds".into());
+    }
+    Ok(seconds)
+}
+
+/// The DuckDB database of `--duckdb`, opened read-only through the command-line program.
+fn open_duckdb(
+    database: &str,
+    cli: Option<&Path>,
+    timeout: Option<f64>,
+) -> Result<DuckDbExecutor, Failure> {
+    DuckDbExecutor::open(
+        database,
+        cli,
+        timeout.unwrap_or(duckdb_executor::DEFAULT_TIMEOUT),
+    )
+    .map_err(|e| fail(e.message))
+}
+
 fn local_file(executor: &mut LocalExecutor, name: &str, path: &Path) -> Result<(), Failure> {
     if !path.is_file() {
         return Err(fail(format!("{} is not a file", path.display())));
@@ -75,11 +103,20 @@ pub enum ProfileFormat {
 
 #[derive(Args, Debug)]
 pub struct ProfileArgs {
-    /// project.dataset.table for BigQuery (with --project); ignored for --file.
+    /// project.dataset.table for BigQuery (with --project); a table of the database with --duckdb; ignored for --file.
     pub table: Option<String>,
     /// Profile a local .csv, .tsv, .json or .jsonl file offline with the pure-Rust evaluator.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "duckdb")]
     pub file: Option<PathBuf>,
+    /// Profile TABLE in this DuckDB database file, opened read-only (offline; needs the DuckDB command-line program, 1.0 or newer). Nothing is billed: no byte estimate or cap applies.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["project", "max_bytes"])]
+    pub duckdb: Option<String>,
+    /// The DuckDB command-line program for --duckdb (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH).
+    #[arg(long, value_name = "PATH", requires = "duckdb")]
+    pub duckdb_cli: Option<PathBuf>,
+    /// Seconds one --duckdb query may run before it is stopped (default 600, at most 21600).
+    #[arg(long, value_name = "SECONDS", value_parser = parse_timeout, requires = "duckdb")]
+    pub timeout: Option<f64>,
     /// The BigQuery billing project: the explicit opt-in to query BigQuery.
     #[arg(long)]
     pub project: Option<String>,
@@ -181,11 +218,33 @@ pub fn profile_table(args: &ProfileArgs) -> Outcome {
             .map_err(profile_failure)?;
         return finish_profile(args, &profile);
     }
+    if let Some(database) = &args.duckdb {
+        let table = args
+            .table
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| fail("name the table of the DuckDB database to profile"))?;
+        let mut executor = open_duckdb(database, args.duckdb_cli.as_deref(), args.timeout)?;
+        if args.dry_run {
+            let queries = data_profile::profile_queries(table, &executor, &options)
+                .map_err(profile_failure)?;
+            for (i, sql) in queries.iter().enumerate() {
+                println!("-- query {} of {}\n{sql};\n", i + 1, queries.len());
+            }
+            println!("-- DuckDB: the queries are translated for DuckDB when run; nothing was run");
+            return Ok(OK);
+        }
+        let profile =
+            data_profile::profile_table(table, &mut executor, &options).map_err(profile_failure)?;
+        return finish_profile(args, &profile);
+    }
     let table = args
         .table
         .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| fail("name the table to profile, or give --file for a local file"))?;
+        .ok_or_else(|| {
+            fail("name the table to profile, or give --file for a local file or --duckdb for a DuckDB database")
+        })?;
     let project = explicit_project(args.project.as_deref(), "profiling a BigQuery table")?;
     let w = warehouse(args.max_bytes)?;
     let fields = w.table_fields(table, &project).map_err(fail)?;
@@ -253,9 +312,18 @@ pub struct SidesArgs {
 #[derive(Args, Debug, Clone)]
 pub struct EngineArgs {
     /// Run offline on local files: NAME=FILE (.csv, .tsv, .json, .jsonl) makes table NAME; repeatable.
-    #[arg(long = "file", value_name = "NAME=FILE")]
+    #[arg(long = "file", value_name = "NAME=FILE", conflicts_with = "duckdb")]
     pub files: Vec<String>,
-    /// The BigQuery billing project: the explicit opt-in to query BigQuery (without --file).
+    /// Run offline on this DuckDB database file, opened read-only (`:memory:` for none; the sides are its tables or queries). Needs the DuckDB command-line program, 1.0 or newer. Nothing is billed: no byte estimate or cap applies.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["project", "max_bytes"])]
+    pub duckdb: Option<String>,
+    /// The DuckDB command-line program for --duckdb (default: KUMOSQL_DUCKDB_CLI, else duckdb on PATH).
+    #[arg(long, value_name = "PATH", requires = "duckdb")]
+    pub duckdb_cli: Option<PathBuf>,
+    /// Seconds the DuckDB query may run before it is stopped (default 600, at most 21600).
+    #[arg(long, value_name = "SECONDS", value_parser = parse_timeout, requires = "duckdb")]
+    pub timeout: Option<f64>,
+    /// The BigQuery billing project: the explicit opt-in to query BigQuery (without --file or --duckdb).
     #[arg(long)]
     pub project: Option<String>,
     /// BigQuery byte cap for the query (default: Settings).
@@ -272,14 +340,23 @@ pub struct EngineArgs {
     pub output: Option<PathBuf>,
 }
 
-/// The executor the sides run on: local files, or BigQuery with an explicit project.
+/// The executor the sides run on: local files, a DuckDB database, or BigQuery with an explicit
+/// project.
 enum Engine {
     Local(LocalExecutor),
+    Duck(Box<DuckDbExecutor>),
     BigQuery(kumosql_mcp::Warehouse, String),
 }
 
 impl Engine {
     fn open(args: &EngineArgs) -> Result<Engine, Failure> {
+        if let Some(database) = &args.duckdb {
+            return Ok(Engine::Duck(Box::new(open_duckdb(
+                database,
+                args.duckdb_cli.as_deref(),
+                args.timeout,
+            )?)));
+        }
         if !args.files.is_empty() {
             let mut executor = LocalExecutor::new();
             for (name, file) in pairs(&args.files, "--file")? {
@@ -301,6 +378,7 @@ impl Engine {
     ) -> Result<T, Failure> {
         match self {
             Engine::Local(executor) => f(executor).map_err(reconcile_failure),
+            Engine::Duck(executor) => f(executor.as_mut()).map_err(reconcile_failure),
             Engine::BigQuery(w, project) => {
                 let mut executor = w.executor(project, BTreeMap::new());
                 f(&mut executor).map_err(reconcile_failure)
@@ -315,6 +393,7 @@ impl Engine {
         }
         match self {
             Engine::Local(_) => text.push_str("-- local evaluator: nothing was run\n"),
+            Engine::Duck(_) => text.push_str("-- DuckDB: nothing was run\n"),
             Engine::BigQuery(w, project) => {
                 let size = w
                     .dry_run(sql, project)

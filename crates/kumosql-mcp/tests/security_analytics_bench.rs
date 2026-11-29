@@ -50,6 +50,7 @@ fn load(profiles: &Path) -> (Project, Duration) {
         docs: Vec::new(),
         malloy: Vec::new(),
         warehouse: None,
+        duckdb_cli: None,
     };
     let project = Project::new(pipeline, Arc::new(settings));
     // the one-time analysis the reference runs at load (`session.records()`)

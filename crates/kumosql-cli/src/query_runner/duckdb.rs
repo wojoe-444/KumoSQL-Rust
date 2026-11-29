@@ -1,460 +1,78 @@
 //! `q run --duckdb PATH`: the same read-only path on a local DuckDB database file.
 //!
-//! KumoSQL-Rust builds no C code, so DuckDB is not linked in. It is an opt-in runtime
-//! prerequisite: the `duckdb` command-line program (1.0 or newer; <https://duckdb.org/install>),
-//! found as `--duckdb-cli PATH`, else `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`. Nothing else
-//! in KumoSQL needs it, and nothing starts it unless `--duckdb` is given.
-//!
-//! What keeps a run read-only and contained:
-//!
-//! * the query is parsed and checked as one `SELECT` first, then **translated** from the parsed
-//!   tree ([`translate`]): only an allowlist of constructs has a translation, everything else is
-//!   refused by name, and the text DuckDB receives is built from quoted identifiers, escaped
-//!   strings, fixed keywords and allowlisted function names, on one line;
-//! * the database file is opened with `-readonly` (`:memory:` for no file); the session then sets
-//!   `enable_external_access=false` (no file reads or writes, no `ATTACH`, no `COPY`, no
-//!   extension loading), turns the extension auto-install/auto-load off (no network) and locks
-//!   the configuration, so the query cannot undo any of it;
-//! * the process starts in a private empty folder with its home set there, so no `.duckdbrc`, no
-//!   saved extension or secret is read, and its scratch files go there too; it is killed at
-//!   `--timeout` and its output is read line by line with a size limit per line.
-//!
-//! The protocol is plain: the script goes to standard input (no argument length limit, no quoting),
-//! the CLI prints JSON (`-json`, one object per row), and a begin and an end marker around the
-//! statement tell a finished run from a crash. `DESCRIBE` plans (binds) the query without running
-//! it, as BigQuery's dry run does; the run wraps the query so every column comes back in the form
-//! the BigQuery backend writes the same type (DECIMAL and 128-bit integers as exact text,
-//! timestamps as ISO 8601 in UTC, BLOB as base64, non-finite floats as `"NaN"`/`"Infinity"`).
+//! The backend itself, one for every command that reads a DuckDB database, is the
+//! `kumosql-duckdb` crate: the SQL is translated from its parsed tree (an allowlist, everything
+//! else refused by name), the optional `duckdb` command-line program runs it read-only with
+//! external access off, in a private folder and under a time limit, and the rows come back in the
+//! form the BigQuery backend writes them. This module only fits that backend to `q run`: its
+//! errors become exit codes and its cells become the summary's values.
 
-mod translate;
+use std::path::Path;
 
-use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::{Duration, Instant};
+use kumosql_duckdb::{Cell, Column, DuckDb, DuckDbError, ErrorKind};
 
-use serde_json::{Map, Value};
+use super::{q_error, sql_error, usage_error, Plan, QError, QResult, EXIT_OTHER, Q};
 
-use super::{clip, q_error, sql_error, usage_error, Plan, QError, QResult, EXIT_OTHER, Q};
-
-pub use translate::translate;
-
-/// Environment variable naming the DuckDB command-line program.
-pub const CLI_ENV: &str = "KUMOSQL_DUCKDB_CLI";
-
-const BEGIN: &str = "kumosql:begin";
-const END: &str = "kumosql:end";
-/// The longest line of output read (one row), in bytes.
-const MAX_LINE: usize = 64 << 20;
-/// The most standard error text kept.
-const MAX_STDERR: usize = 64 << 10;
-/// The oldest DuckDB this is written for.
-const MIN_MAJOR: u32 = 1;
-const VERSION_WAIT: Duration = Duration::from_secs(30);
-
-/// The session settings, run before the query. Order matters: `lock_configuration` is last.
-const PRELUDE: [&str; 6] = [
-    // BigQuery reads session times in UTC
-    "SET TimeZone='UTC';",
-    // BigQuery puts NULLs first when ascending and last when descending; DuckDB defaults to last
-    "SET default_null_order='nulls_first_on_asc_last_on_desc';",
-    // nothing is fetched from the network, nothing is installed
-    "SET autoinstall_known_extensions=false;",
-    "SET autoload_known_extensions=false;",
-    // no file, no ATTACH, no COPY, no extension loading from the query
-    "SET enable_external_access=false;",
-    "SET lock_configuration=true;",
-];
-
-// ---------------------------------------------------------------------------------- the runner
+pub use kumosql_duckdb::translate;
 
 pub struct DuckDbRunner {
-    cli: PathBuf,
-    /// `None` for `:memory:`.
-    database: Option<PathBuf>,
-    timeout: Duration,
-    sandbox: tempfile::TempDir,
+    db: DuckDb,
     columns: Vec<Column>,
     /// What the summary should say about this run (`not_checked`).
     pub notes: Vec<String>,
 }
 
-struct Column {
-    name: String,
-    type_name: String,
-    kind: Kind,
-}
-
-/// A private empty folder for the CLI's home, working directory and scratch files.
-fn scratch_folder() -> std::io::Result<tempfile::TempDir> {
-    let folder = tempfile::Builder::new()
-        .prefix("kumosql-duckdb-")
-        .tempdir()?;
-    std::fs::create_dir(folder.path().join("home"))?;
-    std::fs::create_dir(folder.path().join("spill"))?;
-    std::fs::write(folder.path().join("init.sql"), b"")?;
-    Ok(folder)
-}
-
-/// Kills the child if it is still running when this goes away (an error path or a panic).
-struct Reaper(Option<Child>);
-
-impl Drop for Reaper {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+/// The exit code and kind `q run` gives a failure of the backend.
+fn failure(error: DuckDbError) -> QError {
+    match error.kind {
+        ErrorKind::Usage => usage_error(error.message),
+        ErrorKind::Sql => sql_error(error.message),
+        ErrorKind::Timeout => q_error("timeout", EXIT_OTHER, error.message),
+        ErrorKind::Output => q_error("output", EXIT_OTHER, error.message),
     }
 }
 
-struct End {
-    success: bool,
-    code: Option<i32>,
-    stderr: String,
+fn cell(value: &Cell) -> Q {
+    match value {
+        Cell::Null => Q::Null,
+        Cell::Bool(b) => Q::Bool(*b),
+        Cell::Int(i) => Q::Int(*i),
+        Cell::Float(f) => Q::Float(*f),
+        Cell::Str(s) => Q::Str(s.clone()),
+        Cell::List(items) => Q::List(items.iter().map(cell).collect()),
+        Cell::Map(items) => Q::Map(items.iter().map(|(k, v)| (k.clone(), cell(v))).collect()),
+    }
+}
+
+fn described(columns: &[Column]) -> Vec<(String, String)> {
+    columns
+        .iter()
+        .map(|c| (c.name.clone(), c.type_name.clone()))
+        .collect()
 }
 
 impl DuckDbRunner {
     /// Check `database` (a file, or `:memory:`), find the CLI and its version.
     pub fn open(database: &str, cli: Option<&Path>, timeout: f64) -> Result<DuckDbRunner, QError> {
-        let database = if database == ":memory:" {
-            None
-        } else {
-            let path = Path::new(database);
-            if !path.is_file() {
-                return Err(usage_error(format!("--duckdb: {database} is not a file")));
-            }
-            Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
-        };
-        let cli = match cli {
-            Some(path) => path.to_path_buf(),
-            None => match std::env::var_os(CLI_ENV).filter(|v| !v.is_empty()) {
-                Some(value) => PathBuf::from(value),
-                None => PathBuf::from("duckdb"),
-            },
-        };
-        let sandbox = scratch_folder().map_err(|e| {
-            q_error(
-                "output",
-                EXIT_OTHER,
-                format!("could not make a scratch folder for the DuckDB CLI: {e}"),
-            )
-        })?;
-        let mut runner = DuckDbRunner {
-            cli,
-            database,
-            timeout: Duration::from_secs_f64(timeout.clamp(0.001, 6.0 * 3600.0)),
-            sandbox,
+        let mut db = DuckDb::open(database, cli, timeout).map_err(failure)?;
+        let notes = std::mem::take(&mut db.notes);
+        Ok(DuckDbRunner {
+            db,
             columns: Vec::new(),
-            notes: Vec::new(),
-        };
-        runner.check_version()?;
-        Ok(runner)
-    }
-
-    fn check_version(&mut self) -> Result<(), QError> {
-        let mut first = None;
-        let end = self.process(&["-version".into()], None, VERSION_WAIT, &mut |line| {
-            if first.is_none() && !line.trim().is_empty() {
-                first = Some(line.trim().to_string());
-            }
-            Ok(())
-        })?;
-        let Some(line) = first.filter(|_| end.success) else {
-            return Err(usage_error(format!(
-                "--duckdb: {} did not report a DuckDB version{}",
-                self.cli.display(),
-                tail(&end.stderr)
-            )));
-        };
-        match version_major(&line) {
-            Some(major) if major < MIN_MAJOR => Err(usage_error(format!(
-                "--duckdb needs DuckDB {MIN_MAJOR}.0 or newer; {} is {}",
-                self.cli.display(),
-                clip(&line, 60)
-            ))),
-            Some(_) => Ok(()),
-            None => {
-                self.notes.push(format!(
-                    "duckdb: the CLI answered {:?} to -version, so its version was not checked",
-                    clip(&line, 60)
-                ));
-                Ok(())
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------------------ process
-
-    /// The arguments every session starts the CLI with.
-    fn args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["-json".into(), "-bail".into(), "-batch".into()];
-        args.push("-init".into());
-        args.push(self.sandbox.path().join("init.sql").into());
-        if let Some(database) = &self.database {
-            args.push("-readonly".into());
-            args.push(database.into());
-        }
-        args
-    }
-
-    /// The script a session sends: settings, a begin marker, the statement, an end marker.
-    fn script(&self, statement: &str) -> String {
-        let mut script = String::new();
-        let spill = self.sandbox.path().join("spill");
-        if let Some(text) = spill.to_str().filter(|t| !t.chars().any(char::is_control)) {
-            script.push_str(&format!(
-                "SET temp_directory='{}';\n",
-                text.replace('\'', "''")
-            ));
-        }
-        for setting in PRELUDE {
-            script.push_str(setting);
-            script.push('\n');
-        }
-        script.push_str(&format!("SELECT '{BEGIN}' AS marker;\n"));
-        script.push_str(statement);
-        script.push('\n');
-        script.push_str(&format!("SELECT '{END}' AS marker;\n"));
-        script
-    }
-
-    /// Start the CLI, feed it `script`, call `on_line` for every output line, and wait for it
-    /// within `limit`. A line that `on_line` refuses, or the time running out, kills the process.
-    fn process(
-        &self,
-        args: &[OsString],
-        script: Option<String>,
-        limit: Duration,
-        on_line: &mut dyn FnMut(&str) -> Result<(), QError>,
-    ) -> Result<End, QError> {
-        let home = self.sandbox.path().join("home");
-        let mut command = Command::new(&self.cli);
-        command
-            .args(args)
-            .current_dir(self.sandbox.path())
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("XDG_CONFIG_HOME", &home)
-            .env("XDG_DATA_HOME", &home)
-            .env("XDG_CACHE_HOME", &home)
-            .env_remove("HOMEDRIVE")
-            .env_remove("HOMEPATH")
-            .stdin(if script.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut child = command.spawn().map_err(|e| self.spawn_error(&e))?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
-        let mut reaper = Reaper(Some(child));
-
-        let writer = script.map(|text| {
-            thread::spawn(move || {
-                if let Some(mut stdin) = stdin {
-                    let _ = stdin.write_all(text.as_bytes());
-                }
-            })
-        });
-        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(2048);
-        let reader = thread::spawn(move || read_lines(stdout, &tx));
-        let errors = thread::spawn(move || read_capped(stderr));
-
-        let deadline = Instant::now() + limit;
-        let mut failure: Option<QError> = None;
-        loop {
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Ok(line)) => {
-                    if let Err(e) = on_line(&line) {
-                        failure = Some(e);
-                        break;
-                    }
-                }
-                Ok(Err(message)) => {
-                    failure = Some(q_error("sql", super::EXIT_SQL, message));
-                    break;
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    failure = Some(self.timeout_error(limit));
-                    break;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        drop(rx);
-        let child = reaper.0.as_mut().expect("child");
-        if failure.is_some() {
-            let _ = child.kill();
-        }
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    failure.get_or_insert_with(|| self.timeout_error(limit));
-                    break child.wait().ok();
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(5)),
-                Err(_) => break None,
-            }
-        };
-        reaper.0 = None;
-        let _ = reader.join();
-        let stderr = errors.join().unwrap_or_default();
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
-        if let Some(failure) = failure {
-            return Err(failure);
-        }
-        Ok(End {
-            success: status.is_some_and(|s| s.success()),
-            code: status.and_then(|s| s.code()),
-            stderr,
+            notes,
         })
     }
 
-    fn spawn_error(&self, error: &std::io::Error) -> QError {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            usage_error(format!(
-                "--duckdb needs the DuckDB command-line program (1.0 or newer, https://duckdb.org/install): \
-                 {} was not found. Put duckdb on PATH, or pass --duckdb-cli PATH, or set {CLI_ENV}",
-                self.cli.display()
-            ))
-        } else {
-            usage_error(format!(
-                "--duckdb: could not start {}: {error}",
-                self.cli.display()
-            ))
-        }
-    }
-
-    fn timeout_error(&self, limit: Duration) -> QError {
-        q_error(
-            "timeout",
-            EXIT_OTHER,
-            format!(
-                "the DuckDB query did not finish within {} seconds and was stopped; raise --timeout, or narrow the query",
-                limit.as_secs_f64().round()
-            ),
-        )
-    }
-
-    /// Run one statement in a session; `on_row` gets every result row (a JSON object).
-    fn session(&self, statement: &str, on_row: RowSink) -> Result<(), QError> {
-        #[derive(PartialEq)]
-        enum Seen {
-            Nothing,
-            Begun,
-            Ended,
-        }
-        let mut seen = Seen::Nothing;
-        let mut stray: Vec<String> = Vec::new();
-        let end = self.process(
-            &self.args(),
-            Some(self.script(statement)),
-            self.timeout,
-            &mut |line| {
-                let Some(text) = unframe(line) else {
-                    return Ok(());
-                };
-                let object = match serde_json::from_str::<Value>(text) {
-                    Ok(Value::Object(object)) => object,
-                    _ => {
-                        if seen == Seen::Begun {
-                            stray.push(clip(text, 200));
-                        }
-                        return Ok(());
-                    }
-                };
-                let marker = object.get("marker").and_then(Value::as_str);
-                match seen {
-                    Seen::Nothing => {
-                        if marker == Some(BEGIN) {
-                            seen = Seen::Begun;
-                        }
-                        Ok(())
-                    }
-                    Seen::Begun if marker == Some(END) => {
-                        seen = Seen::Ended;
-                        Ok(())
-                    }
-                    Seen::Begun => on_row(&object),
-                    Seen::Ended => Ok(()),
-                }
-            },
-        )?;
-        if seen == Seen::Ended && end.success && stray.is_empty() {
-            return Ok(());
-        }
-        let message = first_line(&end.stderr)
-            .or_else(|| stray.first().cloned())
-            .unwrap_or_else(|| match end.code {
-                Some(code) => format!(
-                    "the DuckDB CLI stopped with exit code {code} before the query finished"
-                ),
-                None => "the DuckDB CLI stopped before the query finished".to_string(),
-            });
-        if seen == Seen::Nothing {
-            // before the first marker: the database could not be opened or a setting was refused
-            return Err(usage_error(format!(
-                "--duckdb: DuckDB could not start the session: {message} (the CLI must be DuckDB 1.0 or newer, and the database a DuckDB file)"
-            )));
-        }
-        Err(sql_error(format!("DuckDB rejected the query: {message}")))
-    }
-
-    // -------------------------------------------------------------------------- plan and run
-
     /// Bind the query without running it: its columns and their types.
     pub fn plan(&mut self, sql: &str) -> Result<Plan, QError> {
-        let mut columns = Vec::new();
-        self.session(&format!("DESCRIBE {sql};"), &mut |row| {
-            let name = row.get("column_name").and_then(Value::as_str);
-            let type_name = row.get("column_type").and_then(Value::as_str);
-            match (name, type_name) {
-                (Some(name), Some(type_name)) => {
-                    columns.push(Column {
-                        name: name.to_string(),
-                        type_name: type_name.to_string(),
-                        kind: kind_of(type_name),
-                    });
-                    Ok(())
-                }
-                _ => Err(sql_error(
-                    "DuckDB's DESCRIBE answered in a shape this version does not know",
-                )),
+        self.columns = self.db.describe(sql).map_err(failure)?;
+        for note in kumosql_duckdb::notes_for(&self.columns) {
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
             }
-        })?;
-        if columns.is_empty() {
-            return Err(sql_error("DuckDB bound the query to no columns"));
         }
-        if columns.iter().any(|c| {
-            c.kind == Kind::Nested && c.type_name.to_ascii_uppercase().contains(NESTED_INEXACT)
-        }) {
-            self.notes.push(
-                "duckdb: STRUCT, LIST and MAP values are written as DuckDB's JSON, so a DECIMAL or 128-bit integer inside one is a JSON number, not exact text".into(),
-            );
-        }
-        let described = columns
-            .iter()
-            .map(|c| (c.name.clone(), c.type_name.clone()))
-            .collect();
-        self.columns = columns;
         Ok(Plan {
-            columns: described,
+            columns: described(&self.columns),
             estimated_bytes: None,
             bytes_accuracy: None,
             statement_type: Some("SELECT".into()),
@@ -467,482 +85,23 @@ impl DuckDbRunner {
         if self.columns.is_empty() {
             self.plan(sql)?;
         }
-        let list: Vec<String> = self
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(i, c)| select_expr(&format!("c{i}"), c.kind))
-            .collect();
-        let names: Vec<String> = (0..self.columns.len())
-            .map(|i| format!("\"c{i}\""))
-            .collect();
-        let statement = format!(
-            "SELECT {} FROM ({sql}) AS \"t\"({});",
-            list.join(", "),
-            names.join(", ")
-        );
-        let mut rows: Vec<Vec<Q>> = Vec::new();
-        let mut total: u64 = 0;
-        let columns = &self.columns;
-        self.session(&statement, &mut |row| {
-            total += 1;
-            if rows.len() < max_rows {
-                let mut cells = Vec::with_capacity(columns.len());
-                for (i, column) in columns.iter().enumerate() {
-                    let value = row.get(&format!("c{i}")).ok_or_else(|| {
-                        sql_error("a DuckDB result row is missing a column this version expects")
-                    })?;
-                    cells.push(decode(column.kind, value));
-                }
-                rows.push(cells);
-            }
-            Ok(())
-        })?;
+        let result = self
+            .db
+            .run_described(sql, &self.columns, max_rows)
+            .map_err(failure)?;
         Ok(QResult {
-            columns: self
-                .columns
+            columns: described(&result.columns),
+            truncated: result.truncated,
+            rows: result
+                .rows
                 .iter()
-                .map(|c| (c.name.clone(), c.type_name.clone()))
+                .map(|row| row.iter().map(cell).collect())
                 .collect(),
-            truncated: total > rows.len() as u64,
-            rows,
-            total_rows: Some(total),
+            total_rows: Some(result.total_rows),
             bytes_processed: None,
             bytes_billed: None,
             job_id: None,
             cache_hit: None,
         })
-    }
-}
-
-/// What a session calls for every result row (a JSON object).
-type RowSink<'a> = &'a mut dyn FnMut(&Map<String, Value>) -> Result<(), QError>;
-
-/// Types inside a nested value whose JSON form is not exact text.
-const NESTED_INEXACT: &str = "DECIMAL";
-
-fn tail(stderr: &str) -> String {
-    first_line(stderr).map_or(String::new(), |l| format!(": {l}"))
-}
-
-/// The first line of the CLI's error text, without the `Error: ` the shell puts in front.
-fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| clip(l.strip_prefix("Error: ").unwrap_or(l), 240))
-}
-
-/// `v1.1.3 abcdef` / `1.2.0`: the major version.
-fn version_major(line: &str) -> Option<u32> {
-    let text = line.trim().strip_prefix('v').unwrap_or(line.trim());
-    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() || !text[digits.len()..].starts_with('.') {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-// ------------------------------------------------------------------------------------ reading
-
-/// Lines of `reader`, each at most [`MAX_LINE`] bytes, sent as text; a problem ends the stream.
-fn read_lines(reader: impl Read, tx: &mpsc::SyncSender<Result<String, String>>) {
-    let mut reader = BufReader::with_capacity(1 << 16, reader);
-    let mut line: Vec<u8> = Vec::new();
-    while let Ok(buffer) = reader.fill_buf() {
-        if buffer.is_empty() {
-            break;
-        }
-        let (used, newline) = match buffer.iter().position(|b| *b == b'\n') {
-            Some(at) => {
-                line.extend_from_slice(&buffer[..at]);
-                (at + 1, true)
-            }
-            None => {
-                line.extend_from_slice(buffer);
-                (buffer.len(), false)
-            }
-        };
-        reader.consume(used);
-        if line.len() > MAX_LINE {
-            let _ = tx.send(Err(format!(
-                "a line of DuckDB's output is longer than {} MiB",
-                MAX_LINE >> 20
-            )));
-            return;
-        }
-        if newline && !send_line(&mut line, tx) {
-            return;
-        }
-    }
-    send_line(&mut line, tx);
-}
-
-/// Send the bytes of one line as text (nothing for an empty line); `false` when reading should stop.
-fn send_line(line: &mut Vec<u8>, tx: &mpsc::SyncSender<Result<String, String>>) -> bool {
-    if line.is_empty() {
-        return true;
-    }
-    match String::from_utf8(std::mem::take(line)) {
-        Ok(text) => tx.send(Ok(text.trim_end_matches('\r').to_string())).is_ok(),
-        Err(_) => {
-            let _ = tx.send(Err("DuckDB printed text that is not UTF-8".to_string()));
-            false
-        }
-    }
-}
-
-fn read_capped(reader: impl Read) -> String {
-    let mut kept = Vec::new();
-    let mut limited = reader.take(MAX_STDERR as u64);
-    let _ = limited.read_to_end(&mut kept);
-    let mut rest = limited.into_inner();
-    let _ = std::io::copy(&mut rest, &mut std::io::sink());
-    String::from_utf8_lossy(&kept).into_owned()
-}
-
-/// The JSON of one result line without the array brackets and commas `-json` wraps rows in.
-fn unframe(line: &str) -> Option<&str> {
-    let mut text = line.trim();
-    if let Some(rest) = text.strip_prefix('[') {
-        if rest.is_empty() || rest.starts_with(['{', ']']) {
-            text = rest.trim_start();
-        }
-    }
-    if let Some(rest) = text.strip_suffix(']') {
-        if rest.is_empty() || rest.ends_with('}') {
-            text = rest.trim_end();
-        }
-    }
-    let text = text.strip_suffix(',').unwrap_or(text).trim();
-    (!text.is_empty()).then_some(text)
-}
-
-// ------------------------------------------------------------------------------------- values
-
-/// How a DuckDB column is brought back, from its type name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
-    /// BOOLEAN, the integers that fit 64 bits, VARCHAR: JSON already has the right form.
-    Native,
-    /// DECIMAL, DATE, INTERVAL, UUID, ENUM, ...: DuckDB's own text, exact.
-    Text,
-    /// HUGEINT, UBIGINT, UHUGEINT, BIGNUM: text, read back as a number when it fits 64 bits.
-    Hugeint,
-    /// FLOAT, DOUBLE: text, so NaN and infinity survive.
-    Float,
-    Time,
-    Timestamp,
-    TimestampTz,
-    Blob,
-    /// LIST, ARRAY, STRUCT, MAP, UNION: DuckDB's JSON text, parsed.
-    Nested,
-}
-
-fn kind_of(type_name: &str) -> Kind {
-    let t = type_name.trim().to_ascii_uppercase();
-    if t.ends_with(']')
-        || ["STRUCT(", "MAP(", "UNION(", "LIST("]
-            .iter()
-            .any(|p| t.starts_with(p))
-    {
-        return Kind::Nested;
-    }
-    let base = t.split('(').next().unwrap_or("").trim();
-    match base {
-        "BOOLEAN" | "BOOL" | "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "BIGINT" | "UTINYINT"
-        | "USMALLINT" | "UINTEGER" | "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" => {
-            Kind::Native
-        }
-        "HUGEINT" | "UHUGEINT" | "UBIGINT" | "BIGNUM" | "VARINT" => Kind::Hugeint,
-        "FLOAT" | "DOUBLE" | "REAL" | "FLOAT4" | "FLOAT8" => Kind::Float,
-        "TIME" => Kind::Time,
-        "TIMESTAMP" | "TIMESTAMP_S" | "TIMESTAMP_MS" | "TIMESTAMP_NS" | "DATETIME" => {
-            Kind::Timestamp
-        }
-        "TIMESTAMP WITH TIME ZONE" | "TIMESTAMPTZ" => Kind::TimestampTz,
-        "BLOB" | "BYTEA" | "BINARY" | "VARBINARY" => Kind::Blob,
-        _ => Kind::Text,
-    }
-}
-
-/// The select-list entry that brings column `name` back in the form [`decode`] reads.
-fn select_expr(name: &str, kind: Kind) -> String {
-    let c = format!("\"{name}\"");
-    match kind {
-        Kind::Native => c,
-        Kind::Float => format!(
-            "CASE WHEN {c} IS NULL THEN NULL WHEN isnan({c}) THEN 'NaN' WHEN isinf({c}) THEN CASE WHEN {c} > 0 THEN 'Infinity' ELSE '-Infinity' END ELSE CAST(CAST({c} AS DOUBLE) AS VARCHAR) END AS {c}"
-        ),
-        Kind::Blob => format!("to_base64({c}) AS {c}"),
-        Kind::Nested => format!("CAST(to_json({c}) AS VARCHAR) AS {c}"),
-        Kind::Text | Kind::Hugeint | Kind::Time | Kind::Timestamp | Kind::TimestampTz => {
-            format!("CAST({c} AS VARCHAR) AS {c}")
-        }
-    }
-}
-
-/// One cell, in the form the BigQuery backend writes the same type.
-fn decode(kind: Kind, value: &Value) -> Q {
-    let Some(text) = value.as_str() else {
-        return match value {
-            Value::Null => Q::Null,
-            other => Q::from(other),
-        };
-    };
-    match kind {
-        Kind::Native | Kind::Text | Kind::Blob => Q::Str(text.to_string()),
-        Kind::Hugeint => text
-            .parse::<i64>()
-            .map_or_else(|_| Q::Str(text.to_string()), Q::Int),
-        Kind::Float => match text.parse::<f64>() {
-            Ok(f) if f.is_finite() && !text.eq_ignore_ascii_case("nan") => Q::Float(f),
-            _ => Q::Str(text.to_string()),
-        },
-        Kind::Time => Q::Str(pad_fraction(text, 6)),
-        Kind::Timestamp => Q::Str(pad_fraction(&text.replacen(' ', "T", 1), 6)),
-        Kind::TimestampTz => Q::Str(utc_text(text)),
-        Kind::Nested => serde_json::from_str::<Value>(text)
-            .map_or_else(|_| Q::Str(text.to_string()), |v| Q::from(&v)),
-    }
-}
-
-/// Fractional seconds padded to `width` digits (a value with none is left alone).
-fn pad_fraction(text: &str, width: usize) -> String {
-    let Some(dot) = text.find('.') else {
-        return text.to_string();
-    };
-    let digits = text[dot + 1..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .count();
-    if digits == 0 || digits >= width {
-        return text.to_string();
-    }
-    let end = dot + 1 + digits;
-    format!(
-        "{}{}{}",
-        &text[..end],
-        "0".repeat(width - digits),
-        &text[end..]
-    )
-}
-
-/// `2024-01-01 00:00:00.5+00` as `2024-01-01T00:00:00.500000Z`; another offset, or infinity, as is.
-fn utc_text(text: &str) -> String {
-    let body = ["+00:00", "+00", "Z"]
-        .iter()
-        .find_map(|suffix| text.strip_suffix(suffix));
-    let Some(body) = body.filter(|b| b.contains(':')) else {
-        return text.to_string();
-    };
-    let body = body.replacen(' ', "T", 1);
-    let body = if body.contains('.') {
-        pad_fraction(&body, 6)
-    } else {
-        format!("{body}.000000")
-    };
-    format!("{body}Z")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn versions_are_read_from_the_cli_banner() {
-        assert_eq!(version_major("v1.1.3 19864453f7"), Some(1));
-        assert_eq!(version_major("1.2.0"), Some(1));
-        assert_eq!(version_major("v0.10.2 1601d94f94"), Some(0));
-        assert_eq!(version_major("v1.5.6 (Variegata) abc"), Some(1));
-        assert_eq!(version_major("duckdb"), None);
-        assert_eq!(version_major(""), None);
-    }
-
-    #[test]
-    fn json_rows_are_unframed_whatever_the_line_breaks() {
-        assert_eq!(unframe("[{\"a\":1},"), Some("{\"a\":1}"));
-        assert_eq!(unframe("{\"a\":2},"), Some("{\"a\":2}"));
-        assert_eq!(unframe("{\"a\":3}]"), Some("{\"a\":3}"));
-        assert_eq!(unframe("[{\"a\":4}]"), Some("{\"a\":4}"));
-        assert_eq!(unframe("{\"a\":[1,2]}"), Some("{\"a\":[1,2]}"));
-        assert_eq!(unframe("[]"), None);
-        assert_eq!(unframe("["), None);
-        assert_eq!(unframe("]"), None);
-        assert_eq!(unframe("  "), None);
-        assert_eq!(unframe("Error: boom"), Some("Error: boom"));
-    }
-
-    #[test]
-    fn duckdb_types_choose_how_a_column_is_read() {
-        for (name, kind) in [
-            ("INTEGER", Kind::Native),
-            ("BIGINT", Kind::Native),
-            ("VARCHAR", Kind::Native),
-            ("BOOLEAN", Kind::Native),
-            ("DECIMAL(18,3)", Kind::Text),
-            ("DATE", Kind::Text),
-            ("INTERVAL", Kind::Text),
-            ("UUID", Kind::Text),
-            ("HUGEINT", Kind::Hugeint),
-            ("UBIGINT", Kind::Hugeint),
-            ("DOUBLE", Kind::Float),
-            ("FLOAT", Kind::Float),
-            ("TIME", Kind::Time),
-            ("TIMESTAMP", Kind::Timestamp),
-            ("TIMESTAMP_NS", Kind::Timestamp),
-            ("TIMESTAMP WITH TIME ZONE", Kind::TimestampTz),
-            ("BLOB", Kind::Blob),
-            ("INTEGER[]", Kind::Nested),
-            ("INTEGER[3]", Kind::Nested),
-            ("STRUCT(a INTEGER, b VARCHAR)", Kind::Nested),
-            ("MAP(VARCHAR, INTEGER)", Kind::Nested),
-            ("ENUM('a', 'b')", Kind::Text),
-        ] {
-            assert_eq!(kind_of(name), kind, "{name}");
-        }
-    }
-
-    #[test]
-    fn cells_are_written_like_the_bigquery_backend_writes_them() {
-        let d = |kind, value: Value| decode(kind, &value);
-        assert_eq!(d(Kind::Native, json!(7)), Q::Int(7));
-        assert_eq!(d(Kind::Native, json!("ann")), Q::Str("ann".into()));
-        assert_eq!(d(Kind::Native, json!(true)), Q::Bool(true));
-        assert_eq!(d(Kind::Native, Value::Null), Q::Null);
-        assert_eq!(d(Kind::Text, json!("2.50")), Q::Str("2.50".into()));
-        assert_eq!(d(Kind::Hugeint, json!("12")), Q::Int(12));
-        assert_eq!(
-            d(Kind::Hugeint, json!("12345678901234567890123")),
-            Q::Str("12345678901234567890123".into())
-        );
-        assert_eq!(d(Kind::Float, json!("1.5")), Q::Float(1.5));
-        assert_eq!(d(Kind::Float, json!("1e+20")), Q::Float(1e20));
-        assert_eq!(d(Kind::Float, json!("NaN")), Q::Str("NaN".into()));
-        assert_eq!(
-            d(Kind::Float, json!("-Infinity")),
-            Q::Str("-Infinity".into())
-        );
-        assert_eq!(
-            d(Kind::Timestamp, json!("2024-01-02 03:04:05.5")),
-            Q::Str("2024-01-02T03:04:05.500000".into())
-        );
-        assert_eq!(
-            d(Kind::Timestamp, json!("2024-01-02 03:04:05")),
-            Q::Str("2024-01-02T03:04:05".into())
-        );
-        assert_eq!(
-            d(Kind::TimestampTz, json!("2024-01-02 03:04:05+00")),
-            Q::Str("2024-01-02T03:04:05.000000Z".into())
-        );
-        assert_eq!(
-            d(Kind::TimestampTz, json!("2024-01-02 03:04:05.25+00")),
-            Q::Str("2024-01-02T03:04:05.250000Z".into())
-        );
-        assert_eq!(
-            d(Kind::TimestampTz, json!("2024-01-02 03:04:05+02")),
-            Q::Str("2024-01-02 03:04:05+02".into())
-        );
-        assert_eq!(
-            d(Kind::TimestampTz, json!("infinity")),
-            Q::Str("infinity".into())
-        );
-        assert_eq!(
-            d(Kind::Time, json!("12:30:01.25")),
-            Q::Str("12:30:01.250000".into())
-        );
-        assert_eq!(d(Kind::Blob, json!("QUI=")), Q::Str("QUI=".into()));
-        assert_eq!(
-            d(Kind::Nested, json!("{\"a\":[1,2],\"b\":null}")),
-            Q::Map(vec![
-                ("a".into(), Q::List(vec![Q::Int(1), Q::Int(2)])),
-                ("b".into(), Q::Null)
-            ])
-        );
-    }
-
-    #[test]
-    fn every_column_kind_has_a_select_expression_that_keeps_its_name() {
-        for kind in [
-            Kind::Native,
-            Kind::Text,
-            Kind::Hugeint,
-            Kind::Float,
-            Kind::Time,
-            Kind::Timestamp,
-            Kind::TimestampTz,
-            Kind::Blob,
-            Kind::Nested,
-        ] {
-            let text = select_expr("c3", kind);
-            assert!(text.contains("\"c3\""), "{text}");
-            assert!(!text.contains('\n'));
-        }
-    }
-
-    #[test]
-    fn the_script_is_settings_markers_and_the_statement() {
-        let runner = DuckDbRunner::open(":memory:", Some(Path::new("cli-that-is-not-run")), 5.0);
-        // opening probes the CLI version, which does not exist here
-        assert!(runner.is_err());
-        let sandbox = scratch_folder().unwrap();
-        let runner = DuckDbRunner {
-            cli: PathBuf::from("duckdb"),
-            database: Some(PathBuf::from("/data/shop.duckdb")),
-            timeout: Duration::from_secs(5),
-            sandbox,
-            columns: Vec::new(),
-            notes: Vec::new(),
-        };
-        let script = runner.script("DESCRIBE SELECT 1;");
-        let lines: Vec<&str> = script.lines().collect();
-        assert!(lines[0].starts_with("SET temp_directory='"), "{script}");
-        assert!(script.contains("SET enable_external_access=false;"));
-        assert!(script.contains("SET autoinstall_known_extensions=false;"));
-        assert!(script.contains("SET autoload_known_extensions=false;"));
-        assert!(script.contains("SET default_null_order='nulls_first_on_asc_last_on_desc';"));
-        assert!(
-            script.find("lock_configuration").unwrap()
-                > script.find("enable_external_access").unwrap()
-        );
-        assert!(script.find(BEGIN).unwrap() < script.find("DESCRIBE").unwrap());
-        assert!(script.find("DESCRIBE").unwrap() < script.find(END).unwrap());
-        assert!(
-            script.lines().all(|l| !l.starts_with('.')),
-            "no dot command"
-        );
-        let args = runner.args();
-        let args: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.contains(&"-readonly".to_string()));
-        assert!(args.contains(&"-json".to_string()));
-        assert!(args.contains(&"-bail".to_string()));
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some(&*runner.database.as_ref().unwrap().to_string_lossy())
-        );
-        let memory = DuckDbRunner {
-            database: None,
-            ..runner
-        };
-        let args: Vec<String> = memory
-            .args()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            !args.contains(&"-readonly".to_string()),
-            "a transient database has nothing to protect"
-        );
-    }
-
-    #[test]
-    fn fractions_pad_to_microseconds() {
-        assert_eq!(pad_fraction("12:00:00.5", 6), "12:00:00.500000");
-        assert_eq!(pad_fraction("12:00:00", 6), "12:00:00");
-        assert_eq!(pad_fraction("12:00:00.123456789", 6), "12:00:00.123456789");
     }
 }

@@ -545,6 +545,7 @@ pub fn check_malloy(args: &CheckMalloyArgs) -> Outcome {
                 docs: args.docs.clone(),
                 malloy: Vec::new(),
                 warehouse: None,
+                duckdb_cli: None,
             };
             Some(kumosql_mcp::Project::new(pipeline, Arc::new(settings)))
         }

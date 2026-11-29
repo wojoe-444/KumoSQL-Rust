@@ -163,6 +163,7 @@ pub fn settings(f: &Fixture, snapshot: bool) -> Settings {
         docs: Vec::new(),
         malloy: Vec::new(),
         warehouse: None,
+        duckdb_cli: None,
     }
 }
 

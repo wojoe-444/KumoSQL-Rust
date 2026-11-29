@@ -7,7 +7,9 @@
 //! no sample), so the same call gives the same numbers. It follows the gate of `profile_table`:
 //! planned only without `project`, a free dry run with it, a capped run only with `run=true`, and a
 //! completed BigQuery run is saved outside the project so `check_query` can judge joins from it.
-//! Two local files inside the project folder (`left_file`, `right_file`) run at once, free.
+//! Two local files inside the project folder (`left_file`, `right_file`) run at once, free; so do two
+//! tables of a DuckDB database file inside the project folder (`duckdb`), read-only, through the
+//! optional `duckdb` command-line program.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -21,7 +23,7 @@ use crate::answer::{clip, Answer, Listing, ToolError};
 use crate::project::Project;
 use crate::registry::{boolean, integer, string, Args, Tool};
 use crate::sqltext::{quoted, DATA_NOTE};
-use crate::tools::profile::{local_executor, not_run, physical, refusal};
+use crate::tools::profile::{duckdb_executor, local_executor, not_run, physical, refusal};
 use crate::warehouse::{human, thousands};
 
 const MAX_KEYS: usize = 6;
@@ -39,8 +41,8 @@ pub fn tool() -> Tool {
 N:1, N:M), the share of rows that find a partner each way, the null-key share and, with split_by, where the unmatched rows are. The \
 whole population is counted. Like profile_table it is only planned unless you pass project: with project (and no run) BigQuery's free \
 dry run reports the estimated scan against the byte cap; with project and run=true it runs under that cap and the result is saved \
-outside the project, so check_query judges later joins of these tables from it. Two CSV/TSV/JSON files inside the project folder \
-(left_file, right_file) are free and run at once.",
+outside the project, so check_query judges later joins of these tables from it. Two CSV/TSV/JSON files (left_file, right_file) or two \
+tables of a DuckDB database (duckdb) inside the project folder are free and run at once (a DuckDB database needs the DuckDB command-line program).",
         properties: vec![
             ("left", string("The left table: a table of the project, project.dataset.table, or dataset.table (read in the project's default project).")),
             ("right", string("The right table, written the same way.")),
@@ -51,6 +53,7 @@ outside the project, so check_query judges later joins of these tables from it. 
             ("run", boolean("Actually run the query on BigQuery (needs project). Default false: dry run only.")),
             ("left_file", string("Instead of BigQuery: a CSV, TSV or JSON file inside the project folder holding the left table (free).")),
             ("right_file", string("With left_file: the file holding the right table.")),
+            ("duckdb", string("Instead: a DuckDB database file inside the project folder; left and right are tables of it (free, read-only).")),
         ],
         required: &["left", "right", "keys"],
         open_world: true,
@@ -539,6 +542,38 @@ fn physical_join(p: &Project, text: &str) -> Result<String, ToolError> {
     Ok(physical(p, value)?.0)
 }
 
+/// The join of two tables an executor holds, run at once (a local file or a DuckDB database).
+fn local_join(
+    executor: &mut dyn Executor,
+    left: &str,
+    right: &str,
+    pairs: &[(String, String)],
+    split: Option<(String, String)>,
+    top: i64,
+) -> Result<Answer, ToolError> {
+    let sql = build_sql(
+        &executor
+            .table_sql(left)
+            .map_err(|e| ToolError::new(e.to_string()))?,
+        &executor
+            .table_sql(right)
+            .map_err(|e| ToolError::new(e.to_string()))?,
+        pairs,
+        split.as_ref(),
+        top,
+    )
+    .join(" ");
+    let rows = executor.run(&sql).map_err(|e| {
+        ToolError::new(format!(
+            "could not profile the join: {}",
+            clip(&e.to_string(), 200)
+        ))
+        .with_next("Check the table names and key columns.")
+    })?;
+    let result = read_rows(&rows, left, right, pairs, split, top).map_err(ToolError::new)?;
+    Ok(result_answer(&result, "profiled", "local, free", None))
+}
+
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let pairs = parse_keys(args.str("keys").unwrap_or_default())?;
     let split = parse_split(args.str("split_by"))?;
@@ -549,8 +584,15 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let project = args.str("project").map(str::trim).unwrap_or("");
     let run_it = args.flag("run");
     let (left_file, right_file) = (args.str("left_file"), args.str("right_file"));
-    let local = left_file.is_some() || right_file.is_some();
-    if local && (left_file.is_none() || right_file.is_none()) {
+    let duck = args.str("duckdb");
+    let local = left_file.is_some() || right_file.is_some() || duck.is_some();
+    if duck.is_some() && (left_file.is_some() || right_file.is_some()) {
+        return Err(
+            ToolError::new("give left_file and right_file or duckdb, not both")
+                .with_next("Pass one of them."),
+        );
+    }
+    if duck.is_none() && local && (left_file.is_none() || right_file.is_none()) {
         return Err(ToolError::new("left_file and right_file go together")
             .with_next("Pass both files, or neither."));
     }
@@ -561,36 +603,23 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     if local && (!project.is_empty() || run_it) {
         return Err(ToolError::new(
-            "project and run are for BigQuery tables; local files are free and run at once",
+            "project and run are for BigQuery tables; local files and DuckDB databases are free and run at once",
         )
         .with_next("Leave project and run out."));
+    }
+    if let Some(database) = duck {
+        let (left, right) = (
+            args.str("left").unwrap_or_default().trim(),
+            args.str("right").unwrap_or_default().trim(),
+        );
+        let mut executor = duckdb_executor(p, database)?;
+        return local_join(&mut executor, left, right, &pairs, split, top);
     }
     if let (Some(lf), Some(rf)) = (left_file, right_file) {
         let mut executor = LocalExecutor::new();
         let left_name = local_executor(&mut executor, p, lf)?;
         let right_name = local_executor(&mut executor, p, rf)?;
-        let sql = build_sql(
-            &executor
-                .table_sql(&left_name)
-                .map_err(|e| ToolError::new(e.to_string()))?,
-            &executor
-                .table_sql(&right_name)
-                .map_err(|e| ToolError::new(e.to_string()))?,
-            &pairs,
-            split.as_ref(),
-            top,
-        )
-        .join(" ");
-        let rows = executor.run(&sql).map_err(|e| {
-            ToolError::new(format!(
-                "could not profile the join: {}",
-                clip(&e.to_string(), 200)
-            ))
-            .with_next("Check the key columns.")
-        })?;
-        let result = read_rows(&rows, &left_name, &right_name, &pairs, split, top)
-            .map_err(ToolError::new)?;
-        return Ok(result_answer(&result, "profiled", "local, free", None));
+        return local_join(&mut executor, &left_name, &right_name, &pairs, split, top);
     }
     let left = physical_join(p, args.str("left").unwrap_or_default())?;
     let right = physical_join(p, args.str("right").unwrap_or_default())?;

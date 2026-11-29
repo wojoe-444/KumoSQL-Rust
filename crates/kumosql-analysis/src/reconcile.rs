@@ -69,7 +69,7 @@ impl From<ProfileError> for ReconcileError {
     fn from(e: ProfileError) -> Self {
         match e {
             ProfileError::ByteCapExceeded(m) => ReconcileError::ByteCapExceeded(m),
-            ProfileError::Invalid(m) => ReconcileError::Invalid(m),
+            ProfileError::Invalid(m) | ProfileError::Stopped(m) => ReconcileError::Invalid(m),
         }
     }
 }

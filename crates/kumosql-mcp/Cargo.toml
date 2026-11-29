@@ -24,6 +24,7 @@ kumosql-types = { path = "../kumosql-types" }
 kumosql-prover = { path = "../kumosql-prover" }
 kumosql-pipeline = { path = "../kumosql-pipeline" }
 kumosql-analysis = { path = "../kumosql-analysis" }
+kumosql-duckdb = { path = "../kumosql-duckdb" }
 kumosql-rewrite = { path = "../kumosql-rewrite" }
 kumosql-assets = { path = "../kumosql-assets" }
 kumosql-bq = { path = "../kumosql-bq", default-features = false }
