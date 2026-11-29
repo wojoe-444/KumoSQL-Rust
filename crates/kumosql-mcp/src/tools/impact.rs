@@ -105,6 +105,11 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let result = assess_change(&p.pipeline, kind, &key, column.as_deref(), &[])
         .map_err(|e| ToolError::new(e.to_string()))?;
     let offset = args.offset();
+    let outside = super::boundary::readers(p, &key, column.as_deref());
+    let page_outside = outside
+        .as_ref()
+        .and_then(|readers| readers.as_ref().ok())
+        .is_some_and(|readers| readers.items.len() > result.affected.len());
 
     let mut affected = result.affected.clone();
     affected.sort_by(|a, b| {
@@ -166,7 +171,16 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         "max_depth",
         affected.iter().map(|a| a.distance).max().unwrap_or(0),
     );
-    answer.list("affected", Listing::page(&items, offset, PAGE).primary());
+    let affected_list = Listing::page(&items, if page_outside { 0 } else { offset }, PAGE);
+    answer.list(
+        "affected",
+        if page_outside {
+            affected_list
+        } else {
+            affected_list.primary()
+        },
+    );
+    super::boundary::impact(&mut answer, outside, offset, page_outside);
 
     let pairs: Vec<(String, String)> = result
         .unknown

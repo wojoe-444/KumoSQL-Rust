@@ -38,7 +38,9 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let key = p.need_table(args.str("table").unwrap_or_default())?;
     let readers = p.readers(&key);
     if !p.is_model(&key) {
-        return Ok(describe_source(p, &key, &readers, args.offset()));
+        let mut answer = describe_source(p, &key, &readers, args.offset());
+        super::boundary::describe(p, &key, &mut answer);
+        return Ok(answer);
     }
     let model = &p.pipeline.models[&key];
     let profile = p.profiles().get(&key);
@@ -234,6 +236,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if let Some(file) = p.file_of(&key) {
         answer.next(format!("Open {file} for its SQL."));
     }
+    super::boundary::describe(p, &key, &mut answer);
     Ok(answer)
 }
 

@@ -766,6 +766,104 @@ fn answer(reply: &Value) -> Value {
 }
 
 #[test]
+fn mcp_boundary_traces_outside_producers_and_lists_consumers() {
+    let env = Env::new();
+    env.project("proj");
+    env.write("schema.json", &json!({"p.raw.orders": {"id": "INT64", "amount": "FLOAT64", "status": "STRING"}, "p.landing.orders_feed": {"id": "INT64"}}).to_string());
+    env.write(
+        "proj/definitions/orders_feed.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"landing\", name: \"orders_feed\", columns: { id: \"key\" } }\n",
+    );
+    env.write(
+        "load_orders.sql",
+        "SELECT feed.id FROM p.landing.orders_feed AS feed\n",
+    );
+    env.write("load_feed.sql", "SELECT 7 AS id\n");
+    env.write("dash.sql", "SELECT total FROM p.analytics.order_totals\n");
+    env.write(
+        "boundary.yml",
+        "\
+producers:
+  - table: p.raw.orders
+    by: {kind: scheduled_query, id: load_orders}
+    sql: load_orders.sql
+  - table: p.landing.orders_feed
+    by: {kind: scheduled_query, id: load_feed}
+    sql: load_feed.sql
+consumers:
+  - {name: weekly_dashboard, kind: dashboard, sql: dash.sql}
+",
+    );
+    let (replies, run) = mcp_session(
+        &env,
+        &[
+            "mcp",
+            "proj",
+            "--offline",
+            "--warm-wait",
+            "30",
+            "--source-schema",
+            "schema.json",
+            "--boundary",
+            "boundary.yml",
+        ],
+        &[
+            initialize(),
+            call(2, "describe_table", json!({"table": "p.raw.orders"})),
+            call(
+                3,
+                "trace_column",
+                json!({"table": "p.raw.orders", "column": "id"}),
+            ),
+            call(
+                4,
+                "impact",
+                json!({"table": "p.analytics.order_totals", "column": "total"}),
+            ),
+            call(
+                5,
+                "impact",
+                json!({"table": "p.landing.orders_feed", "column": "id"}),
+            ),
+        ],
+    );
+    run.expect(0);
+    let table = answer(&replies[1]);
+    assert_eq!(
+        table["built_outside_the_project"],
+        "scheduled_query load_orders"
+    );
+    let trace = answer(&replies[2]);
+    assert_eq!(trace["counts"]["built_outside_the_project"], 2, "{trace}");
+    assert_eq!(
+        trace["outside_the_project"][1]["built_by"],
+        "scheduled_query load_feed"
+    );
+    let impact = answer(&replies[3]);
+    assert_eq!(impact["counts"]["outside_readers"], 1, "{impact}");
+    assert_eq!(
+        impact["readers_outside_project"][0]["name"],
+        "weekly_dashboard"
+    );
+    assert!(impact["safe_to_delete"]
+        .as_str()
+        .unwrap()
+        .starts_with("unknown"));
+    let producer_impact = answer(&replies[4]);
+    assert_eq!(
+        producer_impact["counts"]["outside_readers"], 1,
+        "{producer_impact}"
+    );
+    assert_eq!(
+        producer_impact["readers_outside_project"][0]["name"],
+        "scheduled_query load_orders"
+    );
+
+    env.run(&["mcp", "proj", "--offline", "--boundary", "missing.yml"])
+        .expect(2);
+}
+
+#[test]
 fn mcp_serves_job_sql_the_asset_index_rules_and_reconcile_results() {
     let env = Env::new();
     env.project("proj");

@@ -281,6 +281,9 @@ pub fn project_assets(p: &Project) -> Arc<Result<AssetIndex, String>> {
             None,
         )
         .map_err(|e| e.to_string())?;
+        if let Some(path) = &p.inputs.boundary {
+            ingest::ingest_boundary(&mut index, path).map_err(|e| e.to_string())?;
+        }
         ingest::rescan_references(&mut index).map_err(|e| e.to_string())?;
         Ok(index)
     })
