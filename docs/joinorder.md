@@ -1,6 +1,6 @@
 # Join ordering and cardinality
 
-The Rust join-order planner is a library in [`kumosql_analysis::joinorder`](../crates/kumosql-analysis/src/joinorder.rs). It estimates cardinalities and compares plans for supported inner and cross joins over plain tables.
+The join-order planner is available as [`kumosql::analysis::joinorder`](../crates/kumosql-analysis/src/joinorder.rs). It estimates cardinalities and compares plans for supported inner and cross joins over plain tables.
 
 1. Parse the SQL with `parse_join_query` to get relations, filters, equi-join edges, and residual predicates.
 2. Gather offline table statistics with `collect_statistics_with` or read them with `Statistics::load`. The versioned gzip format is shared with Python. Rust can also load its earlier JSON format.

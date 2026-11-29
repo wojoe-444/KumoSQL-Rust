@@ -1,22 +1,19 @@
 # KumoSQL-Rust documentation
 
-[Plain-language guide](../docs_simple/README.md) · [CLI reference](../README.md#the-kumosql-command-line) · [Workspace architecture](../ARCHITECTURE.md)
-
-[Getting started](getting-started.md) installs the Rust binary and walks through an offline proof, rewrite, local query, and project report.
+[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.2.0) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |
-| [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries, inspect the evidence, and apply checked cleanup rules |
-| [GoogleSQL evaluation and types](gsql-eval.md) | Evaluate SQL on local files and find the parser and type-inference libraries |
-| [Dataform repositories and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, review impact, and check definitions |
+| [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
+| [GoogleSQL evaluation and types](gsql-eval.md) | Parse SQL and evaluate queries on in-memory tables |
+| [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
-| [Running one query](query-runner.md) | Run a read-only query with BigQuery, local files, or DuckDB |
-| [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, compare tables, and explain expected differences |
-| [Local browser UI](ui.md) | Open a project, inspect results, and run a smoke test |
-| [MCP server](mcp-server.md) | Give an agent bounded, read-only answers about a project and its data |
-| [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find cross-project references, and plan table renames |
-| [Join ordering](joinorder.md) | Estimate join sizes and plan joins through the Rust library |
-| [Testing and benchmarks](testing.md) | Run the Rust workspace checks and find the shared prover canary |
+| [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
+| [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |
+| [Embedding MCP](mcp-server.md) | Expose bounded project-analysis tools over caller-owned streams |
+| [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
+| [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
+| [Testing and benchmarks](testing.md) | Run the Rust workspace checks and prover canary |
 
-The [upstream reference](upstream/README.md) contains the imported Python KumoSQL guides, diagrams, and benchmark history.
+The [Python reference archive](upstream/README.md) preserves historical guides and benchmarks for the separate Python implementation.

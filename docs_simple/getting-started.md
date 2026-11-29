@@ -1,13 +1,5 @@
-# Getting started
+# Get started
 
-Run `cargo install kumosql --locked`. After that, run `kumosql --help` to see what the tool can do.
+Run `cargo add kumosql@0.2` from your Rust project. Then use KumoSQL functions in your code. For example, `kumosql::prover::prove_equivalent` checks whether changing a SQL query preserves its result.
 
-Try this first. It asks whether two queries give the same result.
-
-```sh
-kumosql prove-sql-equivalent "SELECT 1 + 2 AS n" "SELECT 3 AS n"
-```
-
-You can use two SQL files in place of the quoted queries. If KumoSQL cannot decide, look at the reason it gives. If it gives conditions, check that they hold for your data.
-
-The [full getting-started guide](../docs/getting-started.md) shows how to run a query, open a sample project, or install from the source checkout.
+The [Rust getting-started guide](../docs/getting-started.md) has a complete example.

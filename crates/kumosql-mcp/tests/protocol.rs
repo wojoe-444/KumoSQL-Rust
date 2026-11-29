@@ -1,10 +1,8 @@
-//! JSON-RPC 2.0 framing over stdio: initialize, tools/list, tools/call, resources, errors, and the
-//! binary end to end (stdout carries only JSON-RPC; logs go to stderr).
+//! JSON-RPC 2.0 framing over caller-provided streams, including a project loaded by the session.
 
 mod common;
 
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Write;
 
 use kumosql_analysis::data_profile::{self, LocalExecutor, ProfileOptions};
 use kumosql_mcp::{Server, Session};
@@ -275,57 +273,27 @@ fn a_server_without_a_project_says_so() {
 }
 
 #[test]
-fn the_binary_speaks_json_rpc_on_stdout_and_logs_on_stderr() {
+fn serve_loads_a_project_and_writes_only_json_rpc_to_the_output_stream() {
     let f = common::fixture();
     let before = common::snapshot_tree(f.root());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kumosql-mcp"))
-        .arg(f.root())
-        .arg("--source-schema")
-        .arg(f.source_schema())
-        .arg("--cache-dir")
-        .arg(f.cache())
-        .arg("--profiles")
-        .arg(f.profiles())
-        .arg("--warm-wait")
-        .arg("60")
-        .arg("--offline")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        for message in [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_tables", "arguments": {}}}),
-            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "trace_column", "arguments": {"table": "region_totals", "column": "total"}}}),
-        ] {
-            writeln!(stdin, "{message}").unwrap();
-        }
+    let session = Session::new(common::settings(&f, false), common::options(&f));
+    let mut input = Vec::new();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_tables", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "trace_column", "arguments": {"table": "region_totals", "column": "total"}}}),
+    ] {
+        writeln!(input, "{message}").unwrap();
     }
-    drop(child.stdin.take()); // the server ends when its input closes
-    let mut stdout = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .unwrap();
-    let mut stderr = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    let replies: Vec<Value> = stdout
+    let mut output = Vec::new();
+    kumosql_mcp::serve(&Server::new(session), input.as_slice(), &mut output).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let replies: Vec<Value> = output
         .lines()
-        .map(|l| serde_json::from_str(l).expect("only JSON-RPC on stdout"))
+        .map(|line| serde_json::from_str(line).expect("only JSON-RPC on the output stream"))
         .collect();
-    assert_eq!(replies.len(), 3, "{stdout}");
+    assert_eq!(replies.len(), 3, "{output}");
     assert!(replies.iter().all(|r| r["jsonrpc"] == "2.0"));
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "kumosql");
     let list: Value =
@@ -334,11 +302,6 @@ fn the_binary_speaks_json_rpc_on_stdout_and_logs_on_stderr() {
     let trace: Value =
         serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(trace["sources"][0], "acme.raw.orders.amount");
-    assert!(stderr.contains("index ready"), "{stderr}");
-    assert!(
-        stderr.lines().all(|l| l.starts_with("kumosql mcp:")),
-        "{stderr}"
-    );
     assert_eq!(
         common::snapshot_tree(f.root()),
         before,

@@ -1,11 +1,5 @@
-# Connect an agent
+# Connect an agent from your application
 
-The KumoSQL MCP server lets an agent ask questions such as “What produces this column?” or “What reads this table?” Give it the project folder you want it to examine.
+KumoSQL includes an optional library for applications that speak the Model Context Protocol. It can answer questions about a project, such as where a column comes from or what depends on a table.
 
-```sh
-kumosql mcp path/to/project --offline
-```
-
-Configure that command in your MCP client. If the agent says part of the data is outside its view, you can give the server job SQL or a saved asset index so it can look further.
-
-The [full server guide](../docs/mcp-server.md) includes a client configuration and a list of tools for common questions.
+See [embedding MCP](../docs/mcp-server.md) to enable the feature and connect it to your application's input and output.
