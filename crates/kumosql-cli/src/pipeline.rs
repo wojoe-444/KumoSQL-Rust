@@ -8,8 +8,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Map, Value};
 
 use crate::common::{
-    emit, emit_json, fail, json_text, load_pipeline, pairs, read_json, read_text, split_list,
-    workspace, Failure, OrFail, Outcome, GATE, OK,
+    emit, emit_json, fail, json_text, load_pipeline, pairs, read_json, read_text, source_schema,
+    split_list, workspace, Failure, OrFail, Outcome, GATE, OK,
 };
 
 // ---------------------------------------------------------------------------------- scopes (shared)
@@ -259,16 +259,6 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
     if !(0.0..=1.0).contains(&args.similarity) {
         return Err(fail("--similarity must be between 0 and 1"));
     }
-    let root = match (&args.root, &args.git) {
-        (Some(root), None) => root.clone(),
-        (None, Some(url)) => {
-            use kumosql_pipeline::git_repo;
-            let remote = git_repo::parse_remote(url).or_fail("--git")?;
-            let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
-            git_repo::sync(&remote, branch.as_deref(), args.refresh).or_fail("--git")?
-        }
-        _ => return Err(fail("give either a project folder or --git URL")),
-    };
     // the same checks, and messages, as the agent server: a bad file fails before any work
     let boundary_spec = match &args.boundary {
         Some(path) => Some(
@@ -277,7 +267,19 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         ),
         None => None,
     };
-    let mut pipeline = load_pipeline(&root, args.source_schema.as_deref())?;
+    let mut pipeline = match (&args.root, &args.git) {
+        (Some(root), None) => load_pipeline(root, args.source_schema.as_deref())?,
+        (None, Some(url)) => {
+            use kumosql_pipeline::{git_repo, LoadOptions};
+            let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
+            let options = LoadOptions::with_schema(source_schema(args.source_schema.as_deref())?);
+            let (pipeline, _) =
+                git_repo::load_from_git(url, branch.as_deref(), args.refresh, &options)
+                    .or_fail("--git")?;
+            pipeline
+        }
+        _ => return Err(fail("give either a project folder or --git URL")),
+    };
     if !args.job_sql.is_empty() {
         pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &args.job_sql)
             .map_err(|e| fail(format!("--job-sql: {e}")))?;

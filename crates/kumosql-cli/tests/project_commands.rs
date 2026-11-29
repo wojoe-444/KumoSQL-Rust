@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Env, ORDERS, SETTINGS};
+use common::{mcp_session, Env, ORDERS, SETTINGS};
 use serde_json::json;
 
 // ---------------------------------------------------------------------------------- pipeline-report
@@ -74,6 +74,73 @@ fn pipeline_report_includes_duplicates_and_honors_thresholds() {
 
     env.run(&["pipeline-report", "copies", "--similarity", "NaN"])
         .expect(2);
+}
+
+#[test]
+fn project_report_and_mcp_read_git_objects_and_refresh() {
+    use kumosql_pipeline::git_repo::git;
+
+    let env = Env::new();
+    let repo = env.project("remote");
+    let git = |args: &[&str]| git(args, Some(&repo), None).unwrap();
+    let commit = |message| {
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            message,
+        ]);
+    };
+    git(&["init", "-qb", "parity"]);
+    commit("Install Dataform fixture");
+    let repo = repo.to_str().unwrap();
+    let report = env.run(&["pipeline-report", "--git", repo, "--branch", "parity"]);
+    report.expect(0);
+    assert_eq!(report.json()["models"], 3);
+
+    env.write(
+        "remote/definitions/new_model.sqlx",
+        "config { type: \"view\" }\nSELECT 1 AS id\n",
+    );
+    commit("Add a model");
+
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "list_tables", "arguments": {"name_contains": "new_model"}
+    }});
+    let (answers, run) = mcp_session(
+        &env,
+        &[
+            "mcp",
+            "--git",
+            repo,
+            "--branch",
+            "parity",
+            "--refresh",
+            "--offline",
+            "--warm-wait",
+            "30",
+        ],
+        &[request],
+    );
+    run.expect(0);
+    assert_eq!(answers[0]["result"]["isError"], false, "{answers:?}");
+    let body: serde_json::Value =
+        serde_json::from_str(answers[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["counts"]["matches"], 1, "{body:?}");
+    assert!(body["tables"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("analytics.new_model | "));
+
+    let cached = env.run(&["pipeline-report", "--git", repo, "--branch", "parity"]);
+    cached.expect(0);
+    assert_eq!(cached.json()["models"], 4);
 }
 
 #[test]
