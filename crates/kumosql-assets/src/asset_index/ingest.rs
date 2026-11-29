@@ -1607,10 +1607,10 @@ pub fn rebuild_observed_edges(index: &mut AssetIndex) -> Result<(), IngestError>
             kind: String::new(),
         });
         if let Some(at) = at {
-            if group.first.as_ref().map_or(true, |f| at < *f) {
+            if group.first.as_ref().is_none_or(|f| at < *f) {
                 group.first = Some(at.clone());
             }
-            if group.last.as_ref().map_or(true, |l| at > *l) {
+            if group.last.as_ref().is_none_or(|l| at > *l) {
                 group.last = Some(at);
             }
         }

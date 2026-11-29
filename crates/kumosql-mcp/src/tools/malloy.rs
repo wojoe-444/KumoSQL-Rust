@@ -198,7 +198,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let rows: Vec<J> = report
         .findings
         .iter()
-        .filter(|f| wanted.map_or(true, |w| f.status == w))
+        .filter(|f| wanted.is_none_or(|w| f.status == w))
         .map(|f| {
             let mut row = crate::obj! {
                 "check" => f.check.as_str(),

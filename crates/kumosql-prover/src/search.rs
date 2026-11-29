@@ -732,9 +732,7 @@ pub(crate) fn generate(
         for s in pending {
             let ready = s.foreign_keys.iter().all(|fk| {
                 let parent = resolve_spec(specs, &fk.parent);
-                parent.map_or(true, |p| {
-                    p.name == s.name || order.iter().any(|o| o.name == p.name)
-                })
+                parent.is_none_or(|p| p.name == s.name || order.iter().any(|o| o.name == p.name))
             });
             if ready {
                 order.push(s);

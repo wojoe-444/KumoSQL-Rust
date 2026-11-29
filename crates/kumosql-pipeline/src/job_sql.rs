@@ -649,7 +649,7 @@ fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, V
         ("error_result", &["status", "errorResult"]),
     ];
     for (key, path) in pairs {
-        if out.get(key).map_or(true, |v| v.is_null() || v == "") {
+        if out.get(key).is_none_or(|v| v.is_null() || v == "") {
             if let Some(v) = get(path) {
                 out.insert(key.to_string(), v);
             }

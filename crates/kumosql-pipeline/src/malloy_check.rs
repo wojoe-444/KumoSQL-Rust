@@ -1356,7 +1356,7 @@ fn available(source: &Source, names: &BTreeSet<String>) -> BTreeSet<String> {
     let excepted = words(source, "except").unwrap_or_default();
     names
         .iter()
-        .filter(|n| !excepted.contains(*n) && accepted.as_ref().map_or(true, |a| a.contains(*n)))
+        .filter(|n| !excepted.contains(*n) && accepted.as_ref().is_none_or(|a| a.contains(*n)))
         .cloned()
         .collect()
 }
@@ -2532,7 +2532,7 @@ fn columns_left(models: &Models, index: usize, columns: &HashSet<String>) -> Has
             .iter()
             .map(|w| w.to_lowercase())
             .collect();
-        left.retain(|c| !excepted.contains(c) && accepted.as_ref().map_or(true, |a| a.contains(c)));
+        left.retain(|c| !excepted.contains(c) && accepted.as_ref().is_none_or(|a| a.contains(c)));
     }
     left
 }
@@ -2590,7 +2590,7 @@ fn paths(tokens: &[Token], joins: &BTreeMap<String, Join>) -> Vec<(String, Strin
 }
 
 fn path(tokens: &[&Token]) -> Option<Vec<String>> {
-    if tokens.is_empty() || tokens.len() % 2 == 0 {
+    if tokens.is_empty() || tokens.len().is_multiple_of(2) {
         return None;
     }
     let mut parts = Vec::new();

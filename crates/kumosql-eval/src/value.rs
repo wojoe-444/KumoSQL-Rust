@@ -792,7 +792,7 @@ pub(crate) fn format_date(d: &NaiveDate) -> String {
 fn fraction(micros: u32) -> String {
     if micros == 0 {
         String::new()
-    } else if micros % 1000 == 0 {
+    } else if micros.is_multiple_of(1000) {
         format!(".{:03}", micros / 1000)
     } else {
         format!(".{micros:06}")

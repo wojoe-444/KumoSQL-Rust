@@ -49,7 +49,7 @@ fn is_query_shaped(query: &Query) -> bool {
         && query
             .with
             .as_ref()
-            .map_or(true, |w| w.ctes.iter().all(|c| is_query_shaped(&c.query)))
+            .is_none_or(|w| w.ctes.iter().all(|c| is_query_shaped(&c.query)))
 }
 
 /// Require exactly one read-only `SELECT` statement (CTEs, subqueries, set operations and pipe

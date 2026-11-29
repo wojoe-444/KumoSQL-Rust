@@ -448,7 +448,7 @@ pub fn find_field(view: &WorkbookView, query: &str, datasource: Option<&str>) ->
             candidates.push((ds.caption.clone(), item.clone()));
         }
     }
-    if ds_filter.as_deref().map_or(true, |f| f == "parameters") {
+    if ds_filter.as_deref().is_none_or(|f| f == "parameters") {
         for p in &view.parameters {
             candidates.push((
                 tableau::PARAMETERS.to_string(),
@@ -541,7 +541,7 @@ pub fn find_field(view: &WorkbookView, query: &str, datasource: Option<&str>) ->
             let mut via: Option<Vec<String>> = None;
             for used in &uses {
                 if let Some(path) = reached(used).get(&key) {
-                    if via.as_ref().map_or(true, |v| path.len() < v.len()) {
+                    if via.as_ref().is_none_or(|v| path.len() < v.len()) {
                         via = Some(path.clone());
                     }
                 }
@@ -714,7 +714,7 @@ pub fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

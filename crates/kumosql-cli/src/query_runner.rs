@@ -583,17 +583,17 @@ pub fn decode_sql(data: &[u8]) -> Option<String> {
     } else if data.starts_with(&[0xFF, 0xFE]) || data.starts_with(&[0xFE, 0xFF]) {
         // what Windows PowerShell 5.1 writes by default
         let little = data[0] == 0xFF;
-        let body = &data[2..];
-        if body.len() % 2 != 0 {
+        let (pairs, remainder) = data[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
             return None;
         }
-        let units: Vec<u16> = body
-            .chunks_exact(2)
-            .map(|p| {
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|&pair| {
                 if little {
-                    u16::from_le_bytes([p[0], p[1]])
+                    u16::from_le_bytes(pair)
                 } else {
-                    u16::from_be_bytes([p[0], p[1]])
+                    u16::from_be_bytes(pair)
                 }
             })
             .collect();
@@ -2266,7 +2266,7 @@ fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

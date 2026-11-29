@@ -1095,7 +1095,7 @@ fn is_float_text(text: &str) -> bool {
     let mantissa_ok = digits > 0
         && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
         && mantissa.matches('.').count() <= 1;
-    let exponent_ok = exponent.map_or(true, |e| {
+    let exponent_ok = exponent.is_none_or(|e| {
         let digits = e.strip_prefix(['+', '-']).unwrap_or(e);
         all_digits(digits)
     });

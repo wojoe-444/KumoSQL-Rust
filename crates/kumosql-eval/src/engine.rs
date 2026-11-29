@@ -516,7 +516,7 @@ impl<'d> Compiler<'d> {
                             && *col == r.slot
                             && fields.len() >= prefix.len()
                             && fields[..prefix.len()] == prefix[..]
-                            && best.map_or(true, |(p, _, _)| prefix.len() > p.len())
+                            && best.is_none_or(|(p, _, _)| prefix.len() > p.len())
                         {
                             best = Some((prefix, *slot, item_type));
                         }
@@ -2129,7 +2129,7 @@ impl<'d> Compiler<'d> {
                     && *s == star.slot
                     && star.fields.len() >= fields.len()
                     && star.fields[..fields.len()] == fields[..]
-                    && best.map_or(true, |(p, _, _)| fields.len() > p.len())
+                    && best.is_none_or(|(p, _, _)| fields.len() > p.len())
                 {
                     best = Some((fields, *slot, t));
                 }
@@ -3112,7 +3112,7 @@ impl<'d> Compiler<'d> {
                     }
                     if !hit && side_left {
                         let mut row = lrow.clone();
-                        row.extend(std::iter::repeat(Value::Null).take(right_width));
+                        row.extend(std::iter::repeat_n(Value::Null, right_width));
                         out.push(emit(row, false)?);
                     }
                 }
@@ -3133,15 +3133,14 @@ impl<'d> Compiler<'d> {
                 }
                 if !hit && side_left {
                     let mut row = lrow.clone();
-                    row.extend(std::iter::repeat(Value::Null).take(right_width));
+                    row.extend(std::iter::repeat_n(Value::Null, right_width));
                     out.push(emit(row, false)?);
                 }
             }
             if side_right {
                 for (j, rrow) in rrows.into_iter().enumerate() {
                     if !matched_right[j] {
-                        let mut row: Row =
-                            std::iter::repeat(Value::Null).take(left_width).collect();
+                        let mut row: Row = std::iter::repeat_n(Value::Null, left_width).collect();
                         row.extend(rrow);
                         out.push(emit(row, true)?);
                     }

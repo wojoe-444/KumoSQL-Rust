@@ -819,7 +819,7 @@ pub fn collect_statistics_with(
                 }
             }
             if let Some((last, _)) = rest.last() {
-                if bounds.last().map_or(true, |b| b.key() != last.key()) {
+                if bounds.last().is_none_or(|b| b.key() != last.key()) {
                     bounds.push(last.clone());
                 }
             }

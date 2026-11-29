@@ -1882,7 +1882,7 @@ fn format_once(
     let mut position = 0;
     for (index, (start, end, roles)) in pieces.iter().enumerate() {
         let gap = &sql[position..*start];
-        allowed.extend(std::iter::repeat(false).take(significant(gap)));
+        allowed.extend(std::iter::repeat_n(false, significant(gap)));
         emit_gap(&mut out, gap, index == 0, false, flags);
         let statement_tokens: Vec<Token> = tokenize_with_trivia(&sql[*start..*end])?;
         match roles {
@@ -1894,7 +1894,7 @@ fn format_once(
             }
             None => {
                 out.push_str(&sql[*start..*end]);
-                allowed.extend(std::iter::repeat(false).take(significant(&sql[*start..*end])));
+                allowed.extend(std::iter::repeat_n(false, significant(&sql[*start..*end])));
             }
         }
         position = *end;

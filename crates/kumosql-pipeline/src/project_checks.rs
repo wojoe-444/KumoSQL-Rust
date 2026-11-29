@@ -414,7 +414,7 @@ pub fn summarize_checks(pipeline: &Pipeline, wanted: Option<&str>) -> Vec<CheckS
 pub fn summarize_findings(items: &[Finding], wanted: Option<&str>) -> Vec<CheckSummary> {
     CHECKS
         .iter()
-        .filter(|(code, _, _)| wanted.map_or(true, |w| w == *code))
+        .filter(|(code, _, _)| wanted.is_none_or(|w| w == *code))
         .filter_map(|(code, what, fix)| {
             let about: Vec<&Finding> = items.iter().filter(|i| i.check == *code).collect();
             if about.is_empty() {

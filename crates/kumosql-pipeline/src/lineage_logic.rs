@@ -650,7 +650,7 @@ impl<'a> Reader<'a> {
                         && only.alias().eq_ignore_ascii_case(name)
                         && self
                             .source_names(select, &only)
-                            .map_or(true, |n| !n.iter().any(|c| c.eq_ignore_ascii_case(name)))
+                            .is_none_or(|n| !n.iter().any(|c| c.eq_ignore_ascii_case(name)))
                     {
                         return None;
                     }

@@ -60,7 +60,7 @@ fn closed_select(s: &Select) -> bool {
             t.joins.is_empty()
                 && matches!(&t.relation, TableFactor::Derived { subquery, sample: None, .. } if is_closed(subquery))
         })
-        && s.where_clause.as_ref().map_or(true, closed_expr)
+        && s.where_clause.as_ref().is_none_or(closed_expr)
 }
 
 fn closed_set_expr(b: &SetExpr) -> bool {

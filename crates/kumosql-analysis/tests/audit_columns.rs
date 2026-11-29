@@ -27,7 +27,7 @@ fn load(
     let amounts: BTreeMap<i64, f64> = amounts.iter().cloned().collect();
     let rows: Vec<Record> = (1..=n)
         .map(|i| {
-            let stamped = stamp_rows.map_or(true, |s| s.contains(&i));
+            let stamped = stamp_rows.is_none_or(|s| s.contains(&i));
             let loaded = format!("2026-11-{:02} 03:00:00", if stamped { day } else { 2 });
             [
                 ("id".to_string(), json!(i)),

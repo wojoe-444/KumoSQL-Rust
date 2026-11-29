@@ -516,7 +516,7 @@ pub fn timeline(notebook: &Notebook, options: &TimelineOptions) -> Result<Timeli
     let total = entries.len();
     let shown: Vec<Entry> = entries
         .into_iter()
-        .filter(|e| chosen.as_ref().map_or(true, |c| c.contains(&e.cell)))
+        .filter(|e| chosen.as_ref().is_none_or(|c| c.contains(&e.cell)))
         .filter(|e| !options.errors_only || e.outputs.iter().any(|o| o.kind == "error"))
         .collect();
     let selected =

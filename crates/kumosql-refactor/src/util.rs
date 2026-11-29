@@ -177,7 +177,7 @@ pub fn close_match<'a>(word: &str, candidates: &'a [String]) -> Option<&'a Strin
     let mut best: Option<(f64, &String)> = None;
     for candidate in candidates {
         let score = similarity(word, candidate);
-        if score >= 0.6 && best.map_or(true, |(s, c)| score > s || (score == s && candidate > c)) {
+        if score >= 0.6 && best.is_none_or(|(s, c)| score > s || (score == s && candidate > c)) {
             best = Some((score, candidate));
         }
     }

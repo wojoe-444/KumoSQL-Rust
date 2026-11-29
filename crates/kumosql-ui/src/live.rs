@@ -742,9 +742,9 @@ pub fn parse_job_history(text: &str, filename: &str) -> Result<Vec<Value>, Strin
                 map.insert(key.into(), value);
             }
         }
-        let missing = map.get("destination").map_or(true, |d| {
-            d.is_null() || d.as_str().is_some_and(str::is_empty)
-        });
+        let missing = map
+            .get("destination")
+            .is_none_or(|d| d.is_null() || d.as_str().is_some_and(str::is_empty));
         if missing {
             if let Some(table) = map
                 .get("destination_table")

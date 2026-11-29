@@ -1608,7 +1608,7 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
     let explicit_width = sqlutil::single_select(&plain_query)
         .filter(|s| !s.projection.iter().any(SelectItem::is_star))
         .map(|s| s.projection.len());
-    if !names.is_empty() && explicit_width.map_or(true, |w| w == names.len()) {
+    if !names.is_empty() && explicit_width.is_none_or(|w| w == names.len()) {
         let items = names
             .iter()
             .map(|n| item(column(&model_name, n), None))

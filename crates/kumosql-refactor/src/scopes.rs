@@ -1549,7 +1549,7 @@ pub fn discover_fields(
         seen.entry((2, name.to_string()))
             .or_insert_with(|| (kind.to_string(), Vec::new()));
     }
-    if pipeline.is_some() && profiles.map_or(true, |p| p.is_empty()) {
+    if pipeline.is_some() && profiles.is_none_or(|p| p.is_empty()) {
         for name in PROFILE_FIELDS {
             let kind = if matches!(*name, "grain_keys" | "columns" | "row_filters") {
                 "list"

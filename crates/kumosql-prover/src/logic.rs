@@ -988,7 +988,7 @@ impl<'f> Solver<'f> {
                 };
             }
             let slot = &mut d[from][to];
-            if slot.map_or(true, |cur| less(weight, cur)) {
+            if slot.is_none_or(|cur| less(weight, cur)) {
                 *slot = Some(weight);
             }
         }
@@ -1003,7 +1003,7 @@ impl<'f> Solver<'f> {
                     } else {
                         sum
                     };
-                    if d[i][j].map_or(true, |cur| less(sum, cur)) {
+                    if d[i][j].is_none_or(|cur| less(sum, cur)) {
                         d[i][j] = Some(sum);
                     }
                 }

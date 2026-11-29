@@ -111,7 +111,7 @@ fn exact_count(q: &JoinQuery, full: &Statistics, subset: &BTreeSet<String>) -> f
                 .sample
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| pass.as_ref().map_or(true, |p| p[*i]))
+                .filter(|(i, _)| pass.as_ref().is_none_or(|p| p[*i]))
                 .map(|(_, r)| r)
                 .collect();
             (a.clone(), kept)

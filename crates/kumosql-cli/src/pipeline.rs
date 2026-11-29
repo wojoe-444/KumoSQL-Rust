@@ -249,7 +249,7 @@ fn apply_scope(report: &mut Value, name: &str, keys: &BTreeSet<String>) {
         rows.retain(|row| {
             row.get("node")
                 .and_then(Value::as_str)
-                .map_or(true, |m| keys.contains(m))
+                .is_none_or(|m| keys.contains(m))
         });
     }
     report["scope"] = json!({"name": name, "models": keys});
@@ -403,7 +403,7 @@ fn add_duplicate_sections(
 ) {
     use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
 
-    let in_scope = |model: &str| scope.map_or(true, |keys| keys.contains(model));
+    let in_scope = |model: &str| scope.is_none_or(|keys| keys.contains(model));
     let duplicates: Vec<Value> = duplicate_selects(pipeline, args.min_nodes)
         .into_iter()
         .filter(|group| group.occurrences.iter().any(|o| in_scope(&o.model)))

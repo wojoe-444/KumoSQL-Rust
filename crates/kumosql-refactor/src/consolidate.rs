@@ -147,7 +147,7 @@ fn check_models(
         });
     }
     for key in members {
-        if readers.get(key).map_or(true, BTreeSet::is_empty) {
+        if readers.get(key).is_none_or(BTreeSet::is_empty) {
             return Err(ConsolidationError::new(format!(
                 "nothing reads {key}, so there is nothing to fold it into"
             )));

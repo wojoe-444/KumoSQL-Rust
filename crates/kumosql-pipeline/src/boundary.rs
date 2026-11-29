@@ -748,9 +748,8 @@ impl Boundary {
                     let read = crate::malloy::read_malloy(&text, &BTreeMap::new());
                     let hit = read.sources.iter().find(|s| {
                         s.table.as_deref().is_some_and(|t| matches_table(t, key))
-                            && column.map_or(true, |c| {
-                                s.columns.iter().any(|x| x.eq_ignore_ascii_case(c))
-                            })
+                            && column
+                                .is_none_or(|c| s.columns.iter().any(|x| x.eq_ignore_ascii_case(c)))
                     });
                     if let Some(source) = hit {
                         out.items.push(OutsideReader {
@@ -770,7 +769,7 @@ impl Boundary {
                     }
                     continue;
                 }
-                if word(&text, &short) && column.map_or(true, |c| word(&text, c)) {
+                if word(&text, &short) && column.is_none_or(|c| word(&text, c)) {
                     out.items.push(OutsideReader {
                         consumer: consumer.name.clone(),
                         kind: consumer.kind.clone(),

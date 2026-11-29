@@ -679,7 +679,7 @@ impl Evaluator<'_> {
                         }
                         if !hit {
                             let mut row = strip(l);
-                            row.extend(std::iter::repeat(Value::Null).take(rw));
+                            row.extend(std::iter::repeat_n(Value::Null, rw));
                             out.push(row);
                         }
                     }

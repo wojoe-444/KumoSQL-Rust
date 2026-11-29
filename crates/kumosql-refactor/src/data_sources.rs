@@ -315,7 +315,7 @@ fn prune_rows(ws: &Workspace, context: &str) {
             entry.get("context").and_then(Value::as_str) == Some(context)
                 && at.is_some()
                 && expires.is_some_and(|e| now < e)
-                && sources.get(&stem).map_or(true, |source| {
+                && sources.get(&stem).is_none_or(|source| {
                     entry.get("query").and_then(Value::as_str) == Some(&query_hash(source))
                         && at.is_some_and(|at| now < at + cache_seconds(ws, source))
                 })
