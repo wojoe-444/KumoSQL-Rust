@@ -2287,7 +2287,7 @@ impl<'a> Parser<'a> {
         &self,
         left: TableFactor,
         right: TableFactor,
-        on: Expr,
+        mut on: Expr,
         anti: bool,
     ) -> Result<TableFactor> {
         fn relation_name(factor: &TableFactor) -> Option<&Ident> {
@@ -2300,6 +2300,15 @@ impl<'a> Parser<'a> {
                 _ => None,
             }
         }
+        fn relation_columns(factor: &TableFactor) -> Option<Vec<String>> {
+            let TableFactor::Derived { subquery, .. } = factor else {
+                return None;
+            };
+            match &subquery.body {
+                SetExpr::Select(select) if select.select_as.is_none() => subquery.output_names(),
+                _ => None,
+            }
+        }
         let (Some(left_name), Some(right_name)) = (relation_name(&left), relation_name(&right))
         else {
             return Err(self.error("a semi or anti join needs named relations"));
@@ -2309,13 +2318,39 @@ impl<'a> Parser<'a> {
         }
         let name = left_name.clone();
         struct JoinScope<'a> {
-            names: [&'a str; 2],
+            names: [&'a Ident; 2],
+            columns: [Option<Vec<String>>; 2],
             valid: bool,
+        }
+        impl JoinScope<'_> {
+            fn owner(&self, column: &str) -> Option<&Ident> {
+                let [Some(left), Some(right)] = &self.columns else {
+                    return None;
+                };
+                let count = |names: &[String]| {
+                    names
+                        .iter()
+                        .filter(|name| name.eq_ignore_ascii_case(column))
+                        .count()
+                };
+                match (count(left), count(right)) {
+                    (1, 0) => Some(self.names[0]),
+                    (0, 1) => Some(self.names[1]),
+                    _ => None,
+                }
+            }
         }
         impl Visitor for JoinScope<'_> {
             fn visit_expr(&mut self, expr: &Expr) {
                 if let Some(parts) = expr.column_parts() {
-                    self.valid &= matches!(parts.as_slice(), [qualifier, _] if self.names.iter().any(|name| name.eq_ignore_ascii_case(qualifier)));
+                    self.valid &= match parts.as_slice() {
+                        [column] => self.owner(column).is_some(),
+                        [qualifier, _] => self
+                            .names
+                            .iter()
+                            .any(|name| name.value.eq_ignore_ascii_case(qualifier)),
+                        _ => false,
+                    };
                 }
             }
 
@@ -2323,18 +2358,26 @@ impl<'a> Parser<'a> {
                 self.valid = false;
             }
         }
-        // Moving ON into EXISTS creates an inner scope. Require explicit references so a
-        // right-side column cannot take precedence over an originally ambiguous name.
+        // Moving ON into EXISTS creates an inner scope. Resolve unqualified names only when
+        // both projections establish exactly one owner, then qualify them before moving ON.
         let mut scope = JoinScope {
-            names: [&left_name.value, &right_name.value],
+            names: [left_name, right_name],
+            columns: [relation_columns(&left), relation_columns(&right)],
             valid: true,
         };
         walk_expr(&on, &mut scope);
         if !scope.valid {
             return Err(self.error(
-                "a semi or anti join ON needs qualified columns from either side and no subqueries",
+                "a semi or anti join ON needs unambiguous columns from either side and no subqueries",
             ));
         }
+        walk_expr_mut(&mut on, false, &mut |expr| {
+            if let Expr::Identifier(column) = expr {
+                if let Some(owner) = scope.owner(&column.value) {
+                    *expr = Expr::CompoundIdentifier(vec![owner.clone(), column.clone()]);
+                }
+            }
+        });
         let mut inner = Select::new(vec![SelectItem::expr(Expr::Literal(Literal::int(1)), None)]);
         inner.from = vec![TableWithJoins {
             relation: right,

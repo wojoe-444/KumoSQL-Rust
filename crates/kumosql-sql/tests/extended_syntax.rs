@@ -82,10 +82,15 @@ fn values_tables_become_unions_of_selects() {
 
 #[test]
 fn semi_join_does_not_rebind_on_columns() {
+    assert_eq!(
+        extended("SELECT k FROM (SELECT a AS k FROM t) AS l LEFT ANTI JOIN (SELECT b FROM u) AS r ON k = b"),
+        extended("SELECT k FROM (SELECT a AS k FROM t) AS l LEFT ANTI JOIN (SELECT b FROM u) AS r ON l.k = r.b"),
+    );
     for sql in [
         "SELECT t.a FROM t LEFT SEMI JOIN u ON a = u.a",
         "SELECT t.a FROM t LEFT ANTI JOIN u AS t ON t.a = t.b",
         "SELECT t.a FROM t LEFT SEMI JOIN u ON EXISTS (SELECT 1 WHERE u.a = t.a)",
+        "SELECT l.a FROM (SELECT a FROM t) AS l LEFT SEMI JOIN (SELECT a FROM u) AS r ON a = r.a",
     ] {
         assert!(parse_query_extended(sql).is_err(), "{sql} parsed");
     }
