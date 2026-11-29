@@ -50,6 +50,8 @@ pub enum Source {
     Folder(PathBuf),
     /// The JSON of `dataform compile --json`.
     Compiled(PathBuf),
+    /// A commit in an objects-only clone made by `kumosql mcp --git`.
+    Git { path: PathBuf, commit: String },
 }
 
 impl Source {
@@ -63,14 +65,14 @@ impl Source {
 
     pub fn path(&self) -> &Path {
         match self {
-            Source::Folder(p) | Source::Compiled(p) => p,
+            Source::Folder(p) | Source::Compiled(p) | Source::Git { path: p, .. } => p,
         }
     }
 
     /// The project folder (the folder of a compiled graph file).
     pub fn folder(&self) -> PathBuf {
         match self {
-            Source::Folder(p) => p.clone(),
+            Source::Folder(p) | Source::Git { path: p, .. } => p.clone(),
             Source::Compiled(p) => p
                 .parent()
                 .map(Path::to_path_buf)
@@ -717,6 +719,12 @@ fn load_parts(
     let mut pipeline = match source {
         Source::Folder(root) => kumosql_pipeline::load_sqlx_project(root, schema),
         Source::Compiled(path) => kumosql_pipeline::load_compiled_graph(path, schema),
+        Source::Git { path, commit } => {
+            use kumosql_pipeline::{git_repo, LoadOptions};
+            git_repo::read_repository(path, commit).map(|project| {
+                git_repo::pipeline_from_fetched(&project, &LoadOptions::with_schema(schema))
+            })
+        }
     }
     .map_err(|e| e.to_string())?;
     if let Some((inputs, warehouse)) = extra {

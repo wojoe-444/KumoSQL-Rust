@@ -1,6 +1,12 @@
 # KumoSQL-Rust Architecture
 
-KumoSQL-Rust is organized as a modular Cargo workspace (`members = ["crates/*"]`) mirroring the full feature surface of [wojoe-444/KumoSQL](https://github.com/wojoe-444/KumoSQL) in pure Rust.
+KumoSQL-Rust is a modular Cargo workspace for BigQuery and Dataform analysis. The crate map describes the current implementation. [Python KumoSQL](https://github.com/wojoe-444/KumoSQL) is the reference for behavior shared by the two implementations.
+
+## Python Reference
+
+The reference for the port audit is [Python KumoSQL at `6ab36e9a`](https://github.com/wojoe-444/KumoSQL/tree/6ab36e9ae414f5a9bdc67a2a4be4c9569ddd3b29). Its development roadmap describes that project's history and plans. This repository tracks implemented behavior through the command help and the crate tests.
+
+The Rust workspace tests exercise the CLI, the bounded MCP tools on the same 106-model Dataform project used by Python, and the browser server smoke test. `cargo test -p kumosql-prover --test prover_canary -- --nocapture` reports proof coverage on the same pinned SQL pairs as Python. At Rust commit `1a703fd`, Rust proved 27 of the 49 equivalent pairs that Python proved and returned `unknown` for the other 22. Both left the four negative controls unproven.
 
 ## Crate Map
 
@@ -15,7 +21,7 @@ kumosql-core          Shared errors, NodeIdentity, safe paths, redaction, state.
               │               project checks, boundary, sqlx_config edits, Malloy reader and check, definition conflicts, workflow configs
               ├── kumosql-rewrite   Rewrite engine, cleanup rules, inline CTEs, verification pipeline, simplify, optimizer
               ├── kumosql-analysis  Table profiles, grain, roles, duplicates, overlaps, rollups, incremental, data profile, reconcile,
-              │                     join profiles, key_check, equivalences + crosswalk, audit columns, fingerprints
+              │                     join profiles, key_check, equivalences + crosswalk, audit columns, fingerprints, join ordering
               └── kumosql-refactor  Costs, change reports, CI check, scopes, tags, catalogs, data sources, consolidate, refactor, shared models,
                     │               minimizer, reduction, pipeline_equivalence (equivalence list/add/remove/suggest), incremental_fit
                     ├── kumosql-assets  Tableau workbooks (view, find, verified patches), notebook timelines, the local asset index
@@ -57,7 +63,7 @@ In build order: `core` → `bq`, `sql` → `types`, `eval`, `prover` → `pipeli
 | Module | Commands | Libraries |
 | --- | --- | --- |
 | `sql` | `lift-subqueries`, `prove-sql-equivalent`, `prove-sql-smt`, `rewrite-sql`, `evidence-summary`, `dry-run`, `eval` | prover, rewrite, bq, eval |
-| `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
+| `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`, exact and near-duplicate SELECTs), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
 | `refactor` | `prove-tables`, `consolidate-tables`, `equivalence` (`suggest`), `refactor`, `minimize-tables`, `reduce-project`, `shared-model` | refactor, analysis |
 | `data` | `profile-table`, `reconcile`, `rules`, `key-check` | analysis, mcp (warehouse) |
 | `query_runner` | `q run` / `query run`: one read-only query, one ASCII JSON summary line, its own exit codes | sql, types, bq, eval, analysis |

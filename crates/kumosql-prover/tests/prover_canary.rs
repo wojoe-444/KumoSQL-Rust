@@ -169,4 +169,11 @@ fn the_pairs_the_suites_prove_are_proven_or_unknown_never_refuted() {
     let floor_total: usize = floor.values().map(|v| v.len()).sum();
     assert!(total >= floor_total, "{total} proven, floor {floor_total}");
     assert_eq!(total + unknown.len(), 49, "{unknown:#?}");
+    eprintln!(
+        "shared prover canary: {total} proven, {} unknown",
+        unknown.len()
+    );
+    for pair in unknown {
+        eprintln!("  {pair}");
+    }
 }

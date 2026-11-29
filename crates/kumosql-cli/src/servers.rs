@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::Args;
 
-use crate::common::{fail, warehouse, Failure, Outcome, GATE, OK};
+use crate::common::{fail, warehouse, Failure, OrFail, Outcome, GATE, OK};
 
 // ---------------------------------------------------------------------------------- ui
 
@@ -177,6 +177,15 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
 pub struct McpArgs {
     /// Dataform project root, folder of .sql files, or compiled graph JSON (without it only saved data profiles are served).
     pub root: Option<PathBuf>,
+    /// Instead of a folder: load the specified Dataform Git repository.
+    #[arg(long, value_name = "URL", conflicts_with = "root")]
+    pub git: Option<String>,
+    /// With --git: the branch to load.
+    #[arg(long, requires = "git")]
+    pub branch: Option<String>,
+    /// With --git: fetch the latest commit instead of reusing the cached clone.
+    #[arg(long, requires = "git")]
+    pub refresh: bool,
     /// JSON mapping of source tables to columns, e.g. {"p.d.t": {"id": "INT64"}}.
     #[arg(long, value_name = "FILE")]
     pub source_schema: Option<PathBuf>,
@@ -279,7 +288,7 @@ pub fn mcp(args: &McpArgs) -> Outcome {
     }
     check_job_sql(
         &args.job_sql,
-        args.root.is_some(),
+        args.root.is_some() || args.git.is_some(),
         "--job-sql needs a project",
     )?;
     if let Some(problem) =
@@ -287,7 +296,21 @@ pub fn mcp(args: &McpArgs) -> Outcome {
     {
         return Err(fail(problem));
     }
-    let source = args.root.as_deref().map(Source::from_path);
+    let source = if let Some(url) = &args.git {
+        use kumosql_pipeline::git_repo;
+        let remote = git_repo::parse_remote(url).or_fail("--git")?;
+        let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
+        let path = git_repo::sync(&remote, branch.as_deref(), args.refresh).or_fail("--git")?;
+        let commit = git_repo::git(&["rev-parse", "--verify", "HEAD"], Some(&path), None)
+            .or_fail("--git")?;
+        let commit = String::from_utf8(commit).or_fail("--git")?;
+        Some(Source::Git {
+            path,
+            commit: commit.trim().to_owned(),
+        })
+    } else {
+        args.root.as_deref().map(Source::from_path)
+    };
     let settings = Settings {
         root: source.as_ref().map(Source::folder),
         profiles_dir: args

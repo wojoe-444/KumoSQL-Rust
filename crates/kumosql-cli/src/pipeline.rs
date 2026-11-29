@@ -8,8 +8,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Map, Value};
 
 use crate::common::{
-    emit, emit_json, fail, json_text, load_pipeline, pairs, read_json, read_text, split_list,
-    workspace, Failure, OrFail, Outcome, GATE, OK,
+    emit, emit_json, fail, json_text, load_pipeline, pairs, read_json, read_text, source_schema,
+    split_list, workspace, Failure, OrFail, Outcome, GATE, OK,
 };
 
 // ---------------------------------------------------------------------------------- scopes (shared)
@@ -98,6 +98,12 @@ pub struct PipelineArgs {
     /// YAML or JSON file naming the jobs outside the repository that build sources (producers) and the semantic models and dashboards that read outputs (consumers). Adds a boundary section to the report (or to the --assess result). Nothing it names is contacted.
     #[arg(long, value_name = "FILE")]
     pub boundary: Option<PathBuf>,
+    /// Smallest SELECT subtree to report as a duplicate.
+    #[arg(long, default_value_t = 12)]
+    pub min_nodes: usize,
+    /// Smallest tree similarity (0-1) to report as a near-duplicate.
+    #[arg(long, default_value_t = 0.7)]
+    pub similarity: f64,
     /// Limit the report to the models of a saved scope (see `kumosql scopes`).
     #[arg(long, value_name = "NAME")]
     pub scope: Option<String>,
@@ -250,16 +256,9 @@ fn apply_scope(report: &mut Value, name: &str, keys: &BTreeSet<String>) {
 }
 
 pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
-    let root = match (&args.root, &args.git) {
-        (Some(root), None) => root.clone(),
-        (None, Some(url)) => {
-            use kumosql_pipeline::git_repo;
-            let remote = git_repo::parse_remote(url).or_fail("--git")?;
-            let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
-            git_repo::sync(&remote, branch.as_deref(), args.refresh).or_fail("--git")?
-        }
-        _ => return Err(fail("give either a project folder or --git URL")),
-    };
+    if !(0.0..=1.0).contains(&args.similarity) {
+        return Err(fail("--similarity must be between 0 and 1"));
+    }
     // the same checks, and messages, as the agent server: a bad file fails before any work
     let boundary_spec = match &args.boundary {
         Some(path) => Some(
@@ -268,7 +267,19 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         ),
         None => None,
     };
-    let mut pipeline = load_pipeline(&root, args.source_schema.as_deref())?;
+    let mut pipeline = match (&args.root, &args.git) {
+        (Some(root), None) => load_pipeline(root, args.source_schema.as_deref())?,
+        (None, Some(url)) => {
+            use kumosql_pipeline::{git_repo, LoadOptions};
+            let branch = git_repo::parse_branch(args.branch.as_deref()).or_fail("--branch")?;
+            let options = LoadOptions::with_schema(source_schema(args.source_schema.as_deref())?);
+            let (pipeline, _) =
+                git_repo::load_from_git(url, branch.as_deref(), args.refresh, &options)
+                    .or_fail("--git")?;
+            pipeline
+        }
+        _ => return Err(fail("give either a project folder or --git URL")),
+    };
     if !args.job_sql.is_empty() {
         pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &args.job_sql)
             .map_err(|e| fail(format!("--job-sql: {e}")))?;
@@ -348,6 +359,12 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         }
         apply_scope(&mut report, name, keys);
     }
+    add_duplicate_sections(
+        &mut report,
+        &pipeline,
+        args,
+        scope.as_ref().map(|(_, keys)| keys),
+    );
     if let Some(count) = report["diagnostic_summary"]["assets_not_analyzed"].as_u64() {
         if count > 0 {
             eprintln!(
@@ -376,6 +393,43 @@ pub fn pipeline_report(args: &PipelineArgs) -> Outcome {
         }
     }
     Ok(OK)
+}
+
+fn add_duplicate_sections(
+    report: &mut Value,
+    pipeline: &kumosql_pipeline::Pipeline,
+    args: &PipelineArgs,
+    scope: Option<&BTreeSet<String>>,
+) {
+    use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
+
+    let in_scope = |model: &str| scope.map_or(true, |keys| keys.contains(model));
+    let duplicates: Vec<Value> = duplicate_selects(pipeline, args.min_nodes)
+        .into_iter()
+        .filter(|group| group.occurrences.iter().any(|o| in_scope(&o.model)))
+        .map(|group| {
+            json!({
+                "fingerprint": group.fingerprint,
+                "node_count": group.node_count,
+                "sql": group.sql,
+                "occurrences": group.occurrences.iter().map(|o| format!("{} ({})", o.model, o.location)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let near_duplicates: Vec<Value> =
+        near_duplicate_selects(pipeline, args.min_nodes, args.similarity)
+            .into_iter()
+            .filter(|cluster| {
+                cluster
+                    .variants
+                    .iter()
+                    .flat_map(|variant| &variant.occurrences)
+                    .any(|(model, _)| in_scope(model))
+            })
+            .map(|cluster| cluster.to_json())
+            .collect();
+    report["duplicates"] = json!(duplicates);
+    report["near_duplicates"] = json!(near_duplicates);
 }
 
 // ---------------------------------------------------------------------------------- compare-outputs
