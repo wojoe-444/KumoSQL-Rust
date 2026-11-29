@@ -266,7 +266,7 @@ fn prover_commands_accept_extended_syntax_only_when_requested() {
     for command in ["prove-sql-equivalent", "prove-sql-smt"] {
         let left = "SELECT * FROM (VALUES (1)) AS v(x)";
         let right = "SELECT 1 AS x";
-        env.run(&[command, left, right]).expect(1);
+        env.run(&[command, left, right]).expect(2);
         env.run(&[command, "--extended-syntax", left, right])
             .expect(0);
     }
