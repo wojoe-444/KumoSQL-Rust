@@ -303,7 +303,12 @@ fn assets_ingests_and_answers_one_bounded_question_per_call() {
         "1000",
     ]);
     kind.expect(0);
-    assert!(kind.stdout.len() <= 1_200);
+    let compact = serde_json::to_string(&kind.json()).unwrap();
+    assert!(
+        compact.len() <= 1_000,
+        "compact JSON exceeded --max-bytes 1000: {} bytes",
+        compact.len()
+    );
 
     // a table the index does not know: exit 1 and what to ask instead
     let unknown = ask(&["writers", "no_such_table"]);
