@@ -67,7 +67,7 @@ In build order: `core` → `bq`, `sql` → `types`, `eval`, `prover` → `pipeli
 | `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`, exact and near-duplicate SELECTs), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
 | `refactor` | `prove-tables`, `consolidate-tables`, `equivalence` (`suggest`), `refactor`, `minimize-tables`, `reduce-project`, `shared-model` | refactor, analysis |
 | `data` | `profile-table`, `reconcile`, `rules`, `key-check` | analysis, mcp (warehouse) |
-| `query_runner` | `q run` / `query run`: one read-only query, one ASCII JSON summary line, its own exit codes | sql, types, bq, eval, analysis |
+| `query_runner` | `q run` / `query run`, one read-only query with an ASCII JSON summary and its own exit codes. `--duckdb PATH` uses the optional DuckDB CLI on a local database file. | sql, types, bq, eval, analysis |
 | `assets` | `workbook`, `notebook`, `assets`, `rename-asset` | assets |
 | `project_tools` | `sqlx-config`, `check-malloy`, `definition-conflicts` | pipeline, mcp (project evidence), analysis |
 | `servers` | `mcp`, `profile-mcp`, `ui`, `smoke` | mcp, ui |
@@ -82,7 +82,7 @@ The binary never depends on `tokio` directly: the UI and smoke commands call `ku
 - **Unknown over wrong**: Never fabricate a proof, type, grain, or `safe_to_delete = true`. Always surface explicit unknowns with reasons.
 - **No silent network/warehouse calls**: BigQuery dry runs and queries are strictly opt-in with explicit project and byte-cap guardrails (`q run` dry-runs first and passes `maximumBytesBilled`).
 - **Previews before writes**: every command that can edit a project (`reduce-project`, `sqlx-config edit`, `rename-asset`, `workbook patch`) previews by default and writes only on an explicit flag, checking each file's hash first.
-- **Zero C build dependencies**: Keep the workspace pure Rust so it compiles cleanly on `x86_64-pc-windows-gnu`, `windows-msvc`, Linux, and macOS.
+- **Zero C build dependencies**: Keep the workspace pure Rust so it compiles on `x86_64-pc-windows-gnu`, `windows-msvc`, Linux, and macOS. `q run --duckdb` translates supported SQL and runs it through a read-only DuckDB subprocess with a time limit and external access disabled.
 - **Deterministic outputs**: Use `BTreeMap`/`IndexMap` and stable sorting so JSON reports, MCP responses, and diffs are reproducible.
 - **Console-safe text**: `--help` is ASCII everywhere and `q run`'s summary line is ASCII JSON, so both read the same in every console code page.
 - **Parallel-safe tests**: Every test uses `tempfile::TempDir` and isolated state paths (`KUMOSQL_HOME`) — never mutate shared global files.
