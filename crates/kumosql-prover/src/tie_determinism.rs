@@ -488,10 +488,9 @@ impl Analyzer {
             for e in &k.elements {
                 if let Some((_, name)) = projected.iter().find(|(x, _)| x == e) {
                     elements.insert(name.clone());
-                } else if let Some(name) = star_source.as_deref().and_then(|p| e.strip_prefix(p)) {
-                    elements.insert(name.to_string());
                 } else {
-                    return None;
+                    let name = star_source.as_deref().and_then(|p| e.strip_prefix(p))?;
+                    elements.insert(name.to_string());
                 }
             }
             Some(Key {
