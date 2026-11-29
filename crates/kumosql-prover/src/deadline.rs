@@ -21,6 +21,15 @@ pub const MIN_TIMEOUT_MS: u64 = 1;
 /// The largest `--timeout-ms` accepted: Python's `timeout_ms` is a Z3 `unsigned` below `2**32`.
 pub const MAX_TIMEOUT_MS: u64 = u32::MAX as u64;
 
+/// What the reason of a result that the time limit cut short starts with.
+pub const TIMED_OUT_PREFIX: &str = "timed out: ";
+
+/// Whether a reason says a proof attempt was cut short by its time limit. A reason that was
+/// passed on with a table name in front of it ("orders: timed out: ...") counts.
+pub fn is_timeout_reason(reason: &str) -> bool {
+    reason.contains(TIMED_OUT_PREFIX)
+}
+
 /// How many [`tick`]s pass between two clock reads.
 const CHECK_EVERY: u32 = 32;
 
@@ -156,6 +165,15 @@ mod tests {
                 "{bad}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn timeout_reasons_are_recognized_with_a_name_in_front() {
+        assert!(is_timeout_reason(
+            "timed out: the 5 ms time limit was reached before the pair was proven or refuted"
+        ));
+        assert!(is_timeout_reason("orders: timed out: the 5 ms time limit"));
+        assert!(!is_timeout_reason("the queries differ"));
     }
 
     #[test]

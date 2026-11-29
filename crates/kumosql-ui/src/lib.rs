@@ -22,7 +22,14 @@
 //! * [`console`]: the console and `ui.log`; an unexpected failure (a panic in a request or a
 //!   background task) is logged once with its kind and place, never its message
 //!   ([`console::Console::log_failure`]).
-//! * [`smoke`]: the laptop-replica smoke test over a fixture project, fully offline.
+//! * [`smoke`]: the laptop-replica smoke test over a fixture project, fully offline; with
+//!   `--browser` it also drives a real, already installed Chromium-based browser ([`browser`], over
+//!   the DevTools protocol, no extra crate), and git cannot use SSH during it unless `--allow-ssh`
+//!   (a setting of that run's git calls only, never of the environment).
+//! * [`redact`], [`diagnose`]: names in the local log are placeholders (`repo#1`) unless
+//!   `--no-redact`, credentials never appear, and the private placeholder map behind them is read
+//!   by `kumosql ui --lookup`; `kumosql ui --diagnose-repo` prints one bounded, always-redacted
+//!   trace of a git load.
 //!
 //! Engineering rules: nothing is written into a user's project folder, settings and caches live
 //! in the configured home folder ([`UiOptions::isolated`] for tests), BigQuery and GitHub are
@@ -42,18 +49,23 @@
 pub mod api;
 pub mod app;
 pub mod assets;
+pub mod browser;
 pub mod client;
 pub mod console;
+pub mod diagnose;
 pub mod equivalences;
 pub mod github;
 pub mod http;
 pub mod insights;
 pub mod live;
+pub mod redact;
 pub mod server;
 pub mod settings;
 pub mod smoke;
 
 pub use app::{App, BigQueryAccess, Connections, UiOptions, DEFAULT_PORT};
+pub use browser::BrowserMode;
 pub use http::{CONTENT_SECURITY_POLICY, SESSION_HEADER};
+pub use redact::Redactor;
 pub use server::{run, stop_when_stdin_closes, ShutdownHandle, UiError, UiServer};
 pub use smoke::{SmokeOptions, SmokeReport, SmokeStep};

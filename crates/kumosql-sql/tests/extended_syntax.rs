@@ -109,3 +109,18 @@ fn substring_from_for() {
     // other functions keep FROM for their own syntax
     assert!(parse_query_extended("SELECT EXTRACT(YEAR FROM d) FROM t").is_ok());
 }
+
+#[test]
+fn a_dollar_starts_a_name_only_in_the_opt_in_syntax() {
+    for sql in ["SELECT 1 AS $f1", "SELECT t.$f1 FROM t"] {
+        assert!(parse_query(sql).is_err(), "{sql} parsed");
+    }
+    assert_eq!(
+        extended("SELECT t.$f1 FROM (SELECT 1 AS $f1) AS t"),
+        extended("SELECT t.`$f1` FROM (SELECT 1 AS `$f1`) AS t"),
+    );
+    // a `$` alone or before a digit is no name
+    for sql in ["SELECT $ FROM t", "SELECT $1 FROM t", "SELECT a $ FROM t"] {
+        assert!(parse_query_extended(sql).is_err(), "{sql} parsed");
+    }
+}

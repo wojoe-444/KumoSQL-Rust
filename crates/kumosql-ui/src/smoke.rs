@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use kumosql_pipeline::git_repo::{self, GitOptions};
+
 use crate::app::UiOptions;
+use crate::browser::{self, Browser, BrowserMode};
 use crate::client::{self, Client};
 use crate::http::SESSION_HEADER;
 use crate::server::UiServer;
@@ -54,6 +57,14 @@ pub struct SmokeOptions {
     pub second_start_limit: Duration,
     /// Print one line per step.
     pub print: bool,
+    /// Drive a real, already installed Chromium-based browser through every page (default: no
+    /// browser, the offline fixture test).
+    pub browser: BrowserMode,
+    /// Seconds each page (and each wait inside it) may take in the browser.
+    pub page_timeout: Duration,
+    /// Do not block SSH. By default git cannot use SSH during the test, like a locked-down
+    /// laptop; the block applies to the git processes of this test only.
+    pub allow_ssh: bool,
 }
 
 impl Default for SmokeOptions {
@@ -69,6 +80,9 @@ impl Default for SmokeOptions {
             second_start: true,
             second_start_limit: Duration::from_secs(20),
             print: true,
+            browser: BrowserMode::Off,
+            page_timeout: Duration::from_secs(90),
+            allow_ssh: false,
         }
     }
 }
@@ -572,14 +586,63 @@ fn not_pending(body: &Value) -> Result<String, String> {
     }
 }
 
+/// The git settings of this test: SSH is blocked unless `allow_ssh`. They belong to the servers the
+/// test starts and nothing else; the environment of this process is not touched.
+fn git_options(options: &SmokeOptions) -> GitOptions {
+    let git = GitOptions::default();
+    if options.allow_ssh {
+        git
+    } else {
+        git.with_blocked_ssh()
+    }
+}
+
+/// A git call with the blocked SSH command must fail with its marker, or the block is not working.
+fn check_ssh_blocked(report: &mut SmokeReport, git: &GitOptions, work: &Path) {
+    let started = Instant::now();
+    let outcome = git_repo::git_with(
+        git,
+        &[
+            "ls-remote",
+            "--",
+            "ssh://git@example.org/octocat/Hello-World.git",
+        ],
+        Some(work),
+        None,
+    );
+    let (blocked, detail) = match outcome {
+        Err(error) if error.to_string().contains(git_repo::BLOCKED_SSH_MARKER) => (
+            true,
+            "git's SSH command is replaced by one that fails".to_string(),
+        ),
+        Err(error) => (
+            false,
+            format!(
+                "the blocked SSH command was not used: {}",
+                error.to_string().chars().take(200).collect::<String>()
+            ),
+        ),
+        Ok(_) => (false, "git reached an SSH remote".to_string()),
+    };
+    report.step("SSH is blocked for the test", blocked, detail, started);
+}
+
 fn session(
     report: &mut SmokeReport,
     options: &SmokeOptions,
+    work: &Path,
     home: &Path,
     data_dir: &Path,
 ) -> Option<UiServer> {
     let started = Instant::now();
-    let server = match UiServer::start(UiOptions::isolated(home)) {
+    let git = git_options(options);
+    if options.repo.is_some() && !options.allow_ssh {
+        check_ssh_blocked(report, &git, work);
+    }
+    let server = match UiServer::start(UiOptions {
+        git_options: git,
+        ..UiOptions::isolated(home)
+    }) {
         Ok(server) => server,
         Err(e) => {
             report.step("server starts", false, e.to_string(), started);
@@ -702,7 +765,7 @@ fn session(
         FIXTURE_NODES
     });
     let forbid = options.forbid_dataset.clone();
-    check_get(report, &mut client, "/api/graph", |body| {
+    let graph = check_get(report, &mut client, "/api/graph", |body| {
         let nodes = body["nodes"].as_array().cloned().unwrap_or_default();
         let edges = body["edges"].as_array().map_or(0, Vec::len);
         let phantom: Vec<String> = nodes
@@ -852,13 +915,50 @@ fn session(
         saved.err().map(|e| e.to_string()).unwrap_or_default(),
         started,
     );
+    if options.browser.enabled() {
+        let nodes = graph["nodes"].as_array().map_or(0, Vec::len);
+        browser_steps(report, options, &server, work, nodes);
+    }
     Some(server)
+}
+
+/// Open every page in a real browser (`--browser`, `--browser-path`). A browser that is not
+/// installed, or does not start, is a failed step, since it was asked for.
+fn browser_steps(
+    report: &mut SmokeReport,
+    options: &SmokeOptions,
+    server: &UiServer,
+    work: &Path,
+    graph_nodes: usize,
+) {
+    let started = Instant::now();
+    let launched = browser::find_browser(&options.browser)
+        .and_then(|(path, name)| Browser::launch(&path, &name, options.page_timeout));
+    let mut browser = match launched {
+        Ok(browser) => browser,
+        Err(error) => {
+            report.step("browser available", false, error, started);
+            return;
+        }
+    };
+    report.step(
+        "browser available",
+        true,
+        format!("{} ({})", browser.name, browser.product),
+        started,
+    );
+    let base = format!("http://127.0.0.1:{}", server.port());
+    browser::run_pages(&mut browser, &base, work, graph_nodes, &mut |step| {
+        report.step(&step.name, step.ok, step.detail, step.started);
+    });
+    browser.close();
 }
 
 fn second_start(report: &mut SmokeReport, options: &SmokeOptions, home: &Path, old_token: &str) {
     let restarted = Instant::now();
     let server = match UiServer::start(UiOptions {
         autoload: options.repo.is_some(),
+        git_options: git_options(options),
         ..UiOptions::isolated(home)
     }) {
         Ok(server) => server,
@@ -988,7 +1088,7 @@ pub fn run(options: &SmokeOptions) -> SmokeReport {
         started,
     );
 
-    let server = session(&mut report, options, &home, &data_dir);
+    let server = session(&mut report, options, &work, &home, &data_dir);
     let old_token = server
         .as_ref()
         .map(|s| s.session_token().to_string())

@@ -43,6 +43,8 @@ pub struct Console {
     log: Option<PathBuf>,
     echo: bool,
     verbose: AtomicBool,
+    /// Failure summaries keep their folders (`--no-redact`); credentials are removed either way.
+    names_visible: AtomicBool,
     recent: Mutex<VecDeque<String>>,
     shown: Mutex<VecDeque<String>>,
 }
@@ -54,6 +56,7 @@ impl Console {
             log,
             echo,
             verbose: AtomicBool::new(false),
+            names_visible: AtomicBool::new(false),
             recent: Mutex::new(VecDeque::new()),
             shown: Mutex::new(VecDeque::new()),
         }
@@ -72,7 +75,27 @@ impl Console {
         self.verbose.store(verbose, Ordering::Relaxed);
     }
 
+    /// Keep folders and names in failure summaries (local debugging with `--no-redact`).
+    /// Credentials are removed either way, and a failure's own message is never written.
+    pub fn set_names_visible(&self, visible: bool) {
+        self.names_visible.store(visible, Ordering::Relaxed);
+    }
+
+    /// A caller's own summary as it is written: one line, credentials removed, and folders replaced
+    /// by `<path>` unless names are visible.
+    fn summary(&self, message: &str) -> String {
+        if self.names_visible.load(Ordering::Relaxed) {
+            crate::redact::sanitize_credentials(message)
+                .replace("\r\n", " | ")
+                .replace(['\r', '\n'], " | ")
+        } else {
+            scrub(&crate::redact::sanitize_credentials(message))
+        }
+    }
+
     fn write(&self, level: &str, message: &str, show: bool) {
+        // credentials never reach the log or the console, whatever the redaction setting
+        let message = &crate::redact::sanitize_credentials(message);
         let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
         let line = format!("{stamp} {level} {message}");
         {
@@ -142,7 +165,7 @@ impl Console {
     /// saying the trace is above. `message` is the caller's own summary; it is [`scrub`]bed.
     /// Never panics; returns where the failure happened ([`Failure::place`]).
     pub fn log_failure(&self, message: &str, failure: &Failure) -> String {
-        let summary = scrub(message);
+        let summary = self.summary(message);
         self.write(
             "ERROR",
             &format!(
@@ -170,7 +193,7 @@ impl Console {
         self.show(&format!(
             "error [{}]: {} ({} at {place}); the redacted traceback is in ui.log. hint: {}",
             failure.code,
-            scrub(message),
+            self.summary(message),
             failure.kind,
             hint(&failure.code)
         ));

@@ -59,6 +59,10 @@ pub struct EquivalenceResult {
     pub counterexample: Option<Counterexample>,
     /// Conditions under which an unproven pair would be equivalent (see [`crate::smt`]).
     pub conditions: Vec<Condition>,
+    /// [`ProveOptions::timeout`] passed before the prover finished, so an `Unknown` status means
+    /// "not decided in time", not "no proof exists".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 
 impl EquivalenceResult {
@@ -76,6 +80,7 @@ impl EquivalenceResult {
             right_fingerprint: None,
             counterexample: None,
             conditions: Vec::new(),
+            timed_out: false,
         }
     }
 
@@ -108,6 +113,9 @@ pub struct ProveOptions {
     /// [`kumosql_sql::parse_statements_extended`]. Off by default: the prover then reads
     /// BigQuery only.
     pub extended_syntax: bool,
+    /// Stop each proof attempt after this long (see [`SmtOptions::timeout`]); work that is cut
+    /// short is never read as a proof or a refutation. `None` (the default) is no limit.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Default for ProveOptions {
@@ -122,6 +130,7 @@ impl Default for ProveOptions {
             oracle: None,
             oracle_seeds: (0..8).collect(),
             extended_syntax: false,
+            timeout: None,
         }
     }
 }
@@ -137,6 +146,7 @@ impl std::fmt::Debug for ProveOptions {
             .field("search", &self.search)
             .field("oracle", &self.oracle.is_some())
             .field("extended_syntax", &self.extended_syntax)
+            .field("timeout", &self.timeout)
             .finish()
     }
 }
@@ -155,6 +165,7 @@ impl ProveOptions {
             counterexamples: self.counterexamples,
             conditional: self.conditional,
             search: self.search,
+            timeout: self.timeout,
             ..SmtOptions::default()
         }
     }
@@ -280,6 +291,7 @@ pub(crate) fn prove_parsed(
         normalized_right: smt.normalized_right.clone(),
         counterexample: smt.counterexample.clone(),
         conditions: smt.conditions.clone(),
+        timed_out: smt.timed_out,
     };
     if smt.status == SmtStatus::ProvenConditionally {
         out.reason = format!(
@@ -288,7 +300,7 @@ pub(crate) fn prove_parsed(
         );
         out.assumptions.clear();
     }
-    if out.status == EquivalenceStatus::Unknown {
+    if out.status == EquivalenceStatus::Unknown && !out.timed_out {
         if let Some(oracle) = &opts.oracle {
             consult_oracle(l, r, opts, oracle.as_ref(), &mut out);
         }

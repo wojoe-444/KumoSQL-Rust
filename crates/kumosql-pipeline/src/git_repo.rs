@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -157,6 +158,82 @@ pub fn cache_path(remote: &str, branch: Option<&str>) -> PathBuf {
     cache_dir().join(&digest[..20])
 }
 
+/// Most calls a [`GitTrace`] keeps; later ones are only counted.
+pub const MAX_TRACED_CALLS: usize = 200;
+
+/// What a blocked SSH command prints (see [`GitOptions::with_blocked_ssh`]).
+pub const BLOCKED_SSH_MARKER: &str = "KUMO_SSH_BLOCKED";
+
+/// One recorded git call. The command line is kept as run (a remote's URL is in it), but never
+/// what git printed: a message can name a repository, a user or a host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GitCall {
+    pub command: Vec<String>,
+    pub cwd: PathBuf,
+    pub cwd_exists: bool,
+    /// `None` when git was not started or was stopped after the time limit.
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub seconds: f64,
+    /// Git wrote to standard error (the text itself is never recorded).
+    pub had_stderr: bool,
+}
+
+/// A bounded record of the git calls of one operation (`kumosql ui --diagnose-repo`).
+#[derive(Debug, Clone, Default)]
+pub struct GitTrace(Arc<Mutex<(Vec<GitCall>, usize)>>);
+
+impl GitTrace {
+    pub fn new() -> Self {
+        GitTrace::default()
+    }
+
+    fn record(&self, call: GitCall) {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.0.len() < MAX_TRACED_CALLS {
+            inner.0.push(call);
+        } else {
+            inner.1 += 1;
+        }
+    }
+
+    /// The calls kept, in the order they ran.
+    pub fn calls(&self) -> Vec<GitCall> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+    }
+
+    /// Calls made after the trace was full.
+    pub fn dropped(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+}
+
+/// Settings of one git operation. They go to the git processes that operation starts and nowhere
+/// else: the program's own environment is never changed, so another thread (a request, a second
+/// load) is not affected by them.
+#[derive(Debug, Clone, Default)]
+pub struct GitOptions {
+    /// Run git with this `GIT_SSH_COMMAND` instead of the inherited one (the default is
+    /// `ssh -o BatchMode=yes` when none is set). Used to block or replace SSH for one operation.
+    pub ssh_command: Option<String>,
+    /// Record every call.
+    pub trace: Option<GitTrace>,
+}
+
+impl GitOptions {
+    /// Block SSH for this operation: git's SSH command fails at once, printing
+    /// [`BLOCKED_SSH_MARKER`] (git runs it through its own shell, on Windows too).
+    pub fn with_blocked_ssh(mut self) -> Self {
+        self.ssh_command = Some(format!("echo {BLOCKED_SSH_MARKER} >&2; false"));
+        self
+    }
+
+    pub fn with_trace(mut self, trace: GitTrace) -> Self {
+        self.trace = Some(trace);
+        self
+    }
+}
+
 fn drain(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut out = Vec::new();
@@ -167,6 +244,17 @@ fn drain(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<
 
 /// Run git with no prompts, no command-running transports and long paths on.
 pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+    git_with(&GitOptions::default(), args, cwd, stdin)
+}
+
+/// [`git`] with the settings of one operation.
+pub fn git_with(
+    options: &GitOptions,
+    args: &[&str],
+    cwd: Option<&Path>,
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let started = Instant::now();
     let mut command = Command::new("git");
     command
         .args([
@@ -191,7 +279,9 @@ pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Ve
         } else {
             Stdio::null()
         });
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+    if let Some(ssh) = &options.ssh_command {
+        command.env("GIT_SSH_COMMAND", ssh);
+    } else if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     let directory = match cwd {
@@ -203,7 +293,23 @@ pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Ve
         }
     };
     command.current_dir(&directory);
+    let record = |exit_code: Option<i32>, timed_out: bool, had_stderr: bool| {
+        if let Some(trace) = &options.trace {
+            trace.record(GitCall {
+                command: std::iter::once("git".to_string())
+                    .chain(args.iter().map(|a| a.to_string()))
+                    .collect(),
+                cwd_exists: directory.is_dir(),
+                cwd: directory.clone(),
+                exit_code,
+                timed_out,
+                seconds: (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+                had_stderr,
+            });
+        }
+    };
     let mut child = command.spawn().map_err(|_| {
+        record(None, false, false);
         PipelineError::Git("git was not found on PATH; install git to load a repository".into())
     })?;
     let out = drain(child.stdout.take().expect("piped"));
@@ -220,6 +326,7 @@ pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Ve
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() > deadline => {
                 let _ = child.kill();
+                record(None, true, false);
                 return Err(PipelineError::Git(format!(
                     "git {} timed out after {TIMEOUT_SECONDS} seconds",
                     args[0]
@@ -231,6 +338,7 @@ pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Ve
     };
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
+    record(status.code(), false, !stderr.is_empty());
     if !status.success() {
         let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr })
             .trim()
@@ -258,14 +366,26 @@ pub fn git(args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]>) -> Result<Ve
     Ok(stdout)
 }
 
-fn git_text(args: &[&str], cwd: &Path) -> Result<String> {
-    Ok(String::from_utf8_lossy(&git(args, Some(cwd), None)?)
-        .trim()
-        .to_string())
+fn git_text(options: &GitOptions, args: &[&str], cwd: &Path) -> Result<String> {
+    Ok(
+        String::from_utf8_lossy(&git_with(options, args, Some(cwd), None)?)
+            .trim()
+            .to_string(),
+    )
 }
 
 /// Clone (shallow, objects only) or update the cached clone; return its path.
 pub fn sync(remote: &str, branch: Option<&str>, refresh: bool) -> Result<PathBuf> {
+    sync_with(&GitOptions::default(), remote, branch, refresh)
+}
+
+/// [`sync`] with the settings of one operation.
+pub fn sync_with(
+    options: &GitOptions,
+    remote: &str,
+    branch: Option<&str>,
+    refresh: bool,
+) -> Result<PathBuf> {
     let remote = parse_remote(remote)?;
     let branch = parse_branch(branch)?;
     let path = cache_path(&remote, branch.as_deref());
@@ -275,21 +395,29 @@ pub fn sync(remote: &str, branch: Option<&str>, refresh: bool) -> Result<PathBuf
     }
     if cloned {
         let reference = branch.clone().unwrap_or_else(|| "HEAD".into());
-        let updated = git(
+        let updated = git_with(
+            options,
             &["fetch", "--depth", "1", "--", "origin", &reference],
             Some(&path),
             None,
         )
-        .and_then(|_| git(&["update-ref", "HEAD", "FETCH_HEAD"], Some(&path), None));
+        .and_then(|_| {
+            git_with(
+                options,
+                &["update-ref", "HEAD", "FETCH_HEAD"],
+                Some(&path),
+                None,
+            )
+        });
         if updated.is_ok() {
             return Ok(path);
         }
     }
-    clone(&remote, branch.as_deref(), &path)?;
+    clone(options, &remote, branch.as_deref(), &path)?;
     Ok(path)
 }
 
-fn clone(remote: &str, branch: Option<&str>, path: &Path) -> Result<()> {
+fn clone(options: &GitOptions, remote: &str, branch: Option<&str>, path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| PipelineError::Git("bad cache path".into()))?;
@@ -315,7 +443,7 @@ fn clone(remote: &str, branch: Option<&str>, path: &Path) -> Result<()> {
         args.extend(["--branch", b]);
     }
     args.extend(["--", remote, &partial_text]);
-    if let Err(e) = git(&args, Some(parent), None) {
+    if let Err(e) = git_with(options, &args, Some(parent), None) {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
@@ -342,7 +470,21 @@ pub fn tree_blobs(
     repository: &Path,
     treeish: &str,
 ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
-    let listing = git(&["ls-tree", "-r", "-z", treeish], Some(repository), None)?;
+    tree_blobs_with(&GitOptions::default(), repository, treeish)
+}
+
+/// [`tree_blobs`] with the settings of one operation.
+pub fn tree_blobs_with(
+    options: &GitOptions,
+    repository: &Path,
+    treeish: &str,
+) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let listing = git_with(
+        options,
+        &["ls-tree", "-r", "-z", treeish],
+        Some(repository),
+        None,
+    )?;
     let mut blobs = BTreeMap::new();
     let mut skipped = Vec::new();
     for entry in listing.split(|b| *b == 0) {
@@ -374,8 +516,18 @@ pub fn read_blobs(
     repository: &Path,
     blobs: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
+    read_blobs_with(&GitOptions::default(), repository, blobs)
+}
+
+/// [`read_blobs`] with the settings of one operation.
+pub fn read_blobs_with(
+    options: &GitOptions,
+    repository: &Path,
+    blobs: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let input: String = blobs.values().map(|id| format!("{id}\n")).collect();
-    let out = git(
+    let out = git_with(
+        options,
         &["cat-file", "--batch"],
         Some(repository),
         Some(input.as_bytes()),
@@ -422,7 +574,16 @@ pub struct FetchedProject {
 
 /// Read a tree-ish of a local repository (no working tree needed).
 pub fn read_repository(repository: &Path, treeish: &str) -> Result<FetchedProject> {
-    let (blobs, skipped) = tree_blobs(repository, treeish)?;
+    read_repository_with(&GitOptions::default(), repository, treeish)
+}
+
+/// [`read_repository`] with the settings of one operation.
+pub fn read_repository_with(
+    options: &GitOptions,
+    repository: &Path,
+    treeish: &str,
+) -> Result<FetchedProject> {
+    let (blobs, skipped) = tree_blobs_with(options, repository, treeish)?;
     if !blobs
         .keys()
         .any(|p| CONFIG_FILES.contains(&p.as_str()) || p.to_lowercase().ends_with(".sqlx"))
@@ -437,12 +598,13 @@ pub fn read_repository(repository: &Path, treeish: &str) -> Result<FetchedProjec
             blobs.len()
         )));
     }
-    let files = read_blobs(repository, &blobs)?;
+    let files = read_blobs_with(options, repository, &blobs)?;
     if files.values().map(Vec::len).sum::<usize>() > MAX_TOTAL_BYTES {
         return Err(PipelineError::Git("Project is too large to load".into()));
     }
-    let branch = git_text(&["rev-parse", "--abbrev-ref", "HEAD"], repository).unwrap_or_default();
-    let commit = git_text(&["rev-parse", "--short", treeish], repository)
+    let branch =
+        git_text(options, &["rev-parse", "--abbrev-ref", "HEAD"], repository).unwrap_or_default();
+    let commit = git_text(options, &["rev-parse", "--short", treeish], repository)
         .unwrap_or_else(|_| treeish.to_string());
     Ok(FetchedProject {
         repository: repository
@@ -459,10 +621,20 @@ pub fn read_repository(repository: &Path, treeish: &str) -> Result<FetchedProjec
 
 /// Fetch a remote (cached) and read its HEAD. An SSH remote that fails is retried over https.
 pub fn fetch_project(remote: &str, branch: Option<&str>, refresh: bool) -> Result<FetchedProject> {
+    fetch_project_with(&GitOptions::default(), remote, branch, refresh)
+}
+
+/// [`fetch_project`] with the settings of one operation (a blocked SSH command, a trace).
+pub fn fetch_project_with(
+    options: &GitOptions,
+    remote: &str,
+    branch: Option<&str>,
+    refresh: bool,
+) -> Result<FetchedProject> {
     let remote = parse_remote(remote)?;
     let attempt = |remote: &str| -> Result<FetchedProject> {
-        let checkout = sync(remote, branch, refresh)?;
-        let mut project = read_repository(&checkout, "HEAD")?;
+        let checkout = sync_with(options, remote, branch, refresh)?;
+        let mut project = read_repository_with(options, &checkout, "HEAD")?;
         let name = Regex::new(r"(?:\.git)?[/\\]?$")
             .expect("valid regex")
             .replace(remote, "")

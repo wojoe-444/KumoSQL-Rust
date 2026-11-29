@@ -24,7 +24,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::minimizer_identity::{ambiguous, fresh_catalogs, internal_name};
-use crate::pipeline_equivalence::prove_pair;
+use crate::pipeline_equivalence::prove_pair_within;
 use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
 
 pub const MAX_SQL_CHARS: usize = 200_000;
@@ -140,6 +140,8 @@ pub struct TableMinimization {
     pub stopped: String,
     pub seconds: f64,
     pub unscored: usize,
+    /// Prover calls that reached [`MinimizeOptions::timeout`] while moves were being checked.
+    pub timed_out_proofs: usize,
 }
 
 impl TableMinimization {
@@ -183,6 +185,9 @@ pub struct MinimizeOptions {
     pub factor: bool,
     /// A step must lower the score (shorter text at the same score does not count).
     pub lower_score_only: bool,
+    /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
+    /// cut short is not a proof, so the move or table it was meant to prove stays unproved.
+    pub timeout: Option<std::time::Duration>,
     pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
@@ -252,6 +257,8 @@ struct Setup {
     unscored: RefCell<usize>,
     scores: RefCell<BTreeMap<String, f64>>,
     proofs: RefCell<BTreeMap<(String, String), (bool, Vec<String>, String)>>,
+    timeout: Option<std::time::Duration>,
+    timed_out: std::cell::Cell<usize>,
     forms: RefCell<BTreeMap<String, Vec<String>>>,
     reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
     new_tables: RefCell<BTreeMap<String, String>>,
@@ -572,6 +579,8 @@ fn prepare(
         unscored: RefCell::new(0),
         scores: RefCell::default(),
         proofs: RefCell::default(),
+        timeout: options.timeout,
+        timed_out: std::cell::Cell::new(0),
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
         new_tables: RefCell::default(),
@@ -983,7 +992,10 @@ fn prove_expanded(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let schema = schema_for(setup, &columns);
-    let result = prove_pair(&left, &right, &schema, false);
+    let result = prove_pair_within(&left, &right, &schema, false, setup.timeout);
+    if result.timed_out {
+        setup.timed_out.set(setup.timed_out.get() + 1);
+    }
     let outcome = if result.status == EquivalenceStatus::Proven {
         let mut assumptions = schema.notes();
         assumptions.extend(result.assumptions);
@@ -2227,6 +2239,7 @@ pub fn minimize_tables(
         stopped: stop,
         seconds: started.elapsed().as_secs_f64(),
         unscored,
+        timed_out_proofs: setup.timed_out.get(),
     })
 }
 

@@ -35,11 +35,11 @@ pub struct UiArgs {
     /// Load a Dataform repository through the local git CLI.
     #[arg(long, value_name = "URL")]
     pub git: Option<String>,
-    /// With --git: the branch to load (default: the remote's default branch).
-    #[arg(long, requires = "git")]
+    /// With --git (or --diagnose-repo): the branch to load (default: the remote's default branch).
+    #[arg(long)]
     pub branch: Option<String>,
     /// With --git: fetch the latest commit instead of reusing the cached clone.
-    #[arg(long, requires = "git")]
+    #[arg(long)]
     pub refresh: bool,
     /// Load a BigQuery job-history export (JSON, JSON lines or CSV) for the cost page; needs --project or --git.
     #[arg(long, value_name = "FILE")]
@@ -53,9 +53,34 @@ pub struct UiArgs {
     /// Never contact BigQuery or GitHub, even when a page asks.
     #[arg(long)]
     pub offline: bool,
+    /// Load a repository once and print a report of every git call (for bug reports); does not start the server. Names in the report are placeholders (repo#1); see --lookup.
+    #[arg(long, value_name = "URL")]
+    pub diagnose_repo: Option<String>,
+    /// Log real repository, branch and folder names instead of placeholders such as repo#1 (local debugging only; never paste such a log). Credentials are still removed, and the diagnostics report and --diagnose-repo stay redacted. Also set by KUMOSQL_NO_REDACT=1.
+    #[arg(long)]
+    pub no_redact: bool,
+    /// Print the real name behind a placeholder from a log or report, for example repo#1 or model#417 (read from the private map in the local data folder); does not start the server. Exit 1 when none is saved.
+    #[arg(long, value_name = "PLACEHOLDER")]
+    pub lookup: Option<String>,
 }
 
 pub fn ui(args: &UiArgs) -> Outcome {
+    // --lookup and --diagnose-repo answer and return before anything else is checked or started
+    if let Some(placeholder) = &args.lookup {
+        let (text, found) = kumosql_ui::diagnose::lookup_report(placeholder, args.home.as_deref());
+        println!("{text}");
+        return Ok(if found { OK } else { 1 });
+    }
+    if let Some(url) = &args.diagnose_repo {
+        println!(
+            "{}",
+            kumosql_ui::diagnose::diagnose_repo(url, args.branch.as_deref(), args.home.as_deref())
+        );
+        return Ok(OK);
+    }
+    if (args.branch.is_some() || args.refresh) && args.git.is_none() {
+        return Err(fail("--branch and --refresh need --git"));
+    }
     if args.jobs.is_some() && args.project.is_none() && args.git.is_none() {
         return Err(fail("--jobs needs --project or --git"));
     }
@@ -81,6 +106,7 @@ pub fn ui(args: &UiArgs) -> Outcome {
     options.jobs = args.jobs.clone();
     options.job_sql = args.job_sql.clone();
     options.home = args.home.clone();
+    options.no_redact = args.no_redact || kumosql_ui::redact::no_redact_from_env();
     kumosql_ui::run(options).map_err(|e| fail(format!("ui: {e}")))?;
     Ok(OK)
 }
@@ -130,19 +156,56 @@ pub struct SmokeArgs {
     #[arg(long)]
     pub no_second_start: bool,
     /// Seconds the saved project may take to appear after restart.
-    #[arg(long, default_value = "20", value_name = "SECONDS", value_parser = second_start_limit)]
+    #[arg(long, default_value = "20", value_name = "SECONDS", value_parser = positive_seconds)]
     pub second_start_limit: Duration,
     /// Do not print one line per step.
     #[arg(long)]
     pub quiet: bool,
+    /// Drive a real, already installed browser through every page: auto (Edge, then Chrome, then Chromium), msedge, chrome or chromium. Without --browser or --browser-path the test runs offline with no browser.
+    #[arg(long, value_name = "NAME", value_parser = ["auto", "msedge", "chrome", "chromium"])]
+    pub browser: Option<String>,
+    /// Drive this Chromium-based browser executable (implies a browser run; overrides --browser). Also read from KUMOSQL_SMOKE_BROWSER_PATH.
+    #[arg(long, value_name = "PATH")]
+    pub browser_path: Option<PathBuf>,
+    /// Run without a browser, even when --browser, --browser-path or KUMOSQL_SMOKE_BROWSER_PATH ask for one.
+    #[arg(long)]
+    pub no_browser: bool,
+    /// Seconds each page, and each wait inside it, may take in the browser.
+    #[arg(long, default_value = "90", value_name = "SECONDS", value_parser = positive_seconds)]
+    pub page_timeout: Duration,
+    /// Do not block SSH during the test (default: blocked, like a locked-down laptop; the block applies to this test's git calls only).
+    #[arg(long)]
+    pub allow_ssh: bool,
 }
 
-fn second_start_limit(text: &str) -> Result<Duration, String> {
+fn positive_seconds(text: &str) -> Result<Duration, String> {
     text.parse::<f64>()
         .ok()
         .and_then(|value| Duration::try_from_secs_f64(value).ok())
         .filter(|value| !value.is_zero())
         .ok_or_else(|| "expected a finite, positive number of seconds".to_string())
+}
+
+/// Which browser, if any: --no-browser wins; then --browser-path (or KUMOSQL_SMOKE_BROWSER_PATH),
+/// then --browser; with none of them the test is the offline one with no browser.
+fn smoke_browser(args: &SmokeArgs) -> Result<kumosql_ui::BrowserMode, Failure> {
+    use kumosql_ui::BrowserMode;
+    if args.no_browser {
+        return Ok(BrowserMode::Off);
+    }
+    let path = args.browser_path.clone().or_else(|| {
+        std::env::var_os("KUMOSQL_SMOKE_BROWSER_PATH")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    });
+    if let Some(path) = path {
+        return Ok(BrowserMode::Path(path));
+    }
+    match &args.browser {
+        Some(name) => BrowserMode::parse(name)
+            .ok_or_else(|| fail(format!("--browser: unknown browser {name:?}"))),
+        None => Ok(BrowserMode::Off),
+    }
 }
 
 pub fn smoke(args: &SmokeArgs) -> Outcome {
@@ -154,6 +217,7 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
     if args.branch.is_some() && repo.is_none() {
         return Err(fail("--branch needs --repo (or KUMOSQL_SMOKE_REPO)"));
     }
+    let browser = smoke_browser(args)?;
     let mut options = kumosql_ui::SmokeOptions {
         work_dir: args.work_dir.clone(),
         keep: args.keep,
@@ -164,6 +228,9 @@ pub fn smoke(args: &SmokeArgs) -> Outcome {
         second_start: !args.no_second_start,
         second_start_limit: args.second_start_limit,
         print: !args.quiet,
+        browser,
+        page_timeout: args.page_timeout,
+        allow_ssh: args.allow_ssh,
         ..kumosql_ui::SmokeOptions::default()
     };
     if let Some(dataset) = &args.forbid_dataset {

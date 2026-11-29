@@ -84,7 +84,12 @@ impl UiServer {
             .map_err(|e| UiError(format!("could not create {}: {e}", home.display())))?;
         let console = Console::new(Some(home.join("ui.log")), options.console);
         console.set_verbose(options.verbose);
-        let app = Arc::new(App::new(&home, options.connections.clone(), console));
+        console.set_names_visible(options.no_redact);
+        let app = Arc::new(
+            App::new(&home, options.connections.clone(), console)
+                .with_git(options.git_options.clone()),
+        );
+        app.redactor.set_enabled(!options.no_redact);
         if let Some(url) = &options.git {
             let loaded = live::load_git(&app, url, options.branch.as_deref(), options.refresh)
                 .map_err(UiError)?;
