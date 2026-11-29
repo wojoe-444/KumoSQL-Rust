@@ -2,6 +2,8 @@
 
 A Rust port of [KumoSQL](https://github.com/wojoe-444/KumoSQL) for deterministic BigQuery SQL and Dataform analysis. It includes column-level lineage into scheduled jobs, change impact, equivalence proving, GoogleSQL evaluation, verified SQL rewrites, table profiling, reconciliation and key checks, one-query runs, Tableau workbooks and Jupyter notebooks as text, a local data-asset index with table renames, SQLX config edits, Malloy and definition checks, an MCP server, and a local browser UI.
 
+Start with the [KumoSQL-Rust documentation](docs/README.md) or the [plain-language guide](docs_simple/README.md).
+
 ## Core Questions
 
 1. **What depends on this query, table, or column?** Whole-pipeline Dataform/SQL loading, model & column lineage, lineage filters, and change-impact analysis.
