@@ -29,7 +29,7 @@ kumosql-core          Shared errors, NodeIdentity, safe paths, redaction, state.
                     ├── kumosql-mcp     Stdio JSON-RPC 2.0 MCP server: 24 bounded analyst tools + profile resources (Inputs: job SQL,
                     │                   asset index, principals, rules, reconcile results)
                     ├── kumosql-ui      Axum local browser UI server + embedded static assets + local security boundary + smoke test
-                    └── kumosql-cli     The unified `kumosql` binary: 37 subcommands over every crate above
+                    └── kumosql-cli     The unified `kumosql` binary over every crate above
 ```
 
 ## Dependency DAG
@@ -63,6 +63,7 @@ In build order: `core` → `bq`, `sql` → `types`, `eval`, `prover` → `pipeli
 | Module | Commands | Libraries |
 | --- | --- | --- |
 | `sql` | `lift-subqueries`, `prove-sql-equivalent`, `prove-sql-smt`, `rewrite-sql`, `evidence-summary`, `dry-run`, `eval` | prover, rewrite, bq, eval |
+| `sqlsolver` | `prove-sql-sqlsolver` | prover, optional SQLSolver JAR at runtime |
 | `pipeline` | `pipeline-report` (`--job-sql`, `--boundary`, `--fetch-schema`, exact and near-duplicate SELECTs), `compare-outputs` (audit-column suggestions), `incremental-report` (`--advise`), `change-report`, `ci-check`, `scopes` | pipeline, analysis, refactor |
 | `refactor` | `prove-tables`, `consolidate-tables`, `equivalence` (`suggest`), `refactor`, `minimize-tables`, `reduce-project`, `shared-model` | refactor, analysis |
 | `data` | `profile-table`, `reconcile`, `rules`, `key-check` | analysis, mcp (warehouse) |

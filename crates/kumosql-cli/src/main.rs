@@ -17,6 +17,7 @@ mod query_runner;
 mod refactor;
 mod servers;
 mod sql;
+mod sqlsolver;
 mod workflow;
 
 use clap::{Parser, Subcommand};
@@ -24,7 +25,8 @@ use clap::{Parser, Subcommand};
 const EXIT_CODES: &str = "\
 Exit codes:
   0  success: proven, verified, unchanged, every row explained, the gate passed
-  1  nothing matches (workbook find, assets questions) or old names are left (rename-asset)
+  1  nothing matches (workbook find, assets questions), old names are left (rename-asset),
+     or prove-sql-sqlsolver found no proof or optional runtime
   2  error (bad arguments, unreadable input, parse error) or not proven (disproven, counterexample, unknown)
   3  a check did not pass: release gate failed, rewrite or refactor unproven, conditional proof,
      unexplained differences, stale rules, not a key, a contradicted Malloy key, a refused patch,
@@ -61,6 +63,9 @@ enum Command {
     ProveSqlEquivalent(sql::ProveArgs),
     /// Prove two queries equivalent with the constraint-based prover and print JSON: exit 0 proven, 2 not proven, 3 conditional.
     ProveSqlSmt(sql::SmtArgs),
+    /// Prove two queries equivalent with the constraint prover or the optional external SQLSolver (Java + sqlsolver.jar from KUMOSQL_SQLSOLVER_HOME): exit 0 proven, 1 not proven or unavailable, 2 invalid input.
+    #[command(name = "prove-sql-sqlsolver")]
+    ProveSqlSolver(sqlsolver::SqlSolverArgs),
     /// Apply registered rewrite rules and verify each output for equivalence: exit 0 proven, 2 rule failure, 3 unproven, 4 not idempotent.
     RewriteSql(sql::RewriteArgs),
     /// Analyse a whole Dataform or SQL pipeline (graph, lineage, dead columns, coverage), assess a change, or gate a release.
@@ -137,6 +142,7 @@ fn run(command: &Command) -> common::Outcome {
         Command::LiftSubqueries(a) => sql::lift(a),
         Command::ProveSqlEquivalent(a) => sql::prove(a),
         Command::ProveSqlSmt(a) => sql::smt(a),
+        Command::ProveSqlSolver(a) => sqlsolver::prove_sql_sqlsolver(a),
         Command::RewriteSql(a) => sql::rewrite(a),
         Command::PipelineReport(a) => pipeline::pipeline_report(a),
         Command::DryRun(a) => sql::dry_run(a),
@@ -230,11 +236,12 @@ mod tests {
             .get_subcommands()
             .map(|c| c.get_name().to_string())
             .collect();
-        assert_eq!(names.len(), 37, "{names:?}");
+        assert_eq!(names.len(), 38, "{names:?}");
         for expected in [
             "lift-subqueries",
             "prove-sql-equivalent",
             "prove-sql-smt",
+            "prove-sql-sqlsolver",
             "rewrite-sql",
             "pipeline-report",
             "dry-run",
