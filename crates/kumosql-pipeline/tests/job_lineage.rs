@@ -256,3 +256,49 @@ fn lineage_report_rows_carry_the_logic() {
     assert_eq!(record.expression.as_deref(), Some("order_day"));
     assert!(record.aggregated());
 }
+
+/// A script whose own text is only `CALL proc()` of a procedure that is not loaded: the work is
+/// in its child jobs, so the script is read from them, in run order, nested calls included.
+#[test]
+fn a_script_that_only_calls_a_procedure_is_read_from_its_child_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = [
+        r#"{"job_id": "nb_1", "creation_time": "2026-11-20T07:00:00Z", "project_id": "shop-legacy", "statement_type": "SCRIPT", "query": "CALL `shop-legacy.ops.refresh_returns`();"}"#,
+        // the procedure's statements, one child job each; the nested CALL has children of its own
+        r#"{"job_id": "nb_1_1", "parent_job_id": "nb_1", "creation_time": "2026-11-20T07:00:01Z", "project_id": "shop-legacy", "statement_type": "CREATE_TABLE_AS_SELECT", "query": "CREATE TEMP TABLE r AS SELECT DATE(returned_at) AS return_day, order_id FROM `shop-legacy.raw.returns`", "destination_table": {"project_id": "shop-legacy", "dataset_id": "_script5f2", "table_id": "r"}}"#,
+        r#"{"job_id": "nb_1_2", "parent_job_id": "nb_1", "creation_time": "2026-11-20T07:00:02Z", "project_id": "shop-legacy", "statement_type": "CALL", "query": "CALL `shop-legacy.ops.write_daily`()"}"#,
+        r#"{"job_id": "nb_1_2_1", "parent_job_id": "nb_1_2", "creation_time": "2026-11-20T07:00:03Z", "project_id": "shop-legacy", "statement_type": "CREATE_TABLE_AS_SELECT", "query": "CREATE OR REPLACE TABLE `shop-legacy.sandbox.returns_daily` AS SELECT return_day, COUNT(DISTINCT order_id) AS returns FROM r GROUP BY return_day", "destination_table": {"project_id": "shop-legacy", "dataset_id": "sandbox", "table_id": "returns_daily"}}"#,
+    ];
+    let path = dir.path().join("history.jsonl");
+    std::fs::write(&path, rows.join("\n")).unwrap();
+    let set = load_job_sql(&path).unwrap();
+    assert_eq!(
+        set.summary["scripts_from_child_jobs"], 1,
+        "{:?}",
+        set.summary
+    );
+    assert_eq!(set.scripts.len(), 1, "a nested CALL is part of its script");
+    let text = &set.scripts[0].text;
+    assert!(!text.contains("CALL"), "{text}");
+    let temp = text.find("CREATE TEMP TABLE r").expect("first child");
+    let daily = text.find("returns_daily").expect("nested child");
+    assert!(temp < daily, "run order is kept: {text}");
+
+    let p = with_jobs(&project(), &[set]);
+    let key = "shop-legacy.sandbox.returns_daily";
+    assert!(p.models.contains_key(key));
+    let returns = &p.explain_lineage()[&ColumnRef::new(key, "returns")];
+    assert!(
+        returns
+            .sources
+            .contains(&ColumnRef::new("shop-legacy.raw.returns", "order_id")),
+        "{returns:?}"
+    );
+}
+
+/// A parent whose text the analysis can read keeps its own text (its control flow and order).
+#[test]
+fn a_readable_script_keeps_its_own_text() {
+    let set = load_job_sql(fixture().join("history.jsonl")).unwrap();
+    assert_eq!(set.summary["scripts_from_child_jobs"], 0);
+}

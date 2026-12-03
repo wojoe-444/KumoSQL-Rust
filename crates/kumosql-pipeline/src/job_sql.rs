@@ -17,7 +17,10 @@
 //! * **A job-history export** (`INFORMATION_SCHEMA.JOBS` rows as JSON, JSON lines or CSV): query
 //!   text, destination table, statement type, `parent_job_id`. Child jobs of a script are grouped
 //!   under it in run order; runs of one scheduled query (same text, literals aside, same
-//!   destination) fold into one writer. Dry runs and failed jobs are left out.
+//!   destination) fold into one writer. Dry runs and failed jobs are left out. When the parent's
+//!   own text hides the work (a `CALL` of a procedure whose definition is not in it, or
+//!   `EXECUTE IMMEDIATE` of dynamic SQL), the script is the statements its child jobs ran, in run
+//!   order (a child job with children of its own, such as a nested `CALL`, gives its children).
 //!
 //! A step's own SQL is the statement that writes the table plus what it needs from earlier in the
 //! script (the temporary tables it reads, `DECLARE` / `SET`, procedure definitions, statements
@@ -33,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use kumosql_sql::ast::{ObjectName, Statement, TableFactor, TableName};
 use kumosql_sql::scripts::{
-    analyse_script, lex, script_tree, token_reads, NodeKind, ScriptNode, TokKind,
+    analyse_script, lex, script_tree, token_reads, Disposition, NodeKind, ScriptNode, TokKind,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -812,6 +815,7 @@ pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
         "no_query_text",
         "scripts",
         "runs_folded",
+        "scripts_from_child_jobs",
     ]
     .into_iter()
     .map(|k| (k.to_string(), 0))
@@ -845,19 +849,44 @@ pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
         .collect();
     for (parent_id, kids) in &children {
         let parent = parents.get(parent_id.as_str()).copied();
-        let mut ordered = kids.clone();
-        ordered.sort_by(|a, b| {
-            (a.creation_time.clone().unwrap_or_default(), &a.job_id)
-                .cmp(&(b.creation_time.clone().unwrap_or_default(), &b.job_id))
-        });
-        let text = match parent {
-            Some(p) if !p.query.trim().is_empty() => p.query.clone(),
-            _ => ordered
+        if parent.is_some_and(|p| !p.parent_job_id.is_empty()) {
+            continue; // a child job with children of its own: read as part of its parent
+        }
+        let ran = statements_run(kids, &children);
+        let from_children = || {
+            let readable: Vec<&ObservedJob> = ran
                 .iter()
+                .copied()
                 .filter(|j| !j.query.trim().is_empty())
+                .collect();
+            // a CALL child adds nothing once the statements it ran are here
+            let work: Vec<&ObservedJob> = readable
+                .iter()
+                .copied()
+                .filter(|j| !hides_work(&j.query))
+                .collect();
+            let chosen = if work.is_empty() { readable } else { work };
+            chosen
+                .iter()
                 .map(|j| j.query.trim().trim_end_matches(';').to_string())
                 .collect::<Vec<_>>()
-                .join(";\n"),
+                .join(";\n")
+        };
+        let text = match parent {
+            Some(p) if !p.query.trim().is_empty() => {
+                let children_text = if hides_work(&p.query) {
+                    from_children()
+                } else {
+                    String::new()
+                };
+                if children_text.trim().is_empty() {
+                    p.query.clone()
+                } else {
+                    *summary.get_mut("scripts_from_child_jobs").expect("key") += 1;
+                    children_text
+                }
+            }
+            _ => from_children(),
         };
         if text.trim().is_empty() {
             *summary.get_mut("no_query_text").expect("key") += 1;
@@ -962,6 +991,44 @@ pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
         scripts,
         summary,
         paths: vec![path.to_path_buf()],
+    })
+}
+
+/// The jobs that ran the statements under one parent, in run order: a child job with child jobs
+/// of its own (a `CALL` inside a procedure, an `EXECUTE IMMEDIATE`) is replaced by them.
+fn statements_run<'j>(
+    kids: &[&'j ObservedJob],
+    children: &BTreeMap<String, Vec<&'j ObservedJob>>,
+) -> Vec<&'j ObservedJob> {
+    fn walk<'j>(
+        kids: &[&'j ObservedJob],
+        children: &BTreeMap<String, Vec<&'j ObservedJob>>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<&'j ObservedJob>,
+    ) {
+        let mut ordered = kids.to_vec();
+        ordered.sort_by(|a, b| {
+            (a.creation_time.clone().unwrap_or_default(), &a.job_id)
+                .cmp(&(b.creation_time.clone().unwrap_or_default(), &b.job_id))
+        });
+        for job in ordered {
+            match children.get(&job.job_id) {
+                Some(inner) if seen.insert(job.job_id.clone()) => walk(inner, children, seen, out),
+                _ => out.push(job),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(kids, children, &mut HashSet::new(), &mut out);
+    out
+}
+
+/// The text runs statements that are not in it: a `CALL` of a procedure it does not define, or
+/// `EXECUTE IMMEDIATE` of SQL built at run time.
+fn hides_work(text: &str) -> bool {
+    analyse_script(text).statements.iter().any(|s| {
+        matches!(s.kind.as_str(), "call" | "execute_immediate")
+            && s.disposition == Disposition::Unknown
     })
 }
 

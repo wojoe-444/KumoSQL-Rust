@@ -107,6 +107,9 @@ struct Prepared {
     naming: Naming,
     /// Only the columns a MERGE or INSERT VALUES writes are known, not the whole table.
     partial: bool,
+    /// An `INSERT` or `MERGE`: it fills a table that already exists, so the table's columns
+    /// are the ones it was created with, not only the ones this statement writes.
+    into_existing: bool,
 }
 
 struct Unit {
@@ -179,11 +182,76 @@ fn prepare(analysis: &ScriptAnalysis) -> Option<Prepared> {
         ),
         _ => (Naming::Own, false),
     };
+    let into_existing = matches!(statement, Statement::Insert(_) | Statement::Merge(_));
     Some(Prepared {
         query,
         naming,
         partial,
+        into_existing,
     })
+}
+
+/// Give `key` the columns its `CREATE TABLE` declares: every declared column is an output (in
+/// declared order, spelled as the statements that write it spell it, then any other column a
+/// statement writes), a declared column no statement here writes is `unknown` with
+/// `not_written`, and readers see the whole list, so a `SELECT *` over the table expands.
+fn apply_declared(
+    a: &mut Analysis,
+    schema: &mut HashMap<String, Vec<String>>,
+    key: &str,
+    declared: &[String],
+) {
+    let star = ColumnRef::new(key.to_string(), "*");
+    a.records.remove(&star);
+    a.lineage.remove(&star);
+    let mut written: Vec<String> = a
+        .outputs
+        .get(key)
+        .into_iter()
+        .flatten()
+        .filter(|n| n.as_str() != "*")
+        .cloned()
+        .collect();
+    for r in a.records.keys() {
+        if r.table == key && r.path.is_empty() && !written.contains(&r.column) {
+            written.push(r.column.clone());
+        }
+    }
+    let mut names: Vec<String> = Vec::with_capacity(declared.len());
+    for column in declared {
+        let name = written
+            .iter()
+            .find(|w| w.eq_ignore_ascii_case(column))
+            .cloned()
+            .unwrap_or_else(|| column.clone());
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    for name in written {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    for name in &names {
+        let r = ColumnRef::new(key.to_string(), name.clone());
+        if !a.records.contains_key(&r) {
+            a.records.insert(
+                r.clone(),
+                ColumnLineage::new(
+                    r.clone(),
+                    BTreeSet::new(),
+                    LineageStatus::Unknown,
+                    Transform::Unknown,
+                    Some("not_written".into()),
+                    None,
+                ),
+            );
+            a.lineage.insert(r, BTreeSet::new());
+        }
+    }
+    schema.insert(key.to_lowercase(), names.clone());
+    a.outputs.insert(key.to_string(), names);
 }
 
 fn apply_naming(traced: &mut TracedQuery, names: &[String]) -> Option<Vec<(String, String)>> {
@@ -458,6 +526,15 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut ambiguous_tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut blind_models: Vec<String> = Vec::new();
     let mut incremental_prepared: BTreeMap<String, Prepared> = BTreeMap::new();
+    // Columns a `CREATE TABLE t (a INT64, ...)` anywhere in the project gives a known table.
+    let mut declared: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut note_declared = |sa: &ScriptAnalysis| {
+        for (table, columns) in &sa.declared_columns {
+            if let Some(key) = pipeline.resolve(&table.dotted()) {
+                declared.entry(key).or_insert_with(|| columns.clone());
+            }
+        }
+    };
 
     for (key, model) in &pipeline.models {
         let mut parents: BTreeSet<String> = model
@@ -470,6 +547,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let mut prepared: Option<Prepared> = None;
         if !model.sql.trim().is_empty() {
             let sa = analyse_script_with(&model.sql, &procedures, &functions);
+            note_declared(&sa);
             if model.is_query() {
                 prepared = prepare(&sa);
             } else if let (Some(found), Some(target)) = (prepare(&sa), sa.final_target()) {
@@ -664,6 +742,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
         for (index, script) in model.scripts().enumerate() {
             let extra = analyse_script_with(script, &procedures, &functions);
+            note_declared(&extra);
             let reads = extra.all_reads();
             a.statement_reads
                 .entry(key.clone())
@@ -841,9 +920,21 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     u
                 }),
         );
+        // A table its CREATE TABLE gives columns to, filled by INSERT or MERGE (or not filled
+        // here at all), has those columns whichever of them the statements here write.
+        let shape: Option<Vec<String>> = declared
+            .get(&key)
+            .filter(|_| prepared_by_key.get(&key).is_none_or(|p| p.into_existing))
+            .cloned();
+        if let Some(columns) = &shape {
+            schema.insert(key.to_lowercase(), columns.clone());
+        }
         if units.is_empty() {
             let parents = a.upstream.get(&key).cloned().unwrap_or_default();
             a.opaque_readers_of.extend(parents);
+            if let Some(columns) = &shape {
+                apply_declared(&mut a, &mut schema, &key, columns);
+            }
             continue;
         }
         let mut skipped_columns = 0usize;
@@ -1017,6 +1108,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             if traced.opaque.is_some() || !traced.star_tables.is_empty() {
                 let message = if !traced.star_branch_tables.is_empty() {
                     "a set operation has a SELECT * branch over a table with unknown columns; the output columns that branch may fill are unknown (with the sources the other branches give), the rest are traced"
+                } else if traced.opaque.is_none() {
+                    "a SELECT * inside this query reads a table with unknown columns; values taken through it are unknown, but this model's output columns are all known, so readers expand a SELECT * over it"
                 } else if traced.function_calls > 0 {
                     "SELECT * over a table function whose output columns are unknown; readers of this model treat it as opaque"
                 } else {
@@ -1179,6 +1272,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     "{skipped_columns} columns are traced at table level (they depend on everything this model reads) because column tracing took longer than the time limit (KUMOSQL_LINEAGE_MODEL_SECONDS / KUMOSQL_LINEAGE_SECONDS); its reads and readers are still in the graph"
                 ),
             ));
+        }
+        if let Some(columns) = &shape {
+            apply_declared(&mut a, &mut schema, &key, columns);
         }
     }
 

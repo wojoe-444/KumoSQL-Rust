@@ -352,3 +352,106 @@ fn draft_queries_are_traced_against_the_project() {
     );
     assert!(p.trace_sql("SELECT FROM").is_err());
 }
+
+/// A table whose `CREATE TABLE` lists its columns, filled by a `MERGE` (or `INSERT`) that writes
+/// only some of them, is a table with known columns: a `SELECT *` over it, and over anything
+/// that reads it with a `*`, expands to all of them.
+fn declared_table(fill: &str) -> Pipeline {
+    let declared: Vec<String> = (0..104).map(|i| format!("c{i:03}")).collect();
+    let written = &declared[..53];
+    let ddl = declared
+        .iter()
+        .map(|c| format!("{c} STRING"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let list = written.join(", ");
+    let fill = match fill {
+        "merge" => format!(
+            "MERGE ${{self()}} t USING ${{ref(\"events\")}} s ON t.c000 = s.c000\nWHEN NOT MATCHED THEN INSERT ({list}) VALUES ({})",
+            written.iter().map(|c| format!("s.{c}")).collect::<Vec<_>>().join(", ")
+        ),
+        "insert" => format!("INSERT INTO ${{self()}} ({list}) SELECT {list} FROM ${{ref(\"events\")}}"),
+        _ => String::new(),
+    };
+    let base = format!(
+        "config {{ type: \"operations\", hasOutput: true }}\nCREATE TABLE IF NOT EXISTS ${{self()}} ({ddl});\n{fill}"
+    );
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/src.sqlx",
+            r#"config { type: "declaration", schema: "raw", name: "events" }"#,
+        ),
+        ("definitions/base.sqlx", &base),
+        (
+            "definitions/mid.sqlx",
+            "config { type: \"table\" }\nSELECT * FROM ${ref(\"base\")}",
+        ),
+        (
+            "definitions/top.sqlx",
+            "config { type: \"table\" }\nSELECT * EXCEPT (c103) FROM ${ref(\"mid\")}",
+        ),
+    ]);
+    let cols: Vec<&str> = written.iter().map(String::as_str).collect();
+    load_from_files(&f, Some(schema(&[("p.raw.events", &cols)]))).unwrap()
+}
+
+#[test]
+fn declared_columns_expand_star_through_partial_writes() {
+    for fill in ["merge", "insert", "none"] {
+        let p = declared_table(fill);
+        let expected: Vec<String> = (0..104).map(|i| format!("c{i:03}")).collect();
+        assert_eq!(p.output_columns("p.d.base"), expected, "{fill}");
+        assert_eq!(p.output_columns("p.d.mid"), expected, "{fill}");
+        assert_eq!(p.output_columns("p.d.top"), expected[..103], "{fill}");
+        assert!(
+            !p.all_diagnostics()
+                .iter()
+                .any(|d| d.code == "unexpanded_star"),
+            "{fill}: {:?}",
+            p.all_diagnostics()
+        );
+        let unwritten = &p.explain_lineage()[&ColumnRef::new("p.d.base", "c060")];
+        assert_eq!(unwritten.status, LineageStatus::Unknown, "{fill}");
+        assert_eq!(unwritten.reason.as_deref(), Some("not_written"), "{fill}");
+        // every hop is still traced column by column
+        assert_eq!(sources(&p, "p.d.top", "c060"), ["p.d.mid.c060"], "{fill}");
+        assert_eq!(sources(&p, "p.d.mid", "c060"), ["p.d.base.c060"], "{fill}");
+        if fill != "none" {
+            let written = &p.explain_lineage()[&ColumnRef::new("p.d.base", "c010")];
+            assert_eq!(written.status, LineageStatus::Traced, "{fill}");
+            assert_eq!(
+                sources(&p, "p.d.base", "c010"),
+                ["p.raw.events.c010"],
+                "{fill}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_unknown_star_does_not_claim_readers_go_opaque() {
+    let f = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/a.sqlx",
+            "config { type: \"table\" }\nSELECT 1 AS id, ARRAY(SELECT * FROM ext.r) AS arr",
+        ),
+        (
+            "definitions/b.sqlx",
+            "config { type: \"table\" }\nSELECT * FROM ${ref(\"a\")}",
+        ),
+    ]);
+    let p = load_from_files(&f, None).unwrap();
+    assert_eq!(p.output_columns("p.d.b"), ["id", "arr"]);
+    let star = p
+        .all_diagnostics()
+        .into_iter()
+        .find(|d| d.code == "unexpanded_star")
+        .expect("the nested star is still reported");
+    assert!(
+        !star.message.contains("treat it as opaque"),
+        "{}",
+        star.message
+    );
+}
