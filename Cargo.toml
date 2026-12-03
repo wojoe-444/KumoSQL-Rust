@@ -3,26 +3,26 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 
 [workspace.dependencies]
-kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.2.0" }
-kumosql-assets = { path = "crates/kumosql-assets", version = "0.2.0" }
-kumosql-bq = { path = "crates/kumosql-bq", version = "0.2.0", default-features = false }
-kumosql-core = { path = "crates/kumosql-core", version = "0.2.0" }
-kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.2.0" }
-kumosql-eval = { path = "crates/kumosql-eval", version = "0.2.0" }
-kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.2.0", default-features = false }
-kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.2.0" }
-kumosql-prover = { path = "crates/kumosql-prover", version = "0.2.0" }
-kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.2.0" }
-kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.2.0" }
-kumosql-sql = { path = "crates/kumosql-sql", version = "0.2.0" }
-kumosql-types = { path = "crates/kumosql-types", version = "0.2.0" }
+kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.2.1" }
+kumosql-assets = { path = "crates/kumosql-assets", version = "0.2.1" }
+kumosql-bq = { path = "crates/kumosql-bq", version = "0.2.1", default-features = false }
+kumosql-core = { path = "crates/kumosql-core", version = "0.2.1" }
+kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.2.1" }
+kumosql-eval = { path = "crates/kumosql-eval", version = "0.2.1" }
+kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.2.1", default-features = false }
+kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.2.1" }
+kumosql-prover = { path = "crates/kumosql-prover", version = "0.2.1" }
+kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.2.1" }
+kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.2.1" }
+kumosql-sql = { path = "crates/kumosql-sql", version = "0.2.1" }
+kumosql-types = { path = "crates/kumosql-types", version = "0.2.1" }
 
 # Serialization & data formats
 serde = { version = "1", features = ["derive"] }

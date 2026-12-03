@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-analysis"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "csv",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "crc32fast",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-bq"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "indexmap",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dirs",
  "hex",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-duckdb"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kumosql-sql",
  "serde_json",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-eval"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "hex",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-pipeline"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "csv",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-prover"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "indexmap",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-refactor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "csv",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-rewrite"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "indexmap",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-sql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-types"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "csv",

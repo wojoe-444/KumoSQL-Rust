@@ -17,7 +17,7 @@ let proof = prove_equivalent("SELECT 1 + 2 AS n", "SELECT 3 AS n", &ProveOptions
 assert!(proof.proven());
 ```
 
-See the [API reference](https://docs.rs/kumosql/0.2.0), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md).
+See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md).
 
 | Task | Rust module |
 | --- | --- |
