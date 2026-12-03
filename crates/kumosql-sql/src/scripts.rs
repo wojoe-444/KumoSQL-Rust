@@ -1384,6 +1384,9 @@ pub struct ScriptAnalysis {
     /// Temporary tables the final query reads whose query could not be followed, with why.
     pub opaque_temps: IndexMap<String, String>,
     pub temp_names: IndexSet<String>,
+    /// Permanent tables a `CREATE TABLE` defines with a column list, and those columns
+    /// in order (`CREATE TABLE IF NOT EXISTS t (a INT64, b STRING)`), as written.
+    pub declared_columns: Vec<(TableName, Vec<String>)>,
     outputs: Vec<Output>,
     final_output: Option<usize>,
     ctes: Vec<(String, Query)>,
@@ -3503,6 +3506,11 @@ impl Run {
                 .any(|w| w == "TEMP" || w == "TEMPORARY"))
             && is_temp(&target);
         let columns: Option<Vec<String>> = (!column_names.is_empty()).then_some(column_names);
+        if let (false, "create_table", Some(names)) = (temp, kind, &columns) {
+            self.a
+                .declared_columns
+                .push((target.clone(), names.clone()));
+        }
         let query = query_of(&tree);
         if query.is_none() {
             if let Some(copy) = copy {

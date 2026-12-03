@@ -1087,6 +1087,7 @@ pub fn ingest_job_definitions(
     for problem in problems {
         code.gap("source", "manifest", problem);
     }
+    let routines = Routines::of(definitions.iter().filter_map(|j| j.sql.as_deref()));
     for job in definitions {
         let job_project = if job.project.is_empty() {
             project
@@ -1162,7 +1163,7 @@ pub fn ingest_job_definitions(
             );
             continue;
         };
-        let analysis = kumosql_sql::analyse_script(sql);
+        let analysis = routines.analyse(sql);
         let unknown = analysis
             .statements
             .iter()
@@ -1805,6 +1806,47 @@ pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Sum
 
 /// The SQL of a notebook cell run through a SQL magic (`%%bigquery`, `%%sql`), and the project the
 /// magic names (`--project P`).
+/// The SQL of a notebook's `%%bigquery` code cells.
+fn sql_cells(json: &Map<String, Value>) -> Vec<String> {
+    json.get("cells")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|cell| cell.get("cell_type").and_then(Value::as_str) == Some("code"))
+        .filter_map(|cell| {
+            let source = match cell.get("source") {
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .map(|p| value_text(Some(p)))
+                    .collect::<String>(),
+                other => value_text(other),
+            };
+            magic_sql(&source).map(|(sql, _)| sql)
+        })
+        .collect()
+}
+
+/// Procedures and table functions defined anywhere in the SQL one ingest reads, so a `CALL` in
+/// one file or cell runs the body another file or cell defines (its reads and writes are the
+/// body's) instead of being an unread statement.
+struct Routines {
+    procedures: indexmap::IndexMap<String, kumosql_sql::scripts::Procedure>,
+    functions: indexmap::IndexMap<String, kumosql_sql::scripts::TableFunction>,
+}
+
+impl Routines {
+    fn of<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Self {
+        Routines {
+            procedures: kumosql_sql::scripts::collect_procedures(texts.clone()),
+            functions: kumosql_sql::scripts::collect_table_functions(texts),
+        }
+    }
+
+    fn analyse(&self, sql: &str) -> kumosql_sql::ScriptAnalysis {
+        kumosql_sql::scripts::analyse_script_with(sql, &self.procedures, &self.functions)
+    }
+}
+
 fn magic_sql(source: &str) -> Option<(String, String)> {
     let mut lines = source.lines();
     let first = lines.next()?.trim();
@@ -1850,6 +1892,12 @@ pub fn ingest_notebooks(
         location.parent().map(Path::to_path_buf).unwrap_or_default()
     };
     let mut cells = 0;
+    let cell_texts: Vec<String> = files
+        .iter()
+        .filter_map(|f| crate::notebook_text::read_notebook(f).ok())
+        .flat_map(|n| sql_cells(&n.json))
+        .collect();
+    let routines = Routines::of(cell_texts.iter().map(String::as_str));
     for file in &files {
         let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
         let notebook = match crate::notebook_text::read_notebook(file) {
@@ -1886,7 +1934,7 @@ pub fn ingest_notebooks(
                 magic_project
             };
             let actor = format!("{label}#cell{}", number + 1);
-            let analysis = kumosql_sql::analyse_script(&sql);
+            let analysis = routines.analyse(&sql);
             let unknown = analysis
                 .statements
                 .iter()

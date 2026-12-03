@@ -1140,6 +1140,60 @@ fn notebooks_sql_cells_read_and_write_tables_and_their_text_is_searched() {
 }
 
 #[test]
+fn a_call_runs_a_procedure_another_notebook_or_job_file_defines() {
+    let dir = tempfile::tempdir().unwrap();
+    let define = json!({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "code", "execution_count": 1, "metadata": {}, "outputs": [],
+         "source": "%%bigquery\nCREATE OR REPLACE PROCEDURE ops.refresh_margins()\nBEGIN\n  CREATE OR REPLACE TABLE `acme-lab.scratch.margins` AS SELECT customer_id, total FROM `acme-core.sales.customer_totals`;\nEND"},
+    ]});
+    let run = json!({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "code", "execution_count": 1, "metadata": {}, "outputs": [],
+         "source": "%%bigquery\nCALL ops.refresh_margins();"},
+    ]});
+    let books = dir.path().join("notebooks");
+    std::fs::create_dir_all(&books).unwrap();
+    std::fs::write(books.join("a_define.ipynb"), define.to_string()).unwrap();
+    std::fs::write(books.join("b_run.ipynb"), run.to_string()).unwrap();
+    let mut index = AssetIndex::open(dir.path().join("i.json"), None).unwrap();
+    I::ingest_notebooks(&mut index, std::slice::from_ref(&books), "acme-lab", "").unwrap();
+    let asker = Asker::new(&index, "show", Some(now()));
+    let writers = shown(asker.writers("acme-lab.scratch.margins", 0), DEFAULT_BYTES);
+    let actors: BTreeSet<&str> = writers["code_writers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["actor"].as_str().unwrap())
+        .collect();
+    assert!(actors.contains("b_run.ipynb#cell1"), "{writers}");
+    assert!(!index
+        .gaps(&[])
+        .iter()
+        .any(|g| g.scope == "file:b_run.ipynb"));
+
+    let folder = write_files(
+        &dir.path().join("jobs"),
+        &[
+            ("procs.sql", "CREATE OR REPLACE PROCEDURE ops.load_dim()\nBEGIN\n  INSERT INTO `acme-core.marts.dim_customer` (customer_id) SELECT customer_id FROM `acme-core.sales.customer_totals`;\nEND;\n"),
+            ("nightly.sql", "CALL ops.load_dim();\n"),
+        ],
+    );
+    let mut index = AssetIndex::open(dir.path().join("j.json"), None).unwrap();
+    I::ingest_sql_jobs(&mut index, &folder, None, "acme-core", "", false, &[]).unwrap();
+    let asker = Asker::new(&index, "show", Some(now()));
+    let dim = shown(
+        asker.writers("acme-core.marts.dim_customer", 0),
+        DEFAULT_BYTES,
+    );
+    let actors: BTreeSet<&str> = dim["code_writers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["actor"].as_str().unwrap())
+        .collect();
+    assert!(actors.contains("nightly.sql"), "{dim}");
+}
+
+#[test]
 fn codeowners_patterns_follow_last_match_wins() {
     let dir = tempfile::tempdir().unwrap();
     write_files(

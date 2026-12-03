@@ -12,6 +12,7 @@ pub const REASONS: &[(&str, &str)] = &[
     ("source_without_grain", "reads a table that is not defined in the project, so which columns identify a row is unknown"),
     ("unexpanded_star", "SELECT * over a table whose columns are not known"),
     ("unknown_column", "the column is not among the columns the project knows for that table"),
+    ("not_written", "a column the table's CREATE TABLE declares that no statement in the project writes"),
     ("unparsed_model", "the model's SQL could not be read"),
     ("unparsed", "the model's SQL could not be read"),
     ("cycle", "the model sits in a dependency cycle"),
