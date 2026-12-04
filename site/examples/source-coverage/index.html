@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source column coverage · KumoSQL examples</title>
+<meta name="description" content="Every one of the 230 declared source columns: which model columns use it, which are only used in joins and filters, and which nothing reads.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  :root { --c-read: var(--ok); --c-cond: var(--s-changes); --c-none: var(--s-maybe); }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; }
+  .tile b { display: block; font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .tile .k { display: flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--ink-2); margin-top: 2px; }
+  .tile .k i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+  .tile p { font-size: 12.5px; color: var(--ink-3); margin-top: 6px; }
+  .panel h2, .how h2 { font-size: 16px; }
+  .lead { font-size: 13.5px; color: var(--ink-2); margin: 4px 0 12px; max-width: 90ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 10px; align-items: center; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .scroller { overflow-x: auto; }
+  #matrix { display: block; }
+  #matrix text { font-size: 11.5px; fill: var(--ink); }
+  #matrix text.rl { font-family: var(--font-mono); font-size: 11.5px; }
+  #matrix text.ch { font-family: var(--font-mono); font-size: 11px; fill: var(--ink-2); }
+  #matrix text.cnt { font-size: 10.5px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }
+  #matrix line.g { stroke: var(--rule-2); }
+  #matrix rect.band { fill: var(--panel-2); }
+  #matrix circle.dot { fill: var(--c-read); }
+  #matrix circle.ring { fill: none; stroke: var(--c-cond); stroke-width: 1.6; }
+  #matrix rect.hit { fill: transparent; cursor: help; }
+  #matrix g.row { cursor: pointer; }
+  #matrix g.row:hover rect.rowbg, #matrix g.row:focus rect.rowbg { fill: var(--code); }
+  #matrix g.row:focus { outline: none; }
+  #matrix g.row:focus-visible rect.rowbg { stroke: var(--focus); stroke-width: 2; }
+  #matrix g.row.on rect.rowbg { fill: var(--code); }
+  #matrix rect.rowbg { fill: transparent; }
+  #matrix text.dead { fill: var(--ink-3); }
+  .listbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .listbar .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; flex-wrap: wrap; }
+  .listbar .seg .btn { border: 0; border-radius: 0; display: inline-flex; gap: 6px; align-items: center; }
+  .listbar .seg .btn + .btn { border-left: 1px solid var(--rule); }
+  .listbar .seg .btn i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .listbar input[type="search"], .listbar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 5px 10px; font-size: 14px; }
+  .listbar .tblflt { font-size: 13px; color: var(--ink-2); }
+  .listbar .tblflt button { margin-left: 6px; }
+  .grp { margin-top: 14px; }
+  .grp h3 { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 600; padding: 6px 0; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+  .grp h3 .mono { font-family: var(--font-mono); }
+  .grp h3 .meta { font-weight: 400; font-size: 12.5px; color: var(--ink-3); margin-left: auto; }
+  .cov { display: inline-flex; width: 120px; height: 8px; border-radius: 2px; overflow: hidden; gap: 1px; background: var(--panel); vertical-align: middle; }
+  .cov span { height: 100%; }
+  details.col { border-bottom: 1px solid var(--rule-2); }
+  details.col summary { list-style: none; display: grid; grid-template-columns: 128px minmax(0, 1.1fr) minmax(0, 1fr) 46px; gap: 10px; align-items: center; padding: 7px 4px; cursor: pointer; font-size: 13px; }
+  details.col summary::-webkit-details-marker { display: none; }
+  details.col summary:hover { background: var(--panel-2); }
+  details.col[open] summary { background: var(--panel-2); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; border-radius: 999px; padding: 1px 9px; border: 1px solid var(--rule); white-space: nowrap; justify-self: start; }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .cname { font-family: var(--font-mono); font-size: 12.5px; word-break: break-all; }
+  .cname .chev { display: inline-block; width: 12px; color: var(--ink-3); transition: transform 120ms; }
+  details[open] .cname .chev { transform: rotate(90deg); }
+  .usage { font-size: 12.5px; color: var(--ink-2); min-width: 0; }
+  .reach { display: flex; align-items: center; gap: 6px; justify-content: flex-end; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .rb { height: 8px; background: var(--c-read); border-radius: 0 3px 3px 0; display: inline-block; }
+  .body { padding: 6px 4px 14px 32px; font-size: 13px; color: var(--ink-2); }
+  .body ul { margin: 4px 0 0; padding-left: 16px; }
+  .body li { margin: 2px 0; }
+  .body code { font-size: 11.5px; }
+  .body .note { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--c-cond); background: var(--panel-2); border-radius: 0 4px 4px 0; }
+  .tooltip code { font-size: 11.5px; }
+  .tooltip ul { margin: 4px 0 0; padding-left: 16px; }
+  .how { margin-top: 28px; max-width: 86ch; }
+  .how li { font-size: 14px; color: var(--ink-2); }
+  .how ul { padding-left: 18px; margin: 10px 0 0; }
+  .how li + li { margin-top: 6px; }
+  .empty { padding: 20px 0; color: var(--ink-3); font-size: 14px; }
+  @media (max-width: 860px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    details.col summary { grid-template-columns: minmax(0, 1fr) 46px; }
+    details.col summary .pill { grid-column: 1 / -1; }
+    details.col summary .usage { grid-column: 1 / -1; order: 3; }
+    .body { padding-left: 8px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Source column coverage">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 10 · Column lineage</p>
+    <h1>Source column coverage</h1>
+    <p class="lede">Every column the project declares on its 35 BigQuery sources, and what becomes of it. Some feed model columns, some are only used to join or filter rows, and many are never read at all. Use this before you drop, rename or stop loading a source column.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data platform owners and source-system teams asking "who uses this column, and can we stop loading it?"</div>
+    <div><b>Built from</b>A reverse index of <code>Pipeline::trace_column</code> ultimate sources (<code>traces.pipeline</code>), <code>assess_change</code> drop and change results per column (<code>impact.columns</code>), and <code>project.sources</code></div>
+    <div><b>Output</b>Interactive HTML and SVG dot matrix and a filterable column list</div>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <section class="panel">
+    <h2>Source tables × analytics and reporting outputs</h2>
+    <p class="lead">A filled dot means that many of the source table's columns end up in the output table's columns. Larger dots mean more columns. A ring means the table reaches the output only through join or filter conditions. The bar beside each source table splits its declared columns by what happens to them. Click a row to list its columns below.</p>
+    <div class="legend" id="legend"></div>
+    <div class="scroller"><svg id="matrix" role="group" aria-label="Source tables by output tables"></svg></div>
+  </section>
+
+  <section class="panel" style="margin-top:16px" id="list-panel">
+    <h2>Declared source columns</h2>
+    <p class="lead">Starts on the conditions-only columns. Switch to All, or to the columns nothing reads. Open a column to see every model column built from it, or the conditions that use it.</p>
+    <div class="listbar">
+      <div class="seg" role="group" aria-label="Filter by use" id="filters"></div>
+      <input type="search" id="q" placeholder="Filter columns" aria-label="Filter columns by name">
+      <label class="small faint">Sort <select id="sort"><option value="table">Source table</option><option value="reach">Reach, highest first</option></select></label>
+      <span class="tblflt" id="tblflt"></span>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Declared columns</b> are <code>project.sources[*].columns</code>, 230 in all. Sources have no schema (<code>schema: null</code>), so these lists are all the project says about them.</li>
+      <li><b>Feeds model columns</b> (reach) is a reverse index of <code>traces.pipeline[*].sources</code>, the ultimate source columns of each of the 220 model column traces. Reach is how many model columns end at the source column.</li>
+      <li><b>Conditions only</b> means the column is in no trace's sources, but <code>impact.columns</code> (from <code>assess_change</code>) lists affected models with <code>via: condition_only</code>. Such a column decides which rows survive a join, filter or GROUP BY without becoming a value.</li>
+      <li><b>Read by nothing</b> means the column is in no trace and has no entry in <code>impact.columns</code>, which covers every column something reads.</li>
+      <li>Matrix columns are the models in the <code>cta_analytics</code> and <code>*_reporting</code> datasets. A dot counts the distinct source columns of that table found in the output's traces. A ring comes from <code>condition_only</code> entries in <code>impact.columns</code>.</li>
+      <li><b>Caveat, our heuristic:</b> a conditions-only column is flagged “may feed an unresolved column” when one of the models it conditions has a column with <code>status: unknown</code>. That holds for the <code>service_ops.incidents</code> severity, status and resolution columns (unqualified names in a join) and the eight <code>cta.l_stops</code> line flags (an ARRAY over UNNEST). In the SQL these columns do feed values. KumoSQL could not resolve them, so they count as conditions only. See the <a href="../transform-mix/index.html">transform mix</a> example.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

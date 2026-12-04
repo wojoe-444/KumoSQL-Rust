@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Definition conflicts · KumoSQL examples</title>
+<meta name="description" content="Every column name the MonoRail project defines in more than one way, with the competing definitions side by side and their differences highlighted.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .summary { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 18px; }
+  .summary .panel + .panel { margin-top: 0; }
+  @media (max-width: 900px) { .summary { grid-template-columns: 1fr; } }
+  .big { font-size: 44px; font-weight: 600; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .big + p { margin-top: 8px; }
+  .fix { margin-top: 12px; padding: 10px 12px; background: var(--panel-2); border-left: 3px solid var(--ink-3); border-radius: 0 6px 6px 0; font-size: 14px; }
+  .examples { margin: 12px 0 0; padding: 0; list-style: none; }
+  .examples li { font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); padding: 5px 0; border-top: 1px solid var(--rule-2); overflow-wrap: anywhere; }
+  .recon { display: flex; height: 26px; gap: 2px; margin: 10px 0 8px; }
+  .recon span { border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--paper); min-width: 22px; }
+  .recon .a { background: var(--ink-2); }
+  .recon .b { background: var(--ink-3); }
+  .recon .c { background: repeating-linear-gradient(135deg, var(--rule) 0 5px, var(--panel-2) 5px 10px); color: var(--ink-2); border: 1px dashed var(--ink-3); }
+  .rlegend { display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+  .rlegend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
+  .unk { margin-top: 12px; font-size: 13px; color: var(--ink-3); }
+  .toolbar { position: sticky; top: 0; z-index: 5; background: var(--paper); padding: 10px 0; border-bottom: 1px solid var(--rule); margin-bottom: 8px; }
+  .toolbar .controls { margin: 0; }
+  @media (max-width: 640px) { .toolbar { position: static; } }
+  .toolbar input[type="search"] { min-width: 220px; }
+  .group { margin-top: 26px; }
+  .group > h2 { font-size: 18px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .group > h2 .ct { font-size: 13px; font-weight: 500; color: var(--ink-3); }
+  .group > p { font-size: 14px; color: var(--ink-2); margin: 4px 0 12px; max-width: 90ch; }
+  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); margin-bottom: 14px; overflow: hidden; }
+  .card > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; padding: 14px 18px 10px; border-bottom: 1px solid var(--rule-2); }
+  .card h3 { font-family: var(--font-mono); font-size: 16px; font-weight: 600; }
+  .card .meta { font-size: 13px; color: var(--ink-3); }
+  .badge { font-size: 11.5px; border-radius: 999px; padding: 0 8px; border: 1px solid var(--rule); color: var(--ink-2); white-space: nowrap; }
+  .badge.inf { border-style: dashed; }
+  .badge.warn { border-color: var(--s-changes); color: var(--s-changes); }
+  .defs { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .def { padding: 14px 18px 16px; min-width: 0; }
+  .def + .def { border-left: 1px solid var(--rule-2); }
+  @media (max-width: 640px) { .def + .def { border-left: 0; border-top: 1px solid var(--rule-2); } }
+  .def .tag { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .def .letter { font-family: var(--font-mono); font-weight: 700; font-size: 12px; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--code); color: var(--ink); flex: none; }
+  .def .tag .label { flex: 1; }
+  .formula { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; background: var(--panel-2); border: 1px solid var(--rule-2); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 210px; overflow: auto; }
+  .formula.none { color: var(--ink-3); font-style: italic; font-family: var(--font-body); }
+  .formula .ref { color: var(--t-rename); }
+  .formula .fn { color: var(--t-agg); }
+  .formula .str { color: var(--t-literal); }
+  .formula mark { background: color-mix(in srgb, var(--s-changes) 26%, transparent); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--s-changes) 55%, transparent); }
+  .users { list-style: none; margin: 10px 0 0; padding: 0; }
+  .users li { padding: 8px 0 0; margin-top: 8px; border-top: 1px dashed var(--rule-2); font-size: 13px; }
+  .users li:first-child { border-top: 0; margin-top: 0; }
+  .users .tn { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .users .tn b { overflow-wrap: anywhere; min-width: 0; font-weight: 600; font-family: var(--font-mono); font-size: 12.5px; }
+  .users .tchip { font-size: 11.5px; border-radius: 4px; padding: 0 6px; color: var(--paper); font-weight: 600; }
+  .users .loc { font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); margin-top: 3px; overflow-wrap: anywhere; }
+  .users .loc::before { content: "local: "; color: var(--ink-3); font-family: var(--font-body); }
+  .users .flt { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+  .users .flt code { font-size: 11.5px; }
+  .listed { font-size: 11px; color: var(--ink-3); }
+  .empty { padding: 30px; text-align: center; color: var(--ink-3); }
+  .hidden2 { border: 1px dashed var(--rule); border-radius: var(--radius); padding: 14px 18px; color: var(--ink-2); font-size: 14px; background: var(--panel-2); }
+  .how { margin-top: 28px; font-size: 14px; color: var(--ink-2); }
+  .how h2 { font-size: 16px; color: var(--ink); margin-bottom: 8px; }
+  .how ul { margin: 6px 0 0; padding-left: 20px; }
+  .how li { margin: 4px 0; }
+</style>
+</head>
+<body data-kumo-page data-title="Definition conflicts">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 22 · Health and reports</p>
+    <h1>Definition conflicts</h1>
+    <p class="lede">The same column name, computed differently in different models. A <code>labor_cost_usd</code> that is daily in one table and a monthly sum in another invites wrong joins and mismatched dashboards. Each card lines up the competing definitions and highlights where they diverge.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analytics engineers and reviewers asking "which shared column names are unsafe to compare, and how do they differ?"</div>
+    <div><b>Built from</b>MCP <code>project_checks</code> and <code>describe_table</code> (<code>definition_conflicts</code>), table profiles (resolved meaning of each column), <code>Pipeline::explain_lineage</code> (local expression and filters)</div>
+    <div><b>Output</b>Interactive HTML: grouped cards with side-by-side definitions and token-level diff highlighting</div>
+  </div>
+
+  <div class="summary">
+    <section class="panel" aria-labelledby="h-sum">
+      <p class="label" id="h-sum">project_checks</p>
+      <div class="big" id="n-find"></div>
+      <p class="muted" id="answer"></p>
+      <div class="fix" id="fix"></div>
+      <ul class="examples" id="examples" aria-label="Examples from project_checks"></ul>
+    </section>
+    <section class="panel" aria-labelledby="h-rec">
+      <p class="label" id="h-rec">Which names are they?</p>
+      <p class="small muted" style="margin-top:6px">project_checks gives a count and three examples. The names come from each table's <code>describe_table</code> line, which truncates long lists ("+3 more").</p>
+      <div class="recon" id="recon" role="img"></div>
+      <div class="rlegend" id="rlegend"></div>
+      <p class="unk" id="unknowns"></p>
+    </section>
+  </div>
+
+  <div class="toolbar">
+    <div class="controls" role="group" aria-label="Filter conflicts">
+      <span class="label">Show</span>
+      <span id="chips" style="display:contents"></span>
+      <input type="search" id="q" placeholder="Filter by column or table" aria-label="Filter by column or table name">
+    </div>
+  </div>
+  <div id="groups"></div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>The 28</b>: <code>checks.project_checks.counts.findings</code>, its <code>groups[0].examples</code> and <code>fix</code>. The names are parsed from every <code>tables.describe[key].definition_conflicts</code> line ("station_name (3 ways)"); "ways" on each card is that number.</li>
+      <li><b>Definitions</b>: each model that outputs the name contributes its resolved meaning from <code>tables.profiles[key].attributes[].meaning</code>, the formula rewritten all the way down to source columns (<code>col:</code> source column, <code>agg:</code> aggregate, <code>const:</code> literal). Models with the same meaning share a letter. A model whose meaning is null is shown as unresolved.</li>
+      <li><b>Diff</b>: the formulas are split into tokens and compared with a longest-common-subsequence diff against the closest other definition. Highlighted tokens are the ones the other definition lacks. Prefixes (<code>agg:</code>, <code>expr:</code>, the project name) are dropped for reading; the comparison uses the same text.</li>
+      <li><b>Local</b> lines are <code>lineage.explain</code> expressions as written in each model; the filters are <code>lineage.explain[].lineage.filters</code>.</li>
+      <li><b>Grouping</b> is this page's own heuristic over the resolved meanings (raw column vs computed, different source column, union branches, same inputs, different inputs). It is not a KumoSQL field.</li>
+      <li><b>Gaps in the export</b>, shown rather than hidden: 2 of the 28 names are never written out (they sit behind "+N more" truncations); <code>tested_rows</code> is inferred, not listed; <code>bus_boardings</code> is reported as "2 ways" but only one model outputs it, so its second definition is not visible here; and several names reported as "2 ways" have identical resolved meanings in the profiles, so whatever KumoSQL compares for them (likely row scope) is not in this data. Assertions carry no <code>definition_conflicts</code> line, so they appear as users but never as listed tables. The union branches of the quality-check tables also show a quirk: constants from the <code>check_name</code> branches appear inside the meanings of <code>failed_rows</code> and <code>tested_rows</code>.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../data/checks.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

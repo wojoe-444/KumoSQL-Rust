@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build order · KumoSQL examples</title>
+<meta name="description" content="The MonoRail models grouped into build waves that could run in parallel, with the critical path and a proxy-sized Gantt view.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-kumo-page data-title="Build order">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 05 · Project graph</p>
+    <h1>Build order</h1>
+    <p class="lede">The 26 models grouped into waves: everything in a wave depends only on earlier waves, so a wave's models could build in parallel. The critical path is the longest chain of dependencies, which no amount of parallelism can shorten.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Platform engineers planning schedules and concurrency: how wide can a run go, and what bounds its length?</div>
+    <div><b>Built from</b><code>Pipeline</code> graph: <code>topological_order</code>, <code>upstream</code>, model <code>kind</code> and <code>output_columns</code></div>
+    <div><b>Output</b>Interactive HTML and SVG: wave board and a proxy-sized Gantt view</div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <section class="block">
+    <div class="block-head">
+      <h2>Waves</h2>
+      <p class="muted small">Each column is one wave. The outlined chain is the critical path. Hover or focus a model to see what it waits for and what waits for it.</p>
+    </div>
+    <div class="panel board-wrap"><div class="board" id="board"></div></div>
+  </section>
+
+  <section class="block">
+    <div class="block-head">
+      <h2>Schedule by proxy size</h2>
+      <p class="muted small"><b>Proxy, not run time.</b> Bar length is the model's number of output columns, a rough stand-in for build effort. KumoSQL did not query the warehouse, so there are no real durations here.</p>
+    </div>
+    <div class="controls" role="group" aria-label="Schedule">
+      <div class="seg" role="radiogroup" aria-label="Scheduling rule">
+        <button class="btn" type="button" role="radio" aria-checked="true" data-mode="waves">Wave by wave</button>
+        <button class="btn" type="button" role="radio" aria-checked="false" data-mode="asap">As soon as inputs are ready</button>
+      </div>
+      <span class="small muted" id="mode-note" aria-live="polite"></span>
+    </div>
+    <div class="panel gantt" id="gantt"></div>
+    <div class="glegend small muted" id="glegend"></div>
+  </section>
+
+  <section class="block">
+    <div class="block-head"><h2>Per-wave counts</h2></div>
+    <div class="panel table-wrap"><table class="data" id="counts"></table></div>
+  </section>
+
+  <section class="how panel">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Waves</b> are <code>Kumo.layer</code> of each model in <code>project.topological_order</code>: one more than the deepest wave among its inputs (<code>project.upstream</code>), with declared sources at 0. Every model in wave <i>n</i> reads only sources and models from waves before <i>n</i>.</li>
+      <li><b>Critical path</b> is the longest chain of model-to-model dependencies, found by walking back from the deepest model through an input in the previous wave (ties broken by the larger proxy size). It is <span id="cp-text"></span>.</li>
+      <li><b>Proxy size</b> is <code>output_columns.length</code>. It is illustrative: column count says nothing certain about rows scanned, joins or slot time. Views are counted like tables even though a view is not materialised when it is built.</li>
+      <li><b>Wave by wave</b> starts each wave when the previous wave's largest model finishes. <b>As soon as inputs are ready</b> starts each model when its last input finishes. Under the proxy, the longest weighted chain in that mode is <span id="cpw-text"></span>, which can differ from the longest chain in hops.</li>
+      <li><b>Worth knowing:</b> the data README describes <code>topological_order</code> as "every model and source", but in this data it lists the 26 models only; sources are placed in wave 0 here from <code>project.sources</code>.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

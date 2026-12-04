@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotated SQL · KumoSQL examples</title>
+<meta name="description" content="A model's SQLX source with every output column, ref() call and row condition linked to what KumoSQL worked out about it.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 12px; }
+  .bar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; min-width: 0; max-width: 100%; }
+  .bar .meta { font-size: 13px; color: var(--ink-3); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 12px; align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } .inspector { position: static !important; max-height: none !important; } }
+  .code { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); overflow: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; max-height: 78vh; }
+  .code .file { position: sticky; top: 0; left: 0; z-index: 2; background: var(--panel-2); border-bottom: 1px solid var(--rule); padding: 7px 14px; font-size: 12px; color: var(--ink-3); display: flex; gap: 10px; }
+  .code .lines { display: table; min-width: 100%; padding: 6px 0 10px; }
+  .row { display: table-row; }
+  .row > span { display: table-cell; vertical-align: top; }
+  .row .gut { width: 38px; padding: 0 4px 0 8px; white-space: nowrap; user-select: none; }
+  .row .ln { width: 1%; padding: 0 12px 0 4px; color: var(--ink-3); text-align: right; user-select: none; font-size: 12px; }
+  .row .src { white-space: pre; padding-right: 20px; color: var(--ink); }
+  .row.cond .src, .row.cond .ln { background: color-mix(in srgb, var(--ink-3) 10%, transparent); }
+  .row.cond-on .src, .row.cond-on .ln { background: color-mix(in srgb, var(--focus) 16%, transparent); }
+  .row.cfg .src { color: var(--ink-2); }
+  .mk { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin: 2px 1px 0 0; border-radius: 4px; font-size: 10.5px; font-weight: 700; cursor: pointer; font-family: var(--font-body); vertical-align: top; border: 1.5px solid var(--ink-2); color: var(--paper); background: var(--ink-2); }
+  .mk.outer { background: var(--panel); color: var(--ink-2); }
+  .mk.value { border-style: dashed; background: var(--panel); color: var(--ink-3); }
+  .mk:hover, .mk:focus-visible, .mk.on { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .kw { color: var(--t-rename); font-weight: 600; }
+  .fn { color: var(--t-agg); }
+  .str { color: var(--t-literal); }
+  .num { color: var(--t-computed); }
+  .com { color: var(--ink-3); font-style: italic; }
+  .key { color: var(--t-window); }
+  .bt { color: var(--t-union); }
+  .tpl { color: var(--ink-2); }
+  .alias { border-bottom: 2px solid var(--tc, var(--ink-3)); cursor: pointer; border-radius: 2px; font-weight: 600; }
+  .alias:hover, .alias:focus-visible { background: color-mix(in srgb, var(--tc) 18%, transparent); outline: none; }
+  .alias.on { background: color-mix(in srgb, var(--tc) 26%, transparent); }
+  .star { cursor: pointer; font-weight: 700; color: var(--t-pass); border-bottom: 2px dotted var(--t-pass); }
+  .star:hover, .star:focus-visible { background: var(--code); outline: none; }
+  .ref { cursor: pointer; border-radius: 3px; padding: 0 2px; background: color-mix(in srgb, var(--dc) 13%, transparent); box-shadow: inset 0 -1.5px 0 var(--dc); }
+  .ref:hover, .ref:focus-visible { background: color-mix(in srgb, var(--dc) 25%, transparent); outline: none; }
+  .ref.src-ref { box-shadow: inset 0 -1.5px 0 var(--dc); background: none; border: 1px dashed color-mix(in srgb, var(--dc) 70%, transparent); }
+  .inspector { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+  .inspector .panel { padding: 16px; }
+  .inspector h2 { font-size: 15px; font-family: var(--font-mono); overflow-wrap: anywhere; }
+  .inspector h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; margin: 14px 0 5px; }
+  .inspector .pre { font-family: var(--font-mono); font-size: 12.5px; background: var(--panel-2); border: 1px solid var(--rule-2); border-radius: 6px; padding: 7px 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .inspector ul { list-style: none; padding: 0; margin: 0; }
+  .inspector li { font-size: 13px; padding: 3px 0; display: flex; gap: 7px; align-items: baseline; overflow-wrap: anywhere; }
+  .inspector li .dot { transform: translateY(-1px); }
+  .inspector li > .faint, .inspector li > .mk { flex: none; white-space: nowrap; }
+  .inspector .lnk { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; font-family: var(--font-mono); font-size: 12.5px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 3px; }
+  .inspector .lnk:hover { text-decoration-color: var(--ink); }
+  .tchip { font-size: 11.5px; border-radius: 4px; padding: 1px 7px; color: var(--paper); font-weight: 600; white-space: nowrap; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; margin-top: 10px; }
+  .kv dt { color: var(--ink-3); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .cols { display: flex; flex-wrap: wrap; gap: 5px; }
+  .cols button { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--rule); background: var(--panel); border-radius: 999px; padding: 1px 9px; cursor: pointer; display: inline-flex; gap: 5px; align-items: center; }
+  .cols button i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .cols button.unlinked { border-style: dashed; color: var(--ink-3); }
+  .cols button:hover { border-color: var(--ink-3); }
+  .back { font-size: 12.5px; }
+  .doc { font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+  .how { margin-top: 28px; font-size: 14px; color: var(--ink-2); }
+  .how h2 { font-size: 16px; color: var(--ink); margin-bottom: 8px; }
+  .how ul { margin: 6px 0 0; padding-left: 20px; }
+  .how li { margin: 4px 0; }
+</style>
+</head>
+<body data-kumo-page data-title="Annotated SQL">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 24 · Health and reports</p>
+    <h1>Annotated SQL</h1>
+    <p class="lede">A model's SQLX file as you would read it in an editor, with KumoSQL's understanding laid over it. Output column names open their lineage, <code>ref()</code> calls jump to the upstream table, and the gutter marks every WHERE and JOIN condition with the effect it has on rows.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Reviewers reading a model for the first time, asking "where does each output column come from, and what limits the rows?"</div>
+    <div><b>Built from</b><code>project.models[].raw_text</code>, <code>Pipeline::explain_lineage</code> (sources, transform, expression, aggregation keys, filters) and its per-model row filters (<code>model_filters</code>)</div>
+    <div><b>Output</b>Interactive HTML code viewer with hand-rolled syntax highlighting, linked tokens, gutter marks and an inspector</div>
+  </div>
+
+  <div class="bar">
+    <label class="label" for="model">Model</label>
+    <select id="model"></select>
+    <button class="btn" type="button" id="prev" aria-label="Previous model">←</button>
+    <button class="btn" type="button" id="next" aria-label="Next model">→</button>
+    <span class="meta" id="meta"></span>
+  </div>
+  <div class="legend" id="legend" aria-label="Legend"></div>
+
+  <div class="layout">
+    <section class="code" aria-label="SQLX source">
+      <div class="file"><span id="path"></span></div>
+      <div class="lines" id="lines"></div>
+    </section>
+    <aside class="inspector" aria-live="polite"><div class="panel" id="insp"></div></aside>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Source text</b>: <code>project.models[key].raw_text</code>, the SQLX file as committed. The highlighter is a small tokenizer on this page (config block, SQL keywords, functions, strings, numbers, comments, <code>${...}</code> templates); it is not KumoSQL output.</li>
+      <li><b>Output column links</b>: the page finds the select lists of the top-level SELECTs (every UNION branch) and links each item's alias, or its last identifier, when it names a column in <code>project.models[key].output_columns</code>. The underline color is the column's <code>lineage.explain</code> transform. The inspector shows that record: <code>sources</code>, <code>transform</code>, <code>expression</code>, <code>aggregation_keys</code>, <code>partition_keys</code>, <code>filters</code>, plus the column's documented description from <code>columns_doc</code>.</li>
+      <li><b>ref() links</b>: <code>${ref("dataset", "table")}</code> is matched to a model or declared source by dataset and table name. Models open in the viewer; sources show their declared columns.</li>
+      <li><b>Gutter marks</b>: one per row condition in <code>lineage.model_filters[key].rows</code>, placed on the lines where its <code>condition</code> text occurs (whitespace ignored; the nth identical condition goes to the nth occurrence). The letter is the <code>kind</code>, the fill is the <code>effect</code>.</li>
+      <li>Columns produced by <code>SELECT *</code> or otherwise not named in the text stay listed in the inspector with a dashed outline.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

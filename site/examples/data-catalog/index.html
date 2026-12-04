@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data catalog · KumoSQL examples</title>
+<meta name="description" content="A searchable, faceted catalog of all 61 tables in the MonoRail Transit Dataform project, with grain, role, lineage counts and column meanings from KumoSQL.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="tables.css">
+<style>
+.cat { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 22px; align-items: start; }
+.facets { position: sticky; top: 12px; display: grid; gap: 18px; }
+.facet h3 { font-size: 11.5px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin-bottom: 6px; display: flex; justify-content: space-between; }
+.facet h3 button { border: 0; background: none; color: var(--ink-3); font-size: 11.5px; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; text-decoration: underline; text-underline-offset: 2px; }
+.facet label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 2px 0; cursor: pointer; }
+.facet label .n { margin-left: auto; color: var(--ink-3); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.facet label.zero { color: var(--ink-3); }
+.facet input[type="checkbox"] { margin: 0; accent-color: var(--ink-2); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.toolbar input[type="search"] { flex: 1 1 280px; border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 7px 12px; font-size: 15px; }
+.toolbar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; }
+.toolbar .count { font-size: 13.5px; color: var(--ink-3); }
+.results { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
+table.cat-t { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.cat-t th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; padding: 9px 10px; border-bottom: 1px solid var(--rule); background: var(--panel-2); white-space: nowrap; }
+table.cat-t th.num, table.cat-t td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.cat-t td { padding: 9px 10px; border-bottom: 1px solid var(--rule-2); vertical-align: top; }
+table.cat-t tbody tr { cursor: pointer; }
+table.cat-t tbody tr:hover, table.cat-t tbody tr:focus-visible { background: var(--panel-2); }
+table.cat-t tbody tr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+table.cat-t tbody tr:last-child td { border-bottom: 0; }
+.tname { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.tname .dot { margin-top: 6px; }
+.tname b { font-weight: 600; display: block; }
+table.cat-t td:first-child { min-width: 260px; }
+table.cat-t td.c-grain { min-width: 150px; max-width: 230px; }
+.tname .ds { font-size: 12px; color: var(--ink-3); }
+.desc { margin-top: 3px; color: var(--ink-2); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 70ch; }
+.desc.none { color: var(--ink-3); font-style: italic; }
+.hit { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+.hit mark, .drawer mark { background: color-mix(in srgb, var(--t-literal) 30%, transparent); color: inherit; border-radius: 2px; }
+.gk { display: flex; flex-wrap: wrap; gap: 3px; }
+.gk code { font-size: 11.5px; }
+.gs { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; white-space: nowrap; }
+.gs i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.rel { color: var(--ink-3); font-size: 12px; }
+/* drawer */
+.backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.28); z-index: 60; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+.backdrop.open { opacity: 1; pointer-events: auto; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100vw); background: var(--panel); border-left: 1px solid var(--rule); z-index: 61; transform: translateX(102%); transition: transform 0.18s ease; display: flex; flex-direction: column; box-shadow: -10px 0 30px rgb(0 0 0 / 0.12); }
+.drawer.open { transform: none; }
+.drawer header { padding: 18px 22px 14px; border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; }
+.drawer header h2 { font-size: 22px; word-break: break-word; }
+.drawer .close { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; width: 32px; height: 32px; cursor: pointer; font-size: 18px; line-height: 1; color: var(--ink-2); }
+.drawer .body { overflow-y: auto; padding: 16px 22px 40px; }
+.drawer .body > section + section { margin-top: 22px; }
+.drawer h3 { font-size: 11.5px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin-bottom: 8px; }
+.kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 14px; }
+.kv dt { color: var(--ink-3); }
+.kv dd { margin: 0; min-width: 0; }
+.linklist { display: flex; flex-wrap: wrap; gap: 6px; }
+.linklist button { border: 1px solid var(--rule); background: var(--panel-2); border-radius: 999px; padding: 1px 10px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.linklist button:hover { border-color: var(--ink-3); }
+table.cols { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.cols th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--rule); }
+table.cols td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--rule-2); vertical-align: top; }
+table.cols td.cn { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+table.cols .mean { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); word-break: break-word; margin-top: 4px; background: var(--code); border-radius: 4px; padding: 3px 6px; display: block; }
+table.cols .tr { font-size: 11px; display: inline-flex; gap: 4px; align-items: center; color: var(--ink-3); margin-top: 3px; }
+table.cols .tr i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.signals { list-style: none; padding: 0; margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
+.signals li { padding: 2px 0; display: flex; gap: 8px; }
+.signals li.off { color: var(--ink-3); }
+.signals .pt { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); margin-left: auto; white-space: nowrap; }
+.unk { font-size: 13.5px; color: var(--ink-2); padding-left: 0; list-style: none; margin: 0; }
+.unk li { padding: 3px 0 3px 12px; border-left: 2px solid var(--t-unk); margin-bottom: 4px; }
+.unk b { font-weight: 600; color: var(--ink); }
+@media (max-width: 900px) {
+  .cat { grid-template-columns: 1fr; }
+  .facets { position: static; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+}
+@media (max-width: 720px) {
+  table.cat-t thead { display: none; }
+  table.cat-t, table.cat-t tbody, table.cat-t tr, table.cat-t td { display: block; width: 100%; }
+  table.cat-t tr { padding: 10px 12px; border-bottom: 1px solid var(--rule-2); }
+  table.cat-t td { border: 0; padding: 2px 0; }
+  table.cat-t td.num { text-align: left; display: inline-block; width: auto; margin-right: 12px; font-size: 13px; color: var(--ink-2); }
+  table.cat-t td.num::before { content: attr(data-l) " "; color: var(--ink-3); }
+  table.cat-t td.c-kind, table.cat-t td.c-role { display: inline-block; width: auto; margin-right: 8px; }
+  table.cat-t td.c-grain { max-width: none; margin: 4px 0; }
+  .facets { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .facet label { font-size: 13px; }
+  .desc { max-width: none; }
+  .kv { grid-template-columns: 90px 1fr; }
+}
+</style>
+</head>
+<body data-kumo-page data-title="Data catalog">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 16 · Tables</p>
+    <h1>Data catalog</h1>
+    <p class="lede">Every table the MonoRail project builds or reads, in one searchable list: what each one is, what one row means, and how it connects. Open any table to see its columns with their documented descriptions and the meaning KumoSQL worked out from the SQL.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analysts and new team members asking "which table should I use, and what is in it?"</div>
+    <div><b>Built from</b>MCP <code>describe_table</code>, <code>TableProfile</code> (grain), table roles, <code>Project</code> models, sources and <code>column_docs</code></div>
+    <div><b>Output</b>Interactive HTML: search, facets and a detail drawer</div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="cat">
+    <aside class="facets" id="facets" aria-label="Filters"></aside>
+    <div>
+      <div class="toolbar">
+        <input type="search" id="q" placeholder="Search tables, descriptions and columns…" aria-label="Search tables, descriptions and columns" autocomplete="off">
+        <label class="small faint" for="sort">Sort</label>
+        <select id="sort">
+          <option value="pipeline">Models by layer, then sources</option>
+          <option value="name">Name</option>
+          <option value="readby">Most read</option>
+          <option value="cols">Most columns</option>
+        </select>
+        <span class="count" id="count" aria-live="polite"></span>
+      </div>
+      <div class="results">
+        <table class="cat-t">
+          <thead><tr><th>Table and description</th><th>Kind</th><th>Role</th><th>Grain</th><th class="num">Cols</th><th class="num">Reads</th><th class="num">Read by</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p class="empty" id="none" hidden style="padding:18px">No table matches these filters.</p>
+      </div>
+    </div>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Rows</b> are the 26 models and 35 declared sources in <code>KUMO.project</code>, ordered models first by pipeline layer (<code>Kumo.layer</code>, so each model follows its inputs), then sources by dataset. Names are shown with <code>Kumo.short</code>; the dot is the dataset color.</li>
+      <li><b>Kind</b> is the model's Dataform kind, or <i>source</i>. <b>Role</b> is <code>tables.roles[key].role</code> with its confidence; the drawer lists the signals behind it.</li>
+      <li><b>Grain</b> for models is <code>tables.profiles[key].grain</code> (keys, status, reason). For sources it is <code>describe.grain_status</code>: three sources carry a grain declared by a Malloy <code>primary_key</code>; the rest are not defined in the project, so their grain is unknown.</li>
+      <li><b>Cols</b> counts a model's <code>output_columns</code> or a source's declared <code>columns</code>. <b>Reads</b> and <b>Read by</b> count <code>project.upstream</code> and <code>project.downstream</code>.</li>
+      <li><b>Drawer columns</b>: description from <code>project.column_docs</code>, meaning from the <code>describe_table</code> <code>columns</code> lines (<code>name = meaning</code>), rewritten so <code>col:finance.monthly_budgets.budget_usd</code> reads as <code>finance.monthly_budgets.budget_usd</code> and the <code>agg:</code>, <code>expr:</code> and <code>const:</code> markers are dropped. The transform dot comes from the profile attribute.</li>
+    </ul>
+    <p class="note"><b>Data notes.</b> The <code>describe_table</code> meaning lines are cut at about 100 characters and end in <code>...</code>. Where a line is cut, this page shows the full meaning from the same table's <code>TableProfile</code> attribute instead, which holds the uncut expression. For sources, <code>describe_table</code> reports "no columns known", because no source schema was supplied. The Dataform declarations still list column names and descriptions, so the drawer shows those, without a meaning.</p>
+  </section>
+</main>
+
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title" hidden>
+  <header>
+    <div>
+      <p class="eyebrow" id="d-eyebrow"></p>
+      <h2 id="d-title"></h2>
+    </div>
+    <button class="close" id="d-close" type="button" aria-label="Close details">×</button>
+  </header>
+  <div class="body" id="d-body"></div>
+</aside>
+
+<script src="../../data/project.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project health · KumoSQL examples</title>
+<meta name="description" content="A one-screen health check of the MonoRail Dataform project: coverage, lineage completeness, unused columns, definition conflicts, grains and roles, with a ranked list of issues.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 44%), 1fr)); gap: 12px; margin: 0 0 18px; }
+  .kpi { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; min-height: 118px; }
+  a.kpi:hover { border-color: var(--ink-3); }
+  .kpi .v { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .kpi .v small { font-size: 15px; font-weight: 500; color: var(--ink-3); margin-left: 4px; }
+  .kpi .sub { font-size: 12.5px; color: var(--ink-2); line-height: 1.4; }
+  .kpi .meter { height: 6px; border-radius: 3px; background: var(--rule-2); overflow: hidden; margin-top: auto; display: flex; gap: 2px; }
+  .kpi .meter span { display: block; height: 100%; border-radius: 3px; }
+  .kpi .go { font-size: 12px; color: var(--ink-3); }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid2 .panel + .panel { margin-top: 0; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel h2 { font-size: 16px; margin-bottom: 2px; }
+  .panel .cap { font-size: 13px; color: var(--ink-3); margin-bottom: 14px; }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart .hit { cursor: default; }
+  .chart .hit:focus { outline: none; }
+  .chart .hit:focus-visible rect.bg, .chart .hit:hover rect.bg { fill: var(--code); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin-top: 10px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .chart .legend svg { width: 12px; height: 12px; display: inline-block; }
+  .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; flex: none; }
+  .issues { list-style: none; margin: 0; padding: 0; counter-reset: iss; }
+  .issues li { display: grid; grid-template-columns: 34px 92px minmax(0, 1fr); gap: 4px 14px; padding: 14px 0; border-top: 1px solid var(--rule-2); align-items: start; }
+  .issues li:first-child { border-top: 0; padding-top: 4px; }
+  .issues .n { counter-increment: iss; font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); padding-top: 6px; }
+  .issues .n::before { content: counter(iss, decimal-leading-zero); }
+  .issues .m { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.2; }
+  .issues .m small { display: block; font-size: 11.5px; font-weight: 500; color: var(--ink-3); letter-spacing: 0.02em; text-transform: uppercase; }
+  .issues h3 { font-size: 15.5px; margin: 2px 0 4px; }
+  .issues p { font-size: 13.5px; color: var(--ink-2); max-width: 90ch; }
+  .issues .ex { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); margin-top: 4px; overflow-wrap: anywhere; }
+  .issues .links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .issues .links a { font-size: 12.5px; border: 1px solid var(--rule); border-radius: 999px; padding: 1px 10px; text-decoration: none; background: var(--panel-2); }
+  .issues .links a:hover { border-color: var(--ink-3); }
+  .prio { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; }
+  .prio b { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  @media (max-width: 640px) {
+    .issues li { grid-template-columns: 68px minmax(0, 1fr); }
+    .issues .n { display: none; }
+  }
+  .how { margin-top: 28px; font-size: 14px; color: var(--ink-2); }
+  .how h2 { font-size: 16px; color: var(--ink); margin-bottom: 8px; }
+  .how ul { margin: 6px 0 0; padding-left: 20px; }
+  .how li { margin: 4px 0; }
+  .sect { margin: 28px 0 12px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .sect h2 { font-size: 19px; }
+</style>
+</head>
+<body data-kumo-page data-title="Project health">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 21 · Health and reports</p>
+    <h1>Project health</h1>
+    <p class="lede">One screen that says how well KumoSQL understands the MonoRail warehouse and where it needs attention: lineage coverage, unused columns, conflicting definitions, unknown grains and roles. Each issue links to the example that digs into it.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data platform leads and reviewers asking "is this project in good shape, and what should we fix first?"</div>
+    <div><b>Built from</b><code>Pipeline::explain_lineage</code>, <code>lineage_completeness</code>, <code>dead_columns</code>, MCP <code>project_checks</code>, <code>describe_table</code>, table profiles and roles, <code>assess_change</code> (drop table)</div>
+    <div><b>Output</b>Interactive HTML dashboard: KPI tiles, four SVG charts and a ranked issue list</div>
+  </div>
+
+  <section class="kpis" id="kpis" aria-label="Key figures"></section>
+
+  <div class="grid2">
+    <section class="panel chart" aria-labelledby="h-tr">
+      <h2 id="h-tr">Columns by transform</h2>
+      <p class="cap" id="cap-tr"></p>
+      <div id="c-transform"></div>
+    </section>
+    <section class="panel chart" aria-labelledby="h-ds">
+      <h2 id="h-ds">Models by dataset and kind</h2>
+      <p class="cap" id="cap-ds"></p>
+      <div id="c-dataset"></div>
+      <div class="legend" id="lg-ds"></div>
+    </section>
+    <section class="panel chart" aria-labelledby="h-gr">
+      <h2 id="h-gr">Grain status</h2>
+      <p class="cap" id="cap-gr"></p>
+      <div id="c-grain"></div>
+      <div class="legend" id="lg-gr"></div>
+    </section>
+    <section class="panel chart" aria-labelledby="h-ro">
+      <h2 id="h-ro">Role distribution</h2>
+      <p class="cap" id="cap-ro"></p>
+      <div id="c-role"></div>
+      <div class="legend" id="lg-ro"></div>
+    </section>
+  </div>
+
+  <div class="sect"><h2>Top issues</h2><span class="faint small">Ranked by how much of the project each one touches. Every number is computed from KumoSQL output on this page.</span></div>
+  <section class="panel"><ol class="issues" id="issues"></ol></section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Models, sources, columns</b>: <code>project.models</code> (kind, <code>output_columns</code>) and <code>project.sources</code>. "Read by nothing" uses <code>project.downstream</code>.</li>
+      <li><b>Share traced</b>: <code>lineage.explain[].lineage.status</code>; <code>constant</code> columns (literals) have no upstream, so they are counted apart from <code>unknown</code>. <b>Completeness</b>: <code>lineage.completeness</code> (analysis gaps) and <code>lineage.report[].complete</code> (per column record).</li>
+      <li><b>Columns by transform</b>: <code>lineage.explain[].lineage.transform</code>, colored with the shared transform palette.</li>
+      <li><b>Unused columns</b>: <code>lineage.dead_columns</code>. <b>Definition conflicts</b>: <code>checks.project_checks.counts.findings</code>.</li>
+      <li><b>Grain status</b>: <code>tables.profiles[].grain</code> (status and reason). <b>Roles</b>: <code>tables.roles</code> for the 26 models, shaded by <code>confidence</code>.</li>
+      <li><b>Riskiest source</b>: <code>impact.tables</code> (drop table): the number of affected models and how many of them break.</li>
+      <li>Note: MCP <code>list_tables</code> reports 23 models because it leaves out the 3 assertions; this page counts all 26 from <code>project.models</code>.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../data/checks.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

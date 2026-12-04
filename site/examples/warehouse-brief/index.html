@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warehouse brief · KumoSQL examples</title>
+<meta name="description" content="A printable two-page brief on the MonoRail warehouse, composed entirely from KumoSQL output: domains, key reporting tables, riskiest sources, quality checks and known gaps.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+  .tools .faint { font-size: 13px; }
+  /* the sheet */
+  .sheet { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 10px 40px rgb(0 0 0 / 0.08); max-width: 960px; margin: 0 auto; padding: 44px 52px 36px; font-size: 13.5px; line-height: 1.5; }
+  @media (max-width: 720px) { .sheet { padding: 22px 16px; } }
+  .sheet h1 { font-size: 30px; letter-spacing: -0.02em; margin: 4px 0 6px; }
+  .sheet h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.09em; color: var(--ink-2); font-weight: 600; padding-bottom: 6px; border-bottom: 2px solid var(--ink); margin: 0 0 10px; display: flex; align-items: baseline; gap: 8px; }
+  .sheet h2 .n { font-family: var(--font-mono); color: var(--ink-3); font-weight: 500; }
+  .sheet h2 .aside { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-3); font-size: 11.5px; }
+  .kicker { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); letter-spacing: 0.04em; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .dek { font-size: 15px; color: var(--ink-2); max-width: 78ch; }
+  .figs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); margin: 18px 0 14px; }
+  .figs > div { padding: 10px 12px 10px 0; }
+  .figs > div + div { padding-left: 12px; border-left: 1px solid var(--rule-2); }
+  .figs b { display: block; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .figs span { font-size: 11.5px; color: var(--ink-3); display: block; line-height: 1.35; }
+  @media (max-width: 720px) { .figs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .figs > div:nth-child(4) { border-left: 0; padding-left: 0; } .figs > div:nth-child(n+4) { border-top: 1px solid var(--rule-2); } }
+  .mix { display: flex; height: 12px; gap: 2px; border-radius: 3px; overflow: hidden; margin: 6px 0 6px; }
+  .mix span { display: block; height: 100%; }
+  .keyline { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 11.5px; color: var(--ink-2); }
+  .keyline i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .cols2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; margin-top: 22px; }
+  .cols2 > * { min-width: 0; }
+  @media (max-width: 760px) { .cols2 { grid-template-columns: minmax(0, 1fr); gap: 20px; } .sheet h2 { flex-wrap: wrap; } .sheet h2 .aside { margin-left: 0; width: 100%; } }
+  section.blk { break-inside: avoid; }
+  section.blk.full { margin-top: 22px; }
+  table.mini { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.mini th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; padding: 3px 6px 4px 0; border-bottom: 1px solid var(--rule); }
+  table.mini td { padding: 4px 6px 4px 0; border-bottom: 1px solid var(--rule-2); vertical-align: top; }
+  table.mini td.num, table.mini th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.mini tr { break-inside: avoid; }
+  .nm { font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
+  .nm .dot { margin-right: 6px; transform: translateY(-1px); }
+  .bar { display: flex; height: 9px; gap: 1px; align-items: center; min-width: 60px; }
+  .bar span { height: 100%; border-radius: 2px; display: block; }
+  .grain { font-family: var(--font-mono); font-size: 11px; }
+  .grain.unk { color: var(--s-changes); font-family: var(--font-body); }
+  .inputs { font-size: 11.5px; color: var(--ink-2); }
+  tr.dsrow td { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-2); font-weight: 600; padding-top: 9px; border-bottom-color: var(--rule); }
+  tr.dsrow .dot { margin-right: 6px; }
+  .wrap-x { overflow-x: auto; }
+  .risk { display: grid; grid-template-columns: minmax(0, 1fr) 46%; gap: 4px 10px; align-items: center; font-size: 12.5px; }
+  .risk .nm { overflow: hidden; text-overflow: ellipsis; }
+  .risk .rb { display: flex; align-items: center; gap: 6px; }
+  .risk .rb .bar { flex: 1; }
+  .risk .rb b { font-weight: 600; font-variant-numeric: tabular-nums; width: 22px; text-align: right; font-size: 12px; }
+  .assert { list-style: none; margin: 0; padding: 0; }
+  .assert li { padding: 6px 0 7px; border-bottom: 1px solid var(--rule-2); break-inside: avoid; }
+  .assert .t { font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+  .assert p { color: var(--ink-2); font-size: 12.5px; }
+  .assert code { font-size: 11px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+  .checks span { font-family: var(--font-mono); font-size: 10.5px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 5px; color: var(--ink-2); }
+  .gaps.two { columns: 2; column-gap: 28px; }
+  @media (max-width: 760px) { .gaps.two { columns: 1; } }
+  .cols2.tight { margin-top: 0; }
+  .gaps { margin: 0; padding: 0; list-style: none; counter-reset: g; }
+  .gaps li { position: relative; padding: 5px 0 6px 26px; border-bottom: 1px solid var(--rule-2); font-size: 12.5px; break-inside: avoid; }
+  .gaps li::before { counter-increment: g; content: counter(g); position: absolute; left: 0; top: 6px; width: 17px; height: 17px; border-radius: 50%; border: 1px solid var(--ink-3); font-size: 10.5px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); font-weight: 600; }
+  .gaps b { font-weight: 600; }
+  .gaps .ex { color: var(--ink-3); font-size: 11.5px; overflow-wrap: anywhere; }
+  .colophon { margin-top: 22px; padding-top: 8px; border-top: 1px solid var(--rule); font-size: 10.5px; color: var(--ink-3); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .how { margin-top: 28px; font-size: 14px; color: var(--ink-2); }
+  .how h2 { font-size: 16px; color: var(--ink); margin-bottom: 8px; }
+  .how ul { margin: 6px 0 0; padding-left: 20px; }
+  .how li { margin: 4px 0; }
+
+  @page { size: A4; margin: 12mm 12mm 13mm; }
+  @media print {
+    :root, :root[data-theme="dark"], :root:not([data-theme="light"]) {
+      --paper: #ffffff; --panel: #ffffff; --panel-2: #f9faf8; --ink: #15191c; --ink-2: #4f585f; --ink-3: #6b747b;
+      --rule: #cfd3d1; --rule-2: #e3e6e4; --code: #eceeec;
+      --t-pass: #7d858d; --t-rename: #2468a8; --t-computed: #a8650a; --t-agg: #23794d; --t-window: #7a4fb0; --t-literal: #8a7a2e; --t-union: #0f7f86; --t-unk: #c22f2f;
+      --s-breaks: #b42318; --s-changes: #a8650a; --s-maybe: #55677a; --s-indirect: #7a4fb0; --ok: #23794d;
+      --ds-1: #2468a8; --ds-2: #23794d; --ds-3: #a8650a; --ds-4: #7a4fb0; --ds-5: #0f7f86; --ds-6: #b0476b; --ds-7: #5d6b2a; --ds-8: #8a5a3c; --ds-9: #3d5a99; --ds-10: #6b6f73;
+      color-scheme: light;
+    }
+    html, body { background: #fff; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .sitebar, .sitefoot, .page-head, .spec, .tools, .how { display: none !important; }
+    main.wrap { max-width: none; padding: 0; }
+    .sheet { border: 0; box-shadow: none; border-radius: 0; padding: 0; max-width: none; zoom: 0.72; }
+    section.blk.longtable { break-inside: auto; }
+    .gaps.two { columns: 2 !important; }
+    .wrap-x { overflow: visible; }
+    .cols2 { gap: 28px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
+    .figs { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+    .figs > div:nth-child(n) { border-top: 0; }
+    .figs > div + div { border-left: 1px solid var(--rule-2) !important; padding-left: 12px !important; }
+    .checks span { border: 0; padding: 0 6px 0 0; }
+    .checks span::after { content: ","; }
+    .checks span:last-child::after { content: ""; }
+    .p2 { break-before: page; }
+    a { text-decoration: none; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Warehouse brief">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 25 · Health and reports</p>
+    <h1>Warehouse brief</h1>
+    <p class="lede">A two-page summary of the MonoRail warehouse that a lead can print or attach to a planning doc: what the domains are, which reporting tables matter and what they are built from, which sources carry the most risk, what quality checks exist and what is still unknown. Every sentence and chart is composed from KumoSQL output.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data leads, new team members and stakeholders who need the warehouse on two pages</div>
+    <div><b>Built from</b><code>Pipeline::load</code> (models, sources, graph), <code>explain_lineage</code>, MCP <code>describe_table</code> and <code>project_checks</code>, table profiles and roles, <code>assess_change</code> (drop table)</div>
+    <div><b>Output</b>Printable HTML with print CSS and <code>@page</code> (A4, two pages), inline HTML bar charts</div>
+  </div>
+  <div class="tools">
+    <button class="btn" type="button" id="print">Print or save as PDF</button>
+    <span class="faint">Print preview uses a light, ink-friendly palette whatever the theme.</span>
+  </div>
+
+  <article class="sheet" id="brief" aria-label="Warehouse brief"></article>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Figures and the opening paragraph</b>: counts from <code>project.models</code>, <code>project.sources</code>, <code>project.downstream</code>, <code>lineage.explain</code> (status, transform), <code>lineage.dead_columns</code>, <code>checks.project_checks</code> and <code>tables.profiles[].grain</code>.</li>
+      <li><b>Domains</b>: one row per model dataset. Bars count models by kind; "fed by" lists the source datasets in <code>project.upstream</code> that the dataset's models read directly.</li>
+      <li><b>Key reporting tables</b>: every model in a <code>*_reporting</code> dataset or <code>cta_analytics</code> (this page's rule). Grain is <code>tables.profiles[].grain</code> (keys, or the reason it is unknown); inputs are <code>project.upstream</code>; role is <code>tables.roles</code>.</li>
+      <li><b>Riskiest sources</b>: <code>impact.tables[source].affected</code> for dropping each declared source, split into models that break and models affected further down.</li>
+      <li><b>Quality checks</b>: assertion models with their descriptions and the row conditions that make them fail (<code>lineage.model_filters</code>). The check names of the two quality-check tables are the constants in the resolved meaning of their <code>check_name</code> column (<code>tables.profiles</code>).</li>
+      <li><b>Known gaps</b>: grain reasons, unresolved columns (<code>lineage.explain</code> status <code>unknown</code>), definition conflicts, unused columns, unread sources, missing source schemas and <code>project_checks.unknown</code>.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../data/checks.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

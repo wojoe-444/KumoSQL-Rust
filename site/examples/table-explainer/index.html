@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table explainer · KumoSQL examples</title>
+<meta name="description" content="Pick any MonoRail model and read one page that explains it: what a row is, where each column comes from, which filters limit its rows, what it reads and who reads it.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="tables.css">
+<style>
+.picker { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
+.picker select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 7px 10px; font-size: 15px; max-width: 100%; }
+.picker .quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 16px; }
+.mini svg.dag { max-width: 100%; height: auto; margin: 0 auto; }
+@media (max-width: 600px) { .mini svg.dag { max-width: none; width: 620px; } }
+.hero .panel { margin: 0; }
+.hero h2 { font-size: 26px; letter-spacing: -0.01em; margin: 4px 0 8px; word-break: break-word; }
+.hero .meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+.answer { margin-top: 12px; font-size: 14px; color: var(--ink-2); border-left: 3px solid var(--rule); padding-left: 10px; }
+.rowis { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule-2); }
+.rowis .big { font-size: 17px; font-weight: 600; margin: 4px 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rowis .big i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.rowis code { font-size: 13px; }
+.mini h3, .card h3 { font-size: 11.5px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin-bottom: 8px; }
+.mini .scroll-x { margin: 0 -6px; }
+.mini svg.dag .node text { font-size: 11px; }
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 14px; }
+.group { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
+.group > header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--rule-2); background: var(--panel-2); }
+.group > header b { font-weight: 600; word-break: break-word; }
+.group > header .n { margin-left: auto; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.crow { padding: 9px 14px; border-bottom: 1px solid var(--rule-2); }
+.crow:last-child { border-bottom: 0; }
+.crow .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.crow .cn { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+.crow .tf { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-2); }
+.crow .tf i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.crow .from { font-size: 12px; color: var(--ink-3); margin-left: auto; font-family: var(--font-mono); }
+.crow .ex { margin-top: 4px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); background: var(--code); border-radius: 4px; padding: 3px 7px; word-break: break-word; white-space: pre-wrap; }
+.crow .gb { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
+.crow .doc { margin-top: 3px; font-size: 12.5px; color: var(--ink-2); }
+.filters { display: grid; gap: 8px; }
+.filt { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: start; background: var(--panel); border: 1px solid var(--rule); border-left-width: 4px; border-radius: 6px; padding: 10px 12px; }
+.filt .eff { font-size: 12px; white-space: nowrap; color: var(--ink-2); }
+.filt .cols { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
+.filt .scope { font-size: 11.5px; color: var(--ink-3); }
+.reads { display: grid; gap: 12px; }
+.input { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 14px; }
+.input header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.input header b { font-weight: 600; }
+.input .bar { flex: 1 1 140px; max-width: 260px; height: 8px; border-radius: 4px; background: var(--rule-2); overflow: hidden; display: flex; gap: 2px; }
+.input .bar span { background: var(--ok); border-radius: 4px; }
+.input .ratio { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.cc { font-family: var(--font-mono); font-size: 12px; border-radius: 4px; padding: 1px 7px; border: 1px solid var(--rule); }
+.cc.used { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ink); }
+.cc.unused { color: var(--ink-3); border-style: dashed; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; }
+.card ul { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); }
+.card li + li { margin-top: 6px; }
+.card li b { color: var(--ink); font-weight: 600; }
+.readers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.readers button, .quick button { border: 1px solid var(--rule); background: var(--panel); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.readers button:hover, .quick button:hover { border-color: var(--ink-3); }
+.quick button[aria-pressed="true"] { border-color: var(--ink-2); background: var(--code); }
+@media (max-width: 980px) { .hero, .three { grid-template-columns: minmax(0, 1fr); } }
+.hero .meta .tag.mono { white-space: normal; word-break: break-all; }
+.groups > *, .reads > * { min-width: 0; }
+.chips .cc { overflow-wrap: anywhere; }
+@media (max-width: 520px) { .groups { grid-template-columns: minmax(0, 1fr); } .filt { grid-template-columns: 22px 1fr; } .filt .eff { grid-column: 2; } .crow .from { margin-left: 0; width: 100%; } }
+</style>
+</head>
+<body data-kumo-page data-title="Table explainer">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 17 · Tables</p>
+    <h1>Table explainer</h1>
+    <p class="lede">One page per model that answers what a reviewer asks first: what is one row, where does each column come from, what limits the rows, what does it read and who depends on it. Everything is worked out from the SQL alone.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Anyone about to use or change a model and asking "what exactly is this table?"</div>
+    <div><b>Built from</b>MCP <code>describe_table</code>, <code>TableProfile</code>, <code>Pipeline::explain_lineage</code>, <code>model_filters</code>, <code>consumed_columns</code></div>
+    <div><b>Output</b>Interactive HTML with an SVG neighbourhood map</div>
+  </div>
+
+  <div class="picker">
+    <label for="pick" class="label">Model</label>
+    <select id="pick"></select>
+    <div class="quick" id="quick" aria-label="Suggested models"></div>
+  </div>
+
+  <div id="view"></div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Header</b>: the model's <code>description</code>, <code>kind</code>, <code>path</code> and <code>tags</code> from <code>KUMO.project</code>, and the <code>describe_table</code> <code>answer</code> sentence.</li>
+      <li><b>What one row is</b>: <code>tables.profiles[key].grain</code> (keys, status, reason) and <code>describe.grain_origin</code>. When the grain is unknown, the reason code is explained in plain words.</li>
+      <li><b>Where its columns come from</b>: each <code>lineage.explain</code> record for the model, grouped by its immediate <code>sources[].table</code>. The transform dot uses <code>Kumo.transformColor</code>. <code>aggregation_keys</code> are shown as "grouped by". The descriptions come from <code>project.column_docs</code>.</li>
+      <li><b>Filters</b>: the model's own <code>lineage.model_filters[key].rows</code>, colored by effect. The upstream conditions are <code>profiles[key].row_scope.filters</code>, the conditions the profile collects from upstream and rewrites in source terms.</li>
+      <li><b>What it reads</b>: for each input in <code>project.upstream</code>, every output column (a model's <code>output_columns</code> or a source's declared <code>columns</code>) is marked used when it appears in <code>lineage.consumed_columns[key]</code>.</li>
+      <li><b>Neighbourhood</b>: inputs up to two steps back and readers up to two steps on, from <code>project.upstream</code> and <code>project.downstream</code>. Click a model there to explain it.</li>
+      <li><b>Facts, conflicts and unknowns</b>: <code>describe.facts</code>, <code>describe.definition_conflicts</code>, <code>describe.unknown</code>, <code>describe.unused_columns</code> and <code>lineage.dead_columns</code>.</li>
+    </ul>
+    <p class="note"><b>Data note.</b> For a model whose own SQL has no filter, <code>row_scope.filters</code> can still list a join, because the profile carries conditions forward from upstream models. <code>finance_reporting.budget_variance</code> has no filter of its own, but its rows are still limited by the <code>monthly_budgets</code>/<code>departments</code> join inside <code>department_cost_monthly</code>.</p>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

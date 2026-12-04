@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Text and Markdown reports · KumoSQL examples</title>
+<meta name="description" content="KumoSQL answers rendered as terminal text and as Markdown: a table summary, a column trace tree with a Mermaid flowchart, and an impact summary, ready to copy.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: end; margin-bottom: 16px; }
+  .bar label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; font-weight: 500; }
+  .bar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--ink); max-width: 100%; min-width: 0; }
+  .bar .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
+  .bar .seg button { border: 0; background: var(--panel); padding: 6px 14px; font-size: 14px; cursor: pointer; color: var(--ink-2); }
+  .bar .seg button + button { border-left: 1px solid var(--rule); }
+  .bar .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .bar .hint { font-size: 13px; color: var(--ink-3); margin-left: auto; align-self: center; }
+  .report { margin-bottom: 18px; }
+  .report > header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .report h2 { font-size: 16px; }
+  .report header .src { font-size: 12.5px; color: var(--ink-3); font-family: var(--font-mono); }
+  .report header .sp { flex: 1; }
+  .copy { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 3px 10px; font-size: 13px; cursor: pointer; color: var(--ink-2); }
+  .copy.done { color: var(--ok); border-color: var(--ok); }
+  .term { margin: 0; max-height: 560px; overflow: auto; }
+  .term .d { color: var(--term-dim); }
+  .term .h { color: var(--term-ink); font-weight: 700; }
+  .term .b { color: var(--term-ink); font-weight: 600; }
+  .term .u { text-decoration: underline; text-decoration-color: var(--term-dim); text-underline-offset: 3px; }
+  .term-head { display: flex; gap: 6px; align-items: center; background: color-mix(in srgb, var(--term-bg) 82%, var(--term-ink)); border-radius: 6px 6px 0 0; padding: 7px 12px; font-family: var(--font-mono); font-size: 12px; color: var(--term-dim); }
+  .term-head i { width: 10px; height: 10px; border-radius: 50%; background: var(--term-dim); opacity: 0.6; display: inline-block; }
+  .term-head span { margin-left: 8px; }
+  .term-head + .term { border-radius: 0 0 6px 6px; }
+  .md { margin: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 16px; font-family: var(--font-mono); font-size: 12.8px; line-height: 1.6; white-space: pre; overflow: auto; max-height: 560px; color: var(--ink); }
+  .md .mh { color: var(--ink); font-weight: 700; }
+  .md .mf { color: var(--ink-3); }
+  .md .mc { color: var(--t-rename); }
+  .md .mt { color: var(--ink-3); }
+  .md .mb { color: var(--t-computed); }
+  .mermaid-pair { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.6fr); gap: 14px; margin-top: 14px; }
+  .mermaid-pair[hidden] { display: none; }
+  @media (max-width: 960px) { .mermaid-pair { grid-template-columns: 1fr; } }
+  .mermaid-pair .panel { padding: 14px; margin: 0; min-width: 0; }
+  .mermaid-pair h3 { font-size: 13.5px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+  .mermaid-pair h3 .sp { flex: 1; }
+  .mermaid-pair .md { max-height: 420px; }
+  .flow { overflow: auto; max-height: 520px; }
+  .flow svg { display: block; }
+  .flow text { font-size: 12px; }
+  .note { font-size: 12.5px; color: var(--ink-3); margin-top: 8px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .how { margin-top: 28px; font-size: 14px; color: var(--ink-2); }
+  .how h2 { font-size: 16px; color: var(--ink); margin-bottom: 8px; }
+  .how ul { margin: 6px 0 0; padding-left: 20px; }
+  .how li { margin: 4px 0; }
+</style>
+</head>
+<body data-kumo-page data-title="Text and Markdown reports">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 23 · Health and reports</p>
+    <h1>Text and Markdown reports</h1>
+    <p class="lede">The same KumoSQL answers as a terminal prints them and as Markdown for a pull request, wiki or chat: what a table is, where a column comes from as a tree, and what a change to it breaks. Pick a table and column, then copy the report you need.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Engineers who want lineage answers in a terminal, a code review or a doc, without a UI</div>
+    <div><b>Built from</b>MCP <code>describe_table</code>, <code>Pipeline::trace_column</code> (hops and source columns), <code>assess_change</code> (drop column, change expression, drop table)</div>
+    <div><b>Output</b>Plain text with box-drawing trees, Markdown with tables and a Mermaid flowchart, plus a hand-drawn SVG of that flowchart</div>
+  </div>
+
+  <div class="bar" role="group" aria-label="Report options">
+    <label>Table <select id="table"></select></label>
+    <label>Column <select id="column"></select></label>
+    <div class="seg" role="group" aria-label="Format">
+      <button type="button" id="f-text" aria-pressed="true">Plain text</button>
+      <button type="button" id="f-md" aria-pressed="false">Markdown</button>
+    </div>
+    <span class="hint" id="hint"></span>
+  </div>
+
+  <section class="report" aria-labelledby="h-desc">
+    <header><h2 id="h-desc">Table summary</h2><span class="src">describe_table</span><span class="sp"></span><button class="copy" type="button" data-copy="desc">Copy</button></header>
+    <div id="r-desc"></div>
+  </section>
+  <section class="report" aria-labelledby="h-trace">
+    <header><h2 id="h-trace">Column trace</h2><span class="src">trace_column</span><span class="sp"></span><button class="copy" type="button" data-copy="trace">Copy</button></header>
+    <div id="r-trace"></div>
+    <div class="mermaid-pair" id="mermaid" hidden>
+      <div class="panel">
+        <h3>Mermaid source <span class="sp"></span><button class="copy" type="button" data-copy="mermaid">Copy</button></h3>
+        <pre class="md" id="mm-src"></pre>
+        <p class="note">Mermaid is not rendered here: this page loads nothing from a CDN. Paste the source into any Mermaid renderer, GitHub or GitLab Markdown, to get the diagram.</p>
+      </div>
+      <div class="panel">
+        <h3>Hand-drawn equivalent</h3>
+        <div class="flow" id="flow"></div>
+        <div class="legend" id="flow-legend"></div>
+      </div>
+    </div>
+  </section>
+  <section class="report" aria-labelledby="h-imp">
+    <header><h2 id="h-imp">Impact summary</h2><span class="src">assess_change</span><span class="sp"></span><button class="copy" type="button" data-copy="impact">Copy</button></header>
+    <div id="r-impact"></div>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Table summary</b>: <code>tables.describe[table]</code>: <code>answer</code>, <code>role</code>, <code>grain</code>, <code>reads</code>, <code>read_by</code>, <code>columns</code> ("name = meaning"), <code>unused_columns</code>, <code>definition_conflicts</code>, <code>own_filters</code> and <code>unknown</code>. The text layout is this page's; the words are KumoSQL's.</li>
+      <li><b>Column trace</b>: <code>traces.pipeline["table.column"]</code>. Each hop's <code>sources</code> become the children of its node; a source with no hop of its own is a declared source column (a leaf). Row conditions at a hop come from its <code>where</code> and <code>join_on</code>. The one-line answer is <code>traces.mcp[...].answer</code>.</li>
+      <li><b>Mermaid</b>: generated from the same tree, one node per column and one edge per hop source. The SVG next to it is drawn by this page with a layered layout (sources left, the selected column right), colored by dataset.</li>
+      <li><b>Impact summary</b>: <code>impact.columns["table.column"]</code> (<code>drop_column</code>, <code>change_expression</code>) and <code>impact.mcp[table]</code> (drop table). Columns nothing reads have no column entry; the report says so.</li>
+      <li>Note: for declared sources, <code>describe_table</code> reports "no columns known" because no schema was supplied, even though the source declarations list column names (<code>project.sources[].columns</code>). The summary shows both.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join graph · KumoSQL examples</title>
+<meta name="description" content="An entity-relationship style graph of which MonoRail tables are joined on which keys, built from KumoSQL's join filters.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="tables.css">
+<style>
+.jg { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.jg-svg { width: 100%; height: auto; min-width: 760px; display: block; }
+.jg-svg .link { fill: none; stroke-linecap: round; transition: opacity 0.12s; }
+.jg-svg .link.limits { stroke: var(--fx-limits); }
+.jg-svg .link.matches { stroke: var(--fx-matches); stroke-dasharray: 6 4; }
+.jg-svg .elabel { font-family: var(--font-mono); font-size: 10.5px; fill: var(--ink-2); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+.jg-svg .elabel.culled { display: none; }
+.jg-svg.dimming .elabel.culled.hl { display: inline; }
+.jg-svg .tnode rect { fill: var(--panel); stroke: var(--rule); stroke-width: 1.2; }
+.jg-svg .tnode text { font-size: 12px; fill: var(--ink); }
+.jg-svg .tnode text.ds { font-size: 10px; fill: var(--ink-3); font-weight: 400 !important; }
+.jg-svg .tnode.model text { font-weight: 600; }
+.jg-svg .tnode { cursor: pointer; }
+.jg-svg .tnode:focus { outline: none; }
+.jg-svg .tnode:focus-visible rect { stroke: var(--focus); stroke-width: 2.2; }
+.jg-svg .tnode.sel rect { stroke: var(--ink); stroke-width: 2.2; }
+.jg-svg .hub circle { fill: var(--panel); stroke: var(--ink-3); stroke-width: 1.4; }
+.jg-svg .hub text { font-family: var(--font-mono); font-size: 10px; fill: var(--ink-3); }
+.jg-svg.dimming .tnode:not(.hl), .jg-svg.dimming .hub:not(.hl) { opacity: 0.22; }
+.jg-svg.dimming .link:not(.hl), .jg-svg.dimming .elabel:not(.hl) { opacity: 0.1; }
+.side { align-self: stretch; }
+.side h3 { font-size: 19px; margin: 2px 0 6px; word-break: break-word; }
+.partner { border-top: 1px solid var(--rule-2); padding: 10px 0; }
+.partner .ph { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.partner .ph b { font-weight: 600; word-break: break-word; }
+.partner .ph button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; cursor: pointer; text-align: left; color: inherit; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.inst { margin-top: 6px; padding-left: 10px; border-left: 3px solid var(--rule); font-size: 13px; }
+.inst + .inst { margin-top: 8px; }
+.inst .m { color: var(--ink-2); }
+.inst code.sql { display: block; margin-top: 2px; }
+.inst .meta { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.keys { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.keys code { font-size: 12px; overflow-wrap: anywhere; }
+.side { min-width: 0; }
+.partner .ph { min-width: 0; }
+table.joins td { font-size: 13px; }
+table.joins td.cond { max-width: 420px; }
+table.joins tr.focus td { background: var(--panel-2); }
+.fxs { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12.5px; }
+.fxs i { width: 18px; height: 0; border-top: 2px solid; display: inline-block; }
+@media (max-width: 1100px) { .jg { grid-template-columns: minmax(0, 1fr); } .side { align-self: auto; } }
+@media (max-width: 720px) { table.joins thead { display: none; } table.joins, table.joins tbody, table.joins tr, table.joins td { display: block; width: 100%; } table.joins tr { padding: 8px 0; border-bottom: 1px solid var(--rule); } table.joins td { border: 0; padding: 2px 0; } }
+</style>
+</head>
+<body data-kumo-page data-title="Join graph">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 19 · Tables</p>
+    <h1>Join graph</h1>
+    <p class="lede">Which tables meet in a JOIN, on which keys, and what the join does to rows. Inner joins drop unmatched rows; outer joins keep them. Use it to find the right join key between two tables, or to see every model that relies on one relationship.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analysts writing a new query and reviewers asking "how are these tables related, and where?"</div>
+    <div><b>Built from</b><code>lineage.model_filters</code> join rows (<code>ColumnFilter</code> kind <code>join</code>) and <code>ColumnTrace</code> hop <code>join_on</code></div>
+    <div><b>Output</b>Interactive HTML and SVG graph with a table view</div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+  <div class="controls" style="justify-content:space-between">
+    <div class="legend" id="legend"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" type="button" id="f-all" aria-pressed="true">All joins</button>
+      <button class="btn" type="button" id="f-limits" aria-pressed="false">Inner only</button>
+      <button class="btn" type="button" id="f-matches" aria-pressed="false">Outer only</button>
+    </div>
+  </div>
+  <div class="jg">
+    <div class="graph-frame"><div class="scroll-x" id="graph"></div></div>
+    <aside class="panel side" id="side" aria-live="polite"></aside>
+  </div>
+
+  <div class="section-title"><h2>Every join</h2><span class="small" id="tsub"></span></div>
+  <div class="panel scroll-x" style="padding:6px 14px"><table class="data joins" id="joins"></table></div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Joins</b> are the <code>lineage.model_filters[model].rows</code> with <code>kind: "join"</code>: 36 rows across the models. Each has a <code>condition</code>, an <code>effect</code> and the <code>columns</code> it touches. <code>limits_rows</code> (an inner join, drawn solid) drops unmatched rows. <code>matches_only</code> (an outer join, drawn dashed) keeps them.</li>
+      <li><b>Nodes</b> are tables. Models are bold and sources regular, and the left bar is the dataset color. <b>Edges</b> join two tables and are labelled with the join keys. Line width grows with the number of joins on that pair. A small round <b>hub</b> stands for one join whose columns name three or more tables, which happens with <code>USING</code> after an earlier join.</li>
+      <li><b>Pairing columns</b> is worked out on this page. For <code>USING (k)</code>, a table takes part when its declared or output columns contain every key. When fewer than two do, a table takes part when it has any key. For <code>ON a.x = b.y</code>, each side's column is matched to the table in <code>columns</code> that has it. A join whose two sides resolve to one table (a self-join, or a join to a CTE built from the same table) is listed in the panel and the table, but not drawn.</li>
+      <li><b>"Seen in N traced columns"</b> counts the model columns whose <code>traces.pipeline</code> hop at that model lists the join in <code>join_on</code>.</li>
+      <li><b>Layout</b> is a hand-rolled force simulation with a fixed seed, so it is the same on every load.</li>
+    </ul>
+    <p class="note"><b>Data notes.</b> For <code>USING</code> joins that follow other joins, KumoSQL attributes the key to every table in scope, including tables that do not have that column. For example, it lists <code>org.departments.report_month</code> and <code>cta_gtfs.routes.service_date</code>, and marks such rows <code>columns_complete: false</code> or leaves them unmarked. This page checks each column against the declared columns before pairing tables.</p>
+    <p class="note">Joins with identical condition text in the same model and scope appear once in <code>model_filters</code>. In <code>ops_reporting.route_performance_daily</code>, the SQL joins <code>cta_gtfs.routes</code> and then <code>org.route_assignments</code>, each <code>USING (route_id)</code>, but only one <code>USING (route_id)</code> row is recorded, listing <code>routes</code> and <code>route_performance</code>. The <code>route_assignments</code> join on <code>route_id</code> is therefore missing from this graph.</p>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

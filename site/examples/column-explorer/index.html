@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Column lineage explorer · KumoSQL examples</title>
+<meta name="description" content="Pick any of the 220 model columns in the MonoRail Transit Dataform project and see where it comes from and what it feeds, column by column.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .picker { position: relative; flex: 1 1 420px; max-width: 560px; }
+  .picker input { width: 100%; }
+  .picker-label { font-size: 13px; color: var(--ink-3); margin-right: 2px; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; }
+  .seg .btn + .btn { border-left: 1px solid var(--rule); }
+  .suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 16px; }
+  .suggest button.chip { cursor: pointer; font-family: var(--font-mono); font-size: 12px; }
+  .suggest button.chip[aria-current="true"] { border-color: var(--ink-2); background: var(--code); }
+  .msg { font-size: 13px; color: var(--t-unk); min-height: 1em; }
+
+  .summary { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 22px; }
+  .summary h2 { font-family: var(--font-mono); font-size: 19px; font-weight: 600; word-break: break-all; }
+  .summary .tbl { font-size: 13px; color: var(--ink-3); margin-bottom: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .summary .answer { margin-top: 10px; color: var(--ink-2); font-size: 14.5px; }
+  .summary pre { margin: 10px 0 0; background: var(--code); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; align-content: start; }
+  .stat b { display: block; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .stat span { font-size: 12.5px; color: var(--ink-3); }
+  .keys { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; }
+  .keys code { font-size: 12px; }
+  .tchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; border: 1px solid var(--rule); border-radius: 999px; padding: 1px 10px 1px 8px; background: var(--panel); }
+  .tchip i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .warn { color: var(--t-unk); }
+
+  .graph-panel { padding: 0; overflow: hidden; }
+  .graph-head { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--rule-2); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
+  .legend .badge-demo { font-family: var(--font-mono); font-size: 10.5px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; color: var(--ink-2); }
+  .scroller { overflow: auto; max-height: 760px; background: var(--panel-2); }
+  #graph { display: block; }
+  #graph .box rect.frame { fill: var(--panel); stroke: var(--rule); }
+  #graph .box.src rect.frame { fill: var(--panel-2); stroke-dasharray: 4 3; }
+  #graph .box text.ds { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; fill: var(--ink-3); }
+  #graph .box text.tn { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+  #graph .box line.sep { stroke: var(--rule-2); }
+  #graph .row { cursor: pointer; }
+  #graph .row rect.hit { fill: transparent; }
+  #graph .row:hover rect.hit, #graph .row:focus rect.hit { fill: var(--code); }
+  #graph .row:focus { outline: none; }
+  #graph .row:focus-visible rect.hit { stroke: var(--focus); stroke-width: 2; }
+  #graph .row text.cn { font-family: var(--font-mono); font-size: 11.5px; fill: var(--ink); }
+  #graph .row.sel rect.hit { fill: var(--code); }
+  #graph .row.sel rect.mark { fill: var(--ink); }
+  #graph .row.sel text.cn { font-weight: 700; }
+  #graph .row text.badge { font-family: var(--font-mono); font-size: 9.5px; fill: var(--ink-2); }
+  #graph .row rect.badge { fill: var(--panel); stroke: var(--rule); }
+  #graph .row text.unk { font-family: var(--font-mono); font-size: 9.5px; fill: var(--t-unk); font-weight: 700; }
+  #graph path.edge { fill: none; stroke-width: 1.7; opacity: 0.8; transition: opacity 120ms; }
+  #graph path.edge-hit { fill: none; stroke: transparent; stroke-width: 10; cursor: help; }
+  #graph circle.port { stroke: var(--panel); stroke-width: 1.5; }
+  #graph.focus .row.dim { opacity: 0.32; }
+  #graph.focus path.edge.dim { opacity: 0.08; }
+  #graph.focus circle.port.dim { opacity: 0.15; }
+  #graph.focus path.edge.hot { stroke-width: 2.6; opacity: 1; }
+  #graph text.colhead { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; fill: var(--ink-3); }
+  .empty { padding: 30px 16px; color: var(--ink-3); font-size: 14px; }
+
+  .tooltip h4 { font-size: 13px; font-family: var(--font-mono); margin-bottom: 4px; word-break: break-all; }
+  .tooltip pre { margin: 6px 0 0; background: var(--code); border-radius: 4px; padding: 6px 8px; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: hidden; }
+  .tooltip .row2 { margin-top: 6px; font-size: 12px; color: var(--ink-2); }
+  .tooltip ul { margin: 4px 0 0; padding-left: 16px; font-size: 12px; color: var(--ink-2); }
+  .tooltip li code { font-size: 11px; }
+
+  .filters h3, .how h2 { font-size: 16px; margin-bottom: 10px; }
+  .filters table.data td code { white-space: pre-wrap; word-break: break-word; }
+  .filters table.data { min-width: 560px; }
+  .filters tr.grp td { font-weight: 600; font-size: 13.5px; padding-top: 14px; background: none; }
+  .kind { font-family: var(--font-mono); font-size: 11px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 5px; white-space: nowrap; }
+  .how { margin-top: 28px; max-width: 86ch; }
+  .how p, .how li { font-size: 14px; color: var(--ink-2); }
+  .how ul { padding-left: 18px; margin: 8px 0 0; }
+  .how li + li { margin-top: 6px; }
+  @media (max-width: 760px) {
+    .summary { grid-template-columns: 1fr; }
+    .picker { flex-basis: 100%; }
+    .filters table.data { font-size: 12.5px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Column lineage explorer">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 06 · Column lineage</p>
+    <h1>Column lineage explorer</h1>
+    <p class="lede">Choose any of the project's 220 model columns. The graph shows every column it is built from, out to the declared BigQuery sources, and every column that is built from it. Each row is a column inside its table, and each edge is one step of SQL.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analytics engineers and report owners asking "where does this number come from, and what breaks if it changes?"</div>
+    <div><b>Built from</b><code>Pipeline::trace_column</code> hops (upstream), a reverse index of <code>Pipeline::explain_lineage</code> sources (downstream), MCP <code>trace_column</code> answers</div>
+    <div><b>Output</b>Interactive HTML and SVG. Link to a column with <code>#dataset.table.column</code></div>
+  </div>
+
+  <div class="controls" role="group" aria-label="Choose a column">
+    <label class="picker"><span class="picker-label">Column</span>
+      <input id="pick" type="search" list="cols" autocomplete="off" spellcheck="false" placeholder="Search 220 columns, e.g. budget_status" aria-describedby="pickmsg">
+      <datalist id="cols"></datalist>
+    </label>
+    <div class="seg" role="group" aria-label="Direction">
+      <button class="btn" type="button" data-mode="up">Upstream</button>
+      <button class="btn" type="button" data-mode="both">Both</button>
+      <button class="btn" type="button" data-mode="down">Downstream</button>
+    </div>
+    <span id="pickmsg" class="msg" aria-live="polite"></span>
+  </div>
+  <div class="suggest" id="suggest"><span class="faint small">Try:</span></div>
+
+  <section class="panel summary" id="summary" aria-live="polite"></section>
+
+  <section class="panel graph-panel" style="margin-top:16px">
+    <div class="graph-head">
+      <div class="legend" id="legend" aria-label="Edge colors"></div>
+      <div class="legend"><span><span class="badge-demo">W2</span><span class="badge-demo">J1</span> WHERE / JOIN conditions reaching the column</span><span><span class="badge-demo" style="color:var(--t-unk)">?</span> not resolved</span></div>
+    </div>
+    <div class="scroller" id="scroller"><svg id="graph" role="img" aria-label="Column lineage graph"></svg></div>
+  </section>
+
+  <section class="panel filters" style="margin-top:16px">
+    <h3>Row conditions on the drawn path</h3>
+    <p class="small muted" style="margin-bottom:10px">Every WHERE, JOIN and EXISTS condition KumoSQL found on the columns in the graph above, by model. These limit which rows reach a column even when they never touch its value.</p>
+    <div id="filters"></div>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Upstream</b> comes from <code>traces.pipeline[column].hops</code>, the output of <code>Pipeline::trace_column</code>. Each hop is a model column, and each of its <code>sources</code> becomes an edge into that row.</li>
+      <li><b>Downstream</b> is a reverse index of <code>lineage.explain[*].lineage.sources</code>, followed recursively. Every model column that lists the selected column as a source is drawn, then everything that lists those, and so on.</li>
+      <li><b>Placement.</b> Tables sit in columns by their depth in the project's table graph (<code>project.upstream</code>), so data always flows left to right. Dashed boxes are declared sources.</li>
+      <li><b>Edge color</b> is the target column's <code>transform</code>. Hover an edge or a row for its <code>expression</code>, <code>aggregation_keys</code>, <code>partition_keys</code> and UNION <code>steps</code>.</li>
+      <li><b>Badges</b> count the hop's <code>where</code>, <code>join_on</code> and <code>exists</code> filters (downstream: the column's <code>filters</code> by <code>kind</code>). A red <b>?</b> marks a column whose <code>status</code> is <code>unknown</code>.</li>
+      <li>The sentence in the summary is the MCP <code>trace_column</code> answer (<code>traces.mcp</code>). Counts are worked out on this page from the same data.</li>
+      <li>Two things look odd in the data, and the page shows them as they are. First, <code>DATE_TRUNC(service_date, MONTH)</code> in <code>system_ridership_monthly</code> lists a source column <code>cta.daily_boarding_totals.MONTH</code>, which the source declaration does not have. The <code>MONTH</code> date part was read as a column. Second, some JOIN conditions built from <code>USING (...)</code> list both sides' columns even when one side does not declare that column.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

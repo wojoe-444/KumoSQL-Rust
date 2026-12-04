@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Most depended-on · KumoSQL examples</title>
+<meta name="description" content="Tables and columns ranked by how many models break if they are dropped, how far the damage travels, and how much of it is direct.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; background: var(--panel); }
+  .seg button { border: 0; background: none; padding: 5px 12px; font-size: 14px; cursor: pointer; color: var(--ink-2); white-space: nowrap; }
+  .seg button + button { border-left: 1px solid var(--rule); }
+  .seg button[aria-pressed="true"] { background: var(--code); color: var(--ink); font-weight: 500; }
+  .filters { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; }
+  .filters .grp { display: inline-flex; gap: 8px; align-items: center; }
+  .filters input[type="search"] { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 5px 10px; font-size: 14px; width: 220px; max-width: 100%; }
+  .filters .spacer { flex: 1; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 16px; border-top: 1px solid var(--rule); }
+  .tile { padding: 12px 16px 4px 0; }
+  .tile + .tile { padding-left: 16px; border-left: 1px solid var(--rule); }
+  .tile .n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .tile .l { font-size: 12.5px; color: var(--ink-3); }
+  .tile .n small { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+
+  .cols2 { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; }
+  .cols2 .panel + .panel { margin-top: 0; }
+  .panel h2 { font-size: 16px; font-weight: 600; }
+  .panel .sub { font-size: 13px; color: var(--ink-3); margin: 2px 0 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 10px; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .sw { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+  .sw.b { background: var(--s-breaks); }
+  .sw.i { background: repeating-linear-gradient(45deg, var(--s-indirect) 0 2px, transparent 2px 4.5px); box-shadow: inset 0 0 0 1.2px var(--s-indirect); }
+
+  .bars { display: grid; gap: 2px; }
+  .bhead, .brow { display: grid; grid-template-columns: 22px minmax(0, 270px) minmax(120px, 1fr) 40px 44px 46px; gap: 0 10px; align-items: center; }
+  .bhead { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); padding: 0 6px 6px; border-bottom: 1px solid var(--rule); }
+  .bhead .num, .brow .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .brow { border: 0; background: none; text-align: left; font: inherit; color: inherit; padding: 4px 6px; border-radius: 5px; cursor: pointer; width: 100%; }
+  .brow:hover, .brow.hover { background: var(--panel-2); }
+  .brow[aria-pressed="true"] { background: var(--code); }
+  .brow .rank { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; text-align: right; }
+  .brow .nm { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brow .nm .t { color: var(--ink-3); }
+  .brow .nm b { font-weight: 600; }
+  .brow .nm .k { font-size: 10.5px; color: var(--ink-3); border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+  .track { display: flex; gap: 2px; height: 14px; align-items: stretch; padding-right: 26px; position: relative; }
+  .track .b { background: var(--s-breaks); border-radius: 2px 0 0 2px; }
+  .track .i { background: repeating-linear-gradient(45deg, var(--s-indirect) 0 2px, transparent 2px 4.5px); box-shadow: inset 0 0 0 1.2px var(--s-indirect); border-radius: 0 3px 3px 0; }
+  .track .b:last-child { border-radius: 2px 3px 3px 2px; }
+  .track .n { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--ink-2); margin-left: 6px; align-self: center; position: absolute; right: 0; width: 22px; text-align: right; }
+  .brow .num { font-size: 13px; color: var(--ink-2); }
+  .more { margin-top: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--ink-3); }
+
+  #swarm { display: block; width: 100%; height: auto; }
+  #swarm .ax { font-size: 11.5px; fill: var(--ink-3); }
+  #swarm .axt { font-size: 12px; fill: var(--ink-2); }
+  #swarm .grid { stroke: var(--rule-2); }
+  #swarm .band { fill: var(--panel-2); }
+  #swarm .dot { cursor: pointer; }
+  #swarm .dot.dim { opacity: 0.25; }
+  #swarm .dot.on .m { stroke: var(--ink); stroke-width: 2.4; }
+  .detail { margin-top: 12px; border-top: 1px solid var(--rule); padding-top: 12px; font-size: 13.5px; color: var(--ink-2); min-height: 66px; }
+  .detail b { color: var(--ink); }
+  .detail code { font-size: 12.5px; }
+  .detail a { white-space: nowrap; }
+  .how { margin-top: 28px; }
+  .how h2 { font-size: 18px; margin-bottom: 10px; }
+  .how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; max-width: 92ch; }
+  .how li { margin: 5px 0; }
+  @media (max-width: 1080px) { .cols2 { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tile:nth-child(3) { padding-left: 0; border-left: 0; }
+    .bhead, .brow { grid-template-columns: 20px minmax(0, 1fr) 92px 34px; gap: 0 8px; }
+    .bhead .c-cols, .brow .c-cols, .bhead .c-dep, .brow .c-dep, .brow .nm .k { display: none; }
+    .brow .nm { white-space: normal; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.3; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Most depended-on">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 14 · Change impact</p>
+    <h1>Most depended-on</h1>
+    <p class="lede">Which tables and columns would hurt most to lose? Everything here is ranked by how many models break if it is dropped, split into direct breaks and breaks further downstream, with how far the damage travels. Use it to decide what needs a contract, a test or an owner first.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data platform leads planning tests, contracts and ownership: "where is our pipeline most fragile?"</div>
+    <div><b>Built from</b><code>Pipeline::assess_change</code>: <code>drop_table</code> for 61 tables, <code>drop_column</code> for 203 read columns</div>
+    <div><b>Output</b>Interactive HTML ranking and an SVG reach-versus-depth plot</div>
+  </div>
+
+  <section class="panel">
+    <div class="filters">
+      <div class="grp"><span class="label" id="lgGrain">Rank</span>
+        <div class="seg" role="group" aria-labelledby="lgGrain" id="fGrain">
+          <button type="button" data-v="columns">Columns</button><button type="button" data-v="tables">Tables</button>
+        </div></div>
+      <div class="grp"><span class="label" id="lgKind">Of</span>
+        <div class="seg" role="group" aria-labelledby="lgKind" id="fKind">
+          <button type="button" data-v="all">Everything</button><button type="button" data-v="source">Sources</button><button type="button" data-v="model">Models</button>
+        </div></div>
+      <span class="spacer"></span>
+      <input type="search" id="q" placeholder="Filter by name" aria-label="Filter by name">
+    </div>
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <div class="cols2">
+    <section class="panel" aria-labelledby="hBars">
+      <h2 id="hBars">Ranked by models affected</h2>
+      <p class="sub">If it were dropped: models that break directly, then models that break because they read one of those.</p>
+      <div class="legend"><span><i class="sw b"></i>Breaks directly</span><span><i class="sw i"></i>Breaks indirectly</span></div>
+      <div class="bars" id="bars"></div>
+      <div class="more" id="more"></div>
+    </section>
+    <section class="panel" aria-labelledby="hSwarm">
+      <h2 id="hSwarm">Reach versus depth</h2>
+      <p class="sub">One mark per table or column with any downstream reach. Across: models affected. Down: the furthest affected model, in steps.</p>
+      <div class="legend" id="swLegend"></div>
+      <svg id="swarm" role="img" aria-label="Reach versus depth dot plot"></svg>
+      <div class="detail" id="detail" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>One record per table from <code>impact.tables</code> (dropping the table) and per column from <code>impact.columns[…].drop_column</code>. Only read columns have records, so a column nothing reads never appears.</li>
+      <li><b>Models affected</b> is <code>affected.length</code>; <b>direct</b> counts <code>severity: "breaks"</code> and <b>indirect</b> counts <code>"breaks_indirectly"</code>. Drops never produce the other two severities in this data.</li>
+      <li><b>Cols</b> for a column counts the entries of <code>affected[].columns</code>: the affected models' own columns that read it directly. Models that only break indirectly list no columns, so this is direct column exposure, not every downstream column. A dropped table lists no columns at all, so for a table this page derives the count as the distinct affected-model columns across the <code>drop_column</code> records of its own columns.</li>
+      <li><b>Depth</b> is the largest <code>distance</code>. The plot packs marks that share the same reach and depth into a small grid, so every record stays visible.</li>
+      <li>Source or model comes from <code>KUMO.project.sources</code>. Ties sort by direct breaks, then columns, then depth, then name.</li>
+      <li>"Open in Blast radius" links to Example 11 with the same table or column selected.</li>
+    </ul>
+  </section>
+</main>
+<div class="tooltip" id="tip" hidden></div>
+<script src="../../data/project.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

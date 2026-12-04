@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain map · KumoSQL examples</title>
+<meta name="description" content="The MonoRail pipeline colored by grain status: where KumoSQL knows what one row is, where that knowledge is lost, and why.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="tables.css">
+<style>
+.dag-wrap svg.dag { width: 100%; height: auto; min-width: 960px; }
+svg.dag .node rect.tint { stroke: none; }
+svg.dag .node text.keys { font-family: var(--font-mono); font-size: 10px; fill: var(--ink-2); }
+svg.dag .node text.why { font-size: 10.5px; fill: var(--ink-3); }
+svg.dag .edge.loss { stroke: var(--g-unknown); stroke-dasharray: 5 3; stroke-width: 1.6; opacity: 0.8; }
+svg.dag .edge.inherit { stroke: var(--g-unknown); opacity: 0.45; }
+svg.dag.dimming .edge.loss:not(.hl), svg.dag.dimming .edge.inherit:not(.hl) { opacity: 0.12; }
+svg.dag .marker { font: 700 10px/1 var(--font-mono); }
+.topbar { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
+.below { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.reasons { display: grid; gap: 10px; }
+.reason { background: var(--panel); border: 1px solid var(--rule); border-left: 4px solid var(--g-unknown); border-radius: 6px; padding: 12px 14px; cursor: pointer; text-align: left; width: 100%; font: inherit; color: inherit; }
+.reason:hover { border-color: var(--ink-3); border-left-color: var(--g-unknown); }
+.reason[aria-pressed="true"] { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--ink-2); }
+.reason h3 { font-size: 15px; display: flex; gap: 10px; align-items: baseline; }
+.reason h3 .n { margin-left: auto; font-size: 12.5px; color: var(--ink-3); font-weight: 400; white-space: nowrap; }
+.reason p { font-size: 13.5px; color: var(--ink-2); margin-top: 4px; }
+.reason .who { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 5px; }
+.reason .code { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); }
+.detail { position: sticky; top: 12px; }
+.detail h3 { font-size: 18px; word-break: break-word; margin: 2px 0 8px; }
+.detail .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 10px; font-size: 13.5px; }
+.detail .kv dt { color: var(--ink-3); }
+.detail .kv dd { margin: 0; min-width: 0; }
+.path { font-size: 13px; color: var(--ink-2); margin-top: 10px; }
+.claims td .vs { font-size: 12.5px; }
+.claims td.st { white-space: nowrap; }
+.claims code { font-size: 12px; }
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--rule); white-space: nowrap; line-height: 20px; }
+.pill i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.callout { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; font-size: 14px; color: var(--ink-2); max-width: 100ch; margin-bottom: 12px; }
+.callout b { color: var(--ink); }
+@media (max-width: 980px) { .below { grid-template-columns: minmax(0, 1fr); } .detail { position: static; } }
+@media (max-width: 720px) { table.claims thead { display: none; } table.claims, table.claims tbody, table.claims tr, table.claims td { display: block; width: 100%; } table.claims tr { padding: 10px 0; border-bottom: 1px solid var(--rule); } table.claims td { border: 0; padding: 2px 0; } }
+</style>
+</head>
+<body data-kumo-page data-title="Grain map">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 18 · Tables</p>
+    <h1>Grain map</h1>
+    <p class="lede">A table's grain is the set of columns that identifies one row. If you know it, you know how to join and sum the table without double counting. This map shows where KumoSQL can read the grain from the SQL, where it is lost along the pipeline, and why.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data engineers and analysts asking "can I trust a join or a SUM on this table?"</div>
+    <div><b>Built from</b><code>TableProfile.grain</code>, MCP <code>describe_table</code> (<code>grain_status</code>, <code>grain_origin</code>), <code>grain_claims</code> from Malloy models</div>
+    <div><b>Output</b>Interactive HTML and SVG</div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="topbar">
+    <div class="legend" id="legend"></div>
+    <label class="toggle"><input type="checkbox" id="unread"> Show the 12 sources nothing reads</label>
+  </div>
+  <div class="graph-frame"><div class="scroll-x dag-wrap" id="dag"></div></div>
+  <p class="small faint" style="margin-top:6px">Hover a table for its grain. Click it to trace its inputs and readers. Click a reason below to find the tables it affects.</p>
+
+  <div class="below">
+    <div>
+      <div class="section-title" style="margin-top:6px"><h2>Why grain is unknown</h2><span class="small" id="unk-sub"></span></div>
+      <div class="reasons" id="reasons"></div>
+    </div>
+    <div>
+      <div class="section-title" style="margin-top:6px"><h2>Selected table</h2></div>
+      <div class="panel detail" id="detail"></div>
+    </div>
+  </div>
+
+  <div class="section-title"><h2>Grain claims from the Malloy models</h2><span class="small" id="claims-sub"></span></div>
+  <div class="callout" id="claims-note"></div>
+  <div class="panel scroll-x" style="padding:6px 14px"><table class="data claims" id="claims"></table></div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Node color</b> is <code>tables.profiles[key].grain.status</code> for models: <i>derived</i> means KumoSQL read the keys from a GROUP BY or DISTINCT. Sources have no profile, so they use <code>describe.grain_status</code>: <i>declared</i> where a Malloy <code>primary_key</code> names them, otherwise unknown (drawn with a dashed outline, because the project does not define them).</li>
+      <li><b>The line under each name</b> is the grain keys (<code>grain.keys</code>), or the unknown reason (<code>grain.reason</code>) in short.</li>
+      <li><b>Where grain is lost</b> is worked out on this page from the reasons and the graph. A model loses grain <i>in its own SQL</i> when its reason is <code>union_mixed_grain</code> or <code>fan_out_join</code>. It loses it <i>at a source</i> when its reason is <code>source_without_grain</code> and it reads a source with no known key directly; those edges are dashed red. It <i>inherits</i> an unknown grain when it reads keyless sources only through unknown-grain models; those edges are faint red.</li>
+      <li><b>Layout</b> is a hand-rolled layered graph: the columns come from <code>Kumo.layer</code> (sources first), and the order within a column is from barycenter sweeps over <code>project.upstream</code>.</li>
+      <li><b>Malloy claims</b> are <code>tables.grain_claims</code>, listed exactly as KumoSQL recorded them. The "compare" column puts a claim next to the grain KumoSQL derived for the model with the same dataset and table name plus the <code>_company_dev</code> suffix. It is a comparison for the reader. KumoSQL does not make that mapping.</li>
+    </ul>
+    <p class="note"><b>Data notes.</b> No model has a <i>declared</i> grain: every model's <code>unique_keys</code> is empty, so every known model grain is derived. Seven of the ten Malloy claims name production datasets such as <code>cta_analytics</code>, while the project compiles into <code>cta_analytics_company_dev</code>. KumoSQL therefore records them with <code>in_project: false</code> and does not use them. Three of those seven tables, <code>cta_analytics.sample_quality_checks</code>, <code>executive_reporting.demo_quality_checks</code> and <code>org_reporting.staff_utilization_daily</code>, have an unknown grain that the claim could fill if the names lined up. For <code>staff_utilization_daily</code> this matters most: all nine models downstream of it also have an unknown grain. Those models read other keyless sources too, so a matched claim would not by itself make them known.</p>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

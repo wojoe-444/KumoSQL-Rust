@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transform mix · KumoSQL examples</title>
+<meta name="description" content="How each of the 26 models builds its columns: passthrough, rename, computed, aggregated, windowed, literal, union or unknown, and why 7 columns are unknown.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .totals { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .totals .t { display: flex; gap: 8px; align-items: baseline; border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; background: var(--panel); min-width: 112px; }
+  .totals .t i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; align-self: center; }
+  .totals .t b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .totals .t span { font-size: 12.5px; color: var(--ink-2); }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; }
+  .seg .btn + .btn { border-left: 1px solid var(--rule); }
+  .layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+  .chart-panel h2, .detail h2, .unk h2, .how h2 { font-size: 16px; }
+  .chart-top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  #chart { display: block; width: 100%; height: auto; overflow: visible; }
+  #chart text { font-size: 12px; fill: var(--ink); }
+  #chart text.ml { font-family: var(--font-mono); font-size: 11.5px; }
+  #chart text.dl { fill: var(--ink-3); font-size: 11px; }
+  #chart text.vl { fill: var(--ink-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  #chart text.ax { fill: var(--ink-3); font-size: 10.5px; }
+  #chart line.grid { stroke: var(--rule-2); }
+  #chart line.sep { stroke: var(--rule); }
+  #chart rect.sg { cursor: pointer; stroke: var(--panel); stroke-width: 1; }
+  #chart rect.sg:hover { opacity: 0.82; }
+  #chart rect.sg:focus { outline: none; }
+  #chart rect.sg:focus-visible, #chart rect.sg.on { stroke: var(--ink); stroke-width: 2; }
+  #chart text.tot { font-weight: 600; }
+  .detail { position: sticky; top: 12px; }
+  .detail .sub { font-size: 13px; color: var(--ink-3); margin: 2px 0 12px; }
+  .tchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; border: 1px solid var(--rule); border-radius: 999px; padding: 1px 10px 1px 8px; background: var(--panel); white-space: nowrap; }
+  .tchip i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .cols { list-style: none; margin: 0; padding: 0; max-height: 640px; overflow: auto; border-top: 1px solid var(--rule-2); }
+  .cols li { padding: 9px 0; border-bottom: 1px solid var(--rule-2); font-size: 13px; }
+  .cols .cn { font-family: var(--font-mono); font-weight: 600; font-size: 12.5px; word-break: break-all; }
+  .cols .tb { color: var(--ink-3); font-size: 12px; }
+  .cols pre { margin: 5px 0 0; background: var(--code); border-radius: 5px; padding: 6px 8px; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
+  .cols .src { font-size: 12px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+  .cols .src code { font-size: 11px; }
+  .warn { color: var(--t-unk); }
+  .unk { margin-top: 16px; }
+  .unk .intro { max-width: 80ch; color: var(--ink-2); font-size: 14.5px; margin: 8px 0 14px; }
+  .flags { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .flag { border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; background: var(--panel-2); font-size: 13px; }
+  .flag code { font-size: 12px; }
+  .flag b { display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; margin-bottom: 4px; }
+  .cause { border-top: 1px solid var(--rule); padding: 16px 0 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cause > div:first-child { max-width: 84ch; }
+  .cause table.data { min-width: 640px; }
+  .cause td:first-child code { white-space: nowrap; }
+  .cause h3 { font-size: 15px; margin-bottom: 6px; }
+  .cause p { font-size: 14px; color: var(--ink-2); }
+  .cause p + p { margin-top: 8px; }
+  .cause .n { display: inline-block; min-width: 22px; font-variant-numeric: tabular-nums; color: var(--t-unk); font-weight: 700; }
+  table.data td code { font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
+  table.data td { font-size: 13px; }
+  .tooltip code { font-size: 11.5px; }
+  .how { margin-top: 28px; max-width: 86ch; }
+  .how li { font-size: 14px; color: var(--ink-2); }
+  .how ul { padding-left: 18px; margin: 10px 0 0; }
+  .how li + li { margin-top: 6px; }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .detail { position: static; }
+    .cause { grid-template-columns: minmax(0, 1fr); }
+    .flags { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Transform mix">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 09 · Column lineage</p>
+    <h1>Transform mix</h1>
+    <p class="lede">How each model builds its columns. Some models mostly pass columns through, and others compute or aggregate most of what they output. Click any segment to list its columns and their SQL.</p>
+    <p class="lede">At the bottom: 7 columns come out <code>unknown</code> even though the project's completeness check says <code>complete</code>, and the reason why.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Reviewers sizing up where the real logic lives, and anyone checking how far to trust the lineage.</div>
+    <div><b>Built from</b><code>Pipeline::explain_lineage</code> for all 220 model columns (<code>transform</code>, <code>expression</code>, <code>status</code>, <code>reason</code>, <code>sources</code>, <code>steps</code>) and <code>lineage.completeness</code></div>
+    <div><b>Output</b>Interactive HTML and SVG stacked bars, and a written explanation of the gaps</div>
+  </div>
+
+  <div class="totals" id="totals" aria-label="Project totals"></div>
+  <p class="small faint" style="margin-bottom:16px">Project totals across 220 model columns in 26 models. Click a total to list every column with that transform.</p>
+
+  <div class="layout">
+    <section class="panel chart-panel">
+      <div class="chart-top">
+        <h2>Columns by transform, per model</h2>
+        <div class="seg" role="group" aria-label="Bar scale">
+          <button class="btn" type="button" data-scale="share">Share</button>
+          <button class="btn" type="button" data-scale="count">Count</button>
+        </div>
+      </div>
+      <p class="small muted" style="margin:-4px 0 10px">Sorted by the share of columns that are computed or aggregated, the columns that carry real logic.</p>
+      <svg id="chart" role="group" aria-label="Transform mix per model"></svg>
+    </section>
+    <aside class="panel detail" id="detail" aria-live="polite"></aside>
+  </div>
+
+  <section class="panel unk" id="unknown">
+    <h2>Why 7 columns are “unknown” when completeness says “complete”</h2>
+    <p class="intro">The project-level check and the column-level records answer different questions. Here is what each one says, and the three SQL patterns behind the 7 unresolved columns.</p>
+    <div class="flags" id="flags"></div>
+    <div id="causes"></div>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>Each bar segment counts <code>lineage.explain[*].lineage.transform</code> for one model. Colors come from <code>Kumo.transformColor</code>. Gaps between segments are drawing only.</li>
+      <li><b>Sort order</b> is (computed + aggregated) ÷ the model's column count. Ties break on column count, then name.</li>
+      <li>The column list shows each record's <code>expression</code>, its immediate <code>sources</code>, its UNION <code>steps</code>, and for unresolved columns its <code>status</code> and <code>reason</code>.</li>
+      <li>No column in this project is <code>windowed</code>. The category is kept so the legend matches the other examples.</li>
+      <li>The unknown-column analysis quotes <code>lineage.completeness</code>, the explain records (<code>reason</code>, <code>sources</code>, <code>steps</code>, <code>filters</code>), <code>traces.pipeline</code> completeness, and the compiled SQL in <code>project.models[*].sql</code>. Statements about <em>why</em> KumoSQL behaves this way are our reading of that evidence, not KumoSQL output, and are labeled that way.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

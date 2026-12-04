@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blast radius · KumoSQL examples</title>
+<meta name="description" content="Pick a table or column and a change, and see every model it reaches, layer by layer, with KumoSQL's severity and reasons for each.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .picker { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 12px 16px; align-items: end; }
+  .picker label { display: block; }
+  .picker select { width: 100%; border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; background: var(--panel); }
+  .seg button { border: 0; background: none; padding: 6px 12px; font-size: 14px; cursor: pointer; color: var(--ink-2); white-space: nowrap; }
+  .seg button + button { border-left: 1px solid var(--rule); }
+  .seg button[aria-pressed="true"] { background: var(--code); color: var(--ink); font-weight: 500; }
+  .seg button:disabled { color: var(--ink-3); opacity: 0.55; cursor: not-allowed; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+  .presets .chip { cursor: pointer; font: inherit; font-size: 12.5px; color: var(--ink-2); }
+  .presets .chip:hover { border-color: var(--ink-3); color: var(--ink); }
+
+  .verdict { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 28px; align-items: start; margin-top: 18px; }
+  .verdict h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.01em; max-width: 60ch; }
+  .verdict h2 code { font-size: 0.82em; }
+  .counts { display: flex; gap: 22px; flex-wrap: wrap; }
+  .count { min-width: 76px; }
+  .count .n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; display: flex; align-items: center; gap: 7px; }
+  .count .l { font-size: 12px; color: var(--ink-3); }
+  .note { margin-top: 14px; display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--ink-2); border-left: 3px solid var(--rule); padding: 2px 0 2px 12px; }
+  .note b { color: var(--ink); font-weight: 600; }
+
+  .treewrap { overflow-x: auto; margin: 0 -20px; padding: 0 20px; }
+  #tree { display: block; }
+  #tree .node { cursor: pointer; outline: none; }
+  #tree .node:focus-visible .halo { stroke: var(--focus); stroke-width: 2; }
+  #tree .halo { fill: none; stroke: transparent; }
+  #tree .node.on .halo { stroke: var(--ink); stroke-width: 1.5; }
+  #tree .edge { fill: none; stroke: var(--rule); stroke-width: 1.6; transition: stroke 120ms; }
+  #tree .edge.hot { stroke: var(--ink-2); stroke-width: 2.4; }
+  #tree.focus .node:not(.hot) { opacity: 0.35; }
+  #tree .tname { font-size: 13px; fill: var(--ink); font-weight: 500; }
+  #tree .tds { font-size: 11px; fill: var(--ink-3); }
+  #tree .colhead { font-size: 11.5px; fill: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
+  #tree .band { fill: var(--panel-2); }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--ink-2); margin-top: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .empty { padding: 34px 10px; text-align: center; color: var(--ink-2); }
+  .empty b { display: block; color: var(--ink); font-size: 17px; margin-bottom: 6px; }
+
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 0 28px; }
+  .lgroup { grid-column: 1 / -1; margin: 18px 0 4px; display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+  .lgroup:first-child { margin-top: 0; }
+  .lgroup h3 { font-size: 15px; }
+  .item { padding: 12px 10px; margin: 0 -10px; border-radius: 6px; border-bottom: 1px solid var(--rule-2); cursor: pointer; }
+  .item:hover, .item.on { background: var(--panel-2); }
+  .item.on { box-shadow: inset 3px 0 0 var(--ink-2); }
+  .item .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item .name { font-family: var(--font-mono); font-size: 13.5px; font-weight: 500; word-break: break-all; }
+  .item .sev { font-size: 12.5px; color: var(--ink-2); }
+  .item .why { font-size: 13.5px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+  .item .why li { margin: 2px 0; }
+  .item ul { margin: 4px 0 0; padding-left: 18px; }
+  .item .path { font-size: 12px; color: var(--ink-3); margin-top: 6px; font-family: var(--font-mono); line-height: 1.6; overflow-wrap: anywhere; }
+  .item .path i { font-style: normal; color: var(--ink-3); }
+  .item .head { flex-wrap: nowrap; align-items: baseline; }
+  .item .head .glyph { align-self: center; }
+  .item .name { overflow-wrap: anywhere; word-break: normal; min-width: 0; }
+  .item .sev { white-space: nowrap; }
+  .item .cols { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .item .cols code { font-size: 12px; }
+  .glyph { flex: none; vertical-align: middle; }
+
+  .how { margin-top: 28px; }
+  .how h2 { font-size: 18px; margin-bottom: 10px; }
+  .how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; max-width: 92ch; }
+  .how li { margin: 5px 0; }
+
+  @media (max-width: 860px) {
+    .picker { grid-template-columns: 1fr; }
+    .verdict { grid-template-columns: 1fr; }
+    .list { grid-template-columns: 1fr; }
+    .seg { width: 100%; }
+    .seg button { flex: 1; padding: 6px 6px; font-size: 13px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Blast radius">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 11 · Change impact</p>
+    <h1>Blast radius</h1>
+    <p class="lede">Pick a table or column and a change. The tree shows every model the change reaches, step by step downstream, colored by how hard it hits. Each model comes with the path the change travels and KumoSQL's reason, so a reviewer can check a schema change before it ships.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analytics engineers and reviewers asking "what breaks if I drop or change this?"</div>
+    <div><b>Built from</b><code>Pipeline::assess_change</code> results for every table (<code>drop_table</code>) and every read column (<code>drop_column</code>, <code>change_expression</code>)</div>
+    <div><b>Output</b>Interactive HTML and SVG: a layered tree with a list of reasons</div>
+  </div>
+
+  <section class="panel" aria-label="Choose a change">
+    <div class="picker">
+      <label><span class="label">Table</span><select id="pickTable"></select></label>
+      <label><span class="label">Column</span><select id="pickColumn"></select></label>
+      <div>
+        <span class="label" id="kindLabel">Change</span><br>
+        <div class="seg" role="group" aria-labelledby="kindLabel" id="pickKind">
+          <button type="button" data-kind="drop_table">Drop table</button>
+          <button type="button" data-kind="drop_column">Drop column</button>
+          <button type="button" data-kind="change_expression">Change expression</button>
+        </div>
+      </div>
+    </div>
+    <div class="presets" id="presets"><span class="label">Try</span></div>
+    <div class="verdict">
+      <div>
+        <h2 id="summary"></h2>
+        <div class="note" id="safety"></div>
+      </div>
+      <div class="counts" id="counts"></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Affected models by distance">
+    <div class="treewrap"><svg id="tree" role="img" aria-label="Tree of affected models"></svg></div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <section class="panel" aria-label="Affected models and reasons">
+    <div class="list" id="list"></div>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>Every number and reason is KumoSQL output from <code>KUMO.impact</code>: <code>impact.tables[key]</code> for a dropped table, and <code>impact.columns["table.column"].drop_column</code> or <code>.change_expression</code> for a column. Columns appear in the picker only when something in the project reads them (203 of them), because only those have an impact record.</li>
+      <li>Each node is one <code>AffectedModel</code>. Its column is <code>distance</code>, and its edge runs from the second-to-last entry of its <code>path</code>, so the tree follows the shortest route KumoSQL found. A model reached by several routes appears once.</li>
+      <li>Color and shape both come from <code>severity</code>: a solid disc for <code>breaks</code>, a ringed dot for <code>breaks_indirectly</code>, a diamond for <code>changes_values</code> and an open ring for <code>may_change_behavior</code>. In this data a drop only ever yields the two "breaks" severities and a changed expression only the other two.</li>
+      <li>The list shows <code>reasons</code>, <code>columns</code>, <code>via</code> and <code>path</code> as KumoSQL returns them. Fully qualified names inside reasons are shortened for display (project and the <code>_company_dev</code> suffix removed).</li>
+      <li>The summary sentence is composed on this page from the severity counts and <code>distance</code>. The safety note is <code>safe_to_delete</code> and <code>safe_to_delete_note</code> verbatim, plus <code>incomplete_reasons</code> when KumoSQL marks a result incomplete.</li>
+      <li>Dropping a model that nothing reads returns no affected models but <code>complete: false</code> with <code>terminal_output_may_be_read_outside_pipeline</code>: the project cannot see dashboards or ad hoc queries.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
