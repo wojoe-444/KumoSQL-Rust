@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where a table's columns come from · KumoSQL examples</title>
+<meta name="description" content="A Sankey diagram from the declared source columns, through intermediate model columns, to every output column of a reporting table.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .controls label { font-size: 13px; color: var(--ink-3); display: inline-flex; gap: 8px; align-items: center; }
+  .controls select { min-width: 300px; max-width: 100%; }
+  .summary { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 4px 0 16px; }
+  .stat b { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; display: block; line-height: 1.1; }
+  .stat span { font-size: 12.5px; color: var(--ink-3); }
+  .chart-panel { padding: 0; overflow: hidden; }
+  .chart-head { display: flex; flex-wrap: wrap; gap: 8px 22px; padding: 12px 16px; border-bottom: 1px solid var(--rule-2); align-items: center; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); align-items: center; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .legend i.l { width: 18px; height: 6px; border-radius: 2px; display: inline-block; opacity: 0.7; }
+  .legend i.n { width: 6px; height: 14px; border-radius: 1.5px; display: inline-block; }
+  .legend .lt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+  .scroller { overflow-x: auto; background: var(--panel); }
+  #sankey { display: block; }
+  #sankey path.link { fill: none; stroke-opacity: 0.38; transition: stroke-opacity 120ms; }
+  #sankey path.link:hover { stroke-opacity: 0.7; }
+  #sankey.focus path.link { stroke-opacity: 0.07; }
+  #sankey.focus path.link.hot { stroke-opacity: 0.68; }
+  #sankey rect.node { cursor: pointer; }
+  #sankey.focus g.nd.dim { opacity: 0.3; }
+  #sankey text.nl { font-family: var(--font-mono); font-size: 11.5px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+  #sankey text.nl.out { font-weight: 600; }
+  #sankey text.gh { font-size: 11.5px; font-weight: 600; fill: var(--ink-2); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
+  #sankey text.colhead { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; fill: var(--ink-3); }
+  #sankey text.stub { font-size: 10.5px; fill: var(--ink-3); font-style: italic; }
+  #sankey g.nd:focus { outline: none; }
+  #sankey g.nd:focus-visible rect.node { stroke: var(--focus); stroke-width: 2; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; margin-top: 16px; align-items: start; }
+  #outs { min-width: 620px; }
+  #outs td:first-child code { white-space: nowrap; word-break: normal; }
+  .two h3, .how h2 { font-size: 16px; margin-bottom: 10px; }
+  .bars { list-style: none; padding: 0; margin: 0; }
+  .bars li { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr) 54px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; }
+  .bars .nm { display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .bars .nm span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bars .track { height: 10px; background: var(--rule-2); border-radius: 0 4px 4px 0; overflow: hidden; }
+  .bars .fill { height: 100%; border-radius: 0 4px 4px 0; background: var(--ink-3); }
+  .bars .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+  table.data td code { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .tchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; border: 1px solid var(--rule); border-radius: 999px; padding: 0 9px 0 7px; white-space: nowrap; }
+  .tchip i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .tooltip code { font-size: 11.5px; }
+  .tooltip pre { margin: 6px 0 0; background: var(--code); border-radius: 4px; padding: 6px 8px; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow: hidden; }
+  .tooltip .r { margin-top: 5px; font-size: 12px; color: var(--ink-2); }
+  .how { margin-top: 28px; max-width: 86ch; }
+  .how li { font-size: 14px; color: var(--ink-2); }
+  .how ul { padding-left: 18px; margin: 0; }
+  .how li + li { margin-top: 6px; }
+  @media (max-width: 860px) {
+    .two { grid-template-columns: minmax(0, 1fr); }
+    .controls select { min-width: 0; width: 100%; }
+    .controls label { width: 100%; flex-wrap: wrap; }
+    .bars li { grid-template-columns: minmax(0, 150px) minmax(0, 1fr) 46px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Where a table's columns come from">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 08 · Column lineage</p>
+    <h1>Where a table's columns come from</h1>
+    <p class="lede">Pick a reporting table. On the right are its output columns. On the left are the declared BigQuery source columns they are ultimately built from. In between are the model columns the data passes through. Ribbon color is the SQL step that produced the next column.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Owners of a dashboard table who want to see, at a glance, which raw inputs feed it and how.</div>
+    <div><b>Built from</b><code>Pipeline::trace_column</code> for every output column of the table (<code>traces.pipeline</code>), merged into one graph</div>
+    <div><b>Output</b>Interactive HTML and SVG Sankey diagram, plus a ranked table of source tables</div>
+  </div>
+
+  <div class="controls">
+    <label for="tbl">Table <select id="tbl"></select></label>
+  </div>
+  <div class="summary" id="summary" aria-live="polite"></div>
+
+  <section class="panel chart-panel">
+    <div class="chart-head">
+      <div class="legend" id="legend-t"></div>
+      <div class="legend" id="legend-d"></div>
+    </div>
+    <div class="scroller"><svg id="sankey" role="img"></svg></div>
+  </section>
+
+  <div class="two">
+    <section class="panel">
+      <h3>Source tables by share of the table</h3>
+      <p class="small muted" style="margin-bottom:10px">Each output column counts as 1, split equally among its inputs at every step. This is a share of lineage, not of rows or bytes.</p>
+      <ul class="bars" id="bars"></ul>
+    </section>
+    <section class="panel">
+      <h3>Output columns</h3>
+      <div style="overflow-x:auto"><table class="data" id="outs"></table></div>
+    </section>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>For each output column of the table, the page reads <code>traces.pipeline["&lt;table&gt;.&lt;column&gt;"].hops</code>. Every hop is a model column, and every entry in its <code>sources</code> becomes a link. Shared upstream columns are merged, so one node appears once.</li>
+      <li><b>Link width</b> is computed on this page and is illustrative. Each output column carries 1 unit, split equally across its immediate sources, and the split repeats at every hop. KumoSQL reports which columns feed which, not how much data flows along each link.</li>
+      <li><b>Link color</b> is the receiving hop's <code>transform</code>. <b>Node color</b> is the table's dataset (<code>Kumo.datasetColor</code>). Columns are placed by their table's depth in <code>project.upstream</code>.</li>
+      <li>An output column with no upstream sources (a literal, or a step KumoSQL could not resolve) ends in a short stub marked "no upstream".</li>
+      <li>Some columns read whole STRUCTs. For example, <code>rail_station_ridership_monthly.station_name</code> is taken from <code>ARRAY_AGG(STRUCT(...))</code>. Every field of that struct then lists every column that went into the struct. So the lineage is correct per struct, but wider than per field.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

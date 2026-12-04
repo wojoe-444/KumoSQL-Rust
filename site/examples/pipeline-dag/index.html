@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipeline map · KumoSQL examples</title>
+<meta name="description" content="A layered map of every model and source in the MonoRail Dataform project, with full upstream and downstream highlighting and a describe_table side panel.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-kumo-page data-title="Pipeline map">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 01 · Project graph</p>
+    <h1>Pipeline map</h1>
+    <p class="lede">Every table the MonoRail warehouse reads or builds, laid out left to right in build layers. Hover a node to trace everything it depends on and everything that depends on it; click to pin it and read what KumoSQL knows about it.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analytics engineers and new team members asking "where does this table sit, and what is upstream and downstream of it?"</div>
+    <div><b>Built from</b><code>Pipeline</code> graph (<code>upstream</code>, <code>topological_order</code>), MCP <code>describe_table</code> for every model and source</div>
+    <div><b>Output</b>Interactive HTML and SVG; layered DAG with crossing-minimised ordering</div>
+  </div>
+
+  <div class="controls" role="group" aria-label="Map controls">
+    <label class="search">
+      <span class="label">Find</span>
+      <input id="q" type="search" list="names" placeholder="table or dataset" autocomplete="off" aria-label="Find a table">
+      <datalist id="names"></datalist>
+    </label>
+    <button class="btn" id="clear" type="button">Clear selection</button>
+    <span class="faint small" id="status" aria-live="polite"></span>
+  </div>
+  <div class="legend" id="legend" role="group" aria-label="Datasets: press to show or hide"></div>
+  <div class="kinds small muted" id="kinds"></div>
+
+  <div class="stage" id="stage">
+    <div class="graph panel" id="graph" tabindex="-1"></div>
+    <aside class="inspector panel" id="inspector" aria-live="polite"></aside>
+  </div>
+
+  <section class="how panel">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Nodes</b> are the 26 models in <code>project.models</code> and the 35 declared sources in <code>project.sources</code>. Their column (layer) is <code>Kumo.layer</code>: 0 for sources, otherwise one more than the deepest input.</li>
+      <li><b>Edges</b> are <code>project.upstream</code> (76 table-to-table reads). Within each layer, nodes are ordered by repeated barycenter sweeps (down and up), keeping the order with the fewest edge crossings; sources stay grouped by dataset.</li>
+      <li><b>Color</b> is the dataset (<code>Kumo.datasetColor</code>). Each of the fourteen datasets has its own color, and model nodes also print their dataset name, so the map never relies on color alone.</li>
+      <li><b>Shape</b> marks the kind from <code>models[key].kind</code>: dashed outline for sources, ○ view, ■ table, ◆ assertion.</li>
+      <li><b>Side panel</b> is the MCP <code>describe_table</code> answer (<code>tables.describe</code>): its one-line answer, role, grain status, reads and readers, own filters, and its column meanings with any columns nothing reads (<code>unused_columns</code>).</li>
+      <li><b>Worth knowing:</b> 12 of the 35 declared sources are read by no model (they sit at the bottom of the first column). For sources, <code>describe_table</code> reports "no columns known" because no source schema was supplied; the column names shown for a source come from its Dataform declaration (<code>sources[key].columns</code>) instead.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/tables.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

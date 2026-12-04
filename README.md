@@ -17,7 +17,7 @@ let proof = prove_equivalent("SELECT 1 + 2 AS n", "SELECT 3 AS n", &ProveOptions
 assert!(proof.proven());
 ```
 
-See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md).
+See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
 
 | Task | Rust module |
 | --- | --- |

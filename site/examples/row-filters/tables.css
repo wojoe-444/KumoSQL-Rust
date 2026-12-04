@@ -1,0 +1,53 @@
+/* Shared by the five "Tables" examples (each folder carries its own copy). Colors only via site tokens. */
+:root {
+  --fx-limits: var(--t-computed);
+  --fx-matches: var(--t-rename);
+  --fx-excludes: var(--t-unk);
+  --fx-feeds: var(--t-pass);
+  --g-derived: var(--ok);
+  --g-declared: var(--t-rename);
+  --g-unknown: var(--t-unk);
+}
+.section-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 30px 0 12px; }
+.section-title h2 { font-size: 20px; letter-spacing: -0.01em; }
+.section-title .small { color: var(--ink-3); }
+.how { margin-top: 36px; border-top: 1px solid var(--rule); padding-top: 22px; }
+.how h2 { font-size: 18px; margin-bottom: 10px; }
+.how ul { margin: 0; padding-left: 20px; max-width: 92ch; color: var(--ink-2); font-size: 14.5px; }
+.how li + li { margin-top: 6px; }
+.how .note { margin-top: 14px; max-width: 92ch; font-size: 14px; color: var(--ink-2); border-left: 3px solid var(--t-computed); padding: 4px 0 4px 12px; }
+.how .note + .note { margin-top: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.legend .sw { display: inline-flex; align-items: center; gap: 6px; }
+.legend .line { width: 22px; height: 0; border-top: 2px solid; display: inline-block; }
+.legend .line.dash { border-top-style: dashed; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 18px; }
+.stat { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 14px; }
+.stat .v { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.stat .k { font-size: 12.5px; color: var(--ink-3); margin-top: 3px; }
+.stat .v small { font-size: 13px; font-weight: 400; color: var(--ink-3); margin-left: 4px; }
+.scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.mono { font-family: var(--font-mono); }
+code.sql, .sql { font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; border-radius: 4px; padding: 0 7px; line-height: 20px; border: 1px solid var(--rule); color: var(--ink-2); background: var(--panel-2); white-space: nowrap; }
+.tag .dot { width: 8px; height: 8px; }
+.kbadge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font: 600 11px/1 var(--font-mono); color: var(--paper); flex: none; }
+.empty { color: var(--ink-3); font-size: 14px; padding: 10px 0; }
+
+/* DAG */
+svg.dag { display: block; }
+svg.dag .edge { fill: none; stroke: var(--rule); stroke-width: 1.3; transition: stroke 0.12s, opacity 0.12s; }
+svg.dag .node rect.box { fill: var(--panel); stroke: var(--rule); stroke-width: 1; }
+svg.dag .node { cursor: default; }
+svg.dag .node[role="button"] { cursor: pointer; }
+svg.dag .node text { font-size: 12px; fill: var(--ink); }
+svg.dag .node text.sub { font-size: 10.5px; fill: var(--ink-3); }
+svg.dag .node:focus { outline: none; }
+svg.dag .node:focus-visible rect.box { stroke: var(--focus); stroke-width: 2; }
+svg.dag .colhead { font-size: 11px; fill: var(--ink-3); letter-spacing: 0.06em; text-transform: uppercase; }
+svg.dag.dimming .node:not(.hl) { opacity: 0.28; }
+svg.dag.dimming .edge:not(.hl) { opacity: 0.18; }
+svg.dag .edge.hl { stroke: var(--ink-2); stroke-width: 1.8; }
+svg.dag .node.sel rect.box { stroke: var(--ink); stroke-width: 2; }
+.graph-frame { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 8px; }
+.graph-frame .scroll-x { padding-bottom: 4px; }

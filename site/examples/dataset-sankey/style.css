@@ -1,0 +1,63 @@
+.controls .spacer { flex: 1; }
+.crumbs { display: flex; align-items: center; gap: 6px; font-size: 15px; flex-wrap: wrap; }
+.crumbs button { border: 0; background: none; padding: 2px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ink-3); color: var(--ink-2); }
+.crumbs .sep { color: var(--ink-3); }
+.crumbs .here { font-weight: 600; }
+.chart { padding: 12px 8px; overflow-x: auto; }
+.chart svg { display: block; }
+.hint { margin: 8px 2px 18px; }
+
+.node rect { stroke: var(--panel); stroke-width: 1; }
+.node { cursor: pointer; }
+.node:focus { outline: none; }
+.node:focus-visible rect { stroke: var(--focus); stroke-width: 2.5; }
+.node text { fill: var(--ink); font-size: 12.5px; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.node text tspan { paint-order: stroke; }
+.node text .n { fill: var(--ink-3); font-variant-numeric: tabular-nums; }
+.node text.self { fill: var(--ink-3); font-size: 11px; }
+.node.static { cursor: default; }
+.link { fill-opacity: 0.32; transition: fill-opacity 0.12s; cursor: pointer; }
+.link:focus { outline: none; }
+.link:focus-visible { stroke: var(--focus); stroke-width: 1.5; }
+.link:hover, .link.hot { fill-opacity: 0.7; }
+.link.pinned { fill-opacity: 0.75; stroke: var(--ink); stroke-width: 1; stroke-opacity: 0.6; }
+svg.dim .link:not(.hot):not(.pinned) { fill-opacity: 0.1; }
+.colhead { fill: var(--ink-3); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
+
+.detail { margin-top: 0; }
+.detail h2 { font-size: 18px; margin: 2px 0 4px; }
+.detail .sub { color: var(--ink-2); font-size: 14px; margin-bottom: 14px; }
+.detail .groups { columns: 2 420px; column-gap: 32px; }
+.detail .group { break-inside: avoid; margin: 0 0 16px; }
+.detail .group.big { break-inside: auto; }
+.detail .group h3 { font-size: 13px; font-weight: 600; font-family: var(--font-mono); margin: 0 0 4px; display: flex; align-items: center; gap: 6px; }
+.detail .group h3 .n { color: var(--ink-3); font-weight: 400; font-family: var(--font-body); }
+.detail table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.detail td { padding: 3px 8px 3px 0; border-top: 1px solid var(--rule-2); vertical-align: top; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.detail td.mc { white-space: nowrap; overflow-wrap: normal; }
+.detail td.arrow { color: var(--ink-3); width: 1.5em; text-align: center; padding-right: 4px; }
+.detail td.tf { width: 1%; white-space: nowrap; font-family: var(--font-body); color: var(--ink-3); font-size: 11.5px; }
+.detail .tfdot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+.detail .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ink-2); margin: 0 0 12px; }
+
+.tooltip .t-h { font-weight: 600; margin-bottom: 2px; }
+.tooltip .t-s { color: var(--ink-3); font-size: 12px; margin-bottom: 6px; }
+.tooltip ul { margin: 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: 11.5px; }
+.tooltip li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tooltip li .a { color: var(--ink-3); }
+.tooltip .more { color: var(--ink-3); font-size: 12px; margin-top: 4px; }
+
+.how { margin-top: 28px; }
+.how h2 { font-size: 18px; margin-bottom: 10px; }
+.how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; }
+.how li + li { margin-top: 6px; }
+.detail .group h3 { overflow-wrap: anywhere; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .detail table, .detail tbody { display: block; }
+  .detail tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-top: 1px solid var(--rule-2); padding: 4px 0; }
+  .detail td { border-top: 0; padding: 0; }
+  .detail td.mc { grid-column: 1; grid-row: 1; white-space: normal; overflow-wrap: anywhere; }
+  .detail td.tf { grid-column: 2; grid-row: 1; width: auto; }
+  .detail td.arrow { display: none; }
+  .detail td.src { grid-column: 1 / -1; grid-row: 2; color: var(--ink-2); padding-left: 8px; margin: 2px 0 0 2px; border-left: 2px solid var(--rule); }
+}

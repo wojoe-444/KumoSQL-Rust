@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where rows are filtered · KumoSQL examples</title>
+<meta name="description" content="Every WHERE, JOIN, HAVING, QUALIFY and EXISTS condition across the MonoRail models, and how many stand between a source and each reporting table.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="tables.css">
+<style>
+.dag-wrap svg.dag { width: 100%; height: auto; min-width: 960px; }
+svg.dag .node text.cnt { font-size: 10.5px; fill: var(--ink-3); }
+svg.dag .badge text { font: 700 9px/1 var(--font-mono); fill: var(--panel); }
+svg.dag .edge.path { stroke: var(--ink); stroke-width: 2.4; opacity: 1; }
+svg.dag .node.path rect.box { stroke: var(--ink); stroke-width: 2; }
+svg.dag .node.sink rect.box { stroke: var(--ink); stroke-width: 2.2; }
+.pathbar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 10px; }
+.pathbar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; max-width: 100%; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; margin-top: 16px; align-items: start; }
+.paths { display: grid; gap: 6px; }
+.prow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); cursor: pointer; text-align: left; font: inherit; color: inherit; width: 100%; }
+.prow:hover, .prow:focus-visible, .prow.on { border-color: var(--ink-2); background: var(--panel-2); }
+.prow .chain { font-size: 12.5px; color: var(--ink-2); word-break: break-word; }
+.prow .chain b { color: var(--ink); font-weight: 600; }
+.prow .chain .seg { white-space: nowrap; }
+.prow .chain .arr { color: var(--ink-3); margin: 0 3px; }
+.prow .ticks { display: flex; gap: 2px; align-items: center; justify-content: flex-end; flex-wrap: wrap; max-width: 150px; }
+.prow .ticks i { width: 6px; height: 14px; border-radius: 2px; display: inline-block; }
+.prow .ticks span { font-size: 12.5px; font-variant-numeric: tabular-nums; margin-left: 6px; color: var(--ink-2); white-space: nowrap; }
+.sumline { font-size: 14px; color: var(--ink-2); margin-bottom: 10px; }
+.sumline b { color: var(--ink); }
+.fbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
+.fbar input[type="search"] { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 6px 10px; font-size: 14px; flex: 1 1 220px; max-width: 360px; }
+.mgroup { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); margin-bottom: 12px; overflow: hidden; }
+.mgroup > header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel-2); border-bottom: 1px solid var(--rule-2); flex-wrap: wrap; }
+.mgroup > header b { font-weight: 600; }
+.mgroup > header .n { margin-left: auto; font-size: 12.5px; color: var(--ink-3); }
+.kgroup { padding: 4px 14px 8px; }
+.kgroup + .kgroup { border-top: 1px dashed var(--rule-2); }
+.kgroup h4 { font-size: 11.5px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin: 8px 0 4px; }
+.frow { display: grid; grid-template-columns: 22px minmax(0, 1fr) 128px; gap: 10px; padding: 7px 0; align-items: start; }
+.frow + .frow { border-top: 1px solid var(--rule-2); }
+.frow .cols { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+.frow .eff { font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; color: var(--ink-2); }
+.frow .eff i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.kindstats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+.kstat { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 10px 14px; }
+.kstat .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 8px; }
+.kstat .k { font-size: 12.5px; color: var(--ink-3); }
+.kstat.zero .v { color: var(--ink-3); }
+.kstat .bar { display: flex; gap: 2px; height: 6px; margin-top: 8px; border-radius: 3px; overflow: hidden; background: var(--rule-2); }
+.kstat .bar span { display: block; }
+@media (max-width: 1100px) { .two { grid-template-columns: minmax(0, 1fr); } }
+.two > div { min-width: 0; }
+.frow .cols, .prow .chain { overflow-wrap: anywhere; }
+@media (max-width: 520px) { .prow { grid-template-columns: 1fr; } .prow .ticks { justify-content: flex-start; max-width: none; } .prow .chain .seg { white-space: normal; } }
+@media (max-width: 720px) { .kindstats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .frow { grid-template-columns: 22px 1fr; } .frow .eff { grid-column: 2; } }
+</style>
+</head>
+<body data-kumo-page data-title="Where rows are filtered">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 20 · Tables</p>
+    <h1>Where rows are filtered</h1>
+    <p class="lede">Every condition in the project that decides which rows survive: WHERE, JOIN, HAVING, QUALIFY and EXISTS, grouped by model. The pipeline view counts how many of them stand between a source and a reporting table along each path, which is where to look when a number on a report seems too low.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analysts reconciling a report to its source ("where did my rows go?") and reviewers of filter changes</div>
+    <div><b>Built from</b><code>lineage.model_filters</code> (<code>ColumnFilter</code>: kind, effect, condition, columns), <code>project.upstream</code></div>
+    <div><b>Output</b>Interactive HTML and SVG with a filterable list</div>
+  </div>
+
+  <div class="kindstats" id="kinds"></div>
+
+  <div class="pathbar">
+    <label class="label" for="sink">Reporting table</label>
+    <select id="sink"></select>
+    <div class="legend" id="legend"></div>
+  </div>
+  <div class="graph-frame"><div class="scroll-x dag-wrap" id="dag"></div></div>
+  <p class="small faint" style="margin-top:6px">Each badge on a model is one row condition in its SQL: the letter is the kind, the color is the effect. Click a model to make it the reporting table.</p>
+
+  <div class="two">
+    <div>
+      <div class="section-title" style="margin-top:4px"><h2>Every condition, by model</h2><span class="small" id="lsub"></span></div>
+      <div class="fbar" id="fbar">
+        <input type="search" id="q" placeholder="Search conditions and columns…" aria-label="Search conditions and columns">
+      </div>
+      <div id="list"></div>
+    </div>
+    <div>
+      <div class="section-title" style="margin-top:4px"><h2>Paths into <span id="sinkname"></span></h2></div>
+      <p class="sumline" id="sum"></p>
+      <div class="paths" id="paths"></div>
+    </div>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Conditions</b> are every <code>ColumnFilter</code> in <code>lineage.model_filters[model].rows</code>: <code>kind</code> (letter), <code>effect</code> (color), <code>condition</code> (SQL, with table names shortened), <code>columns</code>, <code>scope</code> (the CTE or UNION branch) and <code>incremental_only</code>.</li>
+      <li><b>Kind totals</b> count those rows. HAVING and QUALIFY show 0 because no model in this project uses them. They are listed so the absence is visible.</li>
+      <li><b>Paths</b> are every chain from a source to the chosen reporting table through <code>project.upstream</code>. The count on a path adds up the conditions of every model on it, including the reporting table itself. Each condition counts once per model, even when it touches only one input, because it limits that model's whole output. Ticks are colored by effect, so you can see how many of them can drop rows (<code>limits_rows</code>) and how many only decide whether an outer-joined value is filled (<code>matches_only</code>).</li>
+      <li><b>The graph</b> is the same layered layout as the other Tables examples. Sources nothing reads are left out.</li>
+    </ul>
+    <p class="note"><b>Data notes.</b> All 46 conditions are WHERE (9), JOIN (36) or EXISTS (1). No condition has the <code>excludes_rows</code> or <code>feeds_value</code> effect. One WHERE has the effect <code>matches_only</code>: <code>route_id IS NOT NULL</code> sits inside the <code>labor</code> CTE of <code>ops_reporting.route_performance_daily</code>, and that CTE is LEFT JOINed, so the condition cannot remove report rows. KumoSQL correctly reports it as not limiting rows. In <code>cta_staging.gtfs_service_dates</code>, the EXISTS condition lists columns named <code>w</code> on <code>cta_gtfs.calendar_dates</code>; <code>w</code> is a table alias in the subquery, not a column.</p>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

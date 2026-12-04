@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unused columns · KumoSQL examples</title>
+<meta name="description" content="Columns nothing in the project reads, per model and per declared source, with terminal outputs flagged because readers outside the project stay invisible.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); margin-bottom: 18px; }
+  .tile { padding: 14px 16px 12px 0; }
+  .tile + .tile { padding-left: 16px; border-left: 1px solid var(--rule); }
+  .tile .n { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .tile .n small { font-size: 15px; font-weight: 500; color: var(--ink-2); }
+  .tile .l { font-size: 13px; color: var(--ink-2); margin-top: 2px; }
+
+  .caveat { display: flex; gap: 12px; align-items: flex-start; border-left: 3px solid var(--s-changes); background: var(--panel); border-radius: 0 var(--radius) var(--radius) 0; padding: 12px 16px; font-size: 14px; color: var(--ink-2); margin-bottom: 18px; }
+  .caveat b { color: var(--ink); }
+
+  .sechead { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
+  .sechead h2 { font-size: 18px; }
+  .sub { font-size: 13.5px; color: var(--ink-2); margin-bottom: 12px; max-width: 90ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .grp { margin-top: 16px; display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+  .grp h3 { font-size: 14.5px; }
+  .grp .faint { font-size: 13px; }
+
+  .row { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr) 128px; gap: 4px 16px; align-items: center; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; border: 0; background: none; width: calc(100% + 16px); text-align: left; font: inherit; color: inherit; cursor: pointer; }
+  .row:hover { background: var(--panel-2); }
+  .row[aria-expanded="true"] { background: var(--panel-2); }
+  .row .nm { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 7px; align-items: center; min-width: 0; }
+  .row .nm .txt { overflow: hidden; text-overflow: ellipsis; }
+  .row .nm .ds { color: var(--ink-3); }
+  .row .nm .chev { flex: none; width: 10px; color: var(--ink-3); font-size: 10px; transition: transform 120ms; }
+  .row[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .badge { flex: none; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; border: 1px dashed var(--ink-3); color: var(--ink-2); border-radius: 3px; padding: 0 5px; }
+  .waffle { display: flex; flex-wrap: wrap; gap: 3px; }
+  .sq { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+  .sq.used { background: var(--ink-2); }
+  .sq.dead { background: repeating-linear-gradient(135deg, var(--ink-3) 0 1.5px, transparent 1.5px 4px); box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+  .sq.ext { background: transparent; border: 1.5px dotted var(--ink-2); }
+  .sq.hot { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--focus); }
+  .cnt { font-size: 13px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cnt b { color: var(--ink); font-weight: 600; }
+  .detail { margin: 2px 0 10px; padding: 10px 12px 12px 26px; border-left: 2px solid var(--rule); font-size: 13.5px; color: var(--ink-2); }
+  .detail h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; margin: 8px 0 4px; }
+  .detail h4:first-child { margin-top: 0; }
+  .detail ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 18px; }
+  .detail li { overflow-wrap: anywhere; }
+  .detail li code { font-size: 12.5px; }
+  .detail li .d { color: var(--ink-3); font-size: 12.5px; }
+  .detail .note { margin-top: 8px; }
+  .tooltip b { font-weight: 600; }
+  .tooltip .d { color: var(--ink-2); font-size: 12.5px; margin-top: 3px; }
+  .tooltip .r { font-size: 12.5px; margin-top: 4px; }
+  details.gap { margin-top: 16px; font-size: 13.5px; color: var(--ink-2); }
+  details.gap summary { cursor: pointer; color: var(--ink); }
+  details.gap ul { margin: 8px 0 0; padding-left: 18px; columns: 2 320px; }
+  details.gap li { break-inside: avoid; }
+  .how { margin-top: 28px; }
+  .how h2 { font-size: 18px; margin-bottom: 10px; }
+  .how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; max-width: 92ch; }
+  .how li { margin: 5px 0; }
+  @media (max-width: 760px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tile:nth-child(3) { padding-left: 0; border-left: 0; }
+    .tile:nth-child(n+3) { border-top: 1px solid var(--rule); }
+    .row { grid-template-columns: minmax(0, 1fr) auto; }
+    .row .nm { grid-column: 1 / -1; }
+    .row .waffle { grid-column: 1; grid-row: 2; padding-left: 17px; }
+    .row .cnt { grid-row: 2; align-self: start; }
+    .sq { width: 12px; height: 12px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Unused columns">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 15 · Change impact</p>
+    <h1>Unused columns</h1>
+    <p class="lede">Columns that nothing in the project reads: candidates for clean-up, or a sign of work nobody uses. Each square is one column. Models that nothing reads at all are flagged separately, because their columns may still feed dashboards and queries the project cannot see.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Analytics engineers tidying a project, and owners asking "what do we compute or ingest that nobody uses?"</div>
+    <div><b>Built from</b><code>explain_lineage</code> <code>dead_columns</code> and <code>consumed_columns</code>, plus <code>assess_change</code> (<code>drop_table</code>) for <code>terminal</code> and <code>safe_to_delete_note</code></div>
+    <div><b>Output</b>Interactive HTML waffle rows with drill-down</div>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+  <div class="caveat" id="caveat" role="note"></div>
+
+  <section class="panel" aria-labelledby="hModels">
+    <div class="sechead">
+      <h2 id="hModels">Models</h2>
+      <div class="legend" id="legModels"></div>
+    </div>
+    <p class="sub">Output columns of each model. Click a row for the column names, their documentation and who reads the rest.</p>
+    <div id="models"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="hSources">
+    <div class="sechead">
+      <h2 id="hSources">Declared sources</h2>
+      <div class="legend" id="legSources"></div>
+    </div>
+    <p class="sub">Columns listed in each source declaration. An unread column here is something the project declares but never selects, joins or filters on.</p>
+    <div id="sources"></div>
+    <details class="gap" id="gap"></details>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Unused model columns</b> are <code>lineage.dead_columns[model]</code> verbatim. KumoSQL only lists them for models that something reads: a model with no reader has no entry.</li>
+      <li><b>Terminal outputs</b> are models whose <code>impact.tables[model].terminal</code> is true (nothing in the project reads them). Their columns are drawn dotted: unknown, not unused. KumoSQL marks dropping them <code>complete: false</code> with <code>terminal_output_may_be_read_outside_pipeline</code>.</li>
+      <li><b>Source columns</b>: a declared column (<code>project.sources[key].columns</code>) counts as read when it appears in <code>lineage.consumed_columns</code> for any model. The reader names in tooltips come from the same field. KumoSQL's <code>dead_columns</code> does not cover sources, so this split is derived on this page.</li>
+      <li>Within a row, read columns come first, then unread ones, each in declaration order. Rows sort by the number of unread columns.</li>
+      <li>Descriptions come from <code>columns_doc</code> in the Dataform project. The caveat at the top is <code>safe_to_delete_note</code> verbatim.</li>
+      <li id="gapNote"></li>
+    </ul>
+  </section>
+</main>
+<div class="tooltip" id="tip" hidden></div>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

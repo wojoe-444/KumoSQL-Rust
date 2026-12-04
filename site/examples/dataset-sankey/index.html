@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Column flow between datasets · KumoSQL examples</title>
+<meta name="description" content="A Sankey of column-level lineage between the MonoRail datasets, with a drill-down to table level.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-kumo-page data-title="Column flow between datasets">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 02 · Project graph</p>
+    <h1>Column flow between datasets</h1>
+    <p class="lede">How many columns move from one dataset to the next, measured from column-level lineage rather than table references. Wide bands are where a dataset leans hardest on another; open any dataset to see which tables carry the flow.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data platform leads and owners of a dataset asking "who depends on my columns, and how much?"</div>
+    <div><b>Built from</b><code>Pipeline::explain_lineage</code> for all 220 model columns (immediate source columns)</div>
+    <div><b>Output</b>Interactive HTML and SVG Sankey with a table-level drill-down</div>
+  </div>
+
+  <div class="controls" role="group" aria-label="View">
+    <nav class="crumbs" id="crumbs" aria-label="Level"></nav>
+    <span class="spacer"></span>
+    <label class="small muted" for="drill">Open a dataset</label>
+    <select id="drill" aria-label="Open a dataset"></select>
+  </div>
+
+  <div class="panel chart" id="chart"></div>
+  <p class="small faint hint" id="hint"></p>
+
+  <section class="panel detail" id="detail" aria-live="polite"></section>
+
+  <section class="how panel">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Bands</b> come from <code>lineage.explain</code>: every model column lists its immediate <code>sources</code>. Each (source column → model column) pair is one column edge, counted from the source column's dataset to the model column's dataset. There are <span id="n-edges"></span> such edges.</li>
+      <li><b>Nodes</b> are datasets (names via <code>Kumo.dataset</code>), colored with <code>Kumo.datasetColor</code>. A node's height is the larger of its incoming and outgoing column edges. Columns of nodes follow the dataset dependency order: sources first, then each dataset one step after the deepest dataset it reads.</li>
+      <li><b>Within-dataset flow</b> (for example <code>finance_reporting.budget_variance</code> reading <code>finance_reporting.department_cost_monthly</code>) cannot be drawn as a band between two nodes, so it is printed under the node and drawn in the drill-down.</li>
+      <li><b>Drill-down</b> keeps the same edges but groups them by table: the chosen dataset's tables, the tables that feed them, and the tables that read them.</li>
+      <li><b>Worth knowing:</b> a column that reads one field of a STRUCT counts every field packed into it. In <code>cta_analytics.rail_station_ridership_monthly</code>, <code>has_accessible_platform</code> is <code>station.has_accessible_platform</code> from an <code>ARRAY_AGG(STRUCT(...) ORDER BY service_date DESC LIMIT 1)</code>, and <code>explain_lineage</code> lists all five struct fields plus <code>service_date</code> as its sources. That makes the <code>cta_staging → cta_analytics</code> band wider than a field-precise count would.</li>
+      <li><b>Not drawn:</b> <span id="n-nosrc"></span> model columns have no upstream column at all: constants such as <code>COUNT(*)</code> or string literals (status <code>constant</code>), plus a few KumoSQL could not resolve (status <code>unknown</code>, reason <code>unresolved_column</code>, for example <code>DATE_TRUNC(service_date, MONTH)</code>). Two declared source datasets, <code>METADATA</code> and <code>demo_pipelines</code>, feed nothing.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

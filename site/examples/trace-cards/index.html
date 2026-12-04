@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trace cards · KumoSQL examples</title>
+<meta name="description" content="One card per column: the MCP trace_column answer, a path from source columns to the column, its expression, grouping keys and row conditions.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 12px; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; }
+  .seg .btn + .btn { border-left: 1px solid var(--rule); }
+  .toolbar label { font-size: 13px; color: var(--ink-3); display: inline-flex; gap: 6px; align-items: center; }
+  .toolbar select { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 5px 8px; font-size: 14px; }
+  .dsrow { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .dsrow button.chip { cursor: pointer; }
+  .dsrow button.chip[aria-pressed="true"] { border-color: var(--ink-2); background: var(--code); }
+  .dsrow .n { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 18px; align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
+  .legend svg { vertical-align: middle; }
+  .count { font-size: 13px; color: var(--ink-3); margin-left: auto; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 16px 12px; min-width: 0; }
+  .card .sum { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .card.open { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 400px) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .card.open .sum { position: sticky; top: 12px; }
+  .hopwrap { min-width: 0; }
+  .hopwrap .label { margin-bottom: 6px; }
+  .card .top { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+  .card .tbl { font-size: 12.5px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .card .tbl span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card h3 { font-family: var(--font-mono); font-size: 15.5px; font-weight: 600; word-break: break-all; margin-top: 2px; }
+  .tchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; border: 1px solid var(--rule); border-radius: 999px; padding: 0 9px 0 7px; background: var(--panel); white-space: nowrap; flex: none; }
+  .tchip i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .answer { font-size: 13.5px; color: var(--ink-2); }
+  .mini { width: 100%; height: auto; display: block; background: var(--panel-2); border-radius: 6px; }
+  .mini text { font-size: 10.5px; fill: var(--ink-3); }
+  .mini circle.n { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }
+  .mini circle.n.src { fill: var(--panel-2); stroke: var(--ink-3); stroke-dasharray: 2 1.5; }
+  .mini circle.n.tgt { fill: var(--ink); stroke: var(--panel); stroke-width: 2; }
+  .mini circle.hit { fill: transparent; cursor: help; }
+  .mini path { fill: none; stroke-width: 1.5; opacity: 0.85; }
+  .expr { margin: 0; background: var(--code); border-radius: 6px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 4.9em; overflow: hidden; position: relative; }
+  .card.open .expr { max-height: none; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); align-items: center; }
+  .meta code { font-size: 11.5px; }
+  .meta b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .warn { color: var(--t-unk); }
+  .card .more { align-self: flex-start; border: 0; background: none; padding: 2px 0; color: var(--ink-2); font-size: 13px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 3px; }
+  .hops { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule-2); }
+  .hops > li { padding: 12px 0; border-bottom: 1px solid var(--rule-2); display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 4px 10px; }
+  .hops .num { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); padding-top: 2px; }
+  .hops .hcol { font-family: var(--font-mono); font-size: 13px; font-weight: 600; word-break: break-all; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .hops pre { margin: 6px 0 0; background: var(--code); border-radius: 5px; padding: 7px 9px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .hops .sub { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+  .hops .sub code { font-size: 11.5px; }
+  .hops ul.conds { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); }
+  .kind { font-family: var(--font-mono); font-size: 10.5px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 4px; margin-right: 4px; }
+  .empty { padding: 40px 0; color: var(--ink-3); }
+  .tooltip { font-size: 12.5px; }
+  .tooltip code { font-size: 11.5px; }
+  .how { margin-top: 32px; max-width: 86ch; }
+  .how h2 { font-size: 16px; margin-bottom: 10px; }
+  .how li { font-size: 14px; color: var(--ink-2); }
+  .how ul { padding-left: 18px; margin: 0; }
+  .how li + li { margin-top: 6px; }
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .card.open { grid-template-columns: minmax(0, 1fr); }
+    .card.open .sum { position: static; }
+    .count { margin-left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Trace cards">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 07 · Column lineage</p>
+    <h1>Trace cards</h1>
+    <p class="lede">One card per column, written the way KumoSQL's MCP <code>trace_column</code> tool answers an assistant: one sentence, the path from source columns, the expression that builds the column, what it is grouped by and how many row conditions limit it. Open a card for the full hop list.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Report owners and reviewers who want a quick, readable account of how a column is built, with no graph to decode.</div>
+    <div><b>Built from</b>MCP <code>trace_column</code> answers and <code>Pipeline::trace_column</code> hops</div>
+    <div><b>Output</b>Interactive HTML cards with inline SVG path diagrams. The answer sentences also work as plain text.</div>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Which columns">
+      <button class="btn" type="button" data-set="exec">Executive reporting</button>
+      <button class="btn" type="button" data-set="long">Longest traces</button>
+      <button class="btn" type="button" data-set="all">All 220 columns</button>
+    </div>
+    <label>Sort <select id="sort">
+      <option value="hops">Longest trace first</option>
+      <option value="sources">Most source columns first</option>
+      <option value="filters">Most row conditions first</option>
+      <option value="table">Table, then column</option>
+    </select></label>
+    <span class="count" id="count" aria-live="polite"></span>
+  </div>
+  <div class="dsrow" id="dsrow" role="group" aria-label="Filter by dataset"></div>
+  <div class="legend" id="legend"></div>
+
+  <div class="grid" id="grid"></div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>The <b>sentence</b> on each card is <code>traces.mcp[column].answer</code>, as the MCP <code>trace_column</code> tool returns it. The filter count is its <code>counts.filters</code>.</li>
+      <li>The <b>path diagram</b> is drawn from <code>traces.pipeline[column].hops</code>. Each hop is a model column, and its <code>sources</code> are the edges into it. Edges take the target hop's <code>transform</code> color. Declared source columns are the dashed dots on the left. The column itself is the filled dot on the right. Columns sit in steps by distance from the column.</li>
+      <li>The <b>expression</b> and <b>GROUP BY</b> keys come from the first hop (<code>expression</code>, <code>aggregation_keys</code>). The full hop list shows every hop's expression, its <code>where</code>, <code>join_on</code> and <code>exists</code> conditions, and its sources.</li>
+      <li><b>Longest traces</b> are the 30 columns with the most hops, ties broken by the number of ultimate source columns.</li>
+      <li>The MCP answer and the pipeline trace name transforms differently. The MCP tool says <code>aggregate</code> and <code>expression</code>, and the pipeline says <code>aggregated</code> and <code>computed</code>. The chips use the pipeline names so colors match the rest of the site.</li>
+      <li>14 of the 220 traces are marked incomplete. Each traces back to one of the 7 columns whose transform is <code>unknown</code> (reason <code>unresolved_column</code>). See the <a href="../transform-mix/index.html">transform mix</a> example for why.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/traces.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

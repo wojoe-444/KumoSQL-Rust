@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impact heatmap · KumoSQL examples</title>
+<meta name="description" content="Every declared source against every model: the worst severity KumoSQL reports if the source, or its columns, are dropped or changed.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; background: var(--panel); }
+  .seg button { border: 0; background: none; padding: 6px 12px; font-size: 14px; cursor: pointer; color: var(--ink-2); white-space: nowrap; }
+  .seg button + button { border-left: 1px solid var(--rule); }
+  .seg button[aria-pressed="true"] { background: var(--code); color: var(--ink); font-weight: 500; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center; }
+  .toolbar .spacer { flex: 1; }
+  .toolbar label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink-2); cursor: pointer; }
+  .modeinfo { margin-top: 12px; font-size: 14px; color: var(--ink-2); max-width: 100ch; }
+  .modeinfo b { color: var(--ink); font-weight: 600; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--ink-2); margin-top: 12px; align-items: center; }
+  .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sep { width: 1px; height: 16px; background: var(--rule); }
+  .gridwrap { overflow-x: auto; margin: 0 -20px; padding: 4px 20px 6px; }
+  #grid { display: block; outline: none; }
+  #grid:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+  #grid .rlabel { font-size: 13px; fill: var(--ink); }
+  #grid .rlabel.col { font-family: var(--font-mono); font-size: 12px; fill: var(--ink-2); }
+  #grid .rds { font-size: 11px; fill: var(--ink-3); }
+  #grid .mlabel { font-size: 12px; fill: var(--ink-2); }
+  #grid .mlabel.hot { fill: var(--ink); font-weight: 600; }
+  #grid .rowbg { fill: transparent; }
+  #grid .rowbg.hot { fill: var(--panel-2); }
+  #grid .rowbg.sub { fill: var(--panel-2); }
+  #grid .toggle { cursor: pointer; }
+  #grid .tri { fill: var(--ink-3); }
+  #grid .empty { fill: var(--rule-2); }
+  #grid .reach { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+  #grid .reachbar { fill: var(--ink-3); opacity: 0.55; }
+  #grid .head { font-size: 11px; fill: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
+  #grid .cursor { fill: none; stroke: var(--ink); stroke-width: 2; pointer-events: none; }
+  #grid .crossh { fill: var(--ink); opacity: 0.045; pointer-events: none; }
+  .tooltip h4 { font-size: 13px; margin: 0 0 4px; font-weight: 600; }
+  .tooltip .tsub { color: var(--ink-3); font-size: 12px; margin-bottom: 6px; }
+  .tooltip ul { margin: 0; padding: 0; list-style: none; }
+  .tooltip li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 6px; margin: 4px 0; }
+  .tooltip li code { font-size: 12px; }
+  .tooltip .r { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+  .tooltip .more { color: var(--ink-3); font-size: 12px; margin-top: 4px; }
+  .dsrow { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin: 0 0 8px; }
+  .dsrow span { display: inline-flex; align-items: center; gap: 6px; }
+  .dsrow i { width: 12px; height: 4px; border-radius: 2px; display: inline-block; }
+  .hint { font-size: 13px; color: var(--ink-3); margin-top: 10px; }
+  .how { margin-top: 28px; }
+  .how h2 { font-size: 18px; margin-bottom: 10px; }
+  .how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; max-width: 92ch; }
+  .how li { margin: 5px 0; }
+  @media (max-width: 720px) { .seg { display: flex; width: 100%; } .seg button { flex: 1; padding: 6px 4px; font-size: 12.5px; white-space: normal; line-height: 1.25; } }
+</style>
+</head>
+<body data-kumo-page data-title="Impact heatmap">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 12 · Change impact</p>
+    <h1>Impact heatmap</h1>
+    <p class="lede">Every declared source down the side, every model across the top. Each cell shows the worst thing KumoSQL says happens to that model if the source changes, so a platform team can see at a glance which upstream tables the whole warehouse leans on. Expand a source to see its columns one by one.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Data platform owners and source-system teams asking "which models depend on this feed, and how badly?"</div>
+    <div><b>Built from</b><code>Pipeline::assess_change</code>: <code>drop_table</code> per source, <code>drop_column</code> and <code>change_expression</code> per read column</div>
+    <div><b>Output</b>Interactive HTML and SVG matrix, keyboard navigable</div>
+  </div>
+
+  <section class="panel">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Change to assess" id="mode">
+        <button type="button" data-mode="columns">Drop its columns</button>
+        <button type="button" data-mode="table">Drop the table</button>
+        <button type="button" data-mode="expr">Change its columns</button>
+      </div>
+      <span class="spacer"></span>
+      <label class="check"><input type="checkbox" id="showZero"> Show sources nothing reads</label>
+      <button type="button" class="btn" id="expandAll">Expand all</button>
+      <button type="button" class="btn" id="collapseAll">Collapse all</button>
+    </div>
+    <p class="modeinfo" id="modeinfo"></p>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <section class="panel">
+    <div class="dsrow" id="dsrow" aria-label="Model datasets"></div>
+    <div class="gridwrap"><svg id="grid" tabindex="0" role="grid" aria-label="Sources by models impact matrix. Use arrow keys to move, Enter to expand a source."></svg></div>
+    <p class="hint">Hover a cell, or focus the matrix and use the arrow keys, to see the columns and reasons behind it. Click a source name (or press Enter) to expand it into columns.</p>
+  </section>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li>Rows are the 35 declared sources in <code>KUMO.project.sources</code>; columns are the 26 models, grouped by dataset in topological order and colored with the dataset palette.</li>
+      <li><b>Drop its columns</b>: for each column of the source that has an <code>impact.columns[…].drop_column</code> record, take the affected models, and keep the worst severity per model. <b>Drop the table</b>: <code>impact.tables[source].affected</code> directly. <b>Change its columns</b>: the same as the first view using <code>change_expression</code>. Expanded rows show each column's own record (drop for the two drop views).</li>
+      <li>"Worst" ranks <code>breaks</code> &gt; <code>breaks_indirectly</code> &gt; <code>changes_values</code> &gt; <code>may_change_behavior</code>. That order is this page's choice: KumoSQL treats both "breaks" severities as the model failing, so they rank above value or row changes.</li>
+      <li>Rows sort by reach, the number of models with any non-empty cell in the current view. The tooltip lists the contributing columns, their severity and KumoSQL's <code>reasons</code>, with fully qualified names shortened for display.</li>
+      <li>Severity is shown by color and fill together: solid for <code>breaks</code>, hatched for <code>breaks_indirectly</code>, solid for <code>changes_values</code>, an outline for <code>may_change_behavior</code>. The two drop views only ever contain the first two; the change view only the last two.</li>
+      <li id="agree"></li>
+      <li>Columns appear only if something reads them: <code>impact.columns</code> has records for read columns alone. Sources whose declared columns nothing reads have no row content and are hidden by default.</li>
+    </ul>
+  </section>
+</main>
+<div class="tooltip" id="tip" hidden></div>
+<script src="../../data/project.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

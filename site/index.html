@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KumoSQL examples</title>
+<meta name="description" content="Ways to visualize what KumoSQL works out about a real Dataform project: lineage, change impact, tables and project health for the fictional MonoRail Transit warehouse.">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+.hero { padding: 48px 0 26px; }
+.hero h1 { font-size: clamp(30px, 4.6vw, 46px); letter-spacing: -0.02em; margin: 10px 0 14px; max-width: 22ch; }
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 28px 0 8px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--panel); }
+.stat { padding: 14px 16px; }
+.stat + .stat { border-left: 1px solid var(--rule); }
+.stat b { display: block; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 13px; color: var(--ink-2); }
+@media (max-width: 860px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } .stat:nth-child(4) { border-left: 0; } .stat:nth-child(n+4) { border-top: 1px solid var(--rule); } }
+.group { margin-top: 44px; }
+.group-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--rule); padding-bottom: 10px; }
+.group-head h2 { font-size: 22px; }
+.group-head p { color: var(--ink-2); font-size: 15px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+.card { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; text-decoration: none; transition: border-color 0.15s, transform 0.15s; }
+.card:hover { border-color: var(--ink-3); transform: translateY(-1px); }
+.card .thumb { aspect-ratio: 16 / 10; background: var(--panel-2); border-bottom: 1px solid var(--rule); overflow: hidden; }
+.card .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
+.card .thumb img.dark { display: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .card .thumb img.light { display: none; } :root:not([data-theme="light"]) .card .thumb img.dark { display: block; } }
+:root[data-theme="dark"] .card .thumb img.light { display: none; }
+:root[data-theme="dark"] .card .thumb img.dark { display: block; }
+.card .body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; }
+.card .num { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); }
+.card h3 { font-size: 17px; }
+.card p { font-size: 14px; color: var(--ink-2); }
+.about { margin-top: 56px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.about h3 { font-size: 16px; margin-bottom: 6px; }
+.about p { font-size: 14px; color: var(--ink-2); }
+.about p + p { margin-top: 8px; }
+@media (max-width: 860px) { .about { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body data-kumo-page data-root="./" data-title="Examples">
+<main class="wrap wide">
+  <header class="hero">
+    <p class="eyebrow">KumoSQL · examples gallery</p>
+    <h1>What KumoSQL sees in a real Dataform project</h1>
+    <p class="lede">KumoSQL reads a BigQuery Dataform project and works out, column by column, where every value comes from, what each table holds, and what breaks when something changes. These examples show ways that output could be visualized, using one project throughout: <a href="https://github.com/wojoe-444/monorail-default-company">monorail-default-company</a>, the warehouse of the fictional MonoRail Transit company.</p>
+    <p class="lede">Every number and name on these pages is real KumoSQL output for that project. The pages are mockups of how it could be presented.</p>
+    <div class="stats" id="stats" aria-label="The project at a glance"></div>
+  </header>
+
+  <div id="groups"></div>
+
+  <section class="about">
+    <div class="panel">
+      <h3>Where the data comes from</h3>
+      <p>One run of KumoSQL over a checkout of monorail-default-company, by <code>crates/kumosql-mcp/tests/site_data.rs</code>. It calls the pipeline API (<code>explain_lineage</code>, <code>trace_column</code>, <code>assess_change</code>, <code>model_filters</code>, <code>dead_columns</code>) and the MCP server's tools (<code>describe_table</code>, <code>trace_column</code>, <code>impact</code>, <code>project_checks</code>), and writes the answers to <code>site/data/</code>.</p>
+    </div>
+    <div class="panel">
+      <h3>Static analysis only</h3>
+      <p>KumoSQL read the project's SQLX files and the column lists its declarations give. It did not connect to BigQuery, and no row of data was read. MonoRail's personnel, finances and incidents are synthetic. Its CTA routes, schedules and ridership come from public sources.</p>
+    </div>
+    <div class="panel">
+      <h3>Private by construction</h3>
+      <p>Each page is plain HTML, CSS and JavaScript with its data alongside. Nothing loads from another site: no fonts, scripts or analytics. The theme setting stays in your browser.</p>
+      <p><a href="https://github.com/wojoe-444/KumoSQL-Rust">KumoSQL-Rust on GitHub</a> · <a href="https://crates.io/crates/kumosql">crates.io</a></p>
+    </div>
+  </section>
+</main>
+
+<script src="data/project.js"></script>
+<script src="data/lineage.js"></script>
+<script src="data/checks.js"></script>
+<script src="assets/kumo.js"></script>
+<script>
+(function () {
+  "use strict";
+  const GROUPS = [
+    { name: "Project graph", blurb: "How the tables connect, at a glance." },
+    { name: "Column lineage", blurb: "Where every value comes from." },
+    { name: "Change impact", blurb: "What breaks, and how badly, when something changes." },
+    { name: "Tables", blurb: "What each table holds, one row at a time." },
+    { name: "Health and reports", blurb: "The project as a whole, and outputs to share." },
+  ];
+  // slug, title, group, description
+  const EXAMPLES = [
+    ["pipeline-dag", "Pipeline map", 0, "Every source and model in build layers, with upstream and downstream highlighting."],
+    ["dataset-sankey", "Column flow between datasets", 0, "How many columns flow from each dataset into the next."],
+    ["dependency-matrix", "Dependency matrix", 0, "Which table reads which, as a matrix in build order."],
+    ["domain-swimlanes", "Business domains", 0, "The warehouse by business domain and stage, with cross-domain reads called out."],
+    ["build-waves", "Build order", 0, "Which tables could build together, and the longest chain."],
+    ["column-explorer", "Column lineage explorer", 1, "Pick any column and follow it upstream to the sources and downstream to its readers."],
+    ["trace-cards", "Trace cards", 1, "One card per column: a sentence, a path and the expression."],
+    ["table-column-sankey", "Where a table's columns come from", 1, "Source columns flowing into one reporting table."],
+    ["transform-mix", "Transform mix", 1, "How much of each model is copied, renamed, computed or aggregated."],
+    ["source-coverage", "Source column coverage", 1, "Every declared source column and what it ends up feeding."],
+    ["blast-radius", "Blast radius", 2, "Pick a table or column and a change, and see what it affects."],
+    ["impact-heatmap", "Impact heatmap", 2, "The worst outcome of changing each source, for every model."],
+    ["pr-comment", "Pull request comment", 2, "The comment KumoSQL could post on a pull request that changes a column."],
+    ["fragility-ranking", "Most depended-on", 2, "Tables and columns ranked by how much depends on them."],
+    ["dead-columns", "Unused columns", 2, "Columns nothing in the project reads, and why that is not proof they are safe to drop."],
+    ["data-catalog", "Data catalog", 3, "Every table, searchable, with its grain, role and columns."],
+    ["table-explainer", "Table explainer", 3, "One table on one page: what a row is, where columns come from, who reads it."],
+    ["grain-map", "Grain map", 3, "What identifies a row in each table, and where that becomes unknown."],
+    ["join-graph", "Join graph", 3, "Which tables the SQL joins, on which keys."],
+    ["row-filters", "Where rows are filtered", 3, "Every condition that limits rows, and where it sits in the pipeline."],
+    ["health-dashboard", "Project health", 4, "The project's lineage coverage and open issues in one view."],
+    ["definition-conflicts", "Definition conflicts", 4, "Column names that mean different things in different models."],
+    ["text-reports", "Text and Markdown reports", 4, "The same answers as terminal text and Markdown with Mermaid."],
+    ["annotated-sql", "Annotated SQL", 4, "A model's SQLX with its lineage attached to the code."],
+    ["warehouse-brief", "Warehouse brief", 4, "A printable summary of the warehouse."],
+  ];
+
+  const P = Kumo.project, L = Kumo.data.lineage || {}, C = Kumo.data.checks || {};
+  const models = Object.keys(P.models), sources = Object.keys(P.sources);
+  const explain = L.explain || [];
+  const resolved = explain.filter((e) => e.lineage.status !== "unknown").length;
+  const conflicts = ((C.project_checks || {}).counts || {}).findings;
+  const stats = [
+    [models.length, "models"],
+    [sources.length, "declared sources"],
+    [resolved + " of " + explain.length, "columns traced to a source or constant"],
+    [new Set([...models, ...sources].map(Kumo.dataset)).size, "datasets"],
+    [conflicts == null ? "–" : conflicts, "definition conflicts"],
+  ];
+  const box = document.getElementById("stats");
+  for (const [n, label] of stats) box.append(Kumo.el("div", { class: "stat" }, Kumo.el("b", { text: String(n) }), Kumo.el("span", { text: label })));
+
+  const host = document.getElementById("groups");
+  GROUPS.forEach((g, gi) => {
+    const cards = Kumo.el("div", { class: "cards" });
+    EXAMPLES.forEach(([slug, title, group, desc], i) => {
+      if (group !== gi) return;
+      const num = String(i + 1).padStart(2, "0");
+      cards.append(
+        Kumo.el("a", { class: "card", href: "examples/" + slug + "/index.html" },
+          Kumo.el("div", { class: "thumb" },
+            Kumo.el("img", { class: "light", src: "assets/thumbs/" + slug + "-light.png", alt: "", loading: "lazy", onerror: function () { this.remove(); } }),
+            Kumo.el("img", { class: "dark", src: "assets/thumbs/" + slug + "-dark.png", alt: "", loading: "lazy", onerror: function () { this.remove(); } })),
+          Kumo.el("div", { class: "body" },
+            Kumo.el("span", { class: "num", text: "Example " + num }),
+            Kumo.el("h3", { text: title }),
+            Kumo.el("p", { text: desc }))));
+    });
+    host.append(Kumo.el("section", { class: "group" },
+      Kumo.el("div", { class: "group-head" }, Kumo.el("h2", { text: g.name }), Kumo.el("p", { text: g.blurb })),
+      cards));
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Business domains · KumoSQL examples</title>
+<meta name="description" content="The MonoRail pipeline as swimlanes per business domain, with the reads that cross from one domain to another emphasised.">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-kumo-page data-title="Business domains">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 04 · Project graph</p>
+    <h1>Business domains</h1>
+    <p class="lede">The same pipeline seen by business area: one lane per domain, one column per stage. Colored edges are the reads that cross from one domain into another, which is where ownership boundaries and coordination costs live.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Domain owners and data leads asking "which other teams' tables do we depend on, and who depends on ours?"</div>
+    <div><b>Built from</b><code>Pipeline</code> graph (<code>upstream</code>, model <code>kind</code>, <code>output_columns</code>) and <code>consumed_columns</code> from column lineage</div>
+    <div><b>Output</b>Interactive HTML and SVG swimlanes with a cross-domain summary</div>
+  </div>
+
+  <div class="controls" role="group" aria-label="Edge filter">
+    <div class="seg" role="radiogroup" aria-label="Edges shown">
+      <button class="btn" type="button" role="radio" aria-checked="true" data-edges="all">All edges</button>
+      <button class="btn" type="button" role="radio" aria-checked="false" data-edges="cross">Cross-domain only</button>
+    </div>
+    <button class="btn" id="unread" type="button" aria-pressed="false">Hide unread sources</button>
+    <span class="faint small" id="status" aria-live="polite"></span>
+  </div>
+
+  <div class="panel lanes" id="lanes"></div>
+  <p class="small faint hint">Hover or focus a table to see only its reads. Cross-domain edges are drawn thick, in the color of the dataset they read from; edges within a domain are thin and gray.</p>
+
+  <section class="panel cross">
+    <h2>Cross-domain reads</h2>
+    <p class="muted small" id="cross-sub"></p>
+    <div class="cross-grid" id="cross"></div>
+  </section>
+
+  <section class="how panel">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Domains</b> are a grouping of dataset names made for this page (not KumoSQL output): CTA ridership and transit = <code>cta</code>, <code>cta_gtfs</code>, <code>cta_staging</code>, <code>cta_analytics</code>; Finance = <code>finance</code>, <code>finance_reporting</code>; Service operations = <code>service_ops</code>, <code>ops_reporting</code>; Org and people = <code>org</code>, <code>org_reporting</code>; Executive = <code>executive_reporting</code>; Metadata, demo and assertions = <code>METADATA</code>, <code>demo_pipelines</code>, <code>dataform_assertions</code>.</li>
+      <li><b>Stages</b> come from KumoSQL's model data: declared sources (<code>project.sources</code>), staging (datasets ending in <code>_staging</code>), assertions (<code>kind = "assertion"</code>), and everything else as analytics or reporting.</li>
+      <li><b>Edges</b> are <code>project.upstream</code>. An edge is cross-domain when its two tables fall in different domains. The column counts in the summary are distinct columns from <code>lineage.consumed_columns</code> for that read.</li>
+      <li><b>Lane summary:</b> models and their output columns (<code>output_columns</code>), and declared sources with how many any model reads.</li>
+      <li><b>Worth knowing:</b> the Metadata lane's <code>METADATA</code> and <code>demo_pipelines</code> sources are declared but no model reads them, so that lane's only edges are the assertions reading other domains. Assertions sit in their own dataset, so every assertion edge is cross-domain by this grouping.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/lineage.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

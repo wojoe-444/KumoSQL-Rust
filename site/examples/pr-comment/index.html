@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pull request comment · KumoSQL examples</title>
+<meta name="description" content="The Markdown comment KumoSQL's impact analysis could post on a pull request, for four hypothetical changes with real impact results.">
+<link rel="stylesheet" href="../../assets/site.css">
+<style>
+  .banner { display: flex; gap: 12px; align-items: flex-start; border: 1px dashed var(--ink-3); border-radius: var(--radius); padding: 12px 16px; background: var(--panel-2); font-size: 14px; color: var(--ink-2); margin-bottom: 18px; }
+  .banner b { color: var(--ink); }
+  .banner .tag { flex: none; font-family: var(--font-mono); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; border: 1px solid var(--ink-3); border-radius: 4px; padding: 1px 6px; color: var(--ink-2); margin-top: 1px; }
+
+  .layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .scen { display: grid; gap: 10px; }
+  .scen button { text-align: left; border: 1px solid var(--rule); background: var(--panel); border-radius: var(--radius); padding: 12px 14px; cursor: pointer; display: grid; gap: 4px; }
+  .scen button:hover { border-color: var(--ink-3); }
+  .scen button[aria-pressed="true"] { border-color: var(--ink-2); box-shadow: inset 3px 0 0 var(--ink-2); background: var(--panel-2); }
+  .scen .t { font-weight: 600; font-size: 14.5px; line-height: 1.3; }
+  .scen .k { font-size: 12.5px; color: var(--ink-3); font-family: var(--font-mono); overflow-wrap: anywhere; }
+  .scen .c { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
+  .scen .c span { display: inline-flex; gap: 5px; align-items: center; }
+
+  .pr { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); }
+  .prhead { padding: 16px 20px 14px; border-bottom: 1px solid var(--rule); }
+  .prhead h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  .prhead h2 .num { color: var(--ink-3); font-weight: 400; }
+  .prmeta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 13px; color: var(--ink-2); }
+  .prmeta .hyp { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; border: 1px dashed var(--ink-3); border-radius: 4px; padding: 0 6px; }
+  .prmeta code { font-size: 12px; }
+  .prdesc { margin-top: 10px; font-size: 14px; color: var(--ink-2); max-width: 80ch; }
+
+  .thread { padding: 18px 20px 20px; display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; background: var(--ink); color: var(--panel); display: grid; place-items: center; font-weight: 700; font-size: 15px; font-family: var(--font-mono); }
+  .comment { border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; min-width: 0; }
+  .chead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--panel-2); border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+  .chead .who { font-weight: 600; }
+  .chead .bot { font-size: 11px; border: 1px solid var(--rule); border-radius: 999px; padding: 0 7px; color: var(--ink-3); }
+  .chead .spacer { flex: 1; }
+  .tabs { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--panel); }
+  .tabs button { border: 0; background: none; padding: 3px 10px; font-size: 13px; cursor: pointer; color: var(--ink-2); }
+  .tabs button + button { border-left: 1px solid var(--rule); }
+  .tabs button[aria-selected="true"] { background: var(--code); color: var(--ink); font-weight: 500; }
+  .copy { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 3px 10px; font-size: 13px; cursor: pointer; color: var(--ink-2); }
+  .copy.done { color: var(--ok); border-color: var(--ok); }
+  .cbody { padding: 16px 18px; }
+  .src { margin: 0; background: var(--panel-2); padding: 16px 18px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); max-height: 720px; overflow: auto; }
+
+  /* rendered Markdown */
+  .md { font-size: 14.5px; line-height: 1.6; color: var(--ink); overflow-wrap: break-word; }
+  .md > * + * { margin-top: 12px; }
+  .md h2 { font-size: 18px; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
+  .md h3 { font-size: 15.5px; margin-top: 20px; }
+  .md code { font-size: 0.86em; }
+  .md table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  .md .tablewrap { overflow-x: auto; max-width: 100%; }
+  .md td code { white-space: nowrap; }
+  .md td sub { display: inline-block; margin-top: 3px; line-height: 1.45; }
+  .md td:first-child { width: 1%; white-space: nowrap; }
+  .md td:nth-child(2):not(.r) { min-width: 300px; }
+  .md td:last-child { min-width: 220px; overflow-wrap: anywhere; }
+  .md th, .md td { border: 1px solid var(--rule); padding: 5px 10px; vertical-align: top; }
+  .md th { background: var(--panel-2); font-weight: 600; text-align: left; }
+  .md td.r, .md th.r { text-align: right; font-variant-numeric: tabular-nums; }
+  .md tr:nth-child(2n) td { background: var(--panel-2); }
+  .md blockquote { margin: 0; padding: 0 14px; border-left: 4px solid var(--rule); color: var(--ink-2); }
+  .md .alert { border-left: 4px solid var(--s-changes); padding: 8px 14px; color: var(--ink); }
+  .md .alert .at { display: block; font-weight: 600; color: var(--s-changes); font-size: 13.5px; margin-bottom: 2px; }
+  .md ul { padding-left: 22px; margin-bottom: 0; }
+  .md sub { color: var(--ink-3); font-size: 12px; }
+
+  .how { margin-top: 28px; }
+  .how h2 { font-size: 18px; margin-bottom: 10px; }
+  .how ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; max-width: 92ch; }
+  .how li { margin: 5px 0; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .scen { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .thread { grid-template-columns: 1fr; padding: 14px 12px; }
+    .avatar { display: none; }
+    .cbody { padding: 14px 12px; }
+    .prhead { padding: 14px 14px 12px; }
+  }
+</style>
+</head>
+<body data-kumo-page data-title="Pull request comment">
+<main class="wrap wide">
+  <header class="page-head">
+    <p class="eyebrow">Example 13 · Change impact</p>
+    <h1>Pull request comment</h1>
+    <p class="lede">What KumoSQL's impact analysis could post on a pull request: a severity table, every affected model with its path and reason, and an honest caveat about what static analysis cannot see. It is for teams wiring KumoSQL into code review, as a CI step that runs on the caller's own machine or runner.</p>
+  </header>
+  <div class="spec">
+    <div><b>For</b>Pull request authors and reviewers asking "what does this change do downstream?"</div>
+    <div><b>Built from</b><code>Pipeline::assess_change</code> (<code>ChangeImpact</code>: <code>affected</code>, <code>severity</code>, <code>path</code>, <code>reasons</code>, <code>safe_to_delete_note</code>)</div>
+    <div><b>Output</b>GitHub-flavored Markdown text, shown rendered and as source</div>
+  </div>
+
+  <div class="banner" role="note"><span class="tag">Hypothetical</span><div><b>The pull requests are made up; the impacts are not.</b> The four changes below are invented to show the format, and the PR titles and descriptions are illustrative. Every affected model, severity, distance, path and reason in the comments is real KumoSQL output for that change on monorail-default-company.</div></div>
+
+  <div class="layout">
+    <nav class="scen" id="scen" aria-label="Scenarios"></nav>
+    <article class="pr" id="pr" aria-live="polite">
+      <div class="prhead">
+        <h2 id="prTitle"></h2>
+        <div class="prmeta" id="prMeta"></div>
+        <p class="prdesc" id="prDesc"></p>
+      </div>
+      <div class="thread">
+        <div class="avatar" aria-hidden="true">K</div>
+        <div class="comment">
+          <div class="chead">
+            <span class="who">kumosql</span><span class="bot">bot</span><span class="faint">commented (example)</span>
+            <span class="spacer"></span>
+            <div class="tabs" role="tablist" aria-label="View">
+              <button type="button" role="tab" id="tabRendered" aria-selected="true" aria-controls="viewRendered">Rendered</button>
+              <button type="button" role="tab" id="tabSource" aria-selected="false" aria-controls="viewSource">Markdown</button>
+            </div>
+            <button type="button" class="copy" id="copy">Copy Markdown</button>
+          </div>
+          <div class="cbody md" id="viewRendered" role="tabpanel" aria-labelledby="tabRendered"></div>
+          <pre class="src" id="viewSource" role="tabpanel" aria-labelledby="tabSource" hidden></pre>
+        </div>
+      </div>
+    </article>
+  </div>
+
+  <section class="how">
+    <h2>How this is built</h2>
+    <ul>
+      <li><b>Illustrative:</b> the PR numbers, titles, descriptions and the "kumosql bot" author. KumoSQL is a library; posting the comment would be the caller's own CI step. Nothing here talks to GitHub.</li>
+      <li><b>KumoSQL output:</b> each comment is generated in the page from one <code>ChangeImpact</code> record: <code>impact.columns[…].drop_column</code>, <code>impact.columns[…].change_expression</code> or <code>impact.tables[…]</code> for a dropped model.</li>
+      <li>The severity table counts <code>affected[].severity</code>. Its "what it means" text paraphrases the doc comments on KumoSQL's <code>Severity</code> enum. Emoji mark severity in the Markdown because PR comments cannot carry this site's colors.</li>
+      <li>The affected-model table lists <code>model</code>, <code>distance</code>, <code>path</code> and <code>reasons</code> verbatim, sorted by distance, with fully qualified names shortened (project and the <code>_company_dev</code> suffix dropped).</li>
+      <li>The caveat is <code>safe_to_delete</code> and <code>safe_to_delete_note</code> verbatim, plus <code>incomplete_reasons</code> when KumoSQL marks the result incomplete, as it does for a model nothing in the project reads.</li>
+      <li>The rendered view uses a small Markdown renderer on this page that handles just what the comment uses (headings, tables, alerts, inline code, bold, line breaks). GitHub's own rendering will differ in detail.</li>
+    </ul>
+  </section>
+</main>
+<script src="../../data/project.js"></script>
+<script src="../../data/impact.js"></script>
+<script src="../../assets/kumo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
