@@ -30,6 +30,8 @@
 //!   against the evidence held, and one business term defined several ways.
 //! * [`ratios`]: the loaded project as the ratio check of `kumosql-types` sees it.
 //! * [`schema_file`]: table schemas with nested records, read offline from a file.
+//! * [`transforms`]: whether each table only reshapes its inputs (copies, casts, pivots, unpivots,
+//!   unnests and label lookups) or computes new values, column by column.
 //!
 //! Everything is offline and read-only, except [`sqlx_config::apply_plan`], which writes the
 //! files a plan names, and [`view_definitions::attach`], which asks BigQuery only when told to.
@@ -60,6 +62,7 @@ pub mod schema_change;
 pub mod schema_file;
 pub mod sqlx_config;
 pub mod templates;
+pub mod transforms;
 pub mod types;
 pub mod view_definitions;
 pub mod workflow_configs;
@@ -95,5 +98,9 @@ pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
 pub use schema_file::{PathMiss, SchemaField, SchemaFile};
+pub use transforms::{
+    transform_summary, BreakingColumn, ColumnClass, ColumnTransform, RowCondition, RowFilters,
+    SourceColumn, TableTransforms, TransformInputs, TransformsReport, UnknownTable,
+};
 pub use types::*;
 pub use workflow_configs::{ProjectSettings, WorkflowConfig};
