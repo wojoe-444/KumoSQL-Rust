@@ -1,0 +1,159 @@
+name: Release
+
+# Builds the `kumosql` binary (crate kumosql-cli) for each platform, packages it with the README,
+# the CLI guide and LICENSE (when present) plus a .sha256 file, and smoke-tests every binary the
+# runner can execute. A `v*` tag publishes the archives on the GitHub Release for that tag; a
+# manual run, or a pull request that touches the crates, only builds them and uploads them as
+# workflow artifacts. wheels.yml builds the Python wheels and attaches them to the same release.
+#
+# Linux builds target musl: the binary is statically linked, so one archive runs on any
+# distribution and glibc version. The CLI has no TLS or C dependencies (the HTTPS transport is
+# not built), so the musl build needs only the musl linker from musl-tools.
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/release.yml"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            smoke: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            smoke: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            smoke: true
+          # Cross-compiled on the Apple silicon runner; the runner cannot be relied on to execute it.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            smoke: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            smoke: true
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'linux-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Read the version
+        id: version
+        run: |
+          version="$(cargo pkgid -p kumosql-cli | sed 's/.*[#@]//')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match kumosql-cli version $version" >&2
+            exit 1
+          fi
+      - name: Check that the HTTPS transport is not built
+        run: |
+          if cargo tree --locked -p kumosql-cli -e normal --target ${{ matrix.target }} | grep -i reqwest; then
+            echo "kumosql-cli must not depend on reqwest" >&2
+            exit 1
+          fi
+      - run: cargo build --locked --release -p kumosql-cli --bin kumosql --target ${{ matrix.target }}
+      - name: Package
+        id: package
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          target="${{ matrix.target }}"
+          name="kumosql-$version-$target"
+          exe=""
+          if [[ "$target" == *windows* ]]; then exe=".exe"; fi
+          mkdir -p "dist/$name"
+          cp "target/$target/release/kumosql$exe" "dist/$name/"
+          cp README.md "dist/$name/README.md"
+          cp docs/cli.md "dist/$name/CLI.md"
+          for license in LICENSE LICENSE.md LICENSE-MIT; do
+            if [[ -f "$license" ]]; then cp "$license" "dist/$name/"; fi
+          done
+          cd dist
+          if [[ "$target" == *windows* ]]; then
+            archive="$name.zip"
+            7z a -tzip "$archive" "$name" > /dev/null
+          else
+            archive="$name.tar.gz"
+            tar czf "$archive" "$name"
+          fi
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          cat "$archive.sha256"
+          echo "dir=dist/$name" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Smoke test
+        if: matrix.smoke
+        run: |
+          bin="${{ steps.package.outputs.dir }}/kumosql"
+          "$bin" --version
+          "$bin" schema actions > schema.json
+          grep -q '"kumosql/actions/v1"' schema.json
+          "$bin" actions crates/kumosql-cli/tests/fixtures/dataform > actions.json
+          grep -q '^{"schema":"kumosql/actions/v1"' actions.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kumosql-${{ matrix.target }}
+          path: |
+            dist/${{ steps.package.outputs.archive }}
+            dist/${{ steps.package.outputs.archive }}.sha256
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    # Never on pull requests or manual runs.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: kumosql-*
+          merge-multiple: true
+      - name: Attach the archives to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          # wheels.yml attaches the Python wheels to the same release and may create it first.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "KumoSQL ${TAG#v}" --generate-notes \
+              || gh release view "$TAG" > /dev/null
+          fi
+          gh release upload "$TAG" dist/* --clobber

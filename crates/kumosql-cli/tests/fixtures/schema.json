@@ -1,0 +1,22 @@
+{
+  "proj.raw.orders": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "amount", "type": "FLOAT64"},
+    {"name": "status", "type": "STRING"},
+    {"name": "region_id", "type": "INT64"},
+    {"name": "customer", "type": "RECORD", "fields": [
+      {"name": "id", "type": "INT64"},
+      {"name": "address", "type": "RECORD", "fields": [{"name": "city", "type": "STRING"}]}
+    ]}
+  ]},
+  "proj.raw.regions": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "name", "type": "STRING"}
+  ]},
+  "proj.core.summary": {"fields": [
+    {"name": "region_name", "type": "STRING"},
+    {"name": "revenue", "type": "FLOAT64"},
+    {"name": "order_count", "type": "INT64"}
+  ]}
+}

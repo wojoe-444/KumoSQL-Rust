@@ -1,0 +1,18 @@
+{"profiles": [
+  {"version": 1, "table": "proj.core.sales", "dialect": "bigquery", "generated_at": "2026-01-01T00:00:00Z",
+   "row_count": 4, "sample_percent": null, "row_filter": null, "approximate_distinct": false,
+   "estimated_bytes": null, "bytes_billed": null, "notes": [], "skipped": [],
+   "columns": [
+     {"name": "region_code", "type": "STRING", "kind": "string", "non_null": 3, "null_count": 1, "null_fraction": 0.25,
+      "distinct": 2, "values": ["EU", "US"], "values_complete": true},
+     {"name": "country", "type": "STRING", "kind": "string", "non_null": 4, "null_count": 0, "null_fraction": 0.0,
+      "distinct": 2, "values": ["DE", "FR"], "values_complete": true}
+   ]},
+  {"version": 1, "table": "proj.core.regions", "dialect": "bigquery", "generated_at": "2026-01-01T00:00:00Z",
+   "row_count": 3, "sample_percent": null, "row_filter": null, "approximate_distinct": false,
+   "estimated_bytes": null, "bytes_billed": null, "notes": [], "skipped": [],
+   "columns": [
+     {"name": "code", "type": "STRING", "kind": "string", "non_null": 3, "null_count": 0, "null_fraction": 0.0,
+      "distinct": 3, "values": ["APAC", "EU", "US"], "values_complete": true}
+   ]}
+]}

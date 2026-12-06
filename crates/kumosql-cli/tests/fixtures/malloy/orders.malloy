@@ -1,0 +1,15 @@
+import "shared/base.malloy"
+
+source: orders is bigquery.table('proj.raw.orders') extend {
+  primary_key: id
+  join_one: regions with region_id
+  dimension: region_name is regions.name
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+}
+
+source: big_orders is orders extend {
+  where: amount > 100
+}
+
+source: recent is bigquery.sql("SELECT o.id, o.amount AS total FROM proj.raw.orders AS o")

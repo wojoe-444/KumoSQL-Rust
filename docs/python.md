@@ -1,0 +1,79 @@
+# Python bindings
+
+The `kumosql` Python package runs the [`kumosql` command](cli.md)'s analyses in-process and returns each JSON document as a `dict`. It is a thin [PyO3](https://pyo3.rs) wrapper in [`bindings/python`](../bindings/python) over the `kumosql_cli` library functions that the binary calls. It has the same offline guarantee: the package opens no network connection, sends no telemetry, writes no files, and is built without the BigQuery HTTPS transport.
+
+## Install
+
+Wheels are `abi3` wheels: one per platform covers CPython 3.9 and newer. They are built for Linux x86_64 and arm64 (manylinux 2.28), macOS Apple silicon and Intel, and Windows x86_64.
+
+```sh
+pip install kumosql
+```
+
+The package is installable from PyPI once it is published there. Until then, each [GitHub release](https://github.com/wojoe-444/KumoSQL-Rust/releases) has the wheels (`kumosql-<version>-cp39-abi3-<platform>.whl`) and the sdist (`kumosql-<version>.tar.gz`), which you can install with `pip install <file>`. Building from the sdist or from a checkout needs Rust 1.90 or newer:
+
+```sh
+pip install maturin
+cd bindings/python
+maturin build --release
+pip install target/wheels/kumosql-*.whl
+```
+
+## Use
+
+```python
+from pathlib import Path
+import kumosql
+
+actions = kumosql.load_actions(Path("my_dataform_project"))
+paths = kumosql.resolve_fields("models", "orders", ["regions.region_label", "customer.zip"],
+                               schema="schema.json")
+for result in paths["results"]:
+    print(result["path"], result["status"], result["reason"])
+```
+
+| Function | Same as |
+| --- | --- |
+| `load_actions(dir, schema=None)` | `kumosql actions <dir> [--schema FILE]` |
+| `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |
+| `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve <dir> <source> <path>...` |
+| `transforms(dir, table=None, schema=None)` | `kumosql transforms <dir> [--table NAME]` |
+| `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve <run-file> --target <TABLE> [--project DIR] [--equivalence] [--synthetic]` |
+| `containment(profiles, a, b, schema=None)` | `kumosql containment <profiles> <A> <B>` |
+| `json_schema(command)` | `kumosql schema <command>` |
+
+Paths are `str` or any `os.PathLike`. `kumosql.__version__` is the version every document carries in `kumosql_version`. `kumosql.COMMANDS` lists the names `json_schema` takes. The package ships type annotations (`py.typed`).
+
+Each call releases the GIL while the analysis runs, so other threads keep running.
+
+## Same documents as the command
+
+Each function builds the same `kumosql_cli::Request` that the binary builds from its arguments and runs it with `kumosql_cli::run`, the function the binary calls. That returns the exact text the binary prints (compact form). The package parses it with `json.loads`, so each dict has the binary's keys, in the binary's order (`schema` and `kumosql_version` first), with the same values. Integers keep full precision. The [CLI guide](cli.md) describes each document, its JSON Schema, and the determinism and versioning rules. They apply unchanged.
+
+The test suite in `bindings/python/tests` checks this. It runs every function and the `kumosql` binary on the CLI fixtures, compares the results (including key order), and also compares the error documents.
+
+## Errors
+
+Where the binary prints a `kumosql/error/v1` document, the function raises `kumosql.KumoSQLError`, a `ValueError` subclass. Its `kind` and message are the document's `error.kind` and `error.message`. A panic inside an analysis becomes `KumoSQLError` with kind `internal` and never crashes the interpreter. Messages name files by their last path part and never include file contents or SQL. Because the messages are the command's, a few of them name its flags, such as `--target`.
+
+## Develop
+
+The bindings crate is its own Cargo workspace with its own `Cargo.lock`, which is excluded from the root workspace, so the root `cargo` commands never need Python. To check it:
+
+```sh
+cd bindings/python
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked          # links libpython; it must be findable at run time
+maturin develop              # in a virtual environment with maturin and pytest
+cargo build --locked -p kumosql-cli --manifest-path ../../Cargo.toml
+pytest
+```
+
+The tests compare against the binary from `KUMOSQL_BIN`, or else from `target/debug` or `target/release`. They skip the comparisons when no binary of the same version is found. With `KUMOSQL_REQUIRE_BIN=1`, which CI sets, a missing binary fails the tests instead.
+
+## Releases
+
+The Python package version is the `version` in `bindings/python/Cargo.toml`. It cannot inherit the workspace version, so **every version bump must change it along with `[workspace.package] version` in the root `Cargo.toml`**. Then run `cargo check` (without `--locked`) in `bindings/python` so that its `Cargo.lock` records the new versions of the path dependencies, and commit that file. `cargo test` in `bindings/python`, the Python tests and the wheels workflow fail when the versions differ.
+
+[`.github/workflows/wheels.yml`](../.github/workflows/wheels.yml) builds the wheels and the sdist on each pull request that touches `bindings/`, `crates/`, `Cargo.toml` or `Cargo.lock`. It installs each wheel the runner can execute and runs the tests on Python 3.9 and 3.13. On a `v*` tag, it checks that the tag matches the version, attaches the wheels and the sdist to the GitHub Release (alongside the binaries from `release.yml`), and publishes to PyPI only when the repository variable `PYPI_PUBLISH` is `true`. To enable publishing, add a trusted publisher for the `kumosql` project on PyPI, with workflow `wheels.yml` and environment `pypi`, then set the variable.

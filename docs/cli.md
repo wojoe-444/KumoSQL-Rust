@@ -1,0 +1,184 @@
+# The `kumosql` command
+
+`kumosql` is a small, offline command-line front end over the KumoSQL-Rust libraries. Each command reads local files, runs one analysis, and prints a single JSON document to stdout. The analyses are the library functions in `kumosql-pipeline` and `kumosql-analysis`. The `kumosql-cli` crate only parses arguments, loads inputs, and wraps the reports.
+
+| Command | What it reports |
+| --- | --- |
+| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
+| `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
+| `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
+| `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
+| `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
+| `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql schema <command>` | The JSON Schema for a command's output |
+
+## Install
+
+**Prebuilt binaries.** Each [GitHub release](https://github.com/wojoe-444/KumoSQL-Rust/releases) includes these archives:
+
+| Platform | Archive |
+| --- | --- |
+| Linux x86_64 (static, any distribution) | `kumosql-<version>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 (static, any distribution) | `kumosql-<version>-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple silicon | `kumosql-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `kumosql-<version>-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `kumosql-<version>-x86_64-pc-windows-msvc.zip` |
+
+Each archive has a matching `.sha256` file. Verify the archive before you unpack it:
+
+```sh
+version=0.2.1
+target=x86_64-unknown-linux-musl
+curl -LO "https://github.com/wojoe-444/KumoSQL-Rust/releases/download/v$version/kumosql-$version-$target.tar.gz"
+curl -LO "https://github.com/wojoe-444/KumoSQL-Rust/releases/download/v$version/kumosql-$version-$target.tar.gz.sha256"
+sha256sum -c "kumosql-$version-$target.tar.gz.sha256"   # macOS: shasum -a 256 -c
+tar xzf "kumosql-$version-$target.tar.gz"
+"./kumosql-$version-$target/kumosql" --version
+```
+
+**From source.** With Rust 1.90 or newer:
+
+```sh
+cargo install kumosql-cli
+```
+
+Both methods install a binary named `kumosql`. It is built without the BigQuery HTTPS transport and has no TLS or HTTP client.
+
+## Offline guarantee
+
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads only the paths you pass to it. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+
+## Common flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). |
+| `--offline` | The default and only mode. Changes nothing. |
+| `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
+
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms` (columns of declared tables, so `SELECT *` expands), and `serve` (column types of base tables and the target). The other analysis commands, `actions`, `malloy`, and `containment`, accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report.
+
+## The envelope
+
+Every document is a JSON object whose first two keys are always the same:
+
+```json
+{"schema":"kumosql/actions/v1","kumosql_version":"0.2.1", ...the report's fields... }
+```
+
+`schema` identifies the document type and its version: `kumosql/actions/v1`, `kumosql/malloy/v1`, `kumosql/malloy-resolve/v1`, `kumosql/transforms/v1`, `kumosql/serve/v1`, `kumosql/containment/v1`, or `kumosql/error/v1`. `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
+
+Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
+
+## Exit status
+
+| Status | Meaning | stdout | stderr |
+| --- | --- | --- | --- |
+| `0` | The report was printed, even if it lists unknown entries | The report | Nothing |
+| `2` | An input error: a missing or unreadable file or folder argument, a bad `--schema` file, an unreadable profiles file, or bad arguments (including a containment selector that matches no profiled column) | A `kumosql/error/v1` document | One line, `kumosql: error: ...` |
+| `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
+
+```json
+{"schema":"kumosql/error/v1","kumosql_version":"0.2.1","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
+```
+
+`error.kind` is one of `not_found`, `not_readable`, `bad_schema_file`, `bad_input`, `bad_arguments`, or `internal`. Messages refer to files by name only. They never include file contents or SQL. `--help` and `--version` print plain text and exit with status 0.
+
+## Determinism
+
+The same inputs always produce the same output, byte for byte, on every run and every OS:
+
+- Output has no timestamps and no absolute paths. File paths are relative to the folder you pass and use forward slashes.
+- Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
+- Lines end in `\n` on every OS.
+
+The one exception is `serve --equivalence`. Each proof attempt has a 20-second limit, so on a very slow machine `timed_out` could differ between runs.
+
+## Commands
+
+The examples come from the fixtures in [`crates/kumosql-cli/tests/fixtures`](../crates/kumosql-cli/tests/fixtures). Long output is shortened with `...`.
+
+### `kumosql actions <project-dir>`
+
+Loads the Dataform project folder offline. It does not run JavaScript or compile a graph.
+
+```sh
+kumosql actions my_dataform_project
+```
+
+```json
+{"schema":"kumosql/actions/v1","kumosql_version":"0.2.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
+```
+
+### `kumosql malloy <models-dir>`
+
+Reads every `.malloy` file under the folder. Imports are followed only to files inside that folder. Each source lists its table or SQL query, the source it extends, and its dimensions, measures, joins, and filters, including inherited ones (`inherited_from` names the source that defines each one).
+
+```json
+{"schema":"kumosql/malloy/v1","kumosql_version":"0.2.1","sources":[{"name":"orders","file":"orders.malloy","table":"proj.raw.orders","sql":false,"extends":null,"primary_key":"id","dimensions":[{"name":"region_name","expression":"regions.name","line":6,"file":"orders.malloy","inherited_from":null}],"measures":[...],"joins":[{"alias":"regions","target":"regions","target_type":"source","target_file":"shared/base.malloy","kind":"one","on_columns":["region_id"],"inherited_from":null}],"filters":[],"views":[],"sql_columns":null,"sql_columns_unknown":null,"unknown":[]}],"files":["dangling.malloy","orders.malloy","shared/base.malloy"],"unknown":[{"file":"dangling.malloy","what":"import \"not_here.malloy\"","reason":"the imported file is not among the files read; sources it defines are unknown"}]}
+```
+
+### `kumosql malloy resolve <models-dir> <source> <path>...`
+
+Resolves each path from the source. A path such as `ALIAS.ALIAS2.FIELD` follows joins at any depth. A path such as `RECORD.CHILD` follows the records of the source's table in `--schema`. Each result has a status: `ok`, `unverified` (the reason says why the path cannot be confirmed), or `missing` (the reason says what is missing). A source with `rename:`, `accept:`, `except:` or an `include` block (or one that extends such a source) only confirms its own dimensions, measures and joins; its columns and inherited fields are `unverified` with reason `fields_reshaped`. To read a models folder that is literally named `resolve`, write `./resolve`.
+
+```sh
+kumosql malloy resolve models orders regions.region_label customer.zip --schema schema.json
+```
+
+```json
+{"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.2.1","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
+```
+
+### `kumosql transforms <project-dir> [--table NAME]`
+
+For each table built by a query, sorts every output column into a transform class: `passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`, `lookup_label`, `aggregate`, `window`, `derived_expression`, `literal`, or `unknown`. The report also gives the `reshape_only` verdict, the row filters, and the input tables. `unknown` lists any `--table` names that could not be summarized. `unread` lists project files that could not be read.
+
+```json
+{"schema":"kumosql/transforms/v1","kumosql_version":"0.2.1","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
+```
+
+### `kumosql serve <run-file> --target <TABLE> [--project <dir>] [--equivalence] [--synthetic]`
+
+Compiles the file's `run:` statements to BigQuery SQL, stacks them, and compares the result with the target table. The comparison covers columns, types, grain, additivity, and layout. Imports are resolved relative to the run file and never above its folder. With `--project`, the target is a model of that Dataform project, which supplies its SQL, output columns, and grain. With `--schema`, column types come from the schema file. `--equivalence` attempts a static proof, and `--synthetic` compares results on seeded synthetic data. Only the prover can report `proved`. The report includes the compiled SQL so you can check it.
+
+```sh
+kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
+```
+
+```json
+{"schema":"kumosql/serve/v1","kumosql_version":"0.2.1","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
+```
+
+### `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`
+
+Answers from saved data profiles: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
+
+```json
+{"schema":"kumosql/containment/v1","kumosql_version":"0.2.1","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
+```
+
+### `kumosql schema <command>`
+
+Prints the JSON Schema for `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, or `error` exactly as shipped.
+
+## Schema versioning
+
+- **Additive changes keep `v1`.** A new field, a new enum value, or a new kind of `unknown` entry keeps the `schema` value. The shipped v1 schema is updated in the same release. Schemas mark closed objects with `additionalProperties: false`, so validate each document against the schema of the binary that wrote it (`kumosql schema <command>`).
+- **Breaking changes move to `v2`.** Removing or renaming a field, or changing its type or meaning, bumps the version (for example, to `kumosql/actions/v2`). The new schema ships next to the old one, and the v1 schema stays in `schemas/v1` and in this guide.
+
+## Use the commands from Rust
+
+Each command is a library function in the `kumosql_cli` crate that returns a typed envelope. Other front ends, such as language bindings, can therefore run exactly the same code:
+
+```rust
+use std::path::Path;
+
+fn main() -> Result<(), kumosql_cli::CliError> {
+    let doc = kumosql_cli::actions(Path::new("my_dataform_project"), None)?;
+    print!("{}", kumosql_cli::render(&doc, false));
+    Ok(())
+}
+```
+
+`kumosql_cli::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, and `value_containment::check_containment_file`.

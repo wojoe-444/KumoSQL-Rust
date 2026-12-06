@@ -57,6 +57,10 @@ pub struct Pipeline {
     pub column_doc_unread: BTreeMap<String, Vec<UnreadDoc>>,
     /// Unique keys declarations state for sources.
     pub source_unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+    /// The project-relative file of each declared source, by key (a declaration of a compiled
+    /// graph without `fileName` has none).
+    #[serde(default)]
+    pub source_paths: BTreeMap<String, String>,
     /// Time limits for column tracing.
     pub limits: LineageLimits,
     /// BigQuery table types known for tables the project reads (`VIEW`, `MATERIALIZED_VIEW`,
@@ -86,6 +90,7 @@ impl Clone for Pipeline {
             column_doc_sources: self.column_doc_sources.clone(),
             column_doc_unread: self.column_doc_unread.clone(),
             source_unique_keys: self.source_unique_keys.clone(),
+            source_paths: self.source_paths.clone(),
             limits: self.limits,
             table_types: self.table_types.clone(),
             analysis: self.analysis.clone(),

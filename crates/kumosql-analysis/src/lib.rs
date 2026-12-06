@@ -32,6 +32,10 @@
 //! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
 //!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
 //!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
+//! * **Serving and conformance**: [`malloy_serving`] (an offline compiler for common Malloy
+//!   `run:` statements, stacked and compared with a target table: columns, types, grain,
+//!   additivity, layout and optional proof or synthetic comparison) and [`value_containment`]
+//!   (whether every value of one profiled column appears in another, from saved profiles).
 //!
 //! Engineering rules, as everywhere in KumoSQL: unknown is preferred to wrong (every unknown
 //! carries its reason), every generated warehouse query is one read-only SELECT checked by
@@ -52,6 +56,7 @@ pub mod incremental;
 pub mod join_sql;
 pub mod joinorder;
 pub mod key_check;
+pub mod malloy_serving;
 pub mod model_reuse;
 pub mod overlap;
 pub mod reconcile;
@@ -63,6 +68,7 @@ pub mod source_grain;
 pub mod sqlutil;
 pub mod table_profile;
 pub mod table_roles;
+pub mod value_containment;
 pub mod view_candidates;
 
 pub use duplicates::{

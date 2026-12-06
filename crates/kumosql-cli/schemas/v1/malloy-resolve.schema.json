@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/malloy-resolve.schema.json",
+  "title": "kumosql malloy resolve",
+  "description": "Field paths resolved from a Malloy source through its joins and the records of a schema file, in the order given.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "source", "results", "unknown"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/malloy-resolve/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "source": { "description": "The source the paths start from, as given.", "type": "string" },
+    "results": { "type": "array", "items": { "$ref": "#/$defs/resolution" } },
+    "unknown": {
+      "description": "What of the models folder could not be read (as in kumosql malloy).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "what", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string" },
+          "what": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "nullable_string": { "type": ["string", "null"] },
+    "resolution": {
+      "type": "object",
+      "required": ["path", "status", "reason", "detail", "resolved_to"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "description": "As given.", "type": "string" },
+        "status": { "enum": ["ok", "unverified", "missing"] },
+        "reason": {
+          "description": "null when ok.",
+          "enum": [null, "unknown_source", "ambiguous_source", "empty_path", "no_such_join", "no_such_field", "not_a_record", "join_target_unknown", "sql_columns_unknown", "sql_column_type_unknown", "no_schema_for_table", "record_fields_unknown", "source_table_unknown", "fields_reshaped"]
+        },
+        "detail": { "description": "The reason in words.", "$ref": "#/$defs/nullable_string" },
+        "resolved_to": {
+          "description": "Where the path ends (ok and unverified).",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["source", "file", "table", "field", "kind"],
+              "additionalProperties": false,
+              "properties": {
+                "source": { "$ref": "#/$defs/nullable_string" },
+                "file": { "$ref": "#/$defs/nullable_string" },
+                "table": { "$ref": "#/$defs/nullable_string" },
+                "field": { "type": "string" },
+                "kind": { "enum": ["dimension", "measure", "join", "view", "column", "sql_column"] }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

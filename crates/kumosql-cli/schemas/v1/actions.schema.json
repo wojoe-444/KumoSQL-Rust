@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/actions.schema.json",
+  "title": "kumosql actions",
+  "description": "One record per Dataform action of a project folder, and what the loader could not read. Records are ordered by schema, name and file; every list inside a record is sorted.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "actions", "unknown"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/actions/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+    "unknown": {
+      "description": "Files, configs and refs that could not be read, ordered by file. Never skipped silently.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/unknown" }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "action": {
+      "type": "object",
+      "required": ["name", "schema", "database", "type", "file", "tags", "disabled", "refs", "unresolved_refs", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The table the action writes or declares.", "type": "string" },
+        "schema": { "description": "The dataset.", "type": "string" },
+        "database": { "description": "The project; empty when the project sets none.", "type": "string" },
+        "type": {
+          "description": "`sql` is a plain .sql file; `unknown` a computed type.",
+          "enum": ["table", "view", "incremental", "assertion", "operations", "declaration", "materialized_view", "test", "sql", "unknown"]
+        },
+        "file": { "description": "Project-relative path, forward slashes; null when no file defines the action.", "type": ["string", "null"] },
+        "tags": { "$ref": "#/$defs/strings" },
+        "disabled": { "type": "boolean" },
+        "refs": {
+          "description": "Tables of the project the action reads through ${ref()} or config dependencies.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["database", "schema", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "database": { "type": "string" },
+              "schema": { "type": "string" },
+              "name": { "type": "string" }
+            }
+          }
+        },
+        "unresolved_refs": { "description": "Refs that name no action or declaration of the project, as written.", "$ref": "#/$defs/strings" },
+        "assertions": {
+          "type": "object",
+          "required": ["unique_key", "non_null", "row_conditions"],
+          "additionalProperties": false,
+          "properties": {
+            "unique_key": { "type": "array", "items": { "$ref": "#/$defs/strings" } },
+            "non_null": { "$ref": "#/$defs/strings" },
+            "row_conditions": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "description": "Project-relative file; empty for the project as a whole.", "type": "string" },
+        "code": { "description": "The loader's diagnostic code (sqlx_parse_error, read_error, unsupported_ref, computed_assertions, ...).", "type": "string", "minLength": 1 },
+        "reason": { "description": "What could not be read. Never quotes file contents.", "type": "string" }
+      }
+    }
+  }
+}

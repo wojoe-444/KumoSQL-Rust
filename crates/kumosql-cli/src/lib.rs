@@ -1,0 +1,798 @@
+//! The `kumosql` command as a library: every subcommand is a function that returns a typed JSON
+//! document, so the binary, tests and other front ends (language bindings) run exactly the same
+//! code.
+//!
+//! Each command function reads local files only and returns an [`Envelope`]: an object whose first
+//! keys are `schema` (`kumosql/<command>/v1`) and `kumosql_version`, followed by the report's
+//! fields. [`render`] turns any envelope into the bytes the binary prints. An input that cannot be
+//! used (a missing folder, an unreadable schema file) is a [`CliError`], whose
+//! [`CliError::document`] is the `kumosql/error/v1` document.
+//!
+//! ```no_run
+//! use std::path::Path;
+//! let doc = kumosql_cli::actions(Path::new("my_dataform_project"), None).unwrap();
+//! println!("{}", kumosql_cli::render(&doc, false));
+//! ```
+//!
+//! Nothing here opens a network connection, writes a file or reads the environment beyond the
+//! paths given. The analyses live in `kumosql-pipeline` and `kumosql-analysis`; this crate only
+//! checks arguments, loads inputs and wraps the reports.
+//!
+//! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
+//! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+
+use kumosql_analysis::malloy_serving::{check_serving_path, ServingOptions, ServingReport};
+use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
+use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
+use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
+use kumosql_pipeline::malloy_model::{
+    read_malloy_dir, resolve_fields, FieldResolution, MalloyModel, MalloyUnknown,
+};
+use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTable};
+use kumosql_pipeline::{Pipeline, SchemaFile};
+use serde::Serialize;
+
+/// The version written in every document's `kumosql_version`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Exit status of a run whose document was printed (unknown entries included).
+pub const EXIT_OK: i32 = 0;
+/// Exit status of an internal failure (a bug): the error document has kind `internal`.
+pub const EXIT_INTERNAL: i32 = 1;
+/// Exit status of an input error: a missing or unreadable argument, a bad schema file, bad
+/// arguments.
+pub const EXIT_INPUT: i32 = 2;
+
+// ================================================================================ commands
+
+/// A document kind: one per subcommand, plus the error document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Command {
+    Actions,
+    Malloy,
+    MalloyResolve,
+    Transforms,
+    Serve,
+    Containment,
+    Error,
+}
+
+impl Command {
+    /// Every document kind, in the order the help lists them.
+    pub const ALL: [Command; 7] = [
+        Command::Actions,
+        Command::Malloy,
+        Command::MalloyResolve,
+        Command::Transforms,
+        Command::Serve,
+        Command::Containment,
+        Command::Error,
+    ];
+
+    /// `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, `error`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::Actions => "actions",
+            Command::Malloy => "malloy",
+            Command::MalloyResolve => "malloy-resolve",
+            Command::Transforms => "transforms",
+            Command::Serve => "serve",
+            Command::Containment => "containment",
+            Command::Error => "error",
+        }
+    }
+
+    /// The command named `name` (as [`Command::name`] spells it).
+    pub fn from_name(name: &str) -> Option<Command> {
+        Command::ALL.into_iter().find(|c| c.name() == name)
+    }
+
+    /// The document's `schema` value: `kumosql/<name>/v1`.
+    pub fn schema_id(self) -> &'static str {
+        match self {
+            Command::Actions => "kumosql/actions/v1",
+            Command::Malloy => "kumosql/malloy/v1",
+            Command::MalloyResolve => "kumosql/malloy-resolve/v1",
+            Command::Transforms => "kumosql/transforms/v1",
+            Command::Serve => "kumosql/serve/v1",
+            Command::Containment => "kumosql/containment/v1",
+            Command::Error => "kumosql/error/v1",
+        }
+    }
+
+    /// The JSON Schema (draft 2020-12) of the document, as shipped in `schemas/v1/`.
+    pub fn json_schema(self) -> &'static str {
+        match self {
+            Command::Actions => include_str!("../schemas/v1/actions.schema.json"),
+            Command::Malloy => include_str!("../schemas/v1/malloy.schema.json"),
+            Command::MalloyResolve => include_str!("../schemas/v1/malloy-resolve.schema.json"),
+            Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
+            Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
+            Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
+            Command::Error => include_str!("../schemas/v1/error.schema.json"),
+        }
+    }
+}
+
+// ================================================================================ documents
+
+/// A document: `schema` and `kumosql_version` first, then the report's fields.
+///
+/// Serialize it with [`render`] (or `serde_json::to_string`) to keep that key order; converting
+/// it to a `serde_json::Value` first sorts the keys unless serde_json's `preserve_order` feature
+/// is on.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Envelope<T: Serialize> {
+    pub schema: &'static str,
+    pub kumosql_version: &'static str,
+    #[serde(flatten)]
+    pub report: T,
+}
+
+impl<T: Serialize> Envelope<T> {
+    pub fn new(command: Command, report: T) -> Self {
+        Envelope {
+            schema: command.schema_id(),
+            kumosql_version: VERSION,
+            report,
+        }
+    }
+
+    /// The document as a JSON value (keys sorted unless serde_json's `preserve_order` is on).
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// The bytes the binary prints for `document`: one compact line, or indented with `pretty`;
+/// always `\n`-terminated, the same on every OS.
+pub fn render<T: Serialize>(document: &T, pretty: bool) -> String {
+    let text = if pretty {
+        serde_json::to_string_pretty(document)
+    } else {
+        serde_json::to_string(document)
+    };
+    let mut text = text.unwrap_or_else(|_| {
+        // Only a non-string map key or a failing Serialize impl can get here; none exists in
+        // these reports. Still answer with a valid document.
+        let error = CliError::internal("the report could not be written as JSON");
+        serde_json::to_string(&error.document()).unwrap_or_default()
+    });
+    text.push('\n');
+    text
+}
+
+/// `kumosql malloy resolve`: the paths resolved, and what of the model could not be read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MalloyResolveReport {
+    /// The source the paths start from, as given.
+    pub source: String,
+    /// One entry per path, in the order given.
+    pub results: Vec<FieldResolution>,
+    /// Files and statements of the models folder that could not be read (as in
+    /// `kumosql malloy`); a path through them may show as `missing` or `unverified`.
+    pub unknown: Vec<MalloyUnknown>,
+}
+
+/// `kumosql transforms`: the transform summary, and what the project loader could not read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TransformsOutput {
+    /// One entry per query model that builds a table, sorted by key.
+    pub tables: Vec<TableTransforms>,
+    /// Tables asked for with `--table` that could not be summarised.
+    pub unknown: Vec<UnknownTable>,
+    /// Files, folders and configs of the project that could not be read (as `kumosql actions`
+    /// lists them in `unknown`).
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// `kumosql serve`: the serving report, and what the `--project` loader could not read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ServeOutput {
+    #[serde(flatten)]
+    pub report: ServingReport,
+    /// Files, folders and configs of the `--project` folder that could not be read; empty
+    /// without `--project`.
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// `kumosql containment`: the two selectors as given and the answer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContainmentOutput {
+    /// Column A (`TABLE.COLUMN`), as given.
+    pub a: String,
+    /// Column B (`TABLE.COLUMN`), as given.
+    pub b: String,
+    #[serde(flatten)]
+    pub result: Containment,
+}
+
+// ================================================================================ errors
+
+/// Why an input could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// A file or folder argument does not exist.
+    NotFound,
+    /// A file or folder argument exists but is the wrong kind or cannot be read.
+    NotReadable,
+    /// The `--schema` file cannot be read as a schema.
+    BadSchemaFile,
+    /// A file argument was read but its contents are not what the command takes.
+    BadInput,
+    /// The arguments are wrong: an unknown flag, a missing argument, a selector that matches
+    /// nothing.
+    BadArguments,
+    /// A bug: the command failed in a way it should not.
+    Internal,
+}
+
+/// An input error. The message names the argument and the file by its name only, never its
+/// contents or SQL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+/// The `error` member of the error document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorBody {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+/// The body of the `kumosql/error/v1` document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorReport {
+    pub error: ErrorBody,
+}
+
+impl CliError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        CliError {
+            kind,
+            message: one_line(&message.into()),
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        CliError::new(ErrorKind::Internal, message)
+    }
+
+    /// [`EXIT_INTERNAL`] for an internal error, else [`EXIT_INPUT`].
+    pub fn exit_code(&self) -> i32 {
+        match self.kind {
+            ErrorKind::Internal => EXIT_INTERNAL,
+            _ => EXIT_INPUT,
+        }
+    }
+
+    /// The `kumosql/error/v1` document.
+    pub fn document(&self) -> Envelope<ErrorReport> {
+        Envelope::new(
+            Command::Error,
+            ErrorReport {
+                error: ErrorBody {
+                    kind: self.kind,
+                    message: self.message.clone(),
+                },
+            },
+        )
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A path's last part, for messages (never the full path: documents stay the same on every
+/// machine).
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn require_dir(path: &Path, role: &str) -> Result<(), CliError> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let name = display_name(path);
+    if path.exists() {
+        Err(CliError::new(
+            ErrorKind::NotReadable,
+            format!("the {role} {name} is not a folder"),
+        ))
+    } else {
+        Err(CliError::new(
+            ErrorKind::NotFound,
+            format!("the {role} {name} does not exist"),
+        ))
+    }
+}
+
+fn require_file(path: &Path, role: &str) -> Result<(), CliError> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let name = display_name(path);
+    if path.exists() {
+        Err(CliError::new(
+            ErrorKind::NotReadable,
+            format!("the {role} {name} is not a file"),
+        ))
+    } else {
+        Err(CliError::new(
+            ErrorKind::NotFound,
+            format!("the {role} {name} does not exist"),
+        ))
+    }
+}
+
+/// Read the `--schema` file, when given. A missing file is `not_found`; one that does not read as
+/// a schema is `bad_schema_file`.
+pub fn load_schema(path: Option<&Path>) -> Result<Option<SchemaFile>, CliError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    require_file(path, "schema file")?;
+    match SchemaFile::load(path) {
+        Ok(schema) if schema.is_empty() => Err(CliError::new(
+            ErrorKind::BadSchemaFile,
+            format!("the schema file {} lists no tables", display_name(path)),
+        )),
+        Ok(schema) => Ok(Some(schema)),
+        Err(e) => {
+            let detail = match e {
+                kumosql_pipeline::PipelineError::Invalid(text) => text,
+                other => other.to_string(),
+            };
+            Err(CliError::new(
+                ErrorKind::BadSchemaFile,
+                format!(
+                    "the schema file {} cannot be read as a schema: {detail}",
+                    display_name(path)
+                ),
+            ))
+        }
+    }
+}
+
+fn load_project(project_dir: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
+    require_dir(project_dir, "project folder")?;
+    let options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    load_sqlx_project_with(project_dir, &options).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!(
+                "the project folder {} could not be read",
+                display_name(project_dir)
+            ),
+        )
+    })
+}
+
+// ================================================================================ the commands
+
+/// `kumosql actions <project-dir>`: one record per Dataform action, and what could not be read.
+///
+/// `schema` is validated (a bad file is an error) and passed to the loader; the records do not
+/// depend on it.
+pub fn actions(
+    project_dir: &Path,
+    schema: Option<&Path>,
+) -> Result<Envelope<ActionsReport>, CliError> {
+    let schema = load_schema(schema)?;
+    let pipeline = load_project(project_dir, schema.as_ref())?;
+    Ok(Envelope::new(Command::Actions, action_records(&pipeline)))
+}
+
+/// `kumosql malloy <models-dir>`: one record per Malloy source, imports followed across files.
+///
+/// `schema` is validated; the records do not depend on it.
+pub fn malloy(models_dir: &Path, schema: Option<&Path>) -> Result<Envelope<MalloyModel>, CliError> {
+    load_schema(schema)?;
+    require_dir(models_dir, "models folder")?;
+    Ok(Envelope::new(Command::Malloy, read_malloy_dir(models_dir)))
+}
+
+/// `kumosql malloy resolve <models-dir> <source> <path>...`: resolve field paths from `source`
+/// through its joins and, with `schema`, into the records of its table.
+pub fn malloy_resolve(
+    models_dir: &Path,
+    source: &str,
+    paths: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
+    let schema = load_schema(schema)?;
+    require_dir(models_dir, "models folder")?;
+    if paths.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give at least one field path to resolve",
+        ));
+    }
+    let model = read_malloy_dir(models_dir);
+    let report = resolve_fields(&model, source, paths, schema.as_ref());
+    Ok(Envelope::new(
+        Command::MalloyResolve,
+        MalloyResolveReport {
+            source: report.source,
+            results: report.results,
+            unknown: model.unknown,
+        },
+    ))
+}
+
+/// `kumosql transforms <project-dir> [--table NAME]`: how each table is built from its inputs.
+///
+/// With `schema`, declared tables' columns come from it, so `SELECT *` over them expands.
+pub fn transforms(
+    project_dir: &Path,
+    table: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<TransformsOutput>, CliError> {
+    let schema = load_schema(schema)?;
+    let pipeline = load_project(project_dir, schema.as_ref())?;
+    let report = transform_summary(&pipeline, table);
+    Ok(Envelope::new(
+        Command::Transforms,
+        TransformsOutput {
+            tables: report.tables,
+            unknown: report.unknown,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+/// `kumosql serve <run-file> --target <TABLE>`: can the file's `run:` statements serve the
+/// target table.
+///
+/// Imports are read relative to the run file's folder (and never above it). With `project`, the
+/// target is a model of that Dataform project; with `schema`, column types come from it.
+/// `equivalence` tries a static proof, `synthetic` a comparison over seeded synthetic data; both
+/// run locally.
+pub fn serve(
+    run_file: &Path,
+    target: &str,
+    project: Option<&Path>,
+    equivalence: bool,
+    synthetic: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<ServeOutput>, CliError> {
+    let schema = load_schema(schema)?;
+    require_file(run_file, "run file")?;
+    if !run_file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("malloy"))
+    {
+        return Err(CliError::new(
+            ErrorKind::NotReadable,
+            format!(
+                "the run file {} is not a .malloy file",
+                display_name(run_file)
+            ),
+        ));
+    }
+    if target.trim().is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--target names no table",
+        ));
+    }
+    let pipeline = match project {
+        Some(dir) => Some(load_project(dir, schema.as_ref())?),
+        None => None,
+    };
+    let options = ServingOptions {
+        equivalence,
+        synthetic,
+        ..ServingOptions::default()
+    };
+    let report = check_serving_path(
+        run_file,
+        target,
+        pipeline.as_ref(),
+        schema.as_ref(),
+        options,
+    )
+    .map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "the run file {} could not be read as Malloy text",
+                display_name(run_file)
+            ),
+        )
+    })?;
+    Ok(Envelope::new(
+        Command::Serve,
+        ServeOutput {
+            report,
+            unread: pipeline.as_ref().map(read_gaps).unwrap_or_default(),
+        },
+    ))
+}
+
+/// `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`: does every value of A
+/// appear in B, from saved profiles (a JSON file, or a folder of them).
+///
+/// `schema` is validated; the answer does not depend on it.
+pub fn containment(
+    profiles: &Path,
+    a: &str,
+    b: &str,
+    schema: Option<&Path>,
+) -> Result<Envelope<ContainmentOutput>, CliError> {
+    load_schema(schema)?;
+    if !profiles.exists() {
+        return Err(CliError::new(
+            ErrorKind::NotFound,
+            format!(
+                "the profiles file {} does not exist",
+                display_name(profiles)
+            ),
+        ));
+    }
+    // The library's message can quote a value of the file (a type error names the value it
+    // found), so it is not passed on.
+    let loaded = load_profiles(profiles).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "the profiles at {} cannot be read: expected KumoSQL data profiles (version 1) as one profile, a list, or {{\"profiles\": [...]}}, in a .json file or a folder of them",
+                display_name(profiles)
+            ),
+        )
+    })?;
+    let result = check_containment_in(&loaded, a, b)
+        .map_err(|e| CliError::new(ErrorKind::BadArguments, e.to_string()))?;
+    Ok(Envelope::new(
+        Command::Containment,
+        ContainmentOutput {
+            a: a.to_string(),
+            b: b.to_string(),
+            result,
+        },
+    ))
+}
+
+/// `kumosql schema <command>`: the JSON Schema of a command's document.
+pub fn json_schema(command: Command) -> &'static str {
+    command.json_schema()
+}
+
+// ================================================================================ one run
+
+/// One invocation, independent of how its arguments were parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Actions {
+        project_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    Malloy {
+        models_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    MalloyResolve {
+        models_dir: PathBuf,
+        source: String,
+        paths: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    Transforms {
+        project_dir: PathBuf,
+        table: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    Serve {
+        run_file: PathBuf,
+        target: String,
+        project: Option<PathBuf>,
+        equivalence: bool,
+        synthetic: bool,
+        schema: Option<PathBuf>,
+    },
+    Containment {
+        profiles: PathBuf,
+        a: String,
+        b: String,
+        schema: Option<PathBuf>,
+    },
+    /// Print a command's JSON Schema.
+    Schema { command: Command },
+}
+
+/// What to print and how to exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// One JSON document, `\n`-terminated.
+    pub stdout: String,
+    /// One line for an error (no trailing newline), else `None`.
+    pub stderr: Option<String>,
+    pub exit_code: i32,
+}
+
+impl Output {
+    /// The output for an error: its document on stdout and one line on stderr.
+    pub fn error(error: &CliError, pretty: bool) -> Self {
+        Output {
+            stdout: render(&error.document(), pretty),
+            stderr: Some(format!("kumosql: error: {}", error.message)),
+            exit_code: error.exit_code(),
+        }
+    }
+
+    fn document<T: Serialize>(result: Result<Envelope<T>, CliError>, pretty: bool) -> Self {
+        match result {
+            Ok(doc) => Output {
+                stdout: render(&doc, pretty),
+                stderr: None,
+                exit_code: EXIT_OK,
+            },
+            Err(e) => Output::error(&e, pretty),
+        }
+    }
+}
+
+/// The stack of the thread a request runs on. The SQL parsers and the lineage walk recurse once
+/// per level of expression nesting, so a long `a + b + ...` chain needs far more than a main
+/// thread's stack (1 MiB on Windows); a stack overflow aborts the process with no document. Only
+/// the pages used are committed.
+const RUN_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Run one request. Never panics: a panic inside an analysis becomes an `internal` error
+/// document (install a quiet panic hook to keep its message off stderr).
+///
+/// The request runs on its own thread with a large stack ([`RUN_STACK_BYTES`]), so deeply
+/// nested input does not overflow the caller's stack.
+pub fn run(request: &Request, pretty: bool) -> Output {
+    let guarded = || catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty)));
+    let result = std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .stack_size(RUN_STACK_BYTES)
+            .spawn_scoped(scope, guarded)
+        {
+            Ok(handle) => handle.join().unwrap_or_else(Err),
+            // No thread could be started: run on this one.
+            Err(_) => guarded(),
+        }
+    });
+    match result {
+        Ok(output) => output,
+        Err(_) => Output::error(
+            &CliError::internal("the analysis stopped unexpectedly (a bug in kumosql)"),
+            pretty,
+        ),
+    }
+}
+
+fn run_inner(request: &Request, pretty: bool) -> Output {
+    match request {
+        Request::Actions {
+            project_dir,
+            schema,
+        } => Output::document(actions(project_dir, schema.as_deref()), pretty),
+        Request::Malloy { models_dir, schema } => {
+            Output::document(malloy(models_dir, schema.as_deref()), pretty)
+        }
+        Request::MalloyResolve {
+            models_dir,
+            source,
+            paths,
+            schema,
+        } => Output::document(
+            malloy_resolve(models_dir, source, paths, schema.as_deref()),
+            pretty,
+        ),
+        Request::Transforms {
+            project_dir,
+            table,
+            schema,
+        } => Output::document(
+            transforms(project_dir, table.as_deref(), schema.as_deref()),
+            pretty,
+        ),
+        Request::Serve {
+            run_file,
+            target,
+            project,
+            equivalence,
+            synthetic,
+            schema,
+        } => Output::document(
+            serve(
+                run_file,
+                target,
+                project.as_deref(),
+                *equivalence,
+                *synthetic,
+                schema.as_deref(),
+            ),
+            pretty,
+        ),
+        Request::Containment {
+            profiles,
+            a,
+            b,
+            schema,
+        } => Output::document(containment(profiles, a, b, schema.as_deref()), pretty),
+        Request::Schema { command } => {
+            let mut text = json_schema(*command).replace("\r\n", "\n");
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            Output {
+                stdout: text,
+                stderr: None,
+                exit_code: EXIT_OK,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_keys_come_first() {
+        let doc = Envelope::new(
+            Command::Containment,
+            ContainmentOutput {
+                a: "t.a".into(),
+                b: "t.b".into(),
+                result: Containment {
+                    status: kumosql_analysis::value_containment::ContainmentStatus::Unknown,
+                    reason: "r".into(),
+                    missing_examples: Vec::new(),
+                    nulls_in_a: 0,
+                    comparison: "none".into(),
+                    a_values: None,
+                    b_values: None,
+                },
+            },
+        );
+        let text = render(&doc, false);
+        assert!(text.starts_with(&format!(
+            "{{\"schema\":\"kumosql/containment/v1\",\"kumosql_version\":\"{VERSION}\",\"a\":"
+        )));
+        assert!(text.ends_with("}\n") && !text.trim_end().contains('\n'));
+    }
+
+    #[test]
+    fn every_schema_parses_and_names_its_id() {
+        for command in Command::ALL {
+            let schema: serde_json::Value = serde_json::from_str(command.json_schema()).unwrap();
+            assert_eq!(
+                schema["properties"]["schema"]["const"],
+                command.schema_id(),
+                "{}",
+                command.name()
+            );
+            assert_eq!(Command::from_name(command.name()), Some(command));
+        }
+    }
+
+    #[test]
+    fn errors_are_one_line() {
+        let e = CliError::new(ErrorKind::BadArguments, "a\nb  c");
+        assert_eq!(e.message, "a b c");
+        assert_eq!(e.exit_code(), EXIT_INPUT);
+        assert_eq!(CliError::internal("x").exit_code(), EXIT_INTERNAL);
+    }
+}

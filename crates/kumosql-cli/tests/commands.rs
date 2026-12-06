@@ -1,0 +1,620 @@
+//! Runs the real `kumosql` binary on the fixtures and checks every document against its JSON
+//! Schema, the envelope, determinism, exit codes and `--pretty`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+}
+
+fn fixture(name: &str) -> String {
+    fixtures().join(name).to_string_lossy().into_owned()
+}
+
+struct Run {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+
+fn kumosql<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Run {
+    let out = Command::new(BIN)
+        .args(args)
+        .env_remove("RUST_BACKTRACE")
+        .output()
+        .expect("the kumosql binary runs");
+    Run {
+        stdout: String::from_utf8(out.stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8(out.stderr).expect("stderr is UTF-8"),
+        code: out.status.code().expect("exited"),
+    }
+}
+
+/// The JSON Schema of `command`, as `kumosql schema` prints it.
+fn schema_of(command: &str) -> Value {
+    let run = kumosql(&["schema", command]);
+    assert_eq!(run.code, 0, "kumosql schema {command}: {}", run.stderr);
+    serde_json::from_str(&run.stdout).expect("the schema is JSON")
+}
+
+/// Parse a document, check it against its schema and the envelope, and return it.
+fn checked(run: &Run, command: &str) -> Value {
+    let doc: Value = serde_json::from_str(&run.stdout)
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {}", run.stdout));
+    let schema = schema_of(command);
+    jsonschema::meta::validate(&schema).expect("a valid draft 2020-12 schema");
+    let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
+    let errors: Vec<String> = validator
+        .iter_errors(&doc)
+        .map(|e| format!("{} at {}", e, e.instance_path()))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{command} document does not match its schema:\n{}\n{}",
+        errors.join("\n"),
+        run.stdout
+    );
+    // Envelope keys come first, in this order, compact or indented.
+    let version = env!("CARGO_PKG_VERSION");
+    let head = if run.stdout.starts_with("{\n") {
+        format!(
+            "{{\n  \"schema\": \"kumosql/{command}/v1\",\n  \"kumosql_version\": \"{version}\",\n"
+        )
+    } else {
+        format!("{{\"schema\":\"kumosql/{command}/v1\",\"kumosql_version\":\"{version}\",")
+    };
+    assert!(run.stdout.starts_with(&head), "{}", run.stdout);
+    doc
+}
+
+fn ok(run: &Run) {
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    assert!(run.stderr.is_empty(), "stderr: {}", run.stderr);
+    assert!(run.stdout.ends_with('\n'));
+    assert!(!run.stdout.contains('\r'));
+    assert!(
+        !run.stdout
+            .contains(&fixtures().to_string_lossy().into_owned())
+            && !run
+                .stdout
+                .contains(&fixtures().to_string_lossy().replace('\\', "/")),
+        "a document holds an absolute path: {}",
+        run.stdout
+    );
+}
+
+fn compact(run: &Run) {
+    ok(run);
+    assert_eq!(
+        run.stdout.matches('\n').count(),
+        1,
+        "one line expected: {}",
+        run.stdout
+    );
+}
+
+fn input_error(run: &Run, kind: &str) -> Value {
+    assert_eq!(run.code, 2, "stdout: {}", run.stdout);
+    let doc = checked(run, "error");
+    assert_eq!(doc["error"]["kind"], kind, "{}", run.stdout);
+    let stderr = run.stderr.trim_end();
+    assert!(
+        stderr.starts_with("kumosql: error: ") && !stderr.contains('\n'),
+        "one stderr line expected: {:?}",
+        run.stderr
+    );
+    doc
+}
+
+// ------------------------------------------------------------------------------ commands
+
+#[test]
+fn actions_lists_every_action_and_what_was_not_read() {
+    let run = kumosql(&["actions", &fixture("dataform")]);
+    compact(&run);
+    let doc = checked(&run, "actions");
+    let names: Vec<&str> = doc["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["orphans", "summary", "orders", "regions", "stg_orders"]
+    );
+    let summary = &doc["actions"][1];
+    assert_eq!(summary["type"], "table");
+    assert_eq!(summary["file"], "definitions/marts/summary.sqlx");
+    assert_eq!(summary["assertions"]["unique_key"][0][0], "region_name");
+    assert_eq!(doc["actions"][0]["unresolved_refs"][0], "missing_table");
+    // The broken file is listed, and the exit status is still 0.
+    let unknown = doc["unknown"].as_array().unwrap();
+    assert!(unknown
+        .iter()
+        .any(|u| u["file"] == "definitions/broken.sqlx" && u["code"] == "sqlx_parse_error"));
+}
+
+#[test]
+fn malloy_lists_sources_with_imports_followed() {
+    let run = kumosql(&["malloy", &fixture("malloy")]);
+    compact(&run);
+    let doc = checked(&run, "malloy");
+    assert_eq!(
+        doc["files"],
+        serde_json::json!(["dangling.malloy", "orders.malloy", "shared/base.malloy"])
+    );
+    let orders = doc["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "orders")
+        .unwrap();
+    assert_eq!(orders["joins"][0]["target_file"], "shared/base.malloy");
+    let recent = doc["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "recent")
+        .unwrap();
+    assert_eq!(recent["sql_columns"], serde_json::json!(["id", "total"]));
+    assert_eq!(doc["unknown"][0]["file"], "dangling.malloy");
+}
+
+#[test]
+fn malloy_resolve_follows_joins_and_records() {
+    let run = kumosql(&[
+        "malloy",
+        "resolve",
+        &fixture("malloy"),
+        "orders",
+        "regions.region_label",
+        "customer.address.city",
+        "customer.zip",
+        "nope.x",
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    compact(&run);
+    let doc = checked(&run, "malloy-resolve");
+    let statuses: Vec<(&str, &str)> = doc["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["path"].as_str().unwrap(), r["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("regions.region_label", "ok"),
+            ("customer.address.city", "ok"),
+            ("customer.zip", "missing"),
+            ("nope.x", "missing"),
+        ]
+    );
+    assert_eq!(doc["results"][2]["reason"], "no_such_field");
+    assert_eq!(doc["unknown"][0]["file"], "dangling.malloy");
+
+    // Without the schema the record path cannot be confirmed.
+    let run = kumosql(&[
+        "malloy",
+        "resolve",
+        &fixture("malloy"),
+        "orders",
+        "customer.address.city",
+    ]);
+    compact(&run);
+    let doc = checked(&run, "malloy-resolve");
+    assert_ne!(doc["results"][0]["status"], "ok");
+}
+
+#[test]
+fn transforms_summarises_tables() {
+    let run = kumosql(&[
+        "transforms",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    compact(&run);
+    let doc = checked(&run, "transforms");
+    let tables = doc["tables"].as_array().unwrap();
+    let stg = tables.iter().find(|t| t["name"] == "stg_orders").unwrap();
+    assert_eq!(stg["reshape_only"], true);
+    assert_eq!(stg["columns"][0]["class"], "rename");
+    assert_eq!(stg["columns"][1]["class"], "cast");
+    let summary = tables.iter().find(|t| t["name"] == "summary").unwrap();
+    assert_eq!(summary["reshape_only"], false);
+    assert_eq!(doc["unread"][0]["file"], "definitions/broken.sqlx");
+
+    let run = kumosql(&["transforms", &fixture("dataform"), "--table", "nope"]);
+    compact(&run);
+    let doc = checked(&run, "transforms");
+    assert_eq!(doc["tables"], serde_json::json!([]));
+    assert_eq!(doc["unknown"][0]["reason"], "not_found");
+}
+
+#[test]
+fn deeply_nested_sql_prints_a_document_instead_of_overflowing_the_stack() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("deep_expression_project");
+    let definitions = dir.join("definitions");
+    std::fs::create_dir_all(&definitions).unwrap();
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: p\ndefaultDataset: d\n",
+    )
+    .unwrap();
+    std::fs::write(
+        definitions.join("t.sqlx"),
+        "config { type: \"declaration\", name: \"t\" }\n",
+    )
+    .unwrap();
+    let sum = vec!["a"; 1500].join(" + ");
+    std::fs::write(
+        definitions.join("m.sqlx"),
+        format!("config {{ type: \"table\" }}\nSELECT {sum} AS x FROM ${{ref(\"t\")}}\n"),
+    )
+    .unwrap();
+    let run = kumosql(&["transforms", &dir.to_string_lossy()]);
+    compact(&run);
+    checked(&run, "transforms");
+}
+
+#[test]
+fn serve_checks_runs_against_a_project_target() {
+    let run = kumosql(&[
+        "serve",
+        &fixture("serve/runs.malloy"),
+        "--target",
+        "summary",
+        "--project",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("schema.json"),
+        "--equivalence",
+    ]);
+    compact(&run);
+    let doc = checked(&run, "serve");
+    assert_eq!(doc["target_model"], "proj.core.summary");
+    assert_eq!(doc["runs"][0]["status"], "compiled");
+    assert_eq!(doc["columns"]["missing_in_runs"], serde_json::json!([]));
+    assert_eq!(doc["equivalence"]["status"], "proved");
+    assert_eq!(doc["unread"][0]["file"], "definitions/broken.sqlx");
+
+    // A target known only from the schema; no project, no equivalence.
+    let run = kumosql(&[
+        "serve",
+        &fixture("serve/runs.malloy"),
+        "--target",
+        "proj.core.summary",
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    compact(&run);
+    let doc = checked(&run, "serve");
+    assert_eq!(doc["equivalence"], Value::Null);
+    assert_eq!(doc["unread"], serde_json::json!([]));
+    assert_eq!(
+        doc["columns"]["target_columns"],
+        serde_json::json!(["region_name", "revenue", "order_count"])
+    );
+}
+
+#[test]
+fn serve_with_synthetic_data_matches_the_schema() {
+    let run = kumosql(&[
+        "serve",
+        &fixture("serve/runs.malloy"),
+        "--target",
+        "summary",
+        "--project",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("schema.json"),
+        "--synthetic",
+    ]);
+    compact(&run);
+    let doc = checked(&run, "serve");
+    assert!(doc["equivalence"]["stacked"]["synthetic"].is_object());
+}
+
+#[test]
+fn containment_reads_profiles() {
+    let run = kumosql(&[
+        "containment",
+        &fixture("profiles.json"),
+        "sales.region_code",
+        "regions.code",
+    ]);
+    compact(&run);
+    let doc = checked(&run, "containment");
+    assert_eq!(doc["status"], "contained");
+    assert_eq!(doc["nulls_in_a"], 1);
+    assert_eq!(doc["a"], "sales.region_code");
+
+    let run = kumosql(&[
+        "containment",
+        &fixture("profiles.json"),
+        "sales.country",
+        "regions.code",
+    ]);
+    compact(&run);
+    let doc = checked(&run, "containment");
+    assert_eq!(doc["status"], "not_contained");
+    assert_eq!(doc["missing_examples"], serde_json::json!(["DE", "FR"]));
+}
+
+#[test]
+fn every_schema_prints_with_its_id() {
+    for command in [
+        "actions",
+        "malloy",
+        "malloy-resolve",
+        "transforms",
+        "serve",
+        "containment",
+        "error",
+    ] {
+        let schema = schema_of(command);
+        assert_eq!(
+            schema["$id"],
+            format!("https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/{command}.schema.json")
+        );
+        assert_eq!(
+            schema["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(
+            schema["properties"]["schema"]["const"],
+            format!("kumosql/{command}/v1")
+        );
+        jsonschema::meta::validate(&schema).expect("a valid schema");
+    }
+}
+
+#[test]
+fn schemas_reject_documents_that_break_the_contract() {
+    let validator = jsonschema::validator_for(&schema_of("error")).unwrap();
+    let good = serde_json::json!({
+        "schema": "kumosql/error/v1", "kumosql_version": "0.2.1",
+        "error": {"kind": "not_found", "message": "m"}
+    });
+    assert!(validator.is_valid(&good));
+    let mut bad_kind = good.clone();
+    bad_kind["error"]["kind"] = "nope".into();
+    let mut extra = good.clone();
+    extra["extra"] = 1.into();
+    let mut wrong_id = good.clone();
+    wrong_id["schema"] = "kumosql/actions/v1".into();
+    for bad in [bad_kind, extra, wrong_id] {
+        assert!(!validator.is_valid(&bad), "{bad}");
+    }
+    let validator = jsonschema::validator_for(&schema_of("actions")).unwrap();
+    let run = kumosql(&["actions", &fixture("dataform")]);
+    let mut doc: Value = serde_json::from_str(&run.stdout).unwrap();
+    doc["actions"][0]["type"] = "spreadsheet".into();
+    assert!(!validator.is_valid(&doc));
+}
+
+// ------------------------------------------------------------------------------ flags
+
+#[test]
+fn pretty_indents_the_same_document() {
+    let plain = kumosql(&["actions", &fixture("dataform")]);
+    let pretty = kumosql(&["actions", &fixture("dataform"), "--pretty", "--offline"]);
+    ok(&pretty);
+    assert!(pretty
+        .stdout
+        .starts_with("{\n  \"schema\": \"kumosql/actions/v1\",\n  \"kumosql_version\": "));
+    assert!(pretty.stdout.lines().count() > 10);
+    let a: Value = serde_json::from_str(&plain.stdout).unwrap();
+    let b: Value = serde_json::from_str(&pretty.stdout).unwrap();
+    assert_eq!(a, b);
+    checked(&pretty, "actions");
+}
+
+#[test]
+fn schema_flag_is_checked_where_it_changes_nothing() {
+    let run = kumosql(&[
+        "containment",
+        &fixture("profiles.json"),
+        "sales.region_code",
+        "regions.code",
+        "--schema",
+        &fixture("bad_schema.json"),
+    ]);
+    input_error(&run, "bad_schema_file");
+    let with = kumosql(&[
+        "actions",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    let without = kumosql(&["actions", &fixture("dataform")]);
+    compact(&with);
+    assert_eq!(with.stdout, without.stdout);
+}
+
+// ------------------------------------------------------------------------------ exit codes
+
+#[test]
+fn input_errors_exit_2_with_an_error_document() {
+    let missing = fixtures().join("no_such_folder");
+    let missing = missing.to_string_lossy();
+    for args in [
+        vec!["actions", &missing],
+        vec!["malloy", &missing],
+        vec!["transforms", &missing],
+    ] {
+        let run = kumosql(&args);
+        let doc = input_error(&run, "not_found");
+        // The message names the folder, never the full path.
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.contains("no_such_folder"));
+        assert!(!message.contains(&fixtures().to_string_lossy().into_owned()));
+    }
+    let run = kumosql(&[
+        "actions",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("bad_schema.json"),
+    ]);
+    input_error(&run, "bad_schema_file");
+    let run = kumosql(&[
+        "actions",
+        &fixture("dataform"),
+        "--schema",
+        &fixture("missing.json"),
+    ]);
+    input_error(&run, "not_found");
+    let run = kumosql(&["actions", &fixture("profiles.json")]);
+    input_error(&run, "not_readable");
+    let run = kumosql(&["serve", &fixture("profiles.json"), "--target", "t"]);
+    input_error(&run, "not_readable");
+    let run = kumosql(&[
+        "containment",
+        &fixture("profiles.json"),
+        "sales.nope",
+        "regions.code",
+    ]);
+    input_error(&run, "bad_arguments");
+    let run = kumosql(&["containment", &fixture("schema.json"), "a.b", "c.d"]);
+    input_error(&run, "bad_input");
+}
+
+#[test]
+fn bad_arguments_exit_2_with_an_error_document() {
+    for args in [
+        vec!["bogus"],
+        vec![],
+        vec!["actions"],
+        vec!["serve", "x.malloy"],
+        vec!["schema", "bogus"],
+        vec!["actions", ".", "--bogus"],
+    ] {
+        let run = kumosql(&args);
+        input_error(&run, "bad_arguments");
+    }
+    let run = kumosql(&["actions", "--bogus", "--pretty"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.starts_with("{\n"));
+}
+
+#[test]
+fn help_and_version_exit_0() {
+    let run = kumosql(&["--version"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout.trim(),
+        format!("kumosql {}", env!("CARGO_PKG_VERSION"))
+    );
+    let run = kumosql(&["--help"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("no online mode"));
+    let run = kumosql(&["actions", "--help"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("--offline"));
+}
+
+// ------------------------------------------------------------------------------ determinism
+
+#[test]
+fn runs_are_byte_identical() {
+    let cases: Vec<Vec<String>> = vec![
+        vec!["actions".into(), fixture("dataform")],
+        vec!["malloy".into(), fixture("malloy")],
+        vec!["transforms".into(), fixture("dataform")],
+        vec![
+            "serve".into(),
+            fixture("serve/runs.malloy"),
+            "--target".into(),
+            "summary".into(),
+            "--project".into(),
+            fixture("dataform"),
+            "--schema".into(),
+            fixture("schema.json"),
+        ],
+        vec![
+            "containment".into(),
+            fixture("profiles.json"),
+            "sales.region_code".into(),
+            "regions.code".into(),
+        ],
+    ];
+    for args in cases {
+        let first = kumosql(&args);
+        let second = kumosql(&args);
+        ok(&first);
+        assert_eq!(first.stdout, second.stdout, "{args:?}");
+    }
+}
+
+/// Every file under `from`, relative, sorted.
+fn files_under(from: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path.strip_prefix(from).unwrap().to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A copy of `from` under the test scratch folder, with its files created in `order`.
+fn copy_in_order(from: &Path, order: &[PathBuf], label: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("kumosql-cli-order")
+        .join(label);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    for rel in order {
+        let target = dir.join(rel);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(from.join(rel), &target).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn output_does_not_depend_on_file_creation_order_or_location() {
+    for (command, name) in [
+        ("actions", "dataform"),
+        ("transforms", "dataform"),
+        ("malloy", "malloy"),
+    ] {
+        let source = fixtures().join(name);
+        let forward = files_under(&source);
+        let mut backward = forward.clone();
+        backward.reverse();
+        let a = copy_in_order(&source, &forward, &format!("{command}-forward"));
+        let b = copy_in_order(&source, &backward, &format!("{command}-backward"));
+        let run_a = kumosql(&[command, &a.to_string_lossy()]);
+        let run_b = kumosql(&[command, &b.to_string_lossy()]);
+        let original = kumosql(&[command, &source.to_string_lossy()]);
+        ok(&run_a);
+        assert_eq!(run_a.stdout, run_b.stdout, "{command}");
+        assert_eq!(run_a.stdout, original.stdout, "{command}");
+        assert!(!run_a.stdout.contains(&a.to_string_lossy().into_owned()));
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+}

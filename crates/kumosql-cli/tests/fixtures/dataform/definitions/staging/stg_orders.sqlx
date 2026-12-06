@@ -1,0 +1,12 @@
+config {
+  type: "view",
+  schema: "staging",
+  tags: ["staging", "daily"]
+}
+SELECT
+  id AS order_id,
+  CAST(amount AS NUMERIC) AS amount,
+  status,
+  region_id
+FROM ${ref("orders")}
+WHERE status != 'test'

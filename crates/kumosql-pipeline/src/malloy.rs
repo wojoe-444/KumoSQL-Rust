@@ -30,6 +30,13 @@ use serde::{Deserialize, Serialize};
 pub const MAX_FILE: u64 = 1_000_000;
 /// Files read at most.
 pub const MAX_FILES: usize = 500;
+/// Sources followed at most along one chain of `extends` and joins while resolving; a longer
+/// chain is cut there and listed in `unknown`.
+pub const MAX_CHAIN: usize = 100;
+/// The reason a source (or a source it extends) with `rename:`, `accept:`, `except:` or an
+/// `include` block carries: the reader does not apply them, so which columns and inherited
+/// fields the source still has is not known.
+pub const RESHAPED: &str = "rename:, accept:, except: or include changes which fields the source has and is not applied: its columns and inherited fields are not confirmed";
 
 pub(crate) const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore"];
 pub(crate) const BLOCK_KEYWORDS: &[&str] = &[
@@ -119,6 +126,12 @@ pub struct MalloyJoin {
     pub source: Option<String>,
     /// Columns read from the joined side.
     pub columns: Vec<String>,
+    /// Every column the `on`/`with` condition reads, as written (`customer_id`, `c.id`), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_columns: Vec<String>,
+    /// The ancestor source that defines the join; `None` for the source's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<String>,
 }
 
 /// One Malloy source.
@@ -142,6 +155,13 @@ pub struct MalloySource {
     /// The source's `where:` conditions as written, inherited ones first.
     #[serde(default)]
     pub filters: Vec<String>,
+    /// The query of a source built from `conn.sql("...")` (or inherited from one), as written.
+    /// Never serialized: a query may be confidential.
+    #[serde(skip)]
+    pub sql: Option<String>,
+    /// The names of its `view:` (and older `query:`) definitions, inherited ones first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<String>,
 }
 
 /// One `dimension:` or `measure:` definition of a source.
@@ -153,6 +173,9 @@ pub struct MalloyField {
     /// The expression as written, on one line, comments removed.
     pub expression: String,
     pub line: usize,
+    /// The ancestor source that defines the field; `None` for the source's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<String>,
 }
 
 /// The sources of a file and what could not be read.
@@ -288,6 +311,8 @@ struct Raw {
     unknown: Vec<String>,
     fields: Vec<MalloyField>,
     filters: Vec<String>,
+    sql: Option<String>,
+    views: Vec<String>,
 }
 
 /// The sources of one Malloy text. `known` holds sources of other files this one may extend.
@@ -395,6 +420,22 @@ pub(crate) fn base(head: &[Token]) -> (&'static str, String) {
     )
 }
 
+/// The query of a head that is only `conn.sql("...")` (or `sql("...")`).
+fn sql_text(head: &[Token]) -> Option<String> {
+    let i = head.iter().position(|t| t.is("sql"))?;
+    let call = head.get(i + 1..)?;
+    let leading_ok =
+        head[..i].iter().all(|t| t.kind == "word" || t.is(".")) && (i == 0 || head[i - 1].is("."));
+    match call {
+        [open, text, close]
+            if leading_ok && open.is("(") && text.kind == "string" && close.is(")") =>
+        {
+            Some(text.text.clone())
+        }
+        _ => None,
+    }
+}
+
 fn read_source(
     tokens: &[Token],
     line: usize,
@@ -421,7 +462,10 @@ fn read_source(
         })
         .cloned()
         .collect();
-    let mut entry = Raw::default();
+    let mut entry = Raw {
+        sql: sql_text(&head),
+        ..Raw::default()
+    };
     match base(&head) {
         ("table", path) => entry.table = Some(path),
         ("source", parent) => entry.extends = Some(parent),
@@ -432,6 +476,12 @@ fn read_source(
     }
     if let Some(b) = brace {
         read_block(&mut entry, &tokens[b..], source);
+    }
+    let include = tokens[2..brace.unwrap_or(tokens.len())]
+        .iter()
+        .any(|t| t.is("include"));
+    if include && !entry.unknown.iter().any(|r| r == RESHAPED) {
+        entry.unknown.push(RESHAPED.to_string());
     }
     if raw.contains_key(&name) {
         result.unknown.push((
@@ -566,12 +616,44 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
         }
     }
     join.columns = joined.into_iter().collect();
+    join.on_columns = condition_paths(condition);
     for w in references(condition) {
         if Some(w.as_str()) != name {
             entry.columns.insert(w);
         }
     }
     join
+}
+
+/// Every column path a join condition reads, as written (`customer_id`, `c.id`), sorted and
+/// without repeats: names and dotted names that are not keywords, function calls or method calls.
+fn condition_paths(condition: &[Token]) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    let mut i = 0;
+    while i < condition.len() {
+        let t = &condition[i];
+        let after_dot = i > 0 && condition[i - 1].is(".");
+        if t.kind != "word" || after_dot {
+            i += 1;
+            continue;
+        }
+        let mut parts = vec![t.text.clone()];
+        let mut j = i + 1;
+        while j + 1 < condition.len() && condition[j].is(".") && condition[j + 1].kind == "word" {
+            parts.push(condition[j + 1].text.clone());
+            j += 2;
+        }
+        // `amount.sum()`: the last part is a method, not a column
+        if condition.get(j).is_some_and(|n| n.is("(")) {
+            parts.pop();
+        }
+        let keyword = parts.len() == 1 && WORDS.contains(&parts[0].to_lowercase().as_str());
+        if !parts.is_empty() && !keyword {
+            found.insert(parts.join("."));
+        }
+        i = j;
+    }
+    found.into_iter().collect()
 }
 
 /// The text between two offsets on one line: comments gone, runs of white space one space, a
@@ -636,6 +718,7 @@ fn record_texts(
             name: body[m].text.clone(),
             expression: written(source, body[m + 1].end, end),
             line: body[m].line,
+            inherited_from: None,
         });
     }
 }
@@ -655,6 +738,12 @@ fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
                 && inner.get(i + 1).is_some_and(|n| n.is(":"))
         })
         .collect();
+    let reshapes = starts
+        .iter()
+        .any(|&i| ["rename", "accept", "except"].contains(&inner[i].text.as_str()));
+    if reshapes && !entry.unknown.iter().any(|r| r == RESHAPED) {
+        entry.unknown.push(RESHAPED.to_string());
+    }
     if !source.is_empty() {
         let block_end = match block.last() {
             Some(t) if t.is("}") => t.start,
@@ -701,6 +790,9 @@ fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
         } else if keyword.starts_with("join_") {
             joins.push(read_join(entry, keyword, name.as_deref(), rhs));
         } else {
+            if let ("view" | "query", Some(n)) = (keyword.as_str(), name) {
+                entry.views.push(n.clone());
+            }
             let words = references(rhs);
             if let Some(n) = name {
                 if words.contains(n) {
@@ -743,19 +835,26 @@ fn resolve(
     let mut reasons = entry.unknown.clone();
     let mut fields = entry.fields.clone();
     let mut filters = entry.filters.clone();
+    let mut sql = entry.sql.clone();
+    let mut views = entry.views.clone();
     if let Some(parent_name) = &entry.extends {
         let mut next_trail = trail.clone();
         next_trail.insert(name.to_string());
+        let too_deep = trail.len() >= MAX_CHAIN;
         let parent =
             if raw.contains_key(parent_name) && !trail.contains(parent_name) && parent_name != name
             {
-                Some(resolve(parent_name, raw, known, done, unknown, &next_trail))
+                (!too_deep).then(|| resolve(parent_name, raw, known, done, unknown, &next_trail))
             } else {
                 known.get(parent_name).cloned()
             };
         match parent {
             None => {
-                let reason = if raw.contains_key(parent_name) {
+                let reason = if too_deep && raw.contains_key(parent_name) {
+                    format!(
+                        "extends {parent_name} through a chain of more than {MAX_CHAIN} sources; not followed"
+                    )
+                } else if raw.contains_key(parent_name) {
                     format!("extends {parent_name} in a cycle")
                 } else {
                     format!("extends {parent_name}, which is not defined in the file")
@@ -766,6 +865,9 @@ fn resolve(
             Some(parent) => {
                 if table.is_none() {
                     table = parent.table.clone();
+                    if sql.is_none() {
+                        sql = parent.sql.clone();
+                    }
                 }
                 if primary.is_none() {
                     primary = parent.primary_key.clone();
@@ -774,7 +876,15 @@ fn resolve(
                 columns.retain(|c| !inherited.contains(c) || entry.self_read.contains(c));
                 columns.extend(parent.columns.iter().cloned());
                 defines.extend(inherited);
-                let mut all = parent.joins.clone();
+                let mut all: Vec<MalloyJoin> = parent
+                    .joins
+                    .iter()
+                    .cloned()
+                    .map(|mut j| {
+                        j.inherited_from.get_or_insert_with(|| parent_name.clone());
+                        j
+                    })
+                    .collect();
                 all.extend(joins);
                 joins = all;
                 let own: BTreeSet<String> = fields.iter().map(|f| f.name.clone()).collect();
@@ -783,14 +893,26 @@ fn resolve(
                     .iter()
                     .filter(|f| !own.contains(&f.name))
                     .cloned()
+                    .map(|mut f| {
+                        f.inherited_from.get_or_insert_with(|| parent_name.clone());
+                        f
+                    })
                     .collect();
                 inherited_fields.extend(fields);
                 fields = inherited_fields;
                 let mut inherited_filters = parent.filters.clone();
                 inherited_filters.extend(filters);
                 filters = inherited_filters;
+                let mut inherited_views = parent.views.clone();
+                inherited_views.extend(views);
+                views = inherited_views;
                 if parent.table.is_none() {
                     reasons.push(format!("the table of {parent_name} is unknown"));
+                }
+                if parent.unknown.iter().any(|r| r == RESHAPED)
+                    && !reasons.iter().any(|r| r == RESHAPED)
+                {
+                    reasons.push(RESHAPED.to_string());
                 }
             }
         }
@@ -798,7 +920,17 @@ fn resolve(
     let mut out_joins = Vec::new();
     for mut join in joins {
         if let Some(target) = join.source.clone() {
-            if raw.contains_key(&target) && target != name && !trail.contains(&target) {
+            let followed = raw.contains_key(&target) && target != name && !trail.contains(&target);
+            if followed && trail.len() >= MAX_CHAIN {
+                if join.table.is_none() {
+                    unknown.push((
+                        name.to_string(),
+                        format!(
+                            "joins {target} through a chain of more than {MAX_CHAIN} sources, so its table is unknown"
+                        ),
+                    ));
+                }
+            } else if followed {
                 let mut next_trail = trail.clone();
                 next_trail.insert(name.to_string());
                 let other = resolve(&target, raw, known, done, unknown, &next_trail);
@@ -838,6 +970,8 @@ fn resolve(
         defines: defines.into_iter().collect(),
         fields,
         filters,
+        sql,
+        views,
     };
     done.insert(name.to_string(), source.clone());
     source
@@ -930,6 +1064,31 @@ source: customers is bigquery.table('shop:ds.customers') extend { primary_key: i
     }
 
     #[test]
+    fn join_conditions_ancestors_and_sql_text() {
+        let text = r#"
+source: a is bigquery.table('ds.a') extend {
+  join_one: c is bigquery.table('ds.c') on c.id = c_id and upper(c.kind) = 'X'
+  dimension: d is x
+}
+source: b is a extend { measure: m is count() }
+source: q is bigquery.sql("SELECT 1 AS one")
+source: q2 is q extend { where: one > 0 }
+"#;
+        let read = read_malloy(text, &BTreeMap::new());
+        let a = &read.sources[0];
+        assert_eq!(a.joins[0].on_columns, ["c.id", "c.kind", "c_id"]);
+        assert_eq!(a.joins[0].inherited_from, None);
+        let b = &read.sources[1];
+        assert_eq!(b.joins[0].inherited_from.as_deref(), Some("a"));
+        assert_eq!(b.fields[0].inherited_from.as_deref(), Some("a"));
+        assert_eq!(b.fields[1].inherited_from, None);
+        assert_eq!(read.sources[2].sql.as_deref(), Some("SELECT 1 AS one"));
+        assert_eq!(read.sources[3].sql.as_deref(), Some("SELECT 1 AS one"));
+        // the query text is never serialized
+        assert!(!serde_json::to_string(&read).unwrap().contains("SELECT"));
+    }
+
+    #[test]
     fn never_panics_on_broken_text() {
         for text in [
             "source: x is t extend {",
@@ -946,5 +1105,43 @@ source: customers is bigquery.table('shop:ds.customers') extend { primary_key: i
             .is_empty());
         let cycle = read_malloy("source: a is b\nsource: b is a\n", &BTreeMap::new());
         assert!(cycle.unknown.iter().any(|(_, r)| r.contains("cycle")));
+    }
+
+    #[test]
+    fn long_chains_are_cut_not_overflowed() {
+        // children written before their parents, and each source joining the next: resolving
+        // the first one walks the whole chain
+        let n = 5000;
+        let mut text = String::new();
+        for i in (1..n).rev() {
+            text.push_str(&format!(
+                "source: s{i} is s{} extend {{ join_one: s{} on x = s{}.x }}\n",
+                i - 1,
+                i + 1,
+                i + 1
+            ));
+        }
+        text.push_str("source: s0 is bigquery.table('ds.t')\n");
+        // a 1 MiB stack, as the main thread has on Windows
+        let read = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || read_malloy(&text, &BTreeMap::new()))
+            .unwrap()
+            .join()
+            .expect("no stack overflow");
+        assert_eq!(read.sources.len(), n);
+        assert!(read
+            .unknown
+            .iter()
+            .any(|(_, r)| r.contains(&format!("more than {MAX_CHAIN} sources"))));
+        // a short chain still resolves in full
+        let short = read_malloy(
+            "source: c is b\nsource: b is a\nsource: a is bigquery.table('ds.a')\n",
+            &BTreeMap::new(),
+        );
+        assert!(short
+            .sources
+            .iter()
+            .all(|s| s.table.as_deref() == Some("ds.a")));
     }
 }

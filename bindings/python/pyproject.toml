@@ -1,0 +1,40 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kumosql"
+# The version comes from Cargo.toml, which must equal the root workspace version.
+dynamic = ["version"]
+description = "Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and saved data profiles"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+keywords = ["sql", "bigquery", "dataform", "malloy", "lineage"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Database",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/wojoe-444/KumoSQL-Rust"
+Documentation = "https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/python.md"
+Source = "https://github.com/wojoe-444/KumoSQL-Rust/tree/main/bindings/python"
+
+[tool.maturin]
+python-source = "python"
+module-name = "kumosql._native"
+# Smaller wheels: debug symbols are not shipped.
+strip = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

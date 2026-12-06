@@ -1,0 +1,407 @@
+"""Tests for the kumosql Python package.
+
+Each function's dict must equal the document the ``kumosql`` binary prints for the same input:
+the same keys in the same order and the same values. The binary is taken from ``KUMOSQL_BIN``,
+else from the repository's ``target/debug`` or ``target/release`` folder (build it with
+``cargo build -p kumosql-cli``). Without a binary of the same version, the comparisons are
+skipped, unless ``KUMOSQL_REQUIRE_BIN=1`` (as in CI) turns that into a failure.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import importlib.metadata
+import json
+import os
+import pickle
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+import kumosql
+import pytest
+
+BINDINGS = Path(__file__).resolve().parents[1]
+REPO = BINDINGS.parents[1]
+FIXTURES = REPO / "crates" / "kumosql-cli" / "tests" / "fixtures"
+
+DATAFORM = FIXTURES / "dataform"
+MALLOY = FIXTURES / "malloy"
+SCHEMA = FIXTURES / "schema.json"
+BAD_SCHEMA = FIXTURES / "bad_schema.json"
+PROFILES = FIXTURES / "profiles.json"
+RUNS = FIXTURES / "serve" / "runs.malloy"
+
+
+# ---------------------------------------------------------------------------- the binary
+
+
+def _find_binary() -> Path | None:
+    configured = os.environ.get("KUMOSQL_BIN")
+    if configured:
+        return Path(configured)
+    exe = "kumosql.exe" if os.name == "nt" else "kumosql"
+    for profile in ("debug", "release"):
+        candidate = REPO / "target" / profile / exe
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _binary_or_reason() -> tuple[Path | None, str]:
+    binary = _find_binary()
+    if binary is None or not binary.is_file():
+        return None, "the kumosql binary is not built (cargo build -p kumosql-cli)"
+    version = subprocess.run(
+        [str(binary), "--version"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if version != f"kumosql {kumosql.__version__}":
+        return None, f"the kumosql binary is {version!r}, not version {kumosql.__version__}"
+    return binary, ""
+
+
+@pytest.fixture(scope="session")
+def kumosql_bin() -> Path:
+    binary, reason = _binary_or_reason()
+    if binary is None:
+        if os.environ.get("KUMOSQL_REQUIRE_BIN") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    return binary
+
+
+def run_cli(binary: Path, args: list[Any]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [str(binary), *[str(a) for a in args]], capture_output=True, cwd=REPO, check=False
+    )
+
+
+def ordered(value: Any) -> Any:
+    """``value`` with each dict turned into its list of (key, value) pairs, so that comparing two
+    results also compares key order."""
+    if isinstance(value, dict):
+        return [(key, ordered(item)) for key, item in value.items()]
+    if isinstance(value, list):
+        return [ordered(item) for item in value]
+    return value
+
+
+def assert_same_document(actual: dict[str, Any], stdout: bytes) -> None:
+    expected = json.loads(stdout.decode("utf-8"))
+    assert actual == expected
+    assert ordered(actual) == ordered(expected)
+
+
+# ---------------------------------------------------------------------------- parity cases
+
+Call = Callable[[], dict[str, Any]]
+
+CASES: list[tuple[str, Call, list[Any]]] = [
+    ("actions", lambda: kumosql.load_actions(DATAFORM), ["actions", DATAFORM]),
+    (
+        "actions-schema",
+        lambda: kumosql.load_actions(DATAFORM, schema=SCHEMA),
+        ["actions", DATAFORM, "--schema", SCHEMA],
+    ),
+    ("malloy", lambda: kumosql.read_malloy(MALLOY), ["malloy", MALLOY]),
+    (
+        "malloy-resolve-schema",
+        lambda: kumosql.resolve_fields(
+            MALLOY,
+            "orders",
+            ["regions.region_label", "customer.address.city", "customer.zip", "nope.x"],
+            schema=SCHEMA,
+        ),
+        [
+            "malloy",
+            "resolve",
+            MALLOY,
+            "orders",
+            "regions.region_label",
+            "customer.address.city",
+            "customer.zip",
+            "nope.x",
+            "--schema",
+            SCHEMA,
+        ],
+    ),
+    (
+        "malloy-resolve",
+        lambda: kumosql.resolve_fields(MALLOY, "orders", ["customer.address.city"]),
+        ["malloy", "resolve", MALLOY, "orders", "customer.address.city"],
+    ),
+    (
+        "transforms-schema",
+        lambda: kumosql.transforms(DATAFORM, schema=SCHEMA),
+        ["transforms", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "transforms-table",
+        lambda: kumosql.transforms(DATAFORM, table="stg_orders"),
+        ["transforms", DATAFORM, "--table", "stg_orders"],
+    ),
+    (
+        "transforms-unknown-table",
+        lambda: kumosql.transforms(DATAFORM, table="nope"),
+        ["transforms", DATAFORM, "--table", "nope"],
+    ),
+    (
+        "serve-project-equivalence",
+        lambda: kumosql.serve(RUNS, "summary", project=DATAFORM, equivalence=True, schema=SCHEMA),
+        [
+            "serve",
+            RUNS,
+            "--target",
+            "summary",
+            "--project",
+            DATAFORM,
+            "--schema",
+            SCHEMA,
+            "--equivalence",
+        ],
+    ),
+    (
+        "serve-schema",
+        lambda: kumosql.serve(RUNS, "proj.core.summary", schema=SCHEMA),
+        ["serve", RUNS, "--target", "proj.core.summary", "--schema", SCHEMA],
+    ),
+    (
+        "serve-synthetic",
+        lambda: kumosql.serve(RUNS, "summary", project=DATAFORM, synthetic=True, schema=SCHEMA),
+        [
+            "serve",
+            RUNS,
+            "--target",
+            "summary",
+            "--project",
+            DATAFORM,
+            "--schema",
+            SCHEMA,
+            "--synthetic",
+        ],
+    ),
+    (
+        "containment-contained",
+        lambda: kumosql.containment(PROFILES, "sales.region_code", "regions.code"),
+        ["containment", PROFILES, "sales.region_code", "regions.code"],
+    ),
+    (
+        "containment-not-contained",
+        lambda: kumosql.containment(PROFILES, "sales.country", "regions.code"),
+        ["containment", PROFILES, "sales.country", "regions.code"],
+    ),
+]
+
+
+@pytest.mark.parametrize("call,args", [(c, a) for _, c, a in CASES], ids=[n for n, _, _ in CASES])
+def test_document_equals_the_binary_output(kumosql_bin: Path, call: Call, args: list[Any]) -> None:
+    run = run_cli(kumosql_bin, args)
+    assert run.returncode == 0, run.stderr
+    document = call()
+    assert isinstance(document, dict)
+    assert list(document)[:2] == ["schema", "kumosql_version"]
+    assert document["kumosql_version"] == kumosql.__version__
+    assert_same_document(document, run.stdout)
+
+
+@pytest.mark.parametrize("command", kumosql.COMMANDS)
+def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -> None:
+    run = run_cli(kumosql_bin, ["schema", command])
+    assert run.returncode == 0, run.stderr
+    assert_same_document(kumosql.json_schema(command), run.stdout)
+
+
+# ---------------------------------------------------------------------------- errors
+
+ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    (
+        "missing-project",
+        "not_found",
+        lambda: kumosql.load_actions(FIXTURES / "no_such_project"),
+        ["actions", FIXTURES / "no_such_project"],
+    ),
+    (
+        "models-not-a-folder",
+        "not_readable",
+        lambda: kumosql.read_malloy(SCHEMA),
+        ["malloy", SCHEMA],
+    ),
+    (
+        "bad-schema-file",
+        "bad_schema_file",
+        lambda: kumosql.load_actions(DATAFORM, schema=BAD_SCHEMA),
+        ["actions", DATAFORM, "--schema", BAD_SCHEMA],
+    ),
+    (
+        "missing-schema-file",
+        "not_found",
+        lambda: kumosql.transforms(DATAFORM, schema=FIXTURES / "no_such_schema.json"),
+        ["transforms", DATAFORM, "--schema", FIXTURES / "no_such_schema.json"],
+    ),
+    (
+        "run-file-not-malloy",
+        "not_readable",
+        lambda: kumosql.serve(SCHEMA, "summary"),
+        ["serve", SCHEMA, "--target", "summary"],
+    ),
+    (
+        "blank-target",
+        "bad_arguments",
+        lambda: kumosql.serve(RUNS, "  "),
+        ["serve", RUNS, "--target", "  "],
+    ),
+    (
+        "profiles-not-profiles",
+        "bad_input",
+        lambda: kumosql.containment(SCHEMA, "a.b", "c.d"),
+        ["containment", SCHEMA, "a.b", "c.d"],
+    ),
+    (
+        "selector-matches-nothing",
+        "bad_arguments",
+        lambda: kumosql.containment(PROFILES, "nope.x", "regions.code"),
+        ["containment", PROFILES, "nope.x", "regions.code"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "kind,call", [(k, c) for _, k, c, _ in ERROR_CASES], ids=[n for n, _, _, _ in ERROR_CASES]
+)
+def test_input_errors_raise_kumosql_error(kind: str, call: Call) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        call()
+    assert caught.value.kind == kind
+    assert issubclass(type(caught.value), ValueError)
+    assert str(caught.value) == caught.value.message
+
+
+@pytest.mark.parametrize(
+    "call,args", [(c, a) for _, _, c, a in ERROR_CASES], ids=[n for n, _, _, _ in ERROR_CASES]
+)
+def test_errors_match_the_binary_error_document(
+    kumosql_bin: Path, call: Call, args: list[Any]
+) -> None:
+    run = run_cli(kumosql_bin, args)
+    assert run.returncode == 2
+    expected = json.loads(run.stdout.decode("utf-8"))["error"]
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        call()
+    assert (caught.value.kind, caught.value.message) == (expected["kind"], expected["message"])
+
+
+def test_resolve_fields_needs_a_path() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.resolve_fields(MALLOY, "orders", [])
+    assert caught.value.kind == "bad_arguments"
+
+
+def test_resolve_fields_rejects_a_single_string() -> None:
+    with pytest.raises(TypeError):
+        kumosql.resolve_fields(MALLOY, "orders", "regions.region_label")
+
+
+def test_unknown_schema_command() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.json_schema("nope")
+    assert caught.value.kind == "bad_arguments"
+    assert "nope" not in caught.value.message
+    for command in kumosql.COMMANDS:
+        assert command in caught.value.message
+
+
+def test_messages_name_files_only() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.load_actions(DATAFORM, schema=BAD_SCHEMA)
+    assert str(FIXTURES) not in caught.value.message
+    assert "bad_schema.json" in caught.value.message
+
+
+def test_error_pickles() -> None:
+    error = kumosql.KumoSQLError("not_found", "the models folder x does not exist")
+    copy = pickle.loads(pickle.dumps(error))
+    assert (copy.kind, copy.message, str(copy)) == (error.kind, error.message, str(error))
+
+
+def test_wrong_argument_type_is_a_type_error() -> None:
+    with pytest.raises(TypeError):
+        kumosql.load_actions(42)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------- paths, schemas
+
+
+def test_paths_accept_str_and_pathlib() -> None:
+    assert isinstance(DATAFORM, Path)
+    from_path = kumosql.transforms(DATAFORM, schema=SCHEMA)
+    from_str = kumosql.transforms(str(DATAFORM), schema=str(SCHEMA))
+    assert ordered(from_path) == ordered(from_str)
+    assert kumosql.serve(RUNS, "proj.core.summary", schema=SCHEMA) == kumosql.serve(
+        str(RUNS), "proj.core.summary", schema=str(SCHEMA)
+    )
+
+
+def test_paths_accept_any_path_like() -> None:
+    class Where:
+        def __init__(self, path: Path) -> None:
+            self.path = path
+
+        def __fspath__(self) -> str:
+            return str(self.path)
+
+    assert kumosql.read_malloy(Where(MALLOY)) == kumosql.read_malloy(MALLOY)
+
+
+def test_json_schema_returns_dicts() -> None:
+    assert kumosql.COMMANDS == (
+        "actions",
+        "malloy",
+        "malloy-resolve",
+        "transforms",
+        "serve",
+        "containment",
+        "error",
+    )
+    for command in kumosql.COMMANDS:
+        schema = kumosql.json_schema(command)
+        assert isinstance(schema, dict)
+        assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        assert schema["properties"]["schema"]["const"] == f"kumosql/{command}/v1"
+
+
+def test_documents_name_their_schema() -> None:
+    assert kumosql.load_actions(DATAFORM)["schema"] == "kumosql/actions/v1"
+    assert kumosql.read_malloy(MALLOY)["schema"] == "kumosql/malloy/v1"
+    doc = kumosql.containment(PROFILES, "sales.region_code", "regions.code")
+    assert list(doc)[:4] == ["schema", "kumosql_version", "a", "b"]
+    assert doc["status"] == "contained"
+
+
+def test_calls_run_from_several_threads() -> None:
+    expected = kumosql.transforms(DATAFORM, schema=SCHEMA)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: kumosql.transforms(DATAFORM, schema=SCHEMA), range(8)))
+    assert all(ordered(r) == ordered(expected) for r in results)
+
+
+# ---------------------------------------------------------------------------- versions
+
+
+def _cargo_version(manifest: Path, table: str) -> str:
+    text = manifest.read_text(encoding="utf-8")
+    section = re.search(
+        rf"^\[{re.escape(table)}\]\s*$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    assert section, f"{manifest} has no [{table}] table"
+    version = re.search(r'^version\s*=\s*"([^"]+)"', section.group(1), re.MULTILINE)
+    assert version, f"[{table}] of {manifest} has no version"
+    return version.group(1)
+
+
+def test_versions_match_the_workspace() -> None:
+    workspace = _cargo_version(REPO / "Cargo.toml", "workspace.package")
+    bindings = _cargo_version(BINDINGS / "Cargo.toml", "package")
+    assert bindings == workspace, "bump bindings/python/Cargo.toml with the workspace version"
+    assert kumosql.__version__ == workspace
+    assert importlib.metadata.version("kumosql") == workspace
