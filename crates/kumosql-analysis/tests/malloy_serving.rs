@@ -149,11 +149,13 @@ fn compiles_dimensions_measures_and_a_join_path() {
         "{sql}"
     );
     assert!(
-        sql.contains("SUM(base.amount) / COUNT(*) AS avg_amount"),
+        sql.contains("COALESCE(SUM(base.amount), 0) / COUNT(*) AS avg_amount"),
         "{sql}"
     );
     assert!(
-        sql.contains("SUM(CASE WHEN base.status = 'paid' THEN base.amount END) AS paid_revenue"),
+        sql.contains(
+            "COALESCE(SUM(CASE WHEN base.status = 'paid' THEN base.amount END), 0) AS paid_revenue"
+        ),
         "{sql}"
     );
     assert!(sql.contains("WHERE base.amount > 10"), "{sql}");
@@ -456,6 +458,11 @@ fn equivalence_proved_and_refuted() {
     let p = pipeline(&[
         (
             "same",
+            "SELECT status, COUNT(*) AS n, COALESCE(SUM(customer_id), 0) AS total FROM `proj.raw.orders` GROUP BY status",
+        ),
+        (
+            // NULL where every customer_id of a status is NULL; Malloy's sum gives 0 there
+            "plain_sum",
             "SELECT status, COUNT(*) AS n, SUM(customer_id) AS total FROM `proj.raw.orders` GROUP BY status",
         ),
         (
@@ -479,6 +486,10 @@ fn equivalence_proved_and_refuted() {
     let other = check(runs, "other", Some(&p), None, proving());
     let eq = other.equivalence.as_ref().unwrap();
     assert_eq!(eq.status, EquivalenceLevel::Refuted, "{eq:?}");
+
+    let plain = check(runs, "plain_sum", Some(&p), None, proving());
+    let eq = plain.equivalence.as_ref().unwrap();
+    assert_ne!(eq.status, EquivalenceLevel::Proved, "{eq:?}");
 
     // not requested: not run
     let quiet = check(runs, "same", Some(&p), None, ServingOptions::default());
@@ -602,7 +613,10 @@ fn count_forms_having_and_order_with_limit() {
     let sql = run.compiled_sql.as_deref().unwrap();
     assert!(sql.contains("COUNT(DISTINCT base.id) AS ids"), "{sql}");
     assert!(sql.contains("COUNT(*) AS `rows`"), "{sql}");
-    assert!(sql.contains("HAVING SUM(base.amount) > 100"), "{sql}");
+    assert!(
+        sql.contains("HAVING COALESCE(SUM(base.amount), 0) > 100"),
+        "{sql}"
+    );
     assert!(sql.ends_with("ORDER BY revenue DESC\nLIMIT 3"), "{sql}");
     assert_eq!(column(run, "ids").additivity, Some(Additivity::NonAdditive));
     assert_eq!(column(run, "rows").additivity, Some(Additivity::Additive));
@@ -611,4 +625,98 @@ fn count_forms_having_and_order_with_limit() {
         .as_deref()
         .unwrap()
         .contains("counts rows of a join"));
+}
+
+fn check_alone(text: &str) -> ServingReport {
+    check_serving(&ServingInput::new("alone.malloy", text.to_string(), "t"))
+}
+
+#[test]
+fn deeply_nested_expressions_are_unknown_not_a_crash() {
+    for e in [
+        format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000)),
+        format!("{}TRUE", "not ".repeat(20_000)),
+        format!("{}1", "- ".repeat(20_000)),
+    ] {
+        let r = check_alone(&format!(
+            "source: o is bigquery.table('p.d.o') extend {{\n}}\n\
+             run: o -> {{ group_by: k is {e}; aggregate: n is count() }}"
+        ));
+        assert_eq!(r.runs[0].status, RunStatus::Unknown);
+        assert!(r.runs[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("nests too deeply"));
+    }
+}
+
+#[test]
+fn a_cycle_between_definitions_is_unknown() {
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  dimension: a is b + 1\n  dimension: b is a + 1\n}\n\
+         run: o -> { group_by: a; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("refers to itself"));
+    // a definition reading its own name still reads the column
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  dimension: a is a + 1\n}\n\
+         run: o -> { group_by: a; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+}
+
+#[test]
+fn modulo_compiles_to_bigquery_mod() {
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n}\n\
+         run: o -> { group_by: k is a % 2; aggregate: n is count() }",
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("MOD(base.a, 2)"), "{sql}");
+    assert!(!sql.contains('%'), "{sql}");
+}
+
+#[test]
+fn coalesce_of_a_max_is_not_reaggregable() {
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n}\n\
+         run: o -> { group_by: s; aggregate: m is coalesce(x.max(), 0), t is coalesce(x.sum(), 0) }",
+    );
+    assert_eq!(
+        column(&r.runs[0], "m").additivity,
+        Some(Additivity::Unknown)
+    );
+    assert_eq!(
+        column(&r.runs[0], "t").additivity,
+        Some(Additivity::Additive)
+    );
+}
+
+#[test]
+fn renamed_fields_are_unknown_in_the_source_and_its_joins() {
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  rename: label is name\n}\n\
+         run: o -> { group_by: label; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0].reason.as_deref().unwrap().contains("rename"));
+    let r = check_alone(
+        "source: r is bigquery.table('p.d.r') extend {\n  primary_key: id\n  rename: label is name\n}\n\
+         source: r2 is r extend {\n}\n\
+         source: o is bigquery.table('p.d.o') extend {\n  join_one: r2 with rid\n}\n\
+         run: o -> { group_by: r2.label; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0].reason.as_deref().unwrap().contains("rename"));
 }

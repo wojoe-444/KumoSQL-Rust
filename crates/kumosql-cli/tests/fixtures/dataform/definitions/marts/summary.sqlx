@@ -9,7 +9,7 @@ config {
 }
 SELECT
   r.name AS region_name,
-  SUM(o.amount) AS revenue,
+  COALESCE(SUM(o.amount), 0) AS revenue,
   COUNT(*) AS order_count
 FROM ${ref("orders")} AS o
 LEFT JOIN ${ref("regions")} AS r ON o.region_id = r.id

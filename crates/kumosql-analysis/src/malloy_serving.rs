@@ -28,11 +28,14 @@
 //!   `agg { where: ... }`, literals, arithmetic, comparisons, `and`/`or`/`not`, `is null`,
 //!   simple `pick ... when ... else ...`, a few scalar functions and casts to `string`, `date`,
 //!   `timestamp` and `boolean`. `!=` and `not` keep Malloy's null handling
-//!   (`COALESCE(a != b, TRUE)`).
+//!   (`COALESCE(a != b, TRUE)`); a sum keeps Malloy's 0 for no values (`COALESCE(SUM(x), 0)`);
+//!   `%` is `MOD`.
 //!
 //! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements, `?`
 //! alternations and pattern matches, time truncation `.day`, time literals, `join_many` and
 //! `join_cross`, `sum`/`avg` across a join (Malloy computes those at the joined source's grain),
+//! `rename:`, `accept:` and `except:` in the source or a joined source, definitions that refer to
+//! each other in a cycle,
 //! `limit` without `order_by` (Malloy's default ordering)) makes that run `unknown` with the
 //! reason; the rest of the report is still produced. `join_one` joins are read as many-to-one on
 //! the joined source's key, as Malloy assumes; that assumption is listed in the report.
@@ -77,6 +80,8 @@ use crate::table_profile::{profile_query, DeclaredGrains};
 pub const MAX_FILES: usize = 200;
 /// How deep field references may expand.
 const MAX_DEPTH: usize = 32;
+/// How deep one expression may nest (brackets, `not`, `-`, filters) before it is not read.
+const MAX_PARSE_DEPTH: usize = 128;
 
 // ================================================================================ public types
 
@@ -717,6 +722,8 @@ struct SourceExtra {
     extends: Option<String>,
     joins: Vec<JoinDef>,
     views: Vec<(String, Vec<Tok>)>,
+    /// Properties that change which names the source has, which this module does not apply.
+    unread: Vec<String>,
 }
 
 /// A source, inheritance resolved.
@@ -834,6 +841,9 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
                         }
                     }
                 }
+                "rename" | "accept" | "except" => extra.unread.push(format!(
+                    "`{keyword}:` is not applied by the serving compiler"
+                )),
                 "view" | "query" => {
                     let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
                     let marks: Vec<usize> = (0..body.len())
@@ -1063,6 +1073,11 @@ fn build_model(input: &ServingInput<'_>) -> Model {
             for (v, toks) in &e.views {
                 src.views.insert(v.clone(), toks.clone());
             }
+            for u in &e.unread {
+                if !src.unknown.contains(u) {
+                    src.unknown.push(u.clone());
+                }
+            }
         }
         model.sources.insert(name.clone(), Rc::new(src));
     }
@@ -1155,6 +1170,8 @@ const TIME_PARTS: [&str; 8] = [
 struct Parser<'t> {
     toks: &'t [Tok],
     pos: usize,
+    /// Nesting so far, counted across the parsers of nested parts.
+    depth: usize,
 }
 
 type PResult<T> = Result<T, String>;
@@ -1180,7 +1197,15 @@ impl<'t> Parser<'t> {
     }
 
     fn whole(toks: &'t [Tok]) -> PResult<MExpr> {
-        let mut p = Parser { toks, pos: 0 };
+        Parser::whole_at(toks, 0)
+    }
+
+    fn whole_at(toks: &'t [Tok], depth: usize) -> PResult<MExpr> {
+        let mut p = Parser {
+            toks,
+            pos: 0,
+            depth,
+        };
         let e = p.expr(0)?;
         match p.peek() {
             None => Ok(e),
@@ -1217,6 +1242,16 @@ impl<'t> Parser<'t> {
     }
 
     fn expr(&mut self, min: u8) -> PResult<MExpr> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err("an expression nests too deeply".into());
+        }
+        self.depth += 1;
+        let out = self.expr_inner(min);
+        self.depth -= 1;
+        out
+    }
+
+    fn expr_inner(&mut self, min: u8) -> PResult<MExpr> {
         let mut left = self.prefix()?;
         while let Some(t) = self.peek() {
             if t.is("::") {
@@ -1367,7 +1402,7 @@ impl<'t> Parser<'t> {
                 return Err("a filtered expression with something other than `where:`".into());
             }
             for item in split_items(&body) {
-                conditions.push(Parser::whole(&item)?);
+                conditions.push(Parser::whole_at(&item, self.depth + 1)?);
             }
         }
         if conditions.is_empty() {
@@ -1393,7 +1428,7 @@ impl<'t> Parser<'t> {
             let arg = if body.is_empty() {
                 None
             } else {
-                Some(Box::new(Parser::whole(body)?))
+                Some(Box::new(Parser::whole_at(body, self.depth + 1)?))
             };
             if func == AggFn::Count && arg.is_some() {
                 // count(x) counts distinct values in Malloy, like count(distinct x)
@@ -1433,7 +1468,7 @@ impl<'t> Parser<'t> {
             let mut start = 0;
             for i in 0..=inner.len() {
                 if i == inner.len() || (d[i] == 0 && inner[i].is(",")) {
-                    args.push(Parser::whole(&inner[start..i])?);
+                    args.push(Parser::whole_at(&inner[start..i], self.depth + 1)?);
                     start = i + 1;
                 }
             }
@@ -1611,6 +1646,8 @@ impl Ir {
             Ir::Bin(op, a, b) if op == "!=" => {
                 format!("COALESCE({} != {}, TRUE)", wrap(a), wrap(b))
             }
+            // BigQuery has no `%` operator
+            Ir::Bin(op, a, b) if op == "%" => format!("MOD({}, {})", a.sql(), b.sql()),
             Ir::Bin(op, a, b) => format!("{} {op} {}", wrap(a), wrap(b)),
             Ir::IsNull(e, negated) => {
                 format!("{} IS {}NULL", wrap(e), if *negated { "NOT " } else { "" })
@@ -1627,11 +1664,17 @@ impl Ir {
                     (Some(a), None) => a.sql(),
                     (Some(a), Some(f)) => format!("CASE WHEN {} THEN {} END", f.sql(), a.sql()),
                 };
-                format!(
+                let agg = format!(
                     "{}({}{inner})",
                     func.sql(),
                     if *distinct { "DISTINCT " } else { "" }
-                )
+                );
+                // Malloy's sum of no values is 0, not NULL
+                if *func == AggFn::Sum {
+                    format!("COALESCE({agg}, 0)")
+                } else {
+                    agg
+                }
             }
             Ir::Func(name, args) => format!(
                 "{name}({})",
@@ -1758,9 +1801,13 @@ impl Ir {
                 }
             }
             Ir::Func(name, args) if name == "COALESCE" || name == "IFNULL" => {
-                // COALESCE(SUM(x), 0) sums like SUM(x)
+                // COALESCE(SUM(x), 0) sums like SUM(x); COALESCE(MAX(x), 0) is no longer the
+                // max of maxes (a 0 from an empty part outranks negative values)
                 match args.as_slice() {
-                    [a, Ir::Lit(zero, _)] if zero == "0" && a.has_agg() => a.additivity(),
+                    [a, Ir::Lit(zero, _)] if zero == "0" && a.has_agg() => match a.additivity() {
+                        Additivity::Reaggregable => Additivity::Unknown,
+                        other => other,
+                    },
                     _ => Additivity::Unknown,
                 }
             }
@@ -1900,7 +1947,8 @@ struct Compiler<'m> {
     state: BTreeMap<String, JoinState>,
     scopes: BTreeMap<String, Scope>,
     many: bool,
-    expanding: BTreeSet<(String, String)>,
+    /// The fields being expanded, innermost last.
+    expanding: Vec<(String, String)>,
     assumptions: BTreeSet<String>,
     /// Join tables and the keys Malloy assumes unique in them.
     keys: BTreeMap<String, Vec<String>>,
@@ -1928,7 +1976,7 @@ impl<'m> Compiler<'m> {
             state: BTreeMap::new(),
             scopes: BTreeMap::new(),
             many: false,
-            expanding: BTreeSet::new(),
+            expanding: Vec::new(),
             assumptions: BTreeSet::new(),
             keys: BTreeMap::new(),
             tables,
@@ -1987,14 +2035,18 @@ impl<'m> Compiler<'m> {
         if path.len() == 1 {
             let key = (scope.alias.clone(), first.to_ascii_lowercase());
             if let Some((_, text)) = scope.src.fields.get(&key.1) {
-                if !self.expanding.contains(&key) {
+                // A definition reading its own name reads the column; a longer cycle is an error.
+                if self.expanding.last() != Some(&key) {
+                    if self.expanding.contains(&key) {
+                        return Err(format!("the definition of `{first}` refers to itself"));
+                    }
                     let tokens = lex(text)
                         .map_err(|_| format!("the definition of `{first}` could not be read"))?;
                     let parsed = Parser::whole(&tokens)
                         .map_err(|e| format!("in the definition of `{first}`: {e}"))?;
-                    self.expanding.insert(key.clone());
+                    self.expanding.push(key);
                     let out = self.expr(scope, &parsed, depth + 1);
-                    self.expanding.remove(&key);
+                    self.expanding.pop();
                     return out;
                 }
             }
@@ -2054,6 +2106,12 @@ impl<'m> Compiler<'m> {
         let Some(table) = src.table.clone() else {
             return Err(format!("the table of join `{}` is unknown", join.alias));
         };
+        if let Some(u) = src.unknown.first() {
+            return Err(format!(
+                "join `{}` reads source {}: {u}",
+                join.alias, src.name
+            ));
+        }
         if !src.filters.is_empty() {
             return Err(format!(
                 "join `{}` reads a source with `where:` filters; where Malloy applies them is not modelled",
