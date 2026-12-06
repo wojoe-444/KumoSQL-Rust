@@ -273,3 +273,44 @@ fn local_profiles_record_complete_value_sets() {
     let back = DataProfile::from_json(&ps.to_json()).unwrap();
     assert_eq!(back, ps);
 }
+
+#[test]
+fn a_complete_list_with_a_shortened_value_is_not_complete() {
+    // a value over the profile's text limit that ends in an ellipsis may have been cut: the list
+    // no longer shows the column's whole value set
+    let long = format!("{}…", "x".repeat(250));
+    let a = with_values(
+        column("region", "STRING", "string"),
+        &["EU", long.as_str()],
+        true,
+    );
+    let b = with_values(column("code", "STRING", "string"), &["EU", "US"], true);
+    let c = check_containment(&a, &b);
+    assert_eq!(c.status, ContainmentStatus::Unknown, "{c:?}");
+    let full = "x".repeat(260);
+    let a = with_values(
+        column("region", "STRING", "string"),
+        &["EU", full.as_str()],
+        true,
+    );
+    let b = with_values(
+        column("code", "STRING", "string"),
+        &["EU", long.as_str()],
+        true,
+    );
+    let c = check_containment(&a, &b);
+    assert_eq!(c.status, ContainmentStatus::Unknown, "{c:?}");
+}
+
+#[test]
+fn temporal_values_of_an_unknown_type_are_not_compared() {
+    let a = with_values(column("day", "", "temporal"), &["2024-01-01"], true);
+    let b = with_values(
+        column("ts", "TIMESTAMP", "temporal"),
+        &["2024-01-01 00:00:00+00"],
+        true,
+    );
+    let c = check_containment(&a, &b);
+    assert_eq!(c.status, ContainmentStatus::Unknown, "{c:?}");
+    assert_eq!(c.comparison, "none");
+}

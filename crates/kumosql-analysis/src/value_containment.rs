@@ -120,7 +120,11 @@ impl ValueSet {
         for t in &column.top_values {
             add(&t.value);
         }
-        let explicit = column.values_complete && column.values.is_some();
+        // A listed value that may have been shortened is not used, so the list is no longer the
+        // whole set.
+        let explicit = column.values_complete
+            && column.values.is_some()
+            && column.values.iter().flatten().all(|v| !possibly_cut(v));
         let approximate = profile.is_some_and(|p| p.approximate_distinct);
         let distinct = if approximate { None } else { column.distinct };
         let inferred = profile.is_some_and(|p| {
@@ -193,7 +197,11 @@ fn comparison_of(a: &ValueSet, b: &ValueSet) -> Result<&'static str, String> {
     match a.kind.as_str() {
         "numeric" => Ok("number"),
         "boolean" => Ok("boolean"),
-        "temporal" if !a.type_name.is_empty() && a.type_name != b.type_name => Err(format!(
+        "temporal" if a.type_name.is_empty() || b.type_name.is_empty() => Err(
+            "a temporal column without a type: DATE, DATETIME and TIMESTAMP values are not compared as text"
+                .into(),
+        ),
+        "temporal" if a.type_name != b.type_name => Err(format!(
             "A is {} and B is {}: their values only meet through a cast",
             a.type_name, b.type_name
         )),
