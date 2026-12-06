@@ -246,6 +246,32 @@ fn transforms_summarises_tables() {
 }
 
 #[test]
+fn deeply_nested_sql_prints_a_document_instead_of_overflowing_the_stack() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("deep_expression_project");
+    let definitions = dir.join("definitions");
+    std::fs::create_dir_all(&definitions).unwrap();
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: p\ndefaultDataset: d\n",
+    )
+    .unwrap();
+    std::fs::write(
+        definitions.join("t.sqlx"),
+        "config { type: \"declaration\", name: \"t\" }\n",
+    )
+    .unwrap();
+    let sum = vec!["a"; 1500].join(" + ");
+    std::fs::write(
+        definitions.join("m.sqlx"),
+        format!("config {{ type: \"table\" }}\nSELECT {sum} AS x FROM ${{ref(\"t\")}}\n"),
+    )
+    .unwrap();
+    let run = kumosql(&["transforms", &dir.to_string_lossy()]);
+    compact(&run);
+    checked(&run, "transforms");
+}
+
+#[test]
 fn serve_checks_runs_against_a_project_target() {
     let run = kumosql(&[
         "serve",

@@ -649,10 +649,30 @@ impl Output {
     }
 }
 
+/// The stack of the thread a request runs on. The SQL parsers and the lineage walk recurse once
+/// per level of expression nesting, so a long `a + b + ...` chain needs far more than a main
+/// thread's stack (1 MiB on Windows); a stack overflow aborts the process with no document. Only
+/// the pages used are committed.
+const RUN_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 /// Run one request. Never panics: a panic inside an analysis becomes an `internal` error
 /// document (install a quiet panic hook to keep its message off stderr).
+///
+/// The request runs on its own thread with a large stack ([`RUN_STACK_BYTES`]), so deeply
+/// nested input does not overflow the caller's stack.
 pub fn run(request: &Request, pretty: bool) -> Output {
-    match catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty))) {
+    let guarded = || catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty)));
+    let result = std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .stack_size(RUN_STACK_BYTES)
+            .spawn_scoped(scope, guarded)
+        {
+            Ok(handle) => handle.join().unwrap_or_else(Err),
+            // No thread could be started: run on this one.
+            Err(_) => guarded(),
+        }
+    });
+    match result {
         Ok(output) => output,
         Err(_) => Output::error(
             &CliError::internal("the analysis stopped unexpectedly (a bug in kumosql)"),
