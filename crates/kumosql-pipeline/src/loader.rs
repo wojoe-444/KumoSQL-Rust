@@ -324,6 +324,7 @@ struct Project<'a> {
     renamed: HashMap<Target, Target>,
     book: ColumnBook,
     source_keys: BTreeMap<String, Vec<Vec<String>>>,
+    source_paths: BTreeMap<String, String>,
     computed_identities: bool,
     incomplete_js: bool,
     reads_output: Vec<(String, Target)>,
@@ -495,6 +496,8 @@ impl Project<'_> {
         if declaration {
             if !computed.contains(&"name") {
                 self.sources.insert(target.key(), target.clone());
+                self.source_paths
+                    .insert(target.key(), relative.replace('\\', "/"));
                 let docs = config
                     .raw
                     .get("columns")
@@ -682,6 +685,16 @@ impl Project<'_> {
         model.require_partition_filter = config.bigquery.require_partition_filter;
         model.non_null = config.assertions.non_null.clone();
         model.unique_keys = unique_keys;
+        let mut asserted_keys: Vec<Vec<String>> = Vec::new();
+        for k in std::iter::once(config.assertions.unique_key.clone())
+            .chain(config.assertions.unique_keys.iter().cloned())
+        {
+            if !k.is_empty() && !asserted_keys.contains(&k) {
+                asserted_keys.push(k);
+            }
+        }
+        model.assertion_unique_keys = asserted_keys;
+        model.row_conditions = config.assertions.row_conditions.clone();
         model.columns_doc = columns_doc;
         model.config_reads = config_reads;
         model.config_reads_unread = config_reads_unread;
@@ -767,9 +780,10 @@ fn config_column_reads(config: &SqlxConfig) -> (Vec<String>, Vec<String>) {
         .computed
         .iter()
         .filter(|k| {
-            reading
-                .iter()
-                .any(|r| k.as_str() == *r || k.ends_with(&format!(".{r}")))
+            k.as_str() == "assertions"
+                || reading
+                    .iter()
+                    .any(|r| k.as_str() == *r || k.ends_with(&format!(".{r}")))
         })
         .cloned()
         .collect();
@@ -888,6 +902,7 @@ fn build(
         renamed: HashMap::new(),
         book: ColumnBook::default(),
         source_keys: BTreeMap::new(),
+        source_paths: BTreeMap::new(),
         computed_identities: false,
         incomplete_js: false,
         reads_output: Vec::new(),
@@ -1105,6 +1120,7 @@ fn build(
         column_doc_sources: project.book.sources,
         column_doc_unread: project.book.unread,
         source_unique_keys: project.source_keys,
+        source_paths: project.source_paths,
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
         ..Pipeline::default()
     };
@@ -1300,6 +1316,8 @@ pub fn load_compiled_graph_value(
                 .unwrap_or(&empty);
             model.non_null = strings(asserted.get("nonNull"));
             model.unique_keys = member_keys(asserted);
+            model.assertion_unique_keys = model.unique_keys.clone();
+            model.row_conditions = strings(asserted.get("rowConditions"));
             // The merge key of an incremental table, kept as this crate has always read it.
             let top_key = strings(map.get("uniqueKey"));
             if !top_key.is_empty() && !model.unique_keys.contains(&top_key) {
@@ -1383,6 +1401,7 @@ pub fn load_compiled_graph_value(
     }
     let mut sources = BTreeMap::new();
     let mut source_keys: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    let mut source_paths: BTreeMap<String, String> = BTreeMap::new();
     for (index, item) in root
         .get("declarations")
         .and_then(Value::as_array)
@@ -1403,6 +1422,9 @@ pub fn load_compiled_graph_value(
                     if !keys.is_empty() {
                         source_keys.insert(target.key(), keys);
                     }
+                }
+                if let Some(file) = item.get("fileName").and_then(Value::as_str) {
+                    source_paths.insert(target.key(), file.replace('\\', "/"));
                 }
                 sources.insert(target.key(), target);
             }
@@ -1441,6 +1463,7 @@ pub fn load_compiled_graph_value(
         column_doc_sources: book.sources,
         column_doc_unread: book.unread,
         source_unique_keys: source_keys,
+        source_paths,
         limits: LineageLimits::from_env(),
         ..Pipeline::default()
     };

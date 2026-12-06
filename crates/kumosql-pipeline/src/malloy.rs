@@ -119,6 +119,12 @@ pub struct MalloyJoin {
     pub source: Option<String>,
     /// Columns read from the joined side.
     pub columns: Vec<String>,
+    /// Every column the `on`/`with` condition reads, as written (`customer_id`, `c.id`), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_columns: Vec<String>,
+    /// The ancestor source that defines the join; `None` for the source's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<String>,
 }
 
 /// One Malloy source.
@@ -142,6 +148,10 @@ pub struct MalloySource {
     /// The source's `where:` conditions as written, inherited ones first.
     #[serde(default)]
     pub filters: Vec<String>,
+    /// The query of a source built from `conn.sql("...")` (or inherited from one), as written.
+    /// Never serialized: a query may be confidential.
+    #[serde(skip)]
+    pub sql: Option<String>,
 }
 
 /// One `dimension:` or `measure:` definition of a source.
@@ -153,6 +163,9 @@ pub struct MalloyField {
     /// The expression as written, on one line, comments removed.
     pub expression: String,
     pub line: usize,
+    /// The ancestor source that defines the field; `None` for the source's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_from: Option<String>,
 }
 
 /// The sources of a file and what could not be read.
@@ -288,6 +301,7 @@ struct Raw {
     unknown: Vec<String>,
     fields: Vec<MalloyField>,
     filters: Vec<String>,
+    sql: Option<String>,
 }
 
 /// The sources of one Malloy text. `known` holds sources of other files this one may extend.
@@ -395,6 +409,22 @@ pub(crate) fn base(head: &[Token]) -> (&'static str, String) {
     )
 }
 
+/// The query of a head that is only `conn.sql("...")` (or `sql("...")`).
+fn sql_text(head: &[Token]) -> Option<String> {
+    let i = head.iter().position(|t| t.is("sql"))?;
+    let call = head.get(i + 1..)?;
+    let leading_ok =
+        head[..i].iter().all(|t| t.kind == "word" || t.is(".")) && (i == 0 || head[i - 1].is("."));
+    match call {
+        [open, text, close]
+            if leading_ok && open.is("(") && text.kind == "string" && close.is(")") =>
+        {
+            Some(text.text.clone())
+        }
+        _ => None,
+    }
+}
+
 fn read_source(
     tokens: &[Token],
     line: usize,
@@ -421,7 +451,10 @@ fn read_source(
         })
         .cloned()
         .collect();
-    let mut entry = Raw::default();
+    let mut entry = Raw {
+        sql: sql_text(&head),
+        ..Raw::default()
+    };
     match base(&head) {
         ("table", path) => entry.table = Some(path),
         ("source", parent) => entry.extends = Some(parent),
@@ -566,12 +599,44 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
         }
     }
     join.columns = joined.into_iter().collect();
+    join.on_columns = condition_paths(condition);
     for w in references(condition) {
         if Some(w.as_str()) != name {
             entry.columns.insert(w);
         }
     }
     join
+}
+
+/// Every column path a join condition reads, as written (`customer_id`, `c.id`), sorted and
+/// without repeats: names and dotted names that are not keywords, function calls or method calls.
+fn condition_paths(condition: &[Token]) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    let mut i = 0;
+    while i < condition.len() {
+        let t = &condition[i];
+        let after_dot = i > 0 && condition[i - 1].is(".");
+        if t.kind != "word" || after_dot {
+            i += 1;
+            continue;
+        }
+        let mut parts = vec![t.text.clone()];
+        let mut j = i + 1;
+        while j + 1 < condition.len() && condition[j].is(".") && condition[j + 1].kind == "word" {
+            parts.push(condition[j + 1].text.clone());
+            j += 2;
+        }
+        // `amount.sum()`: the last part is a method, not a column
+        if condition.get(j).is_some_and(|n| n.is("(")) {
+            parts.pop();
+        }
+        let keyword = parts.len() == 1 && WORDS.contains(&parts[0].to_lowercase().as_str());
+        if !parts.is_empty() && !keyword {
+            found.insert(parts.join("."));
+        }
+        i = j;
+    }
+    found.into_iter().collect()
 }
 
 /// The text between two offsets on one line: comments gone, runs of white space one space, a
@@ -636,6 +701,7 @@ fn record_texts(
             name: body[m].text.clone(),
             expression: written(source, body[m + 1].end, end),
             line: body[m].line,
+            inherited_from: None,
         });
     }
 }
@@ -743,6 +809,7 @@ fn resolve(
     let mut reasons = entry.unknown.clone();
     let mut fields = entry.fields.clone();
     let mut filters = entry.filters.clone();
+    let mut sql = entry.sql.clone();
     if let Some(parent_name) = &entry.extends {
         let mut next_trail = trail.clone();
         next_trail.insert(name.to_string());
@@ -766,6 +833,9 @@ fn resolve(
             Some(parent) => {
                 if table.is_none() {
                     table = parent.table.clone();
+                    if sql.is_none() {
+                        sql = parent.sql.clone();
+                    }
                 }
                 if primary.is_none() {
                     primary = parent.primary_key.clone();
@@ -774,7 +844,15 @@ fn resolve(
                 columns.retain(|c| !inherited.contains(c) || entry.self_read.contains(c));
                 columns.extend(parent.columns.iter().cloned());
                 defines.extend(inherited);
-                let mut all = parent.joins.clone();
+                let mut all: Vec<MalloyJoin> = parent
+                    .joins
+                    .iter()
+                    .cloned()
+                    .map(|mut j| {
+                        j.inherited_from.get_or_insert_with(|| parent_name.clone());
+                        j
+                    })
+                    .collect();
                 all.extend(joins);
                 joins = all;
                 let own: BTreeSet<String> = fields.iter().map(|f| f.name.clone()).collect();
@@ -783,6 +861,10 @@ fn resolve(
                     .iter()
                     .filter(|f| !own.contains(&f.name))
                     .cloned()
+                    .map(|mut f| {
+                        f.inherited_from.get_or_insert_with(|| parent_name.clone());
+                        f
+                    })
                     .collect();
                 inherited_fields.extend(fields);
                 fields = inherited_fields;
@@ -838,6 +920,7 @@ fn resolve(
         defines: defines.into_iter().collect(),
         fields,
         filters,
+        sql,
     };
     done.insert(name.to_string(), source.clone());
     source
@@ -927,6 +1010,31 @@ source: customers is bigquery.table('shop:ds.customers') extend { primary_key: i
             .map(|k| (k.table.as_str(), k.column.as_str()))
             .collect();
         assert_eq!(pairs, [("ds.orders", "order_id"), ("ds.customers", "id")]);
+    }
+
+    #[test]
+    fn join_conditions_ancestors_and_sql_text() {
+        let text = r#"
+source: a is bigquery.table('ds.a') extend {
+  join_one: c is bigquery.table('ds.c') on c.id = c_id and upper(c.kind) = 'X'
+  dimension: d is x
+}
+source: b is a extend { measure: m is count() }
+source: q is bigquery.sql("SELECT 1 AS one")
+source: q2 is q extend { where: one > 0 }
+"#;
+        let read = read_malloy(text, &BTreeMap::new());
+        let a = &read.sources[0];
+        assert_eq!(a.joins[0].on_columns, ["c.id", "c.kind", "c_id"]);
+        assert_eq!(a.joins[0].inherited_from, None);
+        let b = &read.sources[1];
+        assert_eq!(b.joins[0].inherited_from.as_deref(), Some("a"));
+        assert_eq!(b.fields[0].inherited_from.as_deref(), Some("a"));
+        assert_eq!(b.fields[1].inherited_from, None);
+        assert_eq!(read.sources[2].sql.as_deref(), Some("SELECT 1 AS one"));
+        assert_eq!(read.sources[3].sql.as_deref(), Some("SELECT 1 AS one"));
+        // the query text is never serialized
+        assert!(!serde_json::to_string(&read).unwrap().contains("SELECT"));
     }
 
     #[test]
