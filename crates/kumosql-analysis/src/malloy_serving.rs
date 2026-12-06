@@ -1990,8 +1990,13 @@ impl<'m> Compiler<'m> {
             None => None,
             Some(fields) => {
                 let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+                // A repeated record anywhere on the path needs nesting too, not only at its end.
+                let repeated_prefix = (1..refs.len()).any(|n| {
+                    kumosql_pipeline::schema_file::walk(fields, &refs[..n])
+                        .is_ok_and(|f| f.is_repeated())
+                });
                 match kumosql_pipeline::schema_file::walk(fields, &refs) {
-                    Ok(f) if f.is_repeated() => {
+                    Ok(f) if f.is_repeated() || repeated_prefix => {
                         return Err(format!(
                         "`{}` is a repeated field; reading it needs nesting, which is not compiled",
                         path.join(".")

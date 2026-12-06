@@ -720,3 +720,47 @@ fn renamed_fields_are_unknown_in_the_source_and_its_joins() {
     assert_eq!(r.runs[0].status, RunStatus::Unknown);
     assert!(r.runs[0].reason.as_deref().unwrap().contains("rename"));
 }
+
+#[test]
+fn a_path_through_a_repeated_record_is_unknown() {
+    let rec = |name: &str, mode: Option<&str>, fields: Vec<SchemaField>| SchemaField {
+        name: name.into(),
+        field_type: Some("RECORD".into()),
+        mode: mode.map(str::to_string),
+        fields,
+    };
+    let schema = SchemaFile::from_tables([(
+        "p.d.o".to_string(),
+        vec![
+            field("id", "INT64"),
+            rec(
+                "a",
+                None,
+                vec![rec("b", Some("REPEATED"), vec![field("c", "STRING")])],
+            ),
+            rec("d", None, vec![field("e", "STRING")]),
+        ],
+    )]);
+    let mut input = ServingInput::new(
+        "o.malloy",
+        "source: o is bigquery.table('p.d.o') extend {\n}\n\
+         run: o -> { group_by: a.b.c; aggregate: n is count() }\n\
+         run: o -> { group_by: d.e; aggregate: n is count() }"
+            .to_string(),
+        "t",
+    );
+    input.schema = Some(&schema);
+    let r = check_serving(&input);
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("repeated field"));
+    assert_eq!(
+        r.runs[1].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[1].reason
+    );
+}
