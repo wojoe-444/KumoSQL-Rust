@@ -199,6 +199,13 @@ pub struct Model {
     pub non_null: Vec<String>,
     /// `uniqueKey`, `assertions: {uniqueKey, uniqueKeys}`.
     pub unique_keys: Vec<Vec<String>>,
+    /// `assertions: {uniqueKey, uniqueKeys}` alone: [`Model::unique_keys`] without the merge
+    /// `uniqueKey` of an incremental table.
+    #[serde(default)]
+    pub assertion_unique_keys: Vec<Vec<String>>,
+    /// `assertions: {rowConditions}`, each condition as written.
+    #[serde(default)]
+    pub row_conditions: Vec<String>,
     /// Declared column docs from the config's `columns` block.
     pub columns_doc: ColumnDocs,
     /// Lower-case words of config values that read the table's own columns (assertions,
@@ -251,6 +258,8 @@ impl Model {
             cluster_by: Vec::new(),
             non_null: Vec::new(),
             unique_keys: Vec::new(),
+            assertion_unique_keys: Vec::new(),
+            row_conditions: Vec::new(),
             columns_doc: ColumnDocs::new(),
             config_reads: Vec::new(),
             config_reads_unread: Vec::new(),
