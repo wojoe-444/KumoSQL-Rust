@@ -237,35 +237,36 @@ pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
     let mut index = 0;
     while index < size {
         let c = bytes[index];
-        if sql[index..].starts_with("${") {
+        // bytes, not `&sql[index..]`: `index` may stand inside a multi-byte character
+        let rest = &bytes[index..];
+        if rest.starts_with(b"${") {
             match find_interpolation_end(sql, index) {
                 Ok(end) => index = end + 1,
                 Err(_) => return spans,
             }
-        } else if sql[index..].starts_with("--") {
+        } else if rest.starts_with(b"--") {
             let mut end = index;
             while end < size && bytes[end] != b'\r' && bytes[end] != b'\n' {
                 end += 1;
             }
             spans.push((index, end));
             index = end;
-        } else if sql[index..].starts_with("/*") {
+        } else if rest.starts_with(b"/*") {
             let end = sql[index + 2..]
                 .find("*/")
                 .map_or(size, |e| index + 2 + e + 2);
             spans.push((index, end));
             index = end;
         } else if c == b'\'' || c == b'"' || c == b'`' {
-            let triple = &sql[index..(index + 3).min(size)];
-            let quote: &str = if triple == "'''" || triple == "\"\"\"" {
+            let triple = &bytes[index..(index + 3).min(size)];
+            let quote: &[u8] = if triple == b"'''" || triple == b"\"\"\"" {
                 triple
             } else {
-                &sql[index..index + 1]
+                &bytes[index..index + 1]
             };
-            let quote = quote.to_string();
             index += quote.len();
-            while index < size && !sql[index..].starts_with(quote.as_str()) {
-                if sql[index..].starts_with("${") {
+            while index < size && !bytes[index..].starts_with(quote) {
+                if bytes[index..].starts_with(b"${") {
                     match find_interpolation_end(sql, index) {
                         Ok(end) => {
                             index = end + 1;
@@ -1320,6 +1321,15 @@ mod tests {
             defuse_comment_templates("-- ${x}\nSELECT ${y}"),
             "-- $ {x}\nSELECT ${y}"
         );
+    }
+
+    #[test]
+    fn comment_spans_step_over_multibyte_characters() {
+        let sql = "SELECT '\u{20ac}', \"caf\u{e9}\", `na\u{ef}ve`, \u{e9}t\u{e9} # \u{e9}\n-- \u{e9}\n'\\\u{e9}' /* \u{20ac} */ '''\u{20ac}'''";
+        let spans = sql_comment_spans(sql);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&sql[spans[0].0..spans[0].1], "-- \u{e9}");
+        assert_eq!(&sql[spans[1].0..spans[1].1], "/* \u{20ac} */");
     }
 
     #[test]

@@ -220,3 +220,29 @@ fn json_shape_and_determinism() {
     let pipeline = load_from_files(&files, None).unwrap();
     assert_eq!(action_records(&pipeline), first);
 }
+
+#[test]
+fn text_beyond_ascii_is_read_without_a_panic() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "definitions/src.sqlx",
+        r#"config { type: "declaration", name: "src" }"#,
+    );
+    let path = dir.path().join("definitions/latin.sqlx");
+    fs::write(
+        &path,
+        b"config { type: \"table\" }\nSELECT \xff\xfe caf\xe9 FROM ${ref(\"src\")}\n",
+    )
+    .unwrap();
+    write(
+        dir.path(),
+        "definitions/labels.sqlx",
+        "config { type: \"view\" }\nSELECT 'caf\u{e9} \u{65e5}\u{672c}' AS label, x FROM ${ref(\"src\")} -- \u{fc}\n",
+    );
+    let report = load_actions(dir.path()).unwrap();
+    for name in ["latin", "labels"] {
+        let action = report.actions.iter().find(|a| a.name == name);
+        assert_eq!(action.map(|a| a.refs.len()), Some(1), "{name}: {report:?}");
+    }
+}

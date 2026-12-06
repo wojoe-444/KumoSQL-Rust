@@ -261,10 +261,15 @@ fn unescape_js(body: &str) -> String {
 
 // ------------------------------------------------------------------------ parsing
 
+/// The deepest nesting of arrays and objects read as a literal; deeper text is an expression.
+const MAX_LITERAL_DEPTH: usize = 64;
+
 struct JsParser<'a> {
     text: &'a str,
     pos: usize,
     lenient: bool,
+    /// How many values are being read, one inside the other.
+    depth: usize,
 }
 
 impl<'a> JsParser<'a> {
@@ -326,6 +331,17 @@ impl<'a> JsParser<'a> {
     }
 
     fn value(&mut self) -> Option<JsValue> {
+        // values are read recursively: refuse nesting that would exhaust the stack
+        if self.depth >= MAX_LITERAL_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let value = self.value_at_depth();
+        self.depth -= 1;
+        value
+    }
+
+    fn value_at_depth(&mut self) -> Option<JsValue> {
         self.skip_trivia();
         let start = self.pos;
         let literal = self.literal();
@@ -463,6 +479,7 @@ pub fn parse_literal(text: &str, index: usize) -> Option<(JsValue, usize)> {
         text,
         pos: index,
         lenient: false,
+        depth: 0,
     };
     let value = parser.value()?;
     Some((value, parser.pos))
@@ -487,6 +504,7 @@ pub fn parse_lenient(text: &str, index: usize) -> Option<(JsValue, usize)> {
         text,
         pos: index,
         lenient: true,
+        depth: 0,
     };
     let value = parser.value()?;
     Some((value, parser.pos))
@@ -924,6 +942,20 @@ mod tests {
 
     fn s(v: &str) -> JsValue {
         JsValue::String(v.into())
+    }
+
+    #[test]
+    fn deep_nesting_is_an_expression_not_a_stack_overflow() {
+        let deep = format!("{{ tags: {}{} }}", "[".repeat(50_000), "]".repeat(50_000));
+        let (value, end) = parse_lenient(&deep, 0).unwrap();
+        assert_eq!(end, deep.len());
+        let JsValue::Object(map) = value else {
+            panic!("not an object")
+        };
+        assert!(matches!(map["tags"], JsValue::Array(_)));
+        assert!(parse_literal(&deep, 0).is_none());
+        let shallow = format!("{}1{}", "[".repeat(10), "]".repeat(10));
+        assert!(parse_literal(&shallow, 0).is_some());
     }
 
     #[test]
