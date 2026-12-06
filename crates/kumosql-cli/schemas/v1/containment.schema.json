@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/containment.schema.json",
+  "title": "kumosql containment",
+  "description": "Whether every value of column A appears in column B, read from saved data profiles.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "a", "b", "status", "reason", "missing_examples", "nulls_in_a", "comparison", "a_values", "b_values"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/containment/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "a": { "description": "Column A as given.", "type": "string" },
+    "b": { "description": "Column B as given.", "type": "string" },
+    "status": { "enum": ["contained", "not_contained", "unknown"] },
+    "reason": { "type": "string" },
+    "missing_examples": { "description": "Values known to occur in A and absent from B's complete value set (at most 10, sorted).", "type": "array", "items": { "type": "string" }, "maxItems": 10 },
+    "nulls_in_a": { "type": "integer", "minimum": 0 },
+    "comparison": { "enum": ["number", "boolean", "text", "none"] },
+    "a_values": { "description": "The size of A's complete value set, when complete.", "type": ["integer", "null"], "minimum": 0 },
+    "b_values": { "description": "The size of B's complete value set, when complete.", "type": ["integer", "null"], "minimum": 0 }
+  }
+}

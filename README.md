@@ -25,18 +25,31 @@ See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](
 | Evaluate GoogleSQL on local data | `eval` |
 | Prove equivalence and verify rewrites | `prover`, `rewrite` |
 | Load Dataform projects and trace lineage and impact | `pipeline` |
+| List Dataform actions, summarize how each table transforms its inputs, and read Malloy models and field paths | `pipeline` |
 | Profile data, check keys, and reconcile tables | `analysis` |
+| Check whether Malloy `run:` statements serve a table, and whether one column's values are contained in another's | `analysis` |
 | Read local DuckDB databases through an installed DuckDB program | `duckdb` |
 | Generate change reports and plan project refactors | `refactor` |
 | Inspect workbooks, notebooks, and data-asset references | `assets` |
 | Dry-run or submit bounded queries to your own BigQuery project | `bq`, with the optional `bigquery` feature for the built-in HTTPS transport |
 | Embed the MCP protocol on streams you provide | `mcp`, with the optional `mcp` feature |
 
+## Use from the command line
+
+The `kumosql` command prints offline, deterministic JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment. Download a prebuilt binary from [GitHub Releases](https://github.com/wojoe-444/KumoSQL-Rust/releases) or install it from source:
+
+```sh
+cargo install kumosql-cli
+kumosql actions my_dataform_project --pretty
+```
+
+Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). The binary has no online mode. See the [CLI guide](docs/cli.md).
+
 ## Privacy and data handling
 
 **KumoSQL has no telemetry and no central service.** The maintainers receive no usage events, crash reports, queries, credentials, or results from the library. Local analysis runs on your machine. Files that you explicitly save, along with local logs and caches produced by the operations you call, stay on your machine.
 
-Applications can call the BigQuery APIs explicitly and supply their own Google Cloud credentials and project. In that case, requests go to Google Cloud and submitted queries run in that project. The built-in HTTPS transport requires the `bigquery` Cargo feature. The Git APIs can also fetch from a remote you choose. At runtime, enabling a feature alone starts no background service or network request.
+Applications can call the BigQuery APIs explicitly and supply their own Google Cloud credentials and project. In that case, requests go to Google Cloud and submitted queries run in that project. The built-in HTTPS transport requires the `bigquery` Cargo feature. The Git APIs can also fetch from a remote you choose. At runtime, enabling a feature alone starts no background service or network request. The `kumosql` command is built without the HTTPS transport and reads only the local paths you give it.
 
 ## Develop KumoSQL
 

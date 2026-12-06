@@ -1,0 +1,4 @@
+source: regions is bigquery.table('proj.raw.regions') extend {
+  primary_key: id
+  dimension: region_label is upper(name)
+}

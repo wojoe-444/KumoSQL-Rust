@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/malloy.schema.json",
+  "title": "kumosql malloy",
+  "description": "Every source of a folder of .malloy files, imports followed across files. Sources are ordered by name, then file.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "sources", "files", "unknown"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/malloy/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } },
+    "files": { "description": "The files read, relative to the models folder, forward slashes, sorted.", "$ref": "#/$defs/strings" },
+    "unknown": { "type": "array", "items": { "$ref": "#/$defs/unknown" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "nullable_string": { "type": ["string", "null"] },
+    "unknown": {
+      "description": "Something of a file that could not be read.",
+      "type": "object",
+      "required": ["file", "what", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "description": "The file it is about; empty for the folder as a whole.", "type": "string" },
+        "what": { "description": "A source name, `line N`, `import \"x.malloy\"`, `file` or `folder`.", "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["name", "file", "table", "sql", "extends", "primary_key", "dimensions", "measures", "joins", "filters", "sql_columns", "sql_columns_unknown", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "file": { "type": "string" },
+        "table": { "description": "The warehouse table (connection prefix removed), its own or its ancestor's.", "$ref": "#/$defs/nullable_string" },
+        "sql": { "description": "Built from conn.sql(...), its own or its ancestor's.", "type": "boolean" },
+        "extends": { "$ref": "#/$defs/nullable_string" },
+        "primary_key": { "$ref": "#/$defs/nullable_string" },
+        "dimensions": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "measures": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "joins": { "type": "array", "items": { "$ref": "#/$defs/join" } },
+        "filters": { "$ref": "#/$defs/strings" },
+        "sql_columns": { "description": "For a SQL source: its output columns, when every one is named.", "type": ["array", "null"], "items": { "type": "string" } },
+        "sql_columns_unknown": { "$ref": "#/$defs/nullable_string" },
+        "unknown": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "expression", "line", "file", "inherited_from"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "expression": { "type": "string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "file": { "type": "string" },
+        "inherited_from": { "$ref": "#/$defs/nullable_string" }
+      }
+    },
+    "join": {
+      "type": "object",
+      "required": ["alias", "target", "target_type", "target_file", "kind", "on_columns", "inherited_from"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "type": "string" },
+        "target": { "type": "string" },
+        "target_type": { "enum": ["source", "table", "unknown"] },
+        "target_file": { "$ref": "#/$defs/nullable_string" },
+        "kind": { "enum": ["one", "many", "cross"] },
+        "on_columns": { "$ref": "#/$defs/strings" },
+        "inherited_from": { "$ref": "#/$defs/nullable_string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/error.schema.json",
+  "title": "kumosql error",
+  "description": "Printed instead of a report when an input cannot be used (exit status 2) or on an internal error (exit status 1). The message never quotes file contents or SQL.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "error"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/error/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "error": {
+      "type": "object",
+      "required": ["kind", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["not_found", "not_readable", "bad_schema_file", "bad_input", "bad_arguments", "internal"] },
+        "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]*$" }
+      }
+    }
+  }
+}

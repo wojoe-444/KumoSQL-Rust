@@ -1,6 +1,6 @@
 # KumoSQL-Rust
 
-KumoSQL is a library-only Rust workspace. Expose reusable operations through Rust APIs. Keep the `kumosql` package usable as a crates.io dependency from an independent Cargo project.
+KumoSQL is a library-first Rust workspace. Expose reusable operations through Rust APIs and keep every analysis in a library crate. `kumosql-cli` is the one executable: a thin, offline JSON front end over the library APIs. Keep the `kumosql` package library-only and usable as a crates.io dependency from an independent Cargo project.
 
 ## Privacy and security
 

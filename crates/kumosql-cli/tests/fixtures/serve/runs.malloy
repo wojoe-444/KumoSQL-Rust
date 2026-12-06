@@ -1,0 +1,3 @@
+import "model.malloy"
+
+run: orders -> { group_by: region_name; aggregate: revenue, order_count }

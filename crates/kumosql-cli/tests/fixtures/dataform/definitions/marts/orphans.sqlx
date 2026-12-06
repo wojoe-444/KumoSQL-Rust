@@ -1,0 +1,2 @@
+config { type: "view" }
+SELECT id FROM ${ref("missing_table")}

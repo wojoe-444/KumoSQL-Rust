@@ -1,0 +1,31 @@
+[package]
+name = "kumosql-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../docs/cli.md"
+description = "The kumosql command: offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and profile containment, a thin front end over the KumoSQL-Rust libraries"
+keywords = ["sql", "bigquery", "dataform", "malloy", "lineage"]
+categories = ["command-line-utilities", "database"]
+
+[lib]
+name = "kumosql_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kumosql"
+path = "src/main.rs"
+
+[dependencies]
+# Offline crates only: kumosql-bq comes in without its HTTPS transport (default features off in
+# the workspace), so this binary cannot reach a warehouse.
+kumosql-pipeline.workspace = true
+kumosql-analysis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.64", default-features = false }

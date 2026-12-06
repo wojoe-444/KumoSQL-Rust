@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/transforms.schema.json",
+  "title": "kumosql transforms",
+  "description": "How each table of a Dataform project is built from its inputs: per-column transform classes, row filters, inputs and the reshape_only verdict.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "tables", "unknown", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/transforms/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "tables": { "description": "One entry per query model that builds a table, sorted by key.", "type": "array", "items": { "$ref": "#/$defs/table" } },
+    "unknown": {
+      "description": "Tables asked for with --table that could not be summarised.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["table", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "table": { "type": "string" },
+          "reason": { "enum": ["not_found", "ambiguous", "not_a_query_model"] }
+        }
+      }
+    },
+    "unread": {
+      "description": "Files, folders and configs of the project that could not be read.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "nullable_string": { "type": ["string", "null"] },
+    "class": {
+      "enum": ["passthrough", "rename", "cast", "unpivot", "unnest", "pivot", "lookup_label", "aggregate", "window", "derived_expression", "literal", "unknown"]
+    },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": ["table", "name", "schema", "file", "columns", "reshape_only", "breaking_columns", "row_filters", "inputs", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "description": "The table key (database.schema.name without empty parts).", "type": "string" },
+        "name": { "type": "string" },
+        "schema": { "type": "string" },
+        "file": { "$ref": "#/$defs/nullable_string" },
+        "columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
+        "reshape_only": { "type": "boolean" },
+        "breaking_columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["column", "class", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "column": { "type": "string" },
+              "class": { "$ref": "#/$defs/class" },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "row_filters": {
+          "type": "object",
+          "required": ["filters_rows", "conditions", "complete"],
+          "additionalProperties": false,
+          "properties": {
+            "filters_rows": { "type": "boolean" },
+            "conditions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["kind", "condition", "scope", "incremental_only"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "enum": ["where", "join", "having", "qualify", "exists", "in_subquery", "distinct", "group_by", "limit", "set_operation", "unpivot", "sample"] },
+                  "condition": { "type": "string" },
+                  "scope": { "type": "string" },
+                  "incremental_only": { "type": "boolean" }
+                }
+              }
+            },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "required": ["data_inputs", "label_lookups"],
+          "additionalProperties": false,
+          "properties": {
+            "data_inputs": { "$ref": "#/$defs/strings" },
+            "label_lookups": { "$ref": "#/$defs/strings" }
+          }
+        },
+        "unknown": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": ["column", "class", "sources", "expression", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "column": { "type": "string" },
+        "class": { "$ref": "#/$defs/class" },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "column"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string" },
+              "column": { "type": "string" }
+            }
+          }
+        },
+        "expression": { "$ref": "#/$defs/nullable_string" },
+        "reason": { "$ref": "#/$defs/nullable_string" }
+      }
+    }
+  }
+}

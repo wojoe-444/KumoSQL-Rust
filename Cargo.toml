@@ -33,6 +33,9 @@ base64 = "0.22"
 hex = "0.4"
 url = "2"
 
+# Command-line parsing (the kumosql-cli binary only)
+clap = { version = "4.6", features = ["derive"] }
+
 # Error handling & logging
 thiserror = "2"
 

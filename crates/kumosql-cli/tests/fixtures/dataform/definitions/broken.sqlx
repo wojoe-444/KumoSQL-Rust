@@ -1,0 +1,2 @@
+config { type: "table", tags: [
+SELECT 1 AS x

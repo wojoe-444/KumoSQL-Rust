@@ -1,0 +1,6 @@
+source: orders is bigquery.table('proj.raw.orders') extend {
+  join_one: regions is bigquery.table('proj.raw.regions') on region_id = regions.id
+  dimension: region_name is regions.name
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+}

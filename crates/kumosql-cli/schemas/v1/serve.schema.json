@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/serve.schema.json",
+  "title": "kumosql serve",
+  "description": "Whether the run: statements of a Malloy file, compiled offline and stacked, can serve a target table: columns, types, grain, additivity, layout and, on request, equivalence.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "target", "target_model", "runs", "stacked_sql", "columns", "grain", "layout", "equivalence", "assumptions", "unknown", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/serve/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "target": { "description": "The target as given.", "type": "string" },
+    "target_model": { "description": "The project model the target names, when found.", "$ref": "#/$defs/nullable_string" },
+    "runs": { "type": "array", "items": { "$ref": "#/$defs/run" } },
+    "stacked_sql": { "description": "Every run joined with UNION ALL BY NAME; null when a run was not compiled.", "$ref": "#/$defs/nullable_string" },
+    "columns": { "$ref": "#/$defs/column_comparison" },
+    "grain": { "$ref": "#/$defs/grain" },
+    "layout": { "type": "array", "items": { "$ref": "#/$defs/layout" } },
+    "equivalence": {
+      "description": "Only with --equivalence or --synthetic.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/equivalence" }]
+    },
+    "assumptions": { "$ref": "#/$defs/strings" },
+    "unknown": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["what", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "what": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "unread": {
+      "description": "Files, folders and configs of the --project folder that could not be read; empty without --project.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string" },
+          "code": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "nullable_string": { "type": ["string", "null"] },
+    "nullable_strings": { "type": ["array", "null"], "items": { "type": "string" } },
+    "indexes": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+    "column_kind": { "enum": ["dimension", "measure"] },
+    "additivity": { "description": "null for dimensions.", "enum": [null, "additive", "non_additive", "reaggregable", "unknown"] },
+    "level": { "enum": ["proved", "refuted", "unknown"] },
+    "run": {
+      "type": "object",
+      "required": ["index", "source", "line", "status", "reason", "compiled_sql", "output_columns", "outputs_complete", "group_by"],
+      "additionalProperties": false,
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "source": { "$ref": "#/$defs/nullable_string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["compiled", "unknown"] },
+        "reason": { "$ref": "#/$defs/nullable_string" },
+        "compiled_sql": { "$ref": "#/$defs/nullable_string" },
+        "output_columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "type", "kind", "additivity"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "type": { "$ref": "#/$defs/nullable_string" },
+              "kind": { "$ref": "#/$defs/column_kind" },
+              "additivity": { "$ref": "#/$defs/additivity" }
+            }
+          }
+        },
+        "outputs_complete": { "type": "boolean" },
+        "group_by": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "column_comparison": {
+      "type": "object",
+      "required": ["target_columns", "missing_in_target", "missing_in_runs", "type_mismatches", "per_column"],
+      "additionalProperties": false,
+      "properties": {
+        "target_columns": { "$ref": "#/$defs/nullable_strings" },
+        "missing_in_target": { "$ref": "#/$defs/nullable_strings" },
+        "missing_in_runs": { "$ref": "#/$defs/nullable_strings" },
+        "type_mismatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["column", "run_type", "target_type", "runs"],
+            "additionalProperties": false,
+            "properties": {
+              "column": { "type": "string" },
+              "run_type": { "type": "string" },
+              "target_type": { "type": "string" },
+              "runs": { "$ref": "#/$defs/indexes" }
+            }
+          }
+        },
+        "per_column": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "type", "target_type", "additivity", "runs", "in_target"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "kind": { "$ref": "#/$defs/column_kind" },
+              "type": { "$ref": "#/$defs/nullable_string" },
+              "target_type": { "$ref": "#/$defs/nullable_string" },
+              "additivity": { "$ref": "#/$defs/additivity" },
+              "runs": { "$ref": "#/$defs/indexes" },
+              "in_target": { "type": ["boolean", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "grain": {
+      "type": "object",
+      "required": ["runs", "union_keys", "target", "target_status", "target_reason"],
+      "additionalProperties": false,
+      "properties": {
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "keys"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 },
+              "keys": { "$ref": "#/$defs/strings" }
+            }
+          }
+        },
+        "union_keys": { "$ref": "#/$defs/strings" },
+        "target": { "$ref": "#/$defs/nullable_strings" },
+        "target_status": { "enum": ["derived", "declared", "unknown"] },
+        "target_reason": { "$ref": "#/$defs/nullable_string" }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "required": ["kind", "detail", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["stacked_vs_merged_rows", "rows_per_run", "null_filled_columns", "column_order", "name_case"] },
+        "detail": { "type": "string" },
+        "columns": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "equivalence": {
+      "type": "object",
+      "required": ["status", "reason", "stacked", "merged", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/$defs/level" },
+        "reason": { "type": "string" },
+        "stacked": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
+        "merged": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
+        "notes": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "required": ["status", "reason", "left_sql", "right_sql", "prover", "synthetic"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/$defs/level" },
+        "reason": { "type": "string" },
+        "left_sql": { "type": "string" },
+        "right_sql": { "type": "string" },
+        "prover": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["status", "reason", "method", "assumptions", "timed_out"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "$ref": "#/$defs/level" },
+                "reason": { "type": "string" },
+                "method": { "$ref": "#/$defs/nullable_string" },
+                "assumptions": { "$ref": "#/$defs/strings" },
+                "timed_out": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "synthetic": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["status", "reason", "seeds_checked", "failing_seed", "engine"],
+              "additionalProperties": false,
+              "properties": {
+                "status": { "enum": ["equivalent", "different", "error", "inconclusive"] },
+                "reason": { "type": "string" },
+                "seeds_checked": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+                "failing_seed": { "type": ["integer", "null"], "minimum": 0 },
+                "engine": { "enum": ["kumosql-prover", "kumosql-eval"] }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

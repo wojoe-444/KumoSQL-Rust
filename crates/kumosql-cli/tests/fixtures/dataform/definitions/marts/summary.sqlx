@@ -1,0 +1,16 @@
+config {
+  type: "table",
+  tags: ["daily"],
+  assertions: {
+    uniqueKey: ["region_name"],
+    nonNull: ["region_name"],
+    rowConditions: ["revenue >= 0"]
+  }
+}
+SELECT
+  r.name AS region_name,
+  SUM(o.amount) AS revenue,
+  COUNT(*) AS order_count
+FROM ${ref("orders")} AS o
+LEFT JOIN ${ref("regions")} AS r ON o.region_id = r.id
+GROUP BY r.name
