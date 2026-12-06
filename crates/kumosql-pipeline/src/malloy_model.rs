@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::malloy::{read_malloy, MalloySource};
+use crate::malloy::{read_malloy, MalloySource, RESHAPED};
 use crate::schema_file::{walk, SchemaFile};
 
 /// Bytes per file read at most.
@@ -106,6 +106,9 @@ pub struct MalloySourceRecord {
     pub joins: Vec<MalloyJoinRecord>,
     /// The `where:` conditions as written, inherited first.
     pub filters: Vec<String>,
+    /// The names of its `view:` definitions, inherited first.
+    #[serde(default)]
+    pub views: Vec<String>,
     /// For a SQL source: the output columns of its SELECT list, in order, when every one is named.
     pub sql_columns: Option<Vec<String>>,
     /// For a SQL source whose columns cannot be read: why.
@@ -421,8 +424,15 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
         }
     }
     let world = World {
-        read: &read,
+        index: read
+            .iter()
+            .flat_map(|(file, list)| {
+                list.iter()
+                    .map(move |s| ((file.as_str(), s.name.as_str()), s))
+            })
+            .collect(),
         scopes: &scopes,
+        ancestors: Default::default(),
     };
     let mut sources: Vec<MalloySourceRecord> = Vec::new();
     for (file, list) in &read {
@@ -502,13 +512,19 @@ fn visit(
 
 /// The sources read, and which file each imported name of a file means.
 struct World<'a> {
-    read: &'a BTreeMap<String, Vec<MalloySource>>,
+    /// `(file, name)` -> source.
+    index: BTreeMap<(&'a str, &'a str), &'a MalloySource>,
     scopes: &'a BTreeMap<String, BTreeMap<String, String>>,
+    /// `(file, name, ancestor)` -> [`World::ancestor_file`], so a long `extends` chain is walked
+    /// once, not once per source and field.
+    ancestors: std::cell::RefCell<AncestorFiles>,
 }
+
+type AncestorFiles = BTreeMap<(String, String, String), Option<String>>;
 
 impl World<'_> {
     fn source(&self, file: &str, name: &str) -> Option<&MalloySource> {
-        self.read.get(file)?.iter().find(|s| s.name == name)
+        self.index.get(&(file, name)).copied()
     }
 
     /// The file whose source `name` a source of `file` called `from` means by that name.
@@ -521,17 +537,38 @@ impl World<'_> {
 
     /// The file of the ancestor `ancestor` of the source `name` of `file`, walking `extends`.
     fn ancestor_file(&self, file: &str, name: &str, ancestor: &str) -> Option<String> {
+        let mut memo = self.ancestors.borrow_mut();
+        let key = |(f, n): &(String, String)| (f.clone(), n.clone(), ancestor.to_string());
+        let mut walked: Vec<(String, String)> = Vec::new();
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         let mut here = (file.to_string(), name.to_string());
-        for _ in 0..=MAX_FILES * 4 {
-            let source = self.source(&here.0, &here.1)?;
-            let parent = source.extends.clone()?;
-            let parent_file = self.file_of(&here.0, &here.1, &parent)?;
+        let found = loop {
+            if let Some(known) = memo.get(&key(&here)) {
+                break known.clone();
+            }
+            // an `extends` cycle
+            if !seen.insert(here.clone()) {
+                break None;
+            }
+            walked.push(here.clone());
+            let Some(parent) = self
+                .source(&here.0, &here.1)
+                .and_then(|s| s.extends.clone())
+            else {
+                break None;
+            };
+            let Some(parent_file) = self.file_of(&here.0, &here.1, &parent) else {
+                break None;
+            };
             if parent == ancestor {
-                return Some(parent_file);
+                break Some(parent_file);
             }
             here = (parent_file, parent);
+        };
+        for step in &walked {
+            memo.insert(key(step), found.clone());
         }
-        None
+        found
     }
 
     fn record(&self, file: &str, source: &MalloySource) -> MalloySourceRecord {
@@ -614,6 +651,7 @@ impl World<'_> {
             measures,
             joins,
             filters: source.filters.clone(),
+            views: source.views.clone(),
             sql_columns,
             sql_columns_unknown,
             unknown,
@@ -685,7 +723,7 @@ fn set_columns(body: &kumosql_sql::SetExpr) -> Result<Vec<String>, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldStatus {
-    /// The field exists: a dimension, measure or join of the source reached, or a column the
+    /// The field exists: a dimension, measure, join or view of the source reached, or a column the
     /// schema file (or a SQL source's SELECT list) confirms.
     Ok,
     /// The path reaches a source whose columns are not known, so it cannot be confirmed.
@@ -706,7 +744,7 @@ pub struct ResolvedField {
     /// The field as the model or schema spells it; a record path is dotted
     /// (`customer.address.city`).
     pub field: String,
-    /// `dimension`, `measure`, `join`, `column` or `sql_column`.
+    /// `dimension`, `measure`, `join`, `view`, `column` or `sql_column`.
     pub kind: String,
 }
 
@@ -719,7 +757,7 @@ pub struct FieldResolution {
     /// `None` when `ok`; else a code: `unknown_source`, `ambiguous_source`, `empty_path`,
     /// `no_such_join`, `no_such_field`, `not_a_record`, `join_target_unknown`,
     /// `sql_columns_unknown`, `sql_column_type_unknown`, `no_schema_for_table`,
-    /// `source_table_unknown`.
+    /// `record_fields_unknown`, `source_table_unknown`, `fields_reshaped`.
     pub reason: Option<String>,
     /// The reason in words: which part of the path, on which source or table.
     pub detail: Option<String>,
@@ -738,7 +776,9 @@ pub struct ResolveReport {
 /// Resolve each of `paths` (`alias.alias2.field`, `record.child`) from `source` through its
 /// joins (and their sources' joins) and, with `schema`, the records of its table.
 ///
-/// An unknown `source` is not an error: every path is `missing` with reason `unknown_source`.
+/// An unknown `source` is not an error: every path is `missing` with reason `unknown_source`, or
+/// `unverified` when a file, import or statement of the model could not be read (the source may
+/// be defined there).
 pub fn resolve_fields(
     model: &MalloyModel,
     source: &str,
@@ -749,9 +789,24 @@ pub fn resolve_fields(
     let matches: Vec<usize> = (0..model.sources.len())
         .filter(|&i| model.sources[i].name.eq_ignore_ascii_case(wanted))
         .collect();
+    let unread = model.unknown.iter().any(|u| {
+        u.what == "file"
+            || u.what == "folder"
+            || u.what.starts_with("import \"")
+            || u.what.starts_with("line ")
+    });
     let results = paths
         .iter()
         .map(|path| match matches.as_slice() {
+            [] if unread => FieldResolution {
+                path: path.clone(),
+                status: FieldStatus::Unverified,
+                reason: Some("unknown_source".into()),
+                detail: Some(format!(
+                    "no source named {wanted} was read, but part of the model could not be read (see unknown)"
+                )),
+                resolved_to: None,
+            },
             [] => miss(
                 path,
                 "unknown_source",
@@ -810,11 +865,30 @@ impl Walk<'_> {
         for (i, part) in parts.iter().enumerate() {
             let source = &self.model.sources[here];
             let last = i + 1 == parts.len();
+            // `rename:`, `accept:`, `except:` (or `include`) may have removed or renamed any
+            // column or inherited field: only the source's own definitions are certain
+            let reshaped = source.unknown.iter().any(|r| r == RESHAPED);
+            let unconfirmed = |what: &str| {
+                self.unverified(
+                    path,
+                    source,
+                    None,
+                    &parts[i..].join("."),
+                    "fields_reshaped",
+                    format!(
+                        "{} of {} is not confirmed: rename:, accept:, except: or include change which fields it has",
+                        what, source.name
+                    ),
+                )
+            };
             if let Some(join) = source
                 .joins
                 .iter()
                 .find(|j| j.alias.eq_ignore_ascii_case(part))
             {
+                if reshaped && join.inherited_from.is_some() {
+                    return unconfirmed(&format!("inherited join {}", join.alias));
+                }
                 if last {
                     return self.ok(path, source, &join.alias, "join");
                 }
@@ -868,6 +942,9 @@ impl Walk<'_> {
                 .chain(source.measures.iter().map(|f| (f, "measure")))
                 .find(|(f, _)| f.name.eq_ignore_ascii_case(part));
             if let Some((field, kind)) = field {
+                if reshaped && field.inherited_from.is_some() {
+                    return unconfirmed(&format!("inherited {kind} {}", field.name));
+                }
                 if last {
                     return self.ok(path, source, &field.name, kind);
                 }
@@ -879,6 +956,25 @@ impl Walk<'_> {
                         field.name, source.name
                     ),
                 );
+            }
+            if let Some(view) = source.views.iter().find(|v| v.eq_ignore_ascii_case(part)) {
+                if reshaped {
+                    return unconfirmed(&format!("view {view}"));
+                }
+                if last {
+                    return self.ok(path, source, view, "view");
+                }
+                return miss(
+                    path,
+                    "not_a_record",
+                    format!(
+                        "{view} is a view of {}, not a join or a record",
+                        source.name
+                    ),
+                );
+            }
+            if reshaped {
+                return unconfirmed(part);
             }
             return self.column_path(path, source, &parts[i..]);
         }
@@ -1047,6 +1143,23 @@ impl Walk<'_> {
                     }),
                 }
             }
+            Err(m) if m.reason == "record_fields_unknown" => FieldResolution {
+                path: path.to_string(),
+                status: FieldStatus::Unverified,
+                detail: Some(format!(
+                    "the schema file does not list the fields of {} of {owner}, so {} cannot be confirmed",
+                    m.resolved.join("."),
+                    m.missing
+                )),
+                reason: Some(m.reason),
+                resolved_to: Some(ResolvedField {
+                    source: source.map(|s| s.name.clone()),
+                    file: source.map(|s| s.file.clone()),
+                    table: Some(table.to_string()),
+                    field: rest.join("."),
+                    kind: "column".into(),
+                }),
+            },
             Err(m) => {
                 let at = if m.resolved.is_empty() {
                     owner

@@ -30,7 +30,7 @@
     },
     "source": {
       "type": "object",
-      "required": ["name", "file", "table", "sql", "extends", "primary_key", "dimensions", "measures", "joins", "filters", "sql_columns", "sql_columns_unknown", "unknown"],
+      "required": ["name", "file", "table", "sql", "extends", "primary_key", "dimensions", "measures", "joins", "filters", "views", "sql_columns", "sql_columns_unknown", "unknown"],
       "additionalProperties": false,
       "properties": {
         "name": { "type": "string" },
@@ -43,6 +43,7 @@
         "measures": { "type": "array", "items": { "$ref": "#/$defs/field" } },
         "joins": { "type": "array", "items": { "$ref": "#/$defs/join" } },
         "filters": { "$ref": "#/$defs/strings" },
+        "views": { "description": "The names of its view: definitions, inherited first.", "$ref": "#/$defs/strings" },
         "sql_columns": { "description": "For a SQL source: its output columns, when every one is named.", "type": ["array", "null"], "items": { "type": "string" } },
         "sql_columns_unknown": { "$ref": "#/$defs/nullable_string" },
         "unknown": { "$ref": "#/$defs/strings" }

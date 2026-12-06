@@ -87,7 +87,9 @@ pub struct PathMiss {
     pub resolved: Vec<String>,
     /// The part that did not.
     pub missing: String,
-    /// `no_such_field` or `not_a_record`.
+    /// `no_such_field`, `not_a_record`, or `record_fields_unknown`: the path goes into a field
+    /// whose children the file does not list (a `STRUCT<...>` or `ARRAY<STRUCT<...>>` type, a
+    /// `RECORD` without `fields`, a bare name of unknown type), which is not a miss.
     pub reason: String,
 }
 
@@ -221,6 +223,13 @@ pub fn walk<'f>(
     let mut current: Option<&SchemaField> = None;
     for part in path {
         if let Some(field) = current {
+            if field.fields.is_empty() && children_unlisted(field) {
+                return Err(PathMiss {
+                    resolved,
+                    missing: (*part).to_string(),
+                    reason: "record_fields_unknown".into(),
+                });
+            }
             if !field.is_record() {
                 return Err(PathMiss {
                     resolved,
@@ -249,6 +258,20 @@ pub fn walk<'f>(
         missing: String::new(),
         reason: "no_such_field".into(),
     })
+}
+
+/// Whether a field without listed children may still have some: a record type, an array of
+/// records, or no type at all.
+fn children_unlisted(field: &SchemaField) -> bool {
+    let Some(t) = field.field_type.as_deref() else {
+        return true;
+    };
+    let t: String = t
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    field.is_record() || t.starts_with("ARRAY<STRUCT") || t.starts_with("ARRAY<RECORD")
 }
 
 fn normalize(name: &str) -> String {

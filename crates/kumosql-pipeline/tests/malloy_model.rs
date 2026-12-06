@@ -319,13 +319,31 @@ fn resolve_through_joins_and_records() {
 
 #[test]
 fn unknown_source_is_missing_for_every_path() {
-    let model = model();
+    // every file of this model was read
+    let model = read_malloy_files(&[("c.malloy".to_string(), CUSTOMERS.to_string())]);
+    assert!(model.unknown.is_empty(), "{:?}", model.unknown);
     let paths = vec!["a".to_string(), "b.c".to_string()];
     let report = resolve_fields(&model, "nowhere", &paths, None);
     assert_eq!(report.source, "nowhere");
     assert_eq!(report.results.len(), 2);
     for r in &report.results {
         assert_eq!(r.status, FieldStatus::Missing);
+        assert_eq!(r.reason.as_deref(), Some("unknown_source"));
+    }
+    // a source may be defined in what could not be read: an import that is not among the
+    // files, a string that never closes
+    for unread in [
+        self::model(),
+        read_malloy_files(&[
+            ("c.malloy".to_string(), CUSTOMERS.to_string()),
+            (
+                "d.malloy".to_string(),
+                "source: x is bigquery.table('t\n".to_string(),
+            ),
+        ]),
+    ] {
+        let r = resolve(&unread, "nowhere", "a", None);
+        assert_eq!(r.status, FieldStatus::Unverified, "{r:?}");
         assert_eq!(r.reason.as_deref(), Some("unknown_source"));
     }
     let json = serde_json::to_value(&report.results[0]).unwrap();
@@ -437,4 +455,138 @@ fn never_panics_and_reports_what_it_cannot_read() {
     assert!(!read_malloy_dir(std::path::Path::new("no/such/folder"))
         .unknown
         .is_empty());
+}
+
+#[test]
+fn long_extends_chains_name_the_file_of_every_inherited_field() {
+    // 2500 sources, each extending the one before: the first one's dimension is inherited by all
+    let mut base =
+        String::from("source: s0 is bigquery.table('ds.t') extend { dimension: d0 is 1 }\n");
+    let mut chain = String::from("import \"base.malloy\"\n");
+    for i in 1..2500 {
+        chain.push_str(&format!("source: s{i} is s{} extend {{}}\n", i - 1));
+    }
+    base.push('\n');
+    let model = read_malloy_files(&[
+        ("base.malloy".to_string(), base),
+        ("chain.malloy".to_string(), chain),
+    ]);
+    let last = source(&model, "s2499");
+    assert_eq!(last.dimensions[0].inherited_from.as_deref(), Some("s0"));
+    assert_eq!(last.dimensions[0].file, "base.malloy");
+}
+
+#[test]
+fn rename_accept_and_except_leave_columns_and_inherited_fields_unconfirmed() {
+    let text = r#"
+source: orders is bigquery.table('ds.orders') extend {
+  rename: total is amount
+  except: status
+  dimension: own is 1
+}
+source: picky is bigquery.table('ds.orders') extend { accept: order_id }
+source: base is bigquery.table('ds.orders') extend { dimension: d is 1 }
+source: trimmed is base extend { except: d }
+source: child is orders extend {}
+source: shown is base include { private: d }
+source: plain is bigquery.table('ds.orders')
+"#;
+    let model = read_malloy_files(&[("m.malloy".to_string(), text.to_string())]);
+    let schema = schema();
+    let s = Some(&schema);
+    let check = |from: &str, path: &str, status: FieldStatus| {
+        let r = resolve(&model, from, path, s);
+        assert_eq!(r.status, status, "{from} {path}: {r:?}");
+        if status == FieldStatus::Unverified {
+            assert_eq!(r.reason.as_deref(), Some("fields_reshaped"), "{r:?}");
+        }
+    };
+    // `total` exists (renamed from amount); `amount` and `status` no longer do
+    check("orders", "total", FieldStatus::Unverified);
+    check("orders", "amount", FieldStatus::Unverified);
+    check("orders", "status", FieldStatus::Unverified);
+    check("orders", "own", FieldStatus::Ok);
+    // only order_id is accepted
+    check("picky", "amount", FieldStatus::Unverified);
+    // an inherited dimension removed by except:
+    check("trimmed", "d", FieldStatus::Unverified);
+    // what a parent removed stays unconfirmed in its children
+    check("child", "status", FieldStatus::Unverified);
+    check("child", "own", FieldStatus::Unverified);
+    check("shown", "d", FieldStatus::Unverified);
+    // without them, columns are confirmed as before
+    check("plain", "amount", FieldStatus::Ok);
+    check("plain", "nope", FieldStatus::Missing);
+    // and the statements are listed, not skipped silently
+    assert!(source(&model, "orders")
+        .unknown
+        .iter()
+        .any(|r| r.contains("except:")));
+    assert!(source(&model, "plain").unknown.is_empty());
+}
+
+#[test]
+fn views_resolve_and_are_inherited() {
+    let text = r#"
+source: orders is bigquery.table('ds.orders') extend {
+  measure: revenue is amount.sum()
+  view: by_status is { group_by: status; aggregate: revenue }
+}
+source: more is orders extend { view: top5 is by_status + { limit: 5 } }
+"#;
+    let model = read_malloy_files(&[("m.malloy".to_string(), text.to_string())]);
+    assert_eq!(source(&model, "orders").views, ["by_status"]);
+    assert_eq!(source(&model, "more").views, ["by_status", "top5"]);
+    let schema = schema();
+    for (from, path) in [
+        ("orders", "by_status"),
+        ("more", "BY_STATUS"),
+        ("more", "top5"),
+    ] {
+        let r = resolve(&model, from, path, Some(&schema));
+        assert_eq!(r.status, FieldStatus::Ok, "{from} {path}: {r:?}");
+        assert_eq!(r.resolved_to.unwrap().kind, "view");
+    }
+    let r = resolve(&model, "orders", "by_status.revenue", Some(&schema));
+    assert_eq!(r.status, FieldStatus::Missing);
+    assert_eq!(r.reason.as_deref(), Some("not_a_record"));
+}
+
+#[test]
+fn record_whose_fields_are_not_listed_is_unverified_not_missing() {
+    let model = read_malloy_files(&[(
+        "m.malloy".to_string(),
+        "source: t is bigquery.table('ds.t') extend { primary_key: id }\n".to_string(),
+    )]);
+    // INFORMATION_SCHEMA rows give a record column as one STRUCT type, children unlisted; a
+    // bare field name gives no type at all; a RECORD may come without its fields.
+    let flat = SchemaFile::parse(
+        "table_schema,table_name,column_name,data_type\n\
+         ds,t,id,INT64\n\
+         ds,t,address,STRUCT<city STRING>\n\
+         ds,t,items,ARRAY<STRUCT<sku STRING>>\n",
+        "s.csv",
+    )
+    .unwrap();
+    let nested = SchemaFile::parse(
+        r#"{"ds.t": ["note", {"name": "customer", "type": "RECORD"}, {"name": "id", "type": "INT64"}]}"#,
+        "s.json",
+    )
+    .unwrap();
+    for (schema, path) in [
+        (&flat, "address.city"),
+        (&flat, "items.sku"),
+        (&nested, "note.x"),
+        (&nested, "customer.id"),
+    ] {
+        let r = resolve(&model, "t", path, Some(schema));
+        assert_eq!(r.status, FieldStatus::Unverified, "{path}: {r:?}");
+        assert_eq!(r.reason.as_deref(), Some("record_fields_unknown"), "{path}");
+    }
+    // a scalar of known type still has no fields
+    let r = resolve(&model, "t", "id.x", Some(&nested));
+    assert_eq!(
+        (r.status, r.reason.as_deref()),
+        (FieldStatus::Missing, Some("not_a_record"))
+    );
 }

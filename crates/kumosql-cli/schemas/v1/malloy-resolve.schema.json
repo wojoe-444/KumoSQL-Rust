@@ -38,7 +38,7 @@
         "status": { "enum": ["ok", "unverified", "missing"] },
         "reason": {
           "description": "null when ok.",
-          "enum": [null, "unknown_source", "ambiguous_source", "empty_path", "no_such_join", "no_such_field", "not_a_record", "join_target_unknown", "sql_columns_unknown", "sql_column_type_unknown", "no_schema_for_table", "source_table_unknown"]
+          "enum": [null, "unknown_source", "ambiguous_source", "empty_path", "no_such_join", "no_such_field", "not_a_record", "join_target_unknown", "sql_columns_unknown", "sql_column_type_unknown", "no_schema_for_table", "record_fields_unknown", "source_table_unknown", "fields_reshaped"]
         },
         "detail": { "description": "The reason in words.", "$ref": "#/$defs/nullable_string" },
         "resolved_to": {
@@ -54,7 +54,7 @@
                 "file": { "$ref": "#/$defs/nullable_string" },
                 "table": { "$ref": "#/$defs/nullable_string" },
                 "field": { "type": "string" },
-                "kind": { "enum": ["dimension", "measure", "join", "column", "sql_column"] }
+                "kind": { "enum": ["dimension", "measure", "join", "view", "column", "sql_column"] }
               }
             }
           ]

@@ -30,6 +30,13 @@ use serde::{Deserialize, Serialize};
 pub const MAX_FILE: u64 = 1_000_000;
 /// Files read at most.
 pub const MAX_FILES: usize = 500;
+/// Sources followed at most along one chain of `extends` and joins while resolving; a longer
+/// chain is cut there and listed in `unknown`.
+pub const MAX_CHAIN: usize = 100;
+/// The reason a source (or a source it extends) with `rename:`, `accept:`, `except:` or an
+/// `include` block carries: the reader does not apply them, so which columns and inherited
+/// fields the source still has is not known.
+pub const RESHAPED: &str = "rename:, accept:, except: or include changes which fields the source has and is not applied: its columns and inherited fields are not confirmed";
 
 pub(crate) const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore"];
 pub(crate) const BLOCK_KEYWORDS: &[&str] = &[
@@ -152,6 +159,9 @@ pub struct MalloySource {
     /// Never serialized: a query may be confidential.
     #[serde(skip)]
     pub sql: Option<String>,
+    /// The names of its `view:` (and older `query:`) definitions, inherited ones first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<String>,
 }
 
 /// One `dimension:` or `measure:` definition of a source.
@@ -302,6 +312,7 @@ struct Raw {
     fields: Vec<MalloyField>,
     filters: Vec<String>,
     sql: Option<String>,
+    views: Vec<String>,
 }
 
 /// The sources of one Malloy text. `known` holds sources of other files this one may extend.
@@ -465,6 +476,12 @@ fn read_source(
     }
     if let Some(b) = brace {
         read_block(&mut entry, &tokens[b..], source);
+    }
+    let include = tokens[2..brace.unwrap_or(tokens.len())]
+        .iter()
+        .any(|t| t.is("include"));
+    if include && !entry.unknown.iter().any(|r| r == RESHAPED) {
+        entry.unknown.push(RESHAPED.to_string());
     }
     if raw.contains_key(&name) {
         result.unknown.push((
@@ -721,6 +738,12 @@ fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
                 && inner.get(i + 1).is_some_and(|n| n.is(":"))
         })
         .collect();
+    let reshapes = starts
+        .iter()
+        .any(|&i| ["rename", "accept", "except"].contains(&inner[i].text.as_str()));
+    if reshapes && !entry.unknown.iter().any(|r| r == RESHAPED) {
+        entry.unknown.push(RESHAPED.to_string());
+    }
     if !source.is_empty() {
         let block_end = match block.last() {
             Some(t) if t.is("}") => t.start,
@@ -767,6 +790,9 @@ fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
         } else if keyword.starts_with("join_") {
             joins.push(read_join(entry, keyword, name.as_deref(), rhs));
         } else {
+            if let ("view" | "query", Some(n)) = (keyword.as_str(), name) {
+                entry.views.push(n.clone());
+            }
             let words = references(rhs);
             if let Some(n) = name {
                 if words.contains(n) {
@@ -810,19 +836,25 @@ fn resolve(
     let mut fields = entry.fields.clone();
     let mut filters = entry.filters.clone();
     let mut sql = entry.sql.clone();
+    let mut views = entry.views.clone();
     if let Some(parent_name) = &entry.extends {
         let mut next_trail = trail.clone();
         next_trail.insert(name.to_string());
+        let too_deep = trail.len() >= MAX_CHAIN;
         let parent =
             if raw.contains_key(parent_name) && !trail.contains(parent_name) && parent_name != name
             {
-                Some(resolve(parent_name, raw, known, done, unknown, &next_trail))
+                (!too_deep).then(|| resolve(parent_name, raw, known, done, unknown, &next_trail))
             } else {
                 known.get(parent_name).cloned()
             };
         match parent {
             None => {
-                let reason = if raw.contains_key(parent_name) {
+                let reason = if too_deep && raw.contains_key(parent_name) {
+                    format!(
+                        "extends {parent_name} through a chain of more than {MAX_CHAIN} sources; not followed"
+                    )
+                } else if raw.contains_key(parent_name) {
                     format!("extends {parent_name} in a cycle")
                 } else {
                     format!("extends {parent_name}, which is not defined in the file")
@@ -871,8 +903,16 @@ fn resolve(
                 let mut inherited_filters = parent.filters.clone();
                 inherited_filters.extend(filters);
                 filters = inherited_filters;
+                let mut inherited_views = parent.views.clone();
+                inherited_views.extend(views);
+                views = inherited_views;
                 if parent.table.is_none() {
                     reasons.push(format!("the table of {parent_name} is unknown"));
+                }
+                if parent.unknown.iter().any(|r| r == RESHAPED)
+                    && !reasons.iter().any(|r| r == RESHAPED)
+                {
+                    reasons.push(RESHAPED.to_string());
                 }
             }
         }
@@ -880,7 +920,17 @@ fn resolve(
     let mut out_joins = Vec::new();
     for mut join in joins {
         if let Some(target) = join.source.clone() {
-            if raw.contains_key(&target) && target != name && !trail.contains(&target) {
+            let followed = raw.contains_key(&target) && target != name && !trail.contains(&target);
+            if followed && trail.len() >= MAX_CHAIN {
+                if join.table.is_none() {
+                    unknown.push((
+                        name.to_string(),
+                        format!(
+                            "joins {target} through a chain of more than {MAX_CHAIN} sources, so its table is unknown"
+                        ),
+                    ));
+                }
+            } else if followed {
                 let mut next_trail = trail.clone();
                 next_trail.insert(name.to_string());
                 let other = resolve(&target, raw, known, done, unknown, &next_trail);
@@ -921,6 +971,7 @@ fn resolve(
         fields,
         filters,
         sql,
+        views,
     };
     done.insert(name.to_string(), source.clone());
     source
@@ -1054,5 +1105,43 @@ source: q2 is q extend { where: one > 0 }
             .is_empty());
         let cycle = read_malloy("source: a is b\nsource: b is a\n", &BTreeMap::new());
         assert!(cycle.unknown.iter().any(|(_, r)| r.contains("cycle")));
+    }
+
+    #[test]
+    fn long_chains_are_cut_not_overflowed() {
+        // children written before their parents, and each source joining the next: resolving
+        // the first one walks the whole chain
+        let n = 5000;
+        let mut text = String::new();
+        for i in (1..n).rev() {
+            text.push_str(&format!(
+                "source: s{i} is s{} extend {{ join_one: s{} on x = s{}.x }}\n",
+                i - 1,
+                i + 1,
+                i + 1
+            ));
+        }
+        text.push_str("source: s0 is bigquery.table('ds.t')\n");
+        // a 1 MiB stack, as the main thread has on Windows
+        let read = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || read_malloy(&text, &BTreeMap::new()))
+            .unwrap()
+            .join()
+            .expect("no stack overflow");
+        assert_eq!(read.sources.len(), n);
+        assert!(read
+            .unknown
+            .iter()
+            .any(|(_, r)| r.contains(&format!("more than {MAX_CHAIN} sources"))));
+        // a short chain still resolves in full
+        let short = read_malloy(
+            "source: c is b\nsource: b is a\nsource: a is bigquery.table('ds.a')\n",
+            &BTreeMap::new(),
+        );
+        assert!(short
+            .sources
+            .iter()
+            .all(|s| s.table.as_deref() == Some("ds.a")));
     }
 }
