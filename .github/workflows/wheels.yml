@@ -1,0 +1,218 @@
+name: Python wheels
+
+# Builds the `kumosql` Python package (bindings/python, PyO3 + maturin) as abi3 wheels, one per
+# platform for CPython 3.9 and newer, plus an sdist. Every wheel the runner can execute is
+# installed and tested against the `kumosql` binary built from the same commit, on the oldest and
+# a current Python.
+#
+# A pull request that touches the bindings or the crates builds and tests only. A `v*` tag also
+# attaches the wheels and the sdist to the GitHub Release for that tag, and publishes them to PyPI
+# through trusted publishing, but only when the repository variable PYPI_PUBLISH is 'true'.
+# Nothing is published until the owner configures PyPI (see docs/python.md, "Releases").
+
+on:
+  pull_request:
+    paths:
+      - "bindings/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/wheels.yml"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # The bindings crate is its own Cargo workspace (it needs Python to link its tests), so the
+  # main CI does not cover it.
+  check:
+    name: bindings (versions, fmt, clippy, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/python -> target
+      - name: Check the versions
+        run: |
+          workspace="$(cargo pkgid -p kumosql-cli | sed 's/.*[#@]//')"
+          bindings="$(cargo pkgid --manifest-path bindings/python/Cargo.toml | sed 's/.*[#@]//')"
+          echo "workspace $workspace, bindings $bindings"
+          if [[ "$bindings" != "$workspace" ]]; then
+            echo "bindings/python/Cargo.toml has version $bindings; the workspace has $workspace" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$workspace" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match version $workspace" >&2
+            exit 1
+          fi
+      - name: Check that the HTTPS transport is not built
+        working-directory: bindings/python
+        run: |
+          if cargo tree --locked -e normal | grep -i reqwest; then
+            echo "the Python bindings must not depend on reqwest" >&2
+            exit 1
+          fi
+      - working-directory: bindings/python
+        run: cargo fmt --check
+      - working-directory: bindings/python
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The test binary links libpython from setup-python.
+      - working-directory: bindings/python
+        run: LD_LIBRARY_PATH="$pythonLocation/lib" cargo test --locked
+
+  build:
+    name: wheel (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
+            test: true
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: "2_28"
+            test: true
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            test: true
+          # Cross-compiled on the Apple silicon runner; the runner cannot be relied on to run it.
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            test: false
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            test: true
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --locked --out dist
+      - name: Check the wheel
+        run: ls -l bindings/python/dist && test "$(ls bindings/python/dist/*-abi3-*.whl | wc -l)" = 1
+      - if: matrix.test
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.test
+        uses: Swatinem/rust-cache@v2
+      - if: matrix.test
+        name: Build the kumosql binary to compare against
+        run: cargo build --locked -p kumosql-cli --bin kumosql
+      - if: matrix.test
+        uses: astral-sh/setup-uv@v6
+      - if: matrix.test
+        name: Test the wheel
+        run: |
+          wheel="$(ls bindings/python/dist/*.whl)"
+          root="$PWD"
+          exe=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then root="$(cygpath -m "$PWD")"; exe=".exe"; fi
+          export KUMOSQL_BIN="$root/target/debug/kumosql$exe"
+          export KUMOSQL_REQUIRE_BIN=1
+          for python in 3.9 3.13; do
+            echo "::group::Python $python"
+            uv run --no-project --isolated --python "$python" --with pytest --with "$wheel" \
+              -- python -m pytest bindings/python/tests -q -p no:cacheprovider
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.name }}
+          path: bindings/python/dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdist
+          path: bindings/python/dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: attach to the GitHub Release
+    needs: [check, build, sdist]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: python-*
+          merge-multiple: true
+      - name: Attach the wheels and the sdist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          # release.yml attaches the binaries to the same release and may create it first.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "KumoSQL ${TAG#v}" --generate-notes \
+              || gh release view "$TAG" > /dev/null
+          fi
+          gh release upload "$TAG" dist/* --clobber
+
+  pypi:
+    name: publish to PyPI
+    needs: [check, build, sdist]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/kumosql/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: python-*
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

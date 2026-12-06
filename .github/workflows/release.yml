@@ -3,13 +3,20 @@ name: Release
 # Builds the `kumosql` binary (crate kumosql-cli) for each platform, packages it with the README,
 # the CLI guide and LICENSE (when present) plus a .sha256 file, and smoke-tests every binary the
 # runner can execute. A `v*` tag publishes the archives on the GitHub Release for that tag; a
-# manual run only uploads them as workflow artifacts.
+# manual run, or a pull request that touches the crates, only builds them and uploads them as
+# workflow artifacts. wheels.yml builds the Python wheels and attaches them to the same release.
 #
 # Linux builds target musl: the binary is statically linked, so one archive runs on any
 # distribution and glibc version. The CLI has no TLS or C dependencies (the HTTPS transport is
 # not built), so the musl build needs only the musl linker from musl-tools.
 
 on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/release.yml"
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -19,7 +26,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -126,7 +133,8 @@ jobs:
   publish:
     name: publish
     needs: build
-    if: github.ref_type == 'tag'
+    # Never on pull requests or manual runs.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,8 +151,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           ls -l dist
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --verify-tag --title "KumoSQL ${TAG#v}" --generate-notes
+          # wheels.yml attaches the Python wheels to the same release and may create it first.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "KumoSQL ${TAG#v}" --generate-notes \
+              || gh release view "$TAG" > /dev/null
           fi
+          gh release upload "$TAG" dist/* --clobber
