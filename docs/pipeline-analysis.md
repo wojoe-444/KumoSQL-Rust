@@ -5,3 +5,5 @@ Open a local Dataform or SQL folder with `kumosql::pipeline::load_sqlx_project` 
 Use `Pipeline::report` for a structured project report and `Pipeline::trace_column` to follow a column upstream. Use `kumosql::pipeline::assess_change` to see which outputs a proposed schema change could affect.
 
 Load scheduled jobs with `pipeline::job_sql::load_job_sql` and add them to a pipeline using `job_sql::with_jobs`. Use `pipeline::boundary` to describe upstream producers and downstream readers outside the project. Inspect coverage and unresolved references before acting on a lineage result.
+
+Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.

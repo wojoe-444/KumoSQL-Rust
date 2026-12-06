@@ -1,0 +1,614 @@
+use kumosql_analysis::malloy_serving::*;
+use kumosql_pipeline::{Model, ModelKind, Pipeline, SchemaField, SchemaFile, SourceSchema, Target};
+
+const MODEL: &str = r#"
+source: regions is bigquery.table('proj.raw.regions') extend {
+  primary_key: id
+}
+source: orders is bigquery.table('proj.raw.orders') extend {
+  join_one: regions with region_id
+  dimension: status_group is pick 'open' when status = 'new' else 'closed'
+  dimension: region_name is regions.name
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+  measure: avg_amount is revenue / order_count
+  measure: customers is count(customer_id)
+  measure: biggest is amount.max()
+  measure: paid_revenue is revenue { where: status = 'paid' }
+  view: by_status is { group_by: status_group; aggregate: revenue }
+}
+"#;
+
+fn field(name: &str, ty: &str) -> SchemaField {
+    SchemaField {
+        name: name.into(),
+        field_type: Some(ty.into()),
+        mode: None,
+        fields: Vec::new(),
+    }
+}
+
+fn schema() -> SchemaFile {
+    SchemaFile::from_tables([
+        (
+            "proj.raw.orders".to_string(),
+            vec![
+                field("id", "INT64"),
+                field("customer_id", "INT64"),
+                field("amount", "FLOAT64"),
+                field("status", "STRING"),
+                field("region_id", "INT64"),
+            ],
+        ),
+        (
+            "proj.raw.regions".to_string(),
+            vec![field("id", "INT64"), field("name", "STRING")],
+        ),
+        (
+            "proj.core.summary".to_string(),
+            vec![
+                field("region_name", "STRING"),
+                field("revenue", "INT64"),
+                field("order_count", "INT64"),
+                field("extra", "STRING"),
+            ],
+        ),
+    ])
+}
+
+fn pipeline(models: &[(&str, &str)]) -> Pipeline {
+    let schema: SourceSchema = [
+        (
+            "proj.raw.orders",
+            vec![
+                ("id", "INT64"),
+                ("customer_id", "INT64"),
+                ("amount", "FLOAT64"),
+                ("status", "STRING"),
+                ("region_id", "INT64"),
+            ],
+        ),
+        (
+            "proj.raw.regions",
+            vec![("id", "INT64"), ("name", "STRING")],
+        ),
+    ]
+    .into_iter()
+    .map(|(t, cols)| {
+        (
+            t.to_string(),
+            cols.into_iter()
+                .map(|(c, ty)| (c.to_string(), ty.to_string()))
+                .collect(),
+        )
+    })
+    .collect();
+    let built: Vec<Model> = models
+        .iter()
+        .map(|(n, sql)| Model::new(Target::new("proj", "core", *n), ModelKind::Table, *sql))
+        .collect();
+    Pipeline::new(
+        built,
+        vec![
+            Target::new("proj", "raw", "orders"),
+            Target::new("proj", "raw", "regions"),
+        ],
+        schema,
+    )
+}
+
+fn check(
+    runs: &str,
+    target: &str,
+    pipeline: Option<&Pipeline>,
+    schema: Option<&SchemaFile>,
+    options: ServingOptions,
+) -> ServingReport {
+    let mut input = ServingInput::new("model.malloy", format!("{MODEL}\n{runs}"), target);
+    input.pipeline = pipeline;
+    input.schema = schema;
+    input.options = options;
+    check_serving(&input)
+}
+
+fn column<'r>(run: &'r RunReport, name: &str) -> &'r OutputColumn {
+    run.output_columns
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no column {name}"))
+}
+
+fn proving() -> ServingOptions {
+    ServingOptions {
+        equivalence: true,
+        ..ServingOptions::default()
+    }
+}
+
+#[test]
+fn compiles_dimensions_measures_and_a_join_path() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name, status_group\n aggregate: revenue, avg_amount, paid_revenue\n where: amount > 10 }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    let run = &r.runs[0];
+    assert_eq!(run.status, RunStatus::Compiled, "{:?}", run.reason);
+    assert_eq!(run.source.as_deref(), Some("orders"));
+    let sql = run.compiled_sql.as_deref().unwrap();
+    assert!(
+        sql.contains("LEFT JOIN `proj.raw.regions` AS regions ON base.region_id = regions.id"),
+        "{sql}"
+    );
+    assert!(sql.contains("regions.name AS region_name"), "{sql}");
+    assert!(
+        sql.contains("CASE WHEN base.status = 'new' THEN 'open' ELSE 'closed' END AS status_group"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("SUM(base.amount) / COUNT(*) AS avg_amount"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("SUM(CASE WHEN base.status = 'paid' THEN base.amount END) AS paid_revenue"),
+        "{sql}"
+    );
+    assert!(sql.contains("WHERE base.amount > 10"), "{sql}");
+    assert!(sql.contains("GROUP BY regions.name, CASE WHEN"), "{sql}");
+    kumosql_sql::parse_query(sql).expect("compiled SQL parses");
+    assert_eq!(run.group_by, vec!["region_name", "status_group"]);
+    assert!(r
+        .assumptions
+        .iter()
+        .any(|a| a.contains("join_one `regions`")));
+    assert!(r.assumptions.iter().any(|a| a.contains("division")));
+    // a single run stacks to itself, and the stacked SQL parses
+    kumosql_sql::parse_query(r.stacked_sql.as_deref().unwrap()).expect("stacked SQL parses");
+}
+
+#[test]
+fn two_runs_stack_by_name_with_null_filled_columns() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue, order_count }\nrun: orders -> by_status",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    assert!(r.runs.iter().all(|run| run.status == RunStatus::Compiled));
+    assert_eq!(r.runs[1].group_by, vec!["status_group"]);
+    let stacked = r.stacked_sql.as_deref().unwrap();
+    assert_eq!(stacked.matches("UNION ALL BY NAME").count(), 1);
+    assert!(
+        stacked.contains("CAST(NULL AS STRING) AS status_group"),
+        "{stacked}"
+    );
+    assert!(
+        stacked.contains("CAST(NULL AS INT64) AS order_count"),
+        "{stacked}"
+    );
+    kumosql_sql::parse_query(stacked).expect("stacked SQL parses");
+    let filled = r
+        .layout
+        .iter()
+        .find(|l| l.kind == "null_filled_columns")
+        .unwrap();
+    assert_eq!(
+        filled.columns,
+        vec!["region_name", "order_count", "status_group"]
+    );
+}
+
+#[test]
+fn missing_columns_both_ways_and_type_mismatch() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue, order_count }\nrun: orders -> by_status",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    assert_eq!(
+        r.columns.target_columns.as_deref().unwrap(),
+        ["region_name", "revenue", "order_count", "extra"]
+    );
+    assert_eq!(
+        r.columns.missing_in_target.as_deref().unwrap(),
+        ["status_group"]
+    );
+    assert_eq!(r.columns.missing_in_runs.as_deref().unwrap(), ["extra"]);
+    // revenue sums a FLOAT64 column; the target says INT64. order_count agrees (INT64).
+    assert_eq!(
+        r.columns.type_mismatches,
+        vec![TypeMismatch {
+            column: "revenue".into(),
+            run_type: "FLOAT64".into(),
+            target_type: "INT64".into(),
+            runs: vec![0, 1],
+        }]
+    );
+    // without a schema no types are known, so no mismatch is claimed
+    let bare = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue }",
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+    );
+    assert!(bare.columns.type_mismatches.is_empty());
+    assert!(bare.columns.missing_in_target.is_none());
+    assert!(bare.columns.missing_in_runs.is_none());
+    assert!(bare.runs[0]
+        .output_columns
+        .iter()
+        .all(|c| c.column_type.is_none()));
+}
+
+#[test]
+fn grain_and_additivity() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue, order_count, customers, avg_amount, biggest, avg_id is id.avg() }\nrun: orders -> { group_by: region_name, status; aggregate: order_count }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    let run = &r.runs[0];
+    assert_eq!(column(run, "region_name").additivity, None);
+    assert_eq!(column(run, "region_name").kind, ColumnKind::Dimension);
+    assert_eq!(
+        column(run, "revenue").additivity,
+        Some(Additivity::Additive)
+    );
+    assert_eq!(
+        column(run, "order_count").additivity,
+        Some(Additivity::Additive)
+    );
+    assert_eq!(
+        column(run, "customers").additivity,
+        Some(Additivity::NonAdditive)
+    );
+    assert_eq!(
+        column(run, "avg_amount").additivity,
+        Some(Additivity::NonAdditive)
+    );
+    assert_eq!(
+        column(run, "biggest").additivity,
+        Some(Additivity::Reaggregable)
+    );
+    assert_eq!(
+        column(run, "avg_id").additivity,
+        Some(Additivity::NonAdditive)
+    );
+    // types from the schema and the aggregate rules
+    assert_eq!(
+        column(run, "customers").column_type.as_deref(),
+        Some("INT64")
+    );
+    assert_eq!(
+        column(run, "avg_id").column_type.as_deref(),
+        Some("FLOAT64")
+    );
+    assert_eq!(
+        column(run, "biggest").column_type.as_deref(),
+        Some("FLOAT64")
+    );
+    assert_eq!(
+        column(run, "avg_amount").column_type.as_deref(),
+        Some("FLOAT64")
+    );
+    assert_eq!(r.grain.runs[0].keys, vec!["region_name"]);
+    assert_eq!(r.grain.runs[1].keys, vec!["region_name", "status"]);
+    assert_eq!(r.grain.union_keys, vec!["region_name", "status"]);
+    assert_eq!(r.grain.target_status, "unknown");
+    let summary = r
+        .columns
+        .per_column
+        .iter()
+        .find(|c| c.name == "order_count")
+        .unwrap();
+    assert_eq!(summary.runs, vec![0, 1]);
+    assert_eq!(summary.additivity, Some(Additivity::Additive));
+}
+
+#[test]
+fn unsupported_constructs_make_only_their_run_unknown() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: status_group; nest: by_region is { group_by: region_name } }\n\
+         run: orders -> by_status\n\
+         run: orders -> { group_by: day is id.day; aggregate: order_count }\n\
+         run: orders -> { group_by: status; aggregate: order_count; limit: 5 }\n\
+         run: orders -> { group_by: status ? 'a' | 'b'; aggregate: order_count }\n\
+         run: orders -> by_status -> { aggregate: n is count() }\n\
+         run: orders -> { group_by: status; aggregate: regions.id.sum() }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    let reason = |i: usize| r.runs[i].reason.clone().unwrap_or_default();
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(
+        reason(0).contains("`nest:` is not compiled"),
+        "{}",
+        reason(0)
+    );
+    assert!(!r.runs[0].outputs_complete);
+    assert_eq!(r.runs[0].output_columns[0].name, "status_group");
+    assert_eq!(r.runs[1].status, RunStatus::Compiled);
+    assert!(reason(2).contains("time truncation"), "{}", reason(2));
+    assert!(
+        reason(3).contains("limit without order_by"),
+        "{}",
+        reason(3)
+    );
+    assert!(reason(4).contains("`?`"), "{}", reason(4));
+    assert!(reason(5).contains("multi-stage pipeline"), "{}", reason(5));
+    assert!(
+        reason(6).contains("an unnamed expression") || reason(6).contains("across a join"),
+        "{}",
+        reason(6)
+    );
+    assert!(r.stacked_sql.is_none());
+    assert!(r.unknown.iter().any(|u| u.what == "stacked_sql"));
+    // still produced: columns, grain and the rest
+    assert!(!r.columns.per_column.is_empty());
+    assert_eq!(r.grain.runs.len(), 7);
+}
+
+#[test]
+fn sums_across_a_join_and_join_many_are_unknown() {
+    let r = check(
+        "run: orders -> { group_by: status; aggregate: region_ids is regions.id.sum() }\n\
+         run: orders -> { group_by: status; aggregate: regions_seen is count(regions.id), top is regions.id.max() }",
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("across a join"));
+    // distinct counts and min/max are the same at any grain
+    assert_eq!(
+        r.runs[1].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[1].reason
+    );
+    let many = "source: o2 is bigquery.table('proj.raw.orders') extend {\n  join_many: lines is bigquery.table('proj.raw.lines') on id = lines.order_id\n}\nrun: o2 -> { group_by: lines.sku; aggregate: n is count() }";
+    let r = check(many, "summary", None, None, ServingOptions::default());
+    assert!(r.runs[0].reason.as_deref().unwrap().contains("join_many"));
+}
+
+#[test]
+fn layout_only_difference_is_reported_apart() {
+    // Target: one row per (region_name, status) ; runs: one at region_name, one at status.
+    let p = pipeline(&[(
+        "wide",
+        "SELECT r.name AS region_name, o.status, COUNT(*) AS order_count FROM `proj.raw.orders` o LEFT JOIN `proj.raw.regions` r ON o.region_id = r.id GROUP BY r.name, o.status",
+    )]);
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: order_count }\nrun: orders -> { group_by: status; aggregate: order_count }",
+        "wide",
+        Some(&p),
+        None,
+        ServingOptions::default(),
+    );
+    assert_eq!(r.target_model.as_deref(), Some("proj.core.wide"));
+    assert_eq!(r.grain.target_status, "derived");
+    let kinds: Vec<&str> = r.layout.iter().map(|l| l.kind.as_str()).collect();
+    assert!(kinds.contains(&"stacked_vs_merged_rows"), "{kinds:?}");
+    assert!(kinds.contains(&"null_filled_columns"), "{kinds:?}");
+    // the columns themselves agree: no semantic column difference
+    assert_eq!(r.columns.missing_in_target.as_deref(), Some(&[][..]));
+    assert_eq!(r.columns.missing_in_runs.as_deref(), Some(&[][..]));
+    assert!(r.columns.type_mismatches.is_empty());
+    // the stacked columns come in another order than the target's: layout only
+    assert!(kinds.contains(&"column_order"), "{kinds:?}");
+}
+
+#[test]
+fn rows_per_run_compares_the_merged_form() {
+    let p = pipeline(&[(
+        "merged",
+        "SELECT status, COUNT(*) AS n, COUNT(DISTINCT customer_id) AS customers FROM `proj.raw.orders` GROUP BY status",
+    )]);
+    let options = ServingOptions {
+        equivalence: true,
+        synthetic: true,
+        ..ServingOptions::default()
+    };
+    let r = check(
+        "run: orders -> { group_by: status; aggregate: n is count() }\nrun: orders -> { group_by: status; aggregate: customers }",
+        "merged",
+        Some(&p),
+        None,
+        options,
+    );
+    assert!(r.layout.iter().any(|l| l.kind == "rows_per_run"));
+    let eq = r.equivalence.as_ref().unwrap();
+    // the stacked rows hold each status twice: never proved equal to one row per status
+    assert_ne!(eq.status, EquivalenceLevel::Proved);
+    let merged = eq.merged.as_ref().expect("a merged comparison");
+    assert!(
+        merged.left_sql.contains("MAX(n) AS n"),
+        "{}",
+        merged.left_sql
+    );
+    assert_ne!(merged.status, EquivalenceLevel::Refuted, "{merged:?}");
+    let stacked = eq.stacked.as_ref().unwrap();
+    assert_eq!(stacked.status, EquivalenceLevel::Refuted, "{stacked:?}");
+}
+
+#[test]
+fn equivalence_proved_and_refuted() {
+    let p = pipeline(&[
+        (
+            "same",
+            "SELECT status, COUNT(*) AS n, SUM(customer_id) AS total FROM `proj.raw.orders` GROUP BY status",
+        ),
+        (
+            "other",
+            "SELECT status, COUNT(*) AS n, MAX(customer_id) AS total FROM `proj.raw.orders` GROUP BY status",
+        ),
+    ]);
+    let runs =
+        "run: orders -> { group_by: status aggregate: n is count(), total is customer_id.sum() }";
+    let same = check(runs, "same", Some(&p), None, proving());
+    let eq = same.equivalence.as_ref().unwrap();
+    assert_eq!(eq.status, EquivalenceLevel::Proved, "{eq:?}");
+    let prover = eq.stacked.as_ref().unwrap().prover.as_ref().unwrap();
+    assert_eq!(prover.status, EquivalenceLevel::Proved);
+    assert_eq!(
+        same.grain.target.as_deref(),
+        Some(&["status".to_string()][..])
+    );
+    assert!(same.layout.is_empty(), "{:?}", same.layout);
+
+    let other = check(runs, "other", Some(&p), None, proving());
+    let eq = other.equivalence.as_ref().unwrap();
+    assert_eq!(eq.status, EquivalenceLevel::Refuted, "{eq:?}");
+
+    // not requested: not run
+    let quiet = check(runs, "same", Some(&p), None, ServingOptions::default());
+    assert!(quiet.equivalence.is_none());
+}
+
+#[test]
+fn equivalence_without_target_sql_is_unknown() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        proving(),
+    );
+    let eq = r.equivalence.unwrap();
+    assert_eq!(eq.status, EquivalenceLevel::Unknown);
+    assert!(eq.reason.contains("no SQL"));
+}
+
+#[test]
+fn named_queries_imports_and_extends() {
+    let model = "source: regions is bigquery.table('proj.raw.regions') extend { primary_key: id }\n\
+                 source: base_orders is bigquery.table('proj.raw.orders') extend {\n  join_one: regions with region_id\n  measure: order_count is count()\n}";
+    let runs = "import 'model.malloy'\n\
+                source: orders is base_orders extend { dimension: region_name is regions.name }\n\
+                query: by_region is orders -> { group_by: region_name; aggregate: order_count }\n\
+                run: by_region";
+    let loader = |_: &str, spec: &str| {
+        (spec == "model.malloy").then(|| ("model.malloy".to_string(), model.to_string()))
+    };
+    let mut input = ServingInput::new("runs.malloy", runs, "summary");
+    input.load_import = Some(&loader);
+    let r = check_serving(&input);
+    assert_eq!(r.runs.len(), 1);
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        sql.contains("LEFT JOIN `proj.raw.regions` AS regions"),
+        "{sql}"
+    );
+
+    // without the loader the import is unknown and the run cannot be compiled
+    let r = check_serving(&ServingInput::new("runs.malloy", runs, "summary"));
+    assert!(r
+        .unknown
+        .iter()
+        .any(|u| u.reason.contains("imported file was not read")));
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+}
+
+#[test]
+fn schema_rejects_unknown_columns_and_report_round_trips() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: nope; aggregate: order_count }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        ServingOptions::default(),
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("neither a field"));
+    let json = r.to_json();
+    assert_eq!(json["runs"][0]["status"], "unknown");
+    assert!(json["runs"][0]["output_columns"][1]["type"].is_string());
+    let back: ServingReport = serde_json::from_value(json).unwrap();
+    assert_eq!(back, r);
+}
+
+#[test]
+fn reads_from_a_file_with_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("model.malloy"), MODEL).unwrap();
+    std::fs::write(
+        dir.path().join("runs.malloy"),
+        "import 'model.malloy'\nrun: orders -> by_status\n",
+    )
+    .unwrap();
+    let r = check_serving_path(
+        &dir.path().join("runs.malloy"),
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    assert!(
+        check_serving_path(dir.path(), "summary", None, None, ServingOptions::default()).is_err()
+    );
+}
+
+#[test]
+fn count_forms_having_and_order_with_limit() {
+    let r = check(
+        "run: orders -> { group_by: status; aggregate: ids is id.count(), rows is orders.count(), revenue\n having: revenue > 100\n order_by: revenue desc\n limit: 3 }\n\
+         run: orders -> { group_by: status; aggregate: n is regions.count() }",
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+    );
+    let run = &r.runs[0];
+    assert_eq!(run.status, RunStatus::Compiled, "{:?}", run.reason);
+    let sql = run.compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("COUNT(DISTINCT base.id) AS ids"), "{sql}");
+    assert!(sql.contains("COUNT(*) AS `rows`"), "{sql}");
+    assert!(sql.contains("HAVING SUM(base.amount) > 100"), "{sql}");
+    assert!(sql.ends_with("ORDER BY revenue DESC\nLIMIT 3"), "{sql}");
+    assert_eq!(column(run, "ids").additivity, Some(Additivity::NonAdditive));
+    assert_eq!(column(run, "rows").additivity, Some(Additivity::Additive));
+    assert!(r.runs[1]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("counts rows of a join"));
+}

@@ -111,10 +111,49 @@ pub struct ColumnProfile {
     /// `rows`, or `elements` for a field inside an array.
     #[serde(default = "rows_unit")]
     pub unit: String,
+    /// Distinct non-null values known to occur in the column, as text (sorted). Written by
+    /// [`profile_table`] when the most common values turned out to be all of them, or by hand
+    /// (numbers and booleans are read as their text). `None`: no list was recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "scalar_texts"
+    )]
+    pub values: Option<Vec<String>>,
+    /// `values` is every distinct non-null value of the column, not only some of them (see
+    /// [`crate::value_containment`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub values_complete: bool,
 }
 
 fn rows_unit() -> String {
     "rows".into()
+}
+
+/// A list of scalars (strings, numbers, booleans) read as their text; `null` entries dropped.
+fn scalar_texts<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<Vec<Json>> = Option::deserialize(deserializer)?;
+    let Some(items) = raw else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Json::Null => {}
+            Json::String(s) => out.push(s),
+            Json::Number(n) => out.push(n.to_string()),
+            Json::Bool(b) => out.push(b.to_string()),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "a column's values are strings, numbers or booleans",
+                ))
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 /// A table's profile.
@@ -952,6 +991,11 @@ fn text_of(v: Option<&Json>) -> Json {
     }
 }
 
+/// Whether [`cut`] may have shortened a value (it then ends with an ellipsis past `MAX_TEXT`).
+pub(crate) fn possibly_cut(s: &str) -> bool {
+    s.ends_with('…') && s.chars().count() > MAX_TEXT
+}
+
 fn cut(s: &str) -> String {
     if s.chars().count() <= MAX_TEXT {
         s.to_string()
@@ -1000,6 +1044,8 @@ fn column_profile(
         } else {
             "elements".into()
         },
+        values: None,
+        values_complete: false,
     };
     let not_counted = item.kind == "other" || item.kind == "array";
     if !not_counted {
@@ -1465,6 +1511,23 @@ pub fn profile_table(
                         if let Some(p) = profiles.get_mut(&i) {
                             for t in &mut list {
                                 t.fraction = fraction(t.count, p.non_null);
+                            }
+                            // Every distinct value came back, over the whole table with exact
+                            // counts: the list is the column's complete value set.
+                            if sample.is_none()
+                                && filter.is_none()
+                                && !(options.approximate && !exact)
+                                && p.distinct == Some(list.len() as u64)
+                                && list.iter().all(|t| !possibly_cut(&t.value))
+                            {
+                                let mut all: Vec<String> =
+                                    list.iter().map(|t| t.value.clone()).collect();
+                                all.sort();
+                                all.dedup();
+                                if all.len() == list.len() {
+                                    p.values = Some(all);
+                                    p.values_complete = true;
+                                }
                             }
                             p.top_values = if p.flags.iter().any(|f| f == "unique") {
                                 Vec::new()
