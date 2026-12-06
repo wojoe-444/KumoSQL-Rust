@@ -123,7 +123,7 @@ jobs:
           manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release --locked --out dist
       - name: Check the wheel
-        run: ls -l bindings/python/dist && test "$(ls bindings/python/dist/*-abi3-*.whl | wc -l)" = 1
+        run: ls -l bindings/python/dist && test "$(ls bindings/python/dist/*-abi3-*.whl | wc -l)" -eq 1
       - if: matrix.test
         uses: dtolnay/rust-toolchain@stable
       - if: matrix.test
