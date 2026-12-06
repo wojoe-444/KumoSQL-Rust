@@ -243,6 +243,48 @@ SELECT id, part FROM ${ref("wide")}, UNNEST(SPLIT(tags, ',')) AS part"#,
 }
 
 #[test]
+fn unnest_of_an_array_that_reads_no_row_column_repeats_rows() {
+    // each order comes out once per element: a fan-out even though only copies are selected
+    let p = project(&[
+        (
+            "literal_array",
+            r#"config { type: "table" }
+SELECT o.order_id, o.amount FROM ${ref("orders")} AS o CROSS JOIN UNNEST([1, 2, 3]) AS n"#,
+        ),
+        (
+            "generated_array",
+            r#"config { type: "table" }
+SELECT o.order_id FROM ${ref("orders")} AS o, UNNEST(GENERATE_ARRAY(1, 5)) AS n"#,
+        ),
+        (
+            "star_with_array",
+            r#"config { type: "table" }
+SELECT o.* FROM ${ref("orders")} AS o LEFT JOIN UNNEST([1, 2]) AS n"#,
+        ),
+    ]);
+    for name in ["literal_array", "generated_array", "star_with_array"] {
+        let t = one(&p, name);
+        assert!(!t.reshape_only, "{name}: {t:#?}");
+        assert!(
+            t.breaking_columns
+                .iter()
+                .all(|b| b.reason.contains("rows may repeat")),
+            "{name}: {t:#?}"
+        );
+    }
+}
+
+#[test]
+fn source_text_with_multibyte_characters_loads() {
+    let p = project(&[(
+        "labels",
+        "config { type: \"table\" }\n-- caf\u{e9}\nSELECT order_id, '\u{20ac}' AS `cur\u{e9}`, \"na\u{ef}ve\" AS note FROM ${ref(\"orders\")}",
+    )]);
+    let t = one(&p, "labels");
+    assert_eq!(class_of(&t, "order_id"), ColumnClass::Passthrough);
+}
+
+#[test]
 fn pivot_operator_with_max_is_a_pivot() {
     let p = project(&[(
         "wide_again",
@@ -484,6 +526,37 @@ WHERE c.continent = 'Europe'"#,
         .as_deref()
         .unwrap()
         .contains("not only a lookup"));
+}
+
+#[test]
+fn a_lookup_grouped_by_ordinal_or_group_by_all_is_a_data_input() {
+    let p = project(&[
+        (
+            "by_ordinal",
+            r#"config { type: "table" }
+SELECT o.order_id, c.country_name
+FROM ${ref("orders")} AS o
+LEFT JOIN ${ref("countries")} AS c ON c.country_code = o.country_code
+GROUP BY 1, 2"#,
+        ),
+        (
+            "by_all",
+            r#"config { type: "table" }
+SELECT o.order_id, c.country_name
+FROM ${ref("orders")} AS o
+LEFT JOIN ${ref("countries")} AS c ON c.country_code = o.country_code
+GROUP BY ALL"#,
+        ),
+    ]);
+    for name in ["by_ordinal", "by_all"] {
+        let t = one(&p, name);
+        assert_eq!(
+            class_of(&t, "country_name"),
+            ColumnClass::Passthrough,
+            "{name}"
+        );
+        assert!(t.inputs.label_lookups.is_empty(), "{name}: {t:#?}");
+    }
 }
 
 #[test]

@@ -30,7 +30,9 @@
 //! their class and say why, and the table is a data input. A join whose joined side is not shown
 //! unique may repeat rows, and so may a `CROSS JOIN` or comma join of a table; a `RIGHT` or `FULL`
 //! join keeps rows of both sides. Then every column of that select breaks `reshape_only`, whatever
-//! its class, with the reason. `UNNEST` (and an array path in `FROM`) flattens and is not a join.
+//! its class, with the reason. `UNNEST` (and an array path in `FROM`) flattens and is not a join,
+//! unless its array reads no column of the row (a constant or generated array): that pairs each
+//! row with every element, like a cross join, and may repeat rows.
 //!
 //! **The verdict.** `reshape_only` is true when there is at least one column, every column is a
 //! copy or a reshape (`passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`,
@@ -703,6 +705,9 @@ struct Item {
     constraint: JoinConstraint,
     /// An `UNNEST` (or array path): flattening, not a join.
     unnest: bool,
+    /// An `UNNEST` whose array reads no column of an earlier input: it pairs each row with every
+    /// element, like a cross join.
+    uncorrelated: bool,
     role: Role,
     /// Said of every column read from this input.
     note: Option<String>,
@@ -717,6 +722,7 @@ impl Item {
             natural: false,
             constraint: JoinConstraint::None,
             unnest: false,
+            uncorrelated: false,
             role: Role::Data,
             note: None,
         }
@@ -1329,6 +1335,7 @@ impl Reader<'_> {
         rel.lookups = extra.lookups;
         let mut item = Item::new(Some(name), rel);
         item.unnest = true;
+        item.uncorrelated = !items.is_empty() && self.item_refs(array, items).is_empty();
         let mut out = vec![item];
         if let Some(offset) = offset {
             let shape = match element.class {
@@ -1592,6 +1599,12 @@ impl Reader<'_> {
         let mut repeats: Option<String> = None;
         for j in 1..items.len() {
             if items[j].unnest {
+                if items[j].uncorrelated {
+                    repeats.get_or_insert(format!(
+                        "rows may repeat: an UNNEST of an array that reads no column of the row pairs each row with every element of {}",
+                        items[j].label()
+                    ));
+                }
                 continue;
             }
             let name = items[j].label();
@@ -1739,10 +1752,26 @@ impl Reader<'_> {
         exprs.extend(select.where_clause.iter());
         exprs.extend(select.having.iter());
         exprs.extend(select.qualify.iter());
-        if let Some(GroupBy::Items(group)) = &select.group_by {
-            for g in group {
-                group_exprs(g, &mut exprs);
+        match &select.group_by {
+            Some(GroupBy::Items(group)) => {
+                let mut keys = Vec::new();
+                for g in group {
+                    group_exprs(g, &mut keys);
+                }
+                // an ordinal or alias groups by the projection expression it names
+                exprs.extend(
+                    keys.into_iter()
+                        .map(|e| projection_expr(e, select).unwrap_or(e)),
+                );
             }
+            // `GROUP BY ALL` groups by every projection expression that does not aggregate
+            Some(GroupBy::All) => {
+                exprs.extend(select.projection.iter().filter_map(|item| match item {
+                    SelectItem::Expr { expr, .. } => Some(expr),
+                    _ => None,
+                }));
+            }
+            None => {}
         }
         for later in &items[j + 1..] {
             if let JoinConstraint::On(e) = &later.constraint {
