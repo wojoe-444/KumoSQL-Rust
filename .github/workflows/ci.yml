@@ -86,3 +86,26 @@ jobs:
         with:
           key: ${{ matrix.toolchain }}
       - run: cargo test --locked --workspace --all-features
+
+  # ubuntu and windows build and test the CLI in the jobs above; this covers macOS and checks that
+  # the binary stays free of the HTTPS transport.
+  cli-macos:
+    name: cli (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check that the HTTPS transport is not built
+        run: |
+          if cargo tree --locked -p kumosql-cli -e normal | grep -i reqwest; then
+            echo "kumosql-cli must not depend on reqwest" >&2
+            exit 1
+          fi
+      - run: cargo build --locked -p kumosql-cli --bin kumosql
+      - name: Smoke test
+        run: |
+          ./target/debug/kumosql --version
+          ./target/debug/kumosql schema actions > /dev/null
+          ./target/debug/kumosql actions crates/kumosql-cli/tests/fixtures/dataform | grep -q '^{"schema":"kumosql/actions/v1"'
+      - run: cargo test --locked -p kumosql-cli
