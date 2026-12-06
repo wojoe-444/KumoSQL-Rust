@@ -45,6 +45,19 @@ kumosql actions my_dataform_project --pretty
 
 Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). The binary has no online mode. See the [CLI guide](docs/cli.md).
 
+## Use from Python
+
+The `kumosql` Python package runs the same commands in-process and returns each document as a `dict`, identical to the command's JSON output. Wheels for Linux, macOS and Windows (CPython 3.9 and newer) are attached to each GitHub release.
+
+```python
+import kumosql
+
+doc = kumosql.load_actions("my_dataform_project")
+print(doc["schema"], len(doc["actions"]))
+```
+
+See the [Python guide](docs/python.md).
+
 ## Privacy and data handling
 
 **KumoSQL has no telemetry and no central service.** The maintainers receive no usage events, crash reports, queries, credentials, or results from the library. Local analysis runs on your machine. Files that you explicitly save, along with local logs and caches produced by the operations you call, stay on your machine.
@@ -58,6 +71,8 @@ cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 ```
+
+The Python bindings in `bindings/python` are a separate Cargo workspace with their own checks. See [Develop](docs/python.md#develop) in the Python guide.
 
 The optional BigQuery HTTPS transport uses the platform TLS stack. On Linux it can require OpenSSL development headers and `pkg-config`.
 

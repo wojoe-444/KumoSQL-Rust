@@ -1,0 +1,168 @@
+"""Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and
+saved data profiles.
+
+Each function runs the same code as the matching ``kumosql`` command and returns its JSON
+document as a ``dict``: the same keys, in the same order, with the same values, starting with
+``schema`` (``kumosql/<command>/v1``) and ``kumosql_version``. ``json_schema(command)`` returns
+the JSON Schema of each document.
+
+Everything runs locally: no network connection, no telemetry, no files written. Only the paths
+passed in are read. An input that cannot be used raises :class:`KumoSQLError`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Sequence
+from typing import Any, Union
+
+from . import _native
+
+__all__ = [
+    "COMMANDS",
+    "KumoSQLError",
+    "__version__",
+    "containment",
+    "json_schema",
+    "load_actions",
+    "read_malloy",
+    "resolve_fields",
+    "serve",
+    "transforms",
+]
+
+__version__: str = _native.VERSION
+"""The KumoSQL version; every document's ``kumosql_version``."""
+
+COMMANDS: tuple[str, ...] = tuple(_native.command_names())
+"""The command names :func:`json_schema` takes."""
+
+StrPath = Union[str, "os.PathLike[str]"]
+
+
+class KumoSQLError(ValueError):
+    """An input could not be used, or (kind ``internal``) the analysis failed.
+
+    ``kind`` is the ``error.kind`` of the command's ``kumosql/error/v1`` document:
+    ``not_found``, ``not_readable``, ``bad_schema_file``, ``bad_input``, ``bad_arguments`` or
+    ``internal``. ``message`` is its ``error.message``. Messages name files by their last path
+    part only and never include file contents or SQL.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+    def __reduce__(self) -> tuple[Any, tuple[str, str]]:
+        return (type(self), (self.kind, self.message))
+
+    def __repr__(self) -> str:
+        return f"KumoSQLError(kind={self.kind!r}, message={self.message!r})"
+
+
+def _document(result: tuple[int, str]) -> dict[str, Any]:
+    # The native call returns the binary's exit status and its exact stdout. Parsing that text
+    # keeps the document's key order and values exactly as the binary prints them.
+    status, text = result
+    document: dict[str, Any] = json.loads(text)
+    if status != 0:
+        error = document["error"]
+        raise KumoSQLError(error["kind"], error["message"])
+    return document
+
+
+def load_actions(dir: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+    """One record per Dataform action of the project folder ``dir`` (``kumosql actions``).
+
+    ``schema`` is a table schema file; it is validated but does not change the records.
+    Returns a ``kumosql/actions/v1`` document.
+    """
+    return _document(_native.actions(dir, schema))
+
+
+def read_malloy(dir: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+    """One record per Malloy source in the models folder ``dir``, imports followed across files
+    (``kumosql malloy``).
+
+    ``schema`` is validated but does not change the records. Returns a ``kumosql/malloy/v1``
+    document.
+    """
+    return _document(_native.malloy(dir, schema))
+
+
+def resolve_fields(
+    dir: StrPath,
+    source: str,
+    paths: Sequence[str],
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Resolve each field path from ``source`` through its joins and, with ``schema``, into the
+    records of its table (``kumosql malloy resolve``).
+
+    ``paths`` is a list of paths such as ``"regions.region_label"``; at least one is required.
+    Returns a ``kumosql/malloy-resolve/v1`` document.
+    """
+    if isinstance(paths, str):
+        raise TypeError("paths must be a list of strings, not a single string")
+    return _document(_native.malloy_resolve(dir, source, list(paths), schema))
+
+
+def transforms(
+    dir: StrPath,
+    table: str | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Per-column transform classes and the reshape-only verdict of each table built in the
+    Dataform project folder ``dir`` (``kumosql transforms``).
+
+    ``table`` limits the report to one table (its key, its name, or a unique trailing part).
+    With ``schema``, declared tables' columns come from it. Returns a ``kumosql/transforms/v1``
+    document.
+    """
+    return _document(_native.transforms(dir, table, schema))
+
+
+def serve(
+    run_file: StrPath,
+    target: str,
+    project: StrPath | None = None,
+    equivalence: bool = False,
+    synthetic: bool = False,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Whether the ``run:`` statements of the Malloy file ``run_file`` can serve the table
+    ``target`` (``kumosql serve``).
+
+    With ``project``, the target is a model of that Dataform project folder. With ``schema``,
+    column types come from it. ``equivalence`` attempts a static proof and ``synthetic`` compares
+    results on seeded synthetic data; both run locally. Returns a ``kumosql/serve/v1`` document.
+    """
+    return _document(
+        _native.serve(run_file, target, project, bool(equivalence), bool(synthetic), schema)
+    )
+
+
+def containment(
+    profiles: StrPath,
+    a: str,
+    b: str,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Whether every value of column ``a`` appears in column ``b`` (both ``TABLE.COLUMN``), from
+    saved data profiles: one JSON file or a folder of them (``kumosql containment``).
+
+    ``schema`` is validated but does not change the answer. Returns a
+    ``kumosql/containment/v1`` document.
+    """
+    return _document(_native.containment(profiles, a, b, schema))
+
+
+def json_schema(command: str) -> dict[str, Any]:
+    """The JSON Schema (draft 2020-12) of a command's document (``kumosql schema``).
+
+    ``command`` is one of :data:`COMMANDS`: ``actions``, ``malloy``, ``malloy-resolve``,
+    ``transforms``, ``serve``, ``containment`` or ``error``.
+    """
+    return _document(_native.json_schema(command))

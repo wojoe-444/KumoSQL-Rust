@@ -1,0 +1,28 @@
+[package]
+name = "kumosql-python"
+# Must equal the root workspace version (it cannot inherit it: this crate is its own workspace).
+# maturin uses it as the Python package version; `cargo test` and the wheels workflow check it.
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/wojoe-444/KumoSQL-Rust"
+description = "Python bindings for the kumosql command: the same offline JSON reports, as dicts"
+publish = false
+
+# Its own workspace, so the root `cargo build --workspace` never needs a Python installation.
+[workspace]
+
+[lib]
+name = "kumosql_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Offline only: kumosql-cli has no HTTPS transport, and nothing here adds one.
+kumosql-cli = { path = "../../crates/kumosql-cli" }
+# abi3: one wheel per platform covers CPython 3.9 and newer.
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# bindings/python is its own workspace (PyO3 needs Python to link), built by wheels.yml.
+exclude = ["bindings"]
 
 [workspace.package]
 version = "0.2.1"

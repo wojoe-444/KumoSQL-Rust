@@ -181,4 +181,4 @@ fn main() -> Result<(), kumosql_cli::CliError> {
 }
 ```
 
-`kumosql_cli::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, and `value_containment::check_containment_file`.
+`kumosql_cli::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, and `value_containment::check_containment_file`.

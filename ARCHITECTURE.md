@@ -18,11 +18,12 @@ The `kumosql` package re-exports focused library crates under one namespace. The
 | `bq` | `kumosql-bq` | Authentication, dry runs, bounded queries, catalog, and schema access |
 | `mcp` | `kumosql-mcp` | Optional JSON-RPC protocol and bounded analyst tools over caller-provided streams |
 
-One crate sits outside the `kumosql` namespace:
+Two crates sit outside the `kumosql` namespace:
 
 | Crate | Responsibilities |
 | --- | --- |
 | `kumosql-cli` | The `kumosql` executable, the workspace's only binary. It is a thin, offline JSON front end over `pipeline` and `analysis` (actions, Malloy sources and field paths, transforms, Malloy serving, and profile containment) with versioned JSON Schemas. Each command is also a library function that returns a typed envelope. The crate has no HTTPS transport. See the [CLI guide](docs/cli.md). |
+| `kumosql-python` (`bindings/python`) | The `kumosql` Python package: a thin PyO3 wrapper that runs `kumosql_cli::run` and returns each document as a dict, identical to the binary's output. It is its own Cargo workspace with its own `Cargo.lock`, excluded from the root workspace so root builds need no Python. It is not published to crates.io. Its version must equal the workspace version. See the [Python guide](docs/python.md). |
 
 The `bigquery` feature enables the built-in HTTPS transport. Core SQL and local project operations need no transport. The `mcp` feature enables the protocol API. Each workspace dependency has a version, so Cargo resolves the published crates from the registry for external consumers.
 
