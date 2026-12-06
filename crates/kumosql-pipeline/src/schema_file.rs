@@ -157,6 +157,24 @@ impl SchemaFile {
         }
     }
 
+    /// The top-level columns of every table as a loader source schema (column -> type as
+    /// written, empty when unknown), so a project loaded with it can expand `SELECT *` over
+    /// declared tables. A record stays one column.
+    pub fn to_source_schema(&self) -> crate::types::SourceSchema {
+        self.tables
+            .iter()
+            .map(|(table, fields)| {
+                (
+                    table.clone(),
+                    fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.field_type.clone().unwrap_or_default()))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
     }

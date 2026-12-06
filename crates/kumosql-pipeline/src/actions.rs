@@ -202,6 +202,13 @@ pub fn action_records(pipeline: &Pipeline) -> ActionsReport {
     }
 }
 
+/// What the loader of `pipeline` could not read: unreadable files and folders, config blocks
+/// that could not be read, computed assertions. The same list as [`ActionsReport::unknown`], for
+/// callers that load a project for another report and must still say what was not read.
+pub fn read_gaps(pipeline: &Pipeline) -> Vec<ActionUnknown> {
+    unknown_of(pipeline)
+}
+
 fn action_ref(target: &Target) -> ActionRef {
     ActionRef {
         database: target.database.clone(),
