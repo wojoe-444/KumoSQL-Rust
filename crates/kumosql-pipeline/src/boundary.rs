@@ -45,7 +45,9 @@ pub const MAX_SPEC_BYTES: usize = 1_000_000;
 pub const MAX_FILES: usize = 200;
 const MAX_PROBLEMS: usize = 5;
 const PRODUCER_KEYS: &[&str] = &["table", "by", "sql", "sql_unavailable"];
+const PRODUCER_KEYS_IN_MEMORY: &[&str] = &["table", "by", "sql", "inline_sql", "sql_unavailable"];
 const CONSUMER_KEYS: &[&str] = &["name", "kind", "url", "path", "sql"];
+const CONSUMER_KEYS_IN_MEMORY: &[&str] = &["name", "kind", "url", "path", "sql", "inline_sql"];
 const BY_KEYS: &[&str] = &["kind", "id", "url"];
 
 /// A SQL file named by the boundary file.
@@ -243,6 +245,42 @@ fn relative(value: &str, what: &str, problems: &mut Problems) -> bool {
     !absolute
 }
 
+fn validate_sql_text(
+    sql: &str,
+    path: &str,
+    what: &str,
+    problems: &mut Problems,
+) -> Option<SqlFile> {
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    if sql.len() as u64 > MAX_FILE_BYTES {
+        problems.add(format!(
+            "{what} sql {path} is larger than {} MB",
+            MAX_FILE_BYTES / 1_000_000
+        ));
+        return None;
+    }
+    if sql.trim().is_empty() {
+        problems.add(format!("{what} sql {path} is empty"));
+        return None;
+    }
+    if let Err(e) = kumosql_sql::parse_statements(sql) {
+        let first: String = e
+            .to_string()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        problems.add(format!("{what} sql {path} does not parse: {first}"));
+        return None;
+    }
+    Some(SqlFile {
+        path: path.replace('\\', "/"),
+        text: sql.to_string(),
+    })
+}
+
 fn read_sql(
     base: &Path,
     value: Option<&Value>,
@@ -281,30 +319,99 @@ fn read_sql(
         problems.add(format!("{what} sql {rel} is not UTF-8 text"));
         return None;
     };
-    if sql.trim().is_empty() {
-        problems.add(format!("{what} sql {rel} is empty"));
+    validate_sql_text(&sql, &rel, what, problems)
+}
+
+fn read_sql_in_memory(
+    files: &BTreeMap<String, String>,
+    value: Option<&Value>,
+    what: &str,
+    problems: &mut Problems,
+) -> Option<SqlFile> {
+    let raw = match value {
+        None | Some(Value::Null) => return None,
+        Some(Value::String(s)) if s.trim().is_empty() => {
+            problems.add(format!("{what} sql is empty"));
+            return None;
+        }
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => {
+            problems.add(format!("{what} sql must be text"));
+            return None;
+        }
+    };
+    let normalized = raw.replace('\\', "/");
+    let stripped = normalized.trim_start_matches("./");
+    if let Some((path, sql)) = files
+        .get_key_value(raw)
+        .or_else(|| files.get_key_value(&normalized))
+        .or_else(|| files.get_key_value(stripped))
+        .or_else(|| {
+            files.iter().find(|(k, _)| {
+                let k_norm = k.replace('\\', "/");
+                k_norm.trim_start_matches("./") == stripped
+            })
+        })
+    {
+        return validate_sql_text(sql, path, what, problems);
+    }
+    if kumosql_sql::parse_statements(raw).is_ok() {
+        return validate_sql_text(raw, "<inline>", what, problems);
+    }
+    if raw.chars().any(char::is_whitespace) || raw.contains(';') {
+        problems.add(format!(
+            "{what} sql could not be parsed as SQL and was not provided in files"
+        ));
         return None;
     }
-    if let Err(e) = kumosql_sql::parse_statements(&sql) {
-        let first: String = e
-            .to_string()
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect();
-        problems.add(format!("{what} sql {rel} does not parse: {first}"));
+    if !relative(raw, &format!("{what} sql"), problems) {
         return None;
     }
-    Some(SqlFile {
-        path: rel.replace('\\', "/"),
-        text: sql,
-    })
+    let shown: String = raw.chars().take(120).collect();
+    problems.add(format!("{what} sql {shown} was not provided in files"));
+    None
 }
 
 /// Read a boundary specification from text (`json` or YAML), with SQL paths relative to `base`.
 pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Result<BoundarySpec> {
+    parse_boundary_with(
+        source,
+        json,
+        base,
+        place,
+        false,
+        &mut |value, what, problems| read_sql(base, value, what, problems),
+    )
+}
+
+/// Parse a boundary specification YAML or JSON in memory, resolving `sql:` entries from `files`
+/// (or inline SQL text via `inline_sql` or direct SQL in `sql:`) with zero filesystem I/O.
+pub fn parse_boundary_in_memory(
+    text: &str,
+    files: &BTreeMap<String, String>,
+) -> Result<BoundarySpec> {
+    let stripped = text.trim_start_matches('\u{feff}');
+    let is_json = stripped.trim_start().starts_with('{');
+    parse_boundary_with(
+        stripped,
+        is_json,
+        Path::new(""),
+        "boundary spec",
+        true,
+        &mut |value, what, problems| read_sql_in_memory(files, value, what, problems),
+    )
+}
+
+type SqlResolver<'a> = dyn FnMut(Option<&Value>, &str, &mut Problems) -> Option<SqlFile> + 'a;
+
+fn parse_boundary_with(
+    source: &str,
+    json: bool,
+    base: &Path,
+    place: &str,
+    in_memory: bool,
+    resolve_sql: &mut SqlResolver<'_>,
+) -> Result<BoundarySpec> {
     if source.len() > MAX_SPEC_BYTES {
         return Err(PipelineError::Boundary(format!(
             "{place} is larger than {} MB",
@@ -312,9 +419,23 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
         )));
     }
     let data: Value = if json {
-        serde_json::from_str(source).map_err(|e| {
-            PipelineError::Boundary(format!("{place} is not valid YAML or JSON: {e}"))
-        })?
+        match serde_json::from_str(source) {
+            Ok(v) => v,
+            Err(json_err) => {
+                if in_memory {
+                    let yaml: serde_yaml::Value = serde_yaml::from_str(source).map_err(|_| {
+                        PipelineError::Boundary(format!(
+                            "{place} is not valid YAML or JSON: {json_err}"
+                        ))
+                    })?;
+                    serde_json::to_value(yaml)?
+                } else {
+                    return Err(PipelineError::Boundary(format!(
+                        "{place} is not valid YAML or JSON: {json_err}"
+                    )));
+                }
+            }
+        }
     } else {
         let yaml: serde_yaml::Value = serde_yaml::from_str(source).map_err(|e| {
             PipelineError::Boundary(format!("{place} is not valid YAML or JSON: {e}"))
@@ -338,6 +459,16 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
             }
         }
     };
+    let producer_keys = if in_memory {
+        PRODUCER_KEYS_IN_MEMORY
+    } else {
+        PRODUCER_KEYS
+    };
+    let consumer_keys = if in_memory {
+        CONSUMER_KEYS_IN_MEMORY
+    } else {
+        CONSUMER_KEYS
+    };
     let mut producers = Vec::new();
     for (index, entry) in entries("producers", &mut problems).iter().enumerate() {
         let label = format!("producers[{}]", index + 1);
@@ -345,7 +476,7 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
             problems.add(format!("{label} must be a mapping"));
             continue;
         };
-        keys(entry, PRODUCER_KEYS, &label, &mut problems);
+        keys(entry, producer_keys, &label, &mut problems);
         let table = text(
             entry.get("table"),
             &format!("{label} table"),
@@ -393,10 +524,31 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
         if written.is_empty() && entry.get("sql").is_some_and(|v| !v.is_null()) {
             problems.add(format!("{label} sql must be a file or a list of files"));
         }
-        let sqls: Vec<SqlFile> = written
+        let mut sqls: Vec<SqlFile> = written
             .iter()
-            .filter_map(|w| read_sql(base, Some(w), &label, &mut problems))
+            .filter_map(|w| resolve_sql(Some(w), &label, &mut problems))
             .collect();
+        let mut has_inline = false;
+        if in_memory {
+            let inline_written: Vec<Value> = match entry.get("inline_sql") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items.clone(),
+                Some(other) => vec![other.clone()],
+            };
+            has_inline = !inline_written.is_empty();
+            for item in &inline_written {
+                match item.as_str() {
+                    Some(sql) => {
+                        if let Some(parsed) =
+                            validate_sql_text(sql, "<inline>", &label, &mut problems)
+                        {
+                            sqls.push(parsed);
+                        }
+                    }
+                    None => problems.add(format!("{label} inline_sql must be text")),
+                }
+            }
+        }
         let unavailable = text(
             entry.get("sql_unavailable"),
             &format!("{label} sql_unavailable"),
@@ -404,7 +556,7 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
             false,
             160,
         );
-        if !unavailable.is_empty() && !written.is_empty() {
+        if !unavailable.is_empty() && (!written.is_empty() || has_inline) {
             problems.add(format!("{label} gives both sql and sql_unavailable"));
         }
         if !table.is_empty() && !kind.is_empty() {
@@ -425,7 +577,7 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
             problems.add(format!("{label} must be a mapping"));
             continue;
         };
-        keys(entry, CONSUMER_KEYS, &label, &mut problems);
+        keys(entry, consumer_keys, &label, &mut problems);
         let name = text(
             entry.get("name"),
             &format!("{label} name"),
@@ -474,12 +626,24 @@ pub fn parse_boundary(source: &str, json: bool, base: &Path, place: &str) -> Res
         }
         patterns.retain(|p| relative(p, &format!("{label} path"), &mut problems));
         let has_sql = entry.get("sql").is_some_and(|v| !v.is_null());
+        let has_inline_sql = in_memory && entry.get("inline_sql").is_some_and(|v| !v.is_null());
+        if has_sql && has_inline_sql {
+            problems.add(format!("{label} gives both sql and inline_sql"));
+        }
         let sql = if has_sql {
-            read_sql(base, entry.get("sql"), &label, &mut problems)
+            resolve_sql(entry.get("sql"), &label, &mut problems)
+        } else if has_inline_sql {
+            match entry.get("inline_sql").and_then(Value::as_str) {
+                Some(s) => validate_sql_text(s, "<inline>", &label, &mut problems),
+                None => {
+                    problems.add(format!("{label} inline_sql must be text"));
+                    None
+                }
+            }
         } else {
             None
         };
-        if !name.is_empty() && patterns.is_empty() && !has_sql {
+        if !name.is_empty() && patterns.is_empty() && !has_sql && !has_inline_sql {
             problems.add(format!(
                 "{label} ({name}) needs a path (files scanned as text) or a sql file"
             ));

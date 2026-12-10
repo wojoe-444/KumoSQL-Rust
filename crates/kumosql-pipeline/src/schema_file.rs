@@ -25,6 +25,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use kumosql_sql::ast::{ColumnDef, CreateTable, DataType, Statement, StructField, TableConstraint};
+use kumosql_sql::printer::data_type_to_sql;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -100,9 +102,19 @@ pub struct SchemaFile {
     pub tables: BTreeMap<String, Vec<SchemaField>>,
 }
 
+/// Schema and constraints extracted from `CREATE TABLE` DDL statements.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlSchema {
+    pub schema: SchemaFile,
+    /// Table key (lowercase, backticks removed) -> primary/unique key column lists.
+    pub unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+    /// Table key (lowercase, backticks removed) -> `NOT NULL` column names.
+    pub not_null: BTreeMap<String, Vec<String>>,
+}
+
 impl SchemaFile {
-    /// Read a schema file: the nested shape when the text is one JSON object of tables, else an
-    /// `INFORMATION_SCHEMA.COLUMNS` snapshot.
+    /// Read a schema file: the nested shape when the text is one JSON object of tables, `CREATE
+    /// TABLE` DDL, else an `INFORMATION_SCHEMA.COLUMNS` snapshot.
     pub fn load(path: impl AsRef<Path>) -> Result<SchemaFile> {
         let path = path.as_ref();
         let name = path
@@ -121,6 +133,11 @@ impl SchemaFile {
         SchemaFile::parse(&text, &name)
     }
 
+    /// Parse `CREATE TABLE` DDL statements into a [`SchemaFile`].
+    pub fn parse_ddl(sql: &str) -> Result<SchemaFile> {
+        parse_ddl_schema(sql).map(|ddl| ddl.schema)
+    }
+
     /// Parse schema text (see [`SchemaFile::load`]); `source` names it in errors.
     pub fn parse(text: &str, source: &str) -> Result<SchemaFile> {
         let trimmed = text.trim_start_matches('\u{feff}').trim();
@@ -131,22 +148,40 @@ impl SchemaFile {
                 }
             }
         }
-        let snapshot = kumosql_types::parse_schema_snapshot(trimmed, None, source, None)
-            .map_err(|e| PipelineError::Invalid(e.to_string()))?;
-        let mut tables = BTreeMap::new();
-        for (key, columns) in snapshot.tables() {
-            let fields = columns
-                .iter()
-                .map(|c| SchemaField {
-                    name: c.column.clone(),
-                    field_type: Some(c.data_type.clone()),
-                    mode: None,
-                    fields: Vec::new(),
-                })
-                .collect();
-            tables.insert(key.clone(), fields);
+        let looks_ddl = looks_like_create_table(trimmed);
+        let ddl_err = if looks_ddl {
+            match SchemaFile::parse_ddl(trimmed) {
+                Ok(schema) => return Ok(schema),
+                Err(err) => Some(err),
+            }
+        } else {
+            None
+        };
+        match kumosql_types::parse_schema_snapshot(trimmed, None, source, None) {
+            Ok(snapshot) => {
+                let mut tables = BTreeMap::new();
+                for (key, columns) in snapshot.tables() {
+                    let fields = columns
+                        .iter()
+                        .map(|c| SchemaField {
+                            name: c.column.clone(),
+                            field_type: Some(c.data_type.clone()),
+                            mode: None,
+                            fields: Vec::new(),
+                        })
+                        .collect();
+                    tables.insert(key.clone(), fields);
+                }
+                Ok(SchemaFile { tables })
+            }
+            Err(snapshot_err) => {
+                if let Some(err) = ddl_err {
+                    Err(err)
+                } else {
+                    Err(PipelineError::Invalid(snapshot_err.to_string()))
+                }
+            }
         }
-        Ok(SchemaFile { tables })
     }
 
     /// From tables and fields already in hand.
@@ -278,6 +313,154 @@ fn normalize(name: &str) -> String {
     name.replace('`', "").trim().to_lowercase()
 }
 
+fn starts_with_create_table(text: &str) -> bool {
+    let tokens = kumosql_sql::scripts::lex(text);
+    if tokens.first().is_none_or(|t| t.up() != "CREATE") {
+        return false;
+    }
+    for tok in tokens.iter().skip(1) {
+        match tok.up().as_str() {
+            "OR" | "REPLACE" | "EXTERNAL" | "SNAPSHOT" => {}
+            "TABLE" => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn looks_like_create_table(text: &str) -> bool {
+    kumosql_sql::scripts::split_script(text)
+        .iter()
+        .any(|stmt| starts_with_create_table(&stmt.text))
+}
+
+fn struct_field_to_schema_field(field: &StructField) -> SchemaField {
+    let name = field
+        .name
+        .as_ref()
+        .map(|id| id.value.clone())
+        .unwrap_or_default();
+    build_schema_field(name, &field.data_type, field.not_null)
+}
+
+pub(crate) fn column_def_to_schema_field(col: &ColumnDef) -> SchemaField {
+    build_schema_field(col.name.value.clone(), &col.data_type, col.not_null)
+}
+
+fn build_schema_field(name: String, data_type: &DataType, not_null: bool) -> SchemaField {
+    let field_type = Some(data_type_to_sql(data_type));
+    match data_type {
+        DataType::Struct(fields) => SchemaField {
+            name,
+            field_type,
+            mode: not_null.then(|| "REQUIRED".to_string()),
+            fields: fields.iter().map(struct_field_to_schema_field).collect(),
+        },
+        DataType::Array(inner) => {
+            let fields = match inner.as_ref() {
+                DataType::Struct(fields) => {
+                    fields.iter().map(struct_field_to_schema_field).collect()
+                }
+                _ => Vec::new(),
+            };
+            SchemaField {
+                name,
+                field_type,
+                mode: Some("REPEATED".to_string()),
+                fields,
+            }
+        }
+        _ => SchemaField {
+            name,
+            field_type,
+            mode: not_null.then(|| "REQUIRED".to_string()),
+            fields: Vec::new(),
+        },
+    }
+}
+
+pub(crate) fn extract_ddl_constraints(ct: &CreateTable) -> (Vec<Vec<String>>, Vec<String>) {
+    let mut unique_keys: Vec<Vec<String>> = Vec::new();
+    let mut not_null: Vec<String> = Vec::new();
+    for col in &ct.columns {
+        if col.not_null
+            && !not_null
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&col.name.value))
+        {
+            not_null.push(col.name.value.clone());
+        }
+        if col.primary_key {
+            let key = vec![col.name.value.clone()];
+            if !unique_keys.contains(&key) {
+                unique_keys.push(key);
+            }
+        }
+    }
+    for constraint in &ct.constraints {
+        if let TableConstraint::PrimaryKey { columns, .. } = constraint {
+            let key: Vec<String> = columns.iter().map(|c| c.value.clone()).collect();
+            if !key.is_empty() && !unique_keys.contains(&key) {
+                unique_keys.push(key);
+            }
+        }
+    }
+    (unique_keys, not_null)
+}
+
+/// Parse `CREATE TABLE (...)` DDL statements into a [`DdlSchema`] with schema fields,
+/// primary keys, and `NOT NULL` column lists. Non-DDL statements and comments are ignored;
+/// returns an error only if zero `CREATE TABLE (...)` definitions with columns are found (or if a
+/// `CREATE TABLE` statement fails to parse).
+pub fn parse_ddl_schema(sql: &str) -> Result<DdlSchema> {
+    let mut tables: BTreeMap<String, Vec<SchemaField>> = BTreeMap::new();
+    let mut unique_keys: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    let mut not_null: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for stmt in kumosql_sql::scripts::split_script(sql) {
+        match kumosql_sql::parse_statement(&stmt.text) {
+            Ok(Statement::CreateTable(ct)) if !ct.temporary && !ct.columns.is_empty() => {
+                let key = normalize(&ct.name.dotted());
+                if key.is_empty() {
+                    continue;
+                }
+                let fields: Vec<SchemaField> =
+                    ct.columns.iter().map(column_def_to_schema_field).collect();
+                let (keys, nn) = extract_ddl_constraints(&ct);
+                tables.insert(key.clone(), fields);
+                if keys.is_empty() {
+                    unique_keys.remove(&key);
+                } else {
+                    unique_keys.insert(key.clone(), keys);
+                }
+                if nn.is_empty() {
+                    not_null.remove(&key);
+                } else {
+                    not_null.insert(key, nn);
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                if starts_with_create_table(&stmt.text) {
+                    return Err(PipelineError::Invalid(format!("DDL parse error: {err}")));
+                }
+            }
+        }
+    }
+
+    if tables.is_empty() {
+        return Err(PipelineError::Invalid(
+            "no CREATE TABLE definitions with columns found in DDL".into(),
+        ));
+    }
+
+    Ok(DdlSchema {
+        schema: SchemaFile { tables },
+        unique_keys,
+        not_null,
+    })
+}
+
 /// Whether a JSON object reads as `{table: {fields: [...]}}` or `{table: [...]}`.
 fn is_nested(map: &serde_json::Map<String, Value>) -> bool {
     !map.is_empty()
@@ -390,5 +573,42 @@ mod tests {
     #[test]
     fn bad_field_is_an_error() {
         assert!(SchemaFile::parse(r#"{"t": {"fields": [{"type": "INT64"}]}}"#, "s").is_err());
+    }
+
+    #[test]
+    fn parses_ddl_with_nested_types_and_constraints() {
+        let ddl = r#"
+            -- leading comment
+            DECLARE x INT64 DEFAULT 1;
+            CREATE TABLE `MyProj.Raw.Orders` (
+                order_id INT64 NOT NULL PRIMARY KEY NOT ENFORCED,
+                customer STRUCT<id INT64 NOT NULL, address STRUCT<city STRING>>,
+                items ARRAY<STRUCT<sku STRING, qty INT64>> NOT NULL,
+                tags ARRAY<STRING>
+            );
+            SELECT 1;
+        "#;
+        let parsed = parse_ddl_schema(ddl).unwrap();
+        assert_eq!(
+            parsed.unique_keys.get("myproj.raw.orders"),
+            Some(&vec![vec!["order_id".to_string()]])
+        );
+        assert_eq!(
+            parsed.not_null.get("myproj.raw.orders"),
+            Some(&vec!["order_id".to_string(), "items".to_string()])
+        );
+        let city = parsed
+            .schema
+            .field_path("orders", &["customer", "address", "city"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(city.field_type.as_deref(), Some("STRING"));
+        let items = &parsed.schema.fields("orders").unwrap()[2];
+        assert_eq!(items.mode.as_deref(), Some("REPEATED"));
+        assert_eq!(items.fields.len(), 2);
+        assert_eq!(items.fields[0].name, "sku");
+
+        let via_parse = SchemaFile::parse(ddl, "schema.sql").unwrap();
+        assert_eq!(via_parse, parsed.schema);
     }
 }

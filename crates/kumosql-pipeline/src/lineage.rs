@@ -234,6 +234,27 @@ pub fn trace_query(
     Ok(tracer.finish(relation))
 }
 
+/// Parse a SQL query or script (`analyse_script` -> `final_query_with_temps()` falling back to
+/// `parse_query`) and trace its column lineage against `catalog`.
+pub fn trace_query_sql(
+    sql: &str,
+    catalog: &dyn Catalog,
+    deadline: Option<Instant>,
+) -> crate::error::Result<TracedQuery> {
+    let analysis = kumosql_sql::scripts::analyse_script(sql);
+    let query = match analysis.final_query_with_temps() {
+        Some(q) => q,
+        None => kumosql_sql::parse_query(sql).map_err(|e| {
+            crate::error::PipelineError::Invalid(format!("the query does not parse: {e}"))
+        })?,
+    };
+    trace_query(&query, catalog, deadline).map_err(|_| {
+        crate::error::PipelineError::Invalid(
+            "tracing the query took longer than the time limit".into(),
+        )
+    })
+}
+
 // ------------------------------------------------------------------------ internals
 
 const MAX_DEPTH: usize = 120;

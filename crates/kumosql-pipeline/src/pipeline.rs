@@ -12,12 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::analysis::Analysis;
 use crate::lineage::LineageLimits;
 use crate::lineage_filters::ModelFilters;
+use crate::schema_file::{extract_ddl_constraints, SchemaFile};
 use crate::types::*;
 
 /// A declared column fact that cannot be read without running code.
@@ -68,6 +70,9 @@ pub struct Pipeline {
     /// (see [`crate::view_definitions`]).
     #[serde(default)]
     pub table_types: BTreeMap<String, String>,
+    /// Manually supplied column lineage (table key -> records).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual_lineage: BTreeMap<String, Vec<ColumnLineage>>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -93,6 +98,7 @@ impl Clone for Pipeline {
             source_paths: self.source_paths.clone(),
             limits: self.limits,
             table_types: self.table_types.clone(),
+            manual_lineage: self.manual_lineage.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -139,6 +145,401 @@ impl Pipeline {
             source_schema,
             limits: LineageLimits::from_env(),
             ..Pipeline::default()
+        }
+    }
+
+    /// Build a pipeline from `(name, sql)` pairs (`Target::from_key` + `ModelKind::Sql`) with no
+    /// filenames or Dataform config required. Any table in `source_schema` that is not a model is
+    /// registered as a declared source.
+    pub fn from_queries(
+        queries: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+        source_schema: Option<SourceSchema>,
+    ) -> Self {
+        let models: BTreeMap<String, Model> = queries
+            .into_iter()
+            .map(|(name, sql)| {
+                let target = Target::from_key(&name.into());
+                let model = Model::new(target, ModelKind::Sql, sql);
+                (model.key(), model)
+            })
+            .collect();
+        let source_schema = source_schema.unwrap_or_default();
+        let sources: BTreeMap<String, Target> = source_schema
+            .keys()
+            .filter(|k| !models.keys().any(|m| m.eq_ignore_ascii_case(k)))
+            .map(|k| {
+                let target = Target::from_key(k);
+                (target.key(), target)
+            })
+            .collect();
+        Pipeline {
+            models,
+            sources,
+            source_schema,
+            limits: LineageLimits::from_env(),
+            ..Pipeline::default()
+        }
+    }
+
+    /// Build a pipeline from a single SQL query or multi-statement script (DDL, CTAS, `CREATE
+    /// VIEW`, `CREATE MATERIALIZED VIEW`, bare `SELECT` / `WITH` / DML).
+    pub fn from_sql(sql: &str) -> Self {
+        Self::from_sql_with_schema(sql, None)
+    }
+
+    /// Like [`Self::from_sql`], merging an optional [`SchemaFile`] into `source_schema` and
+    /// registering any missing tables as declared sources.
+    pub fn from_sql_with_schema(sql: &str, schema: Option<&SchemaFile>) -> Self {
+        use kumosql_sql::ast::Statement;
+
+        let statements = kumosql_sql::scripts::split_script(sql);
+        enum Entry {
+            Ddl(Box<kumosql_sql::ast::CreateTable>),
+            Model(Box<Model>),
+            Unnamed(String),
+        }
+
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut pending_prefix: Vec<String> = Vec::new();
+        let mut unnamed_count = 0usize;
+        for stmt in statements {
+            match kumosql_sql::parse_statement(&stmt.text) {
+                Ok(Statement::CreateTable(ct)) if ct.temporary => {
+                    pending_prefix.push(stmt.text);
+                }
+                Ok(Statement::CreateTable(ct)) if ct.query.is_none() && !ct.columns.is_empty() => {
+                    entries.push(Entry::Ddl(ct));
+                }
+                Ok(Statement::CreateTable(ct)) => {
+                    let target = Target::from_key(&ct.name.dotted());
+                    if !target.name.is_empty() {
+                        let sql_text = if pending_prefix.is_empty() {
+                            stmt.text
+                        } else {
+                            let mut combined = std::mem::take(&mut pending_prefix);
+                            combined.push(stmt.text);
+                            combined.join(";\n")
+                        };
+                        let mut model = Model::new(target, ModelKind::Table, sql_text);
+                        let (unique_keys, non_null) = extract_ddl_constraints(&ct);
+                        model.unique_keys = unique_keys.clone();
+                        model.assertion_unique_keys = unique_keys;
+                        model.non_null = non_null;
+                        entries.push(Entry::Model(Box::new(model)));
+                    }
+                }
+                Ok(Statement::CreateView(cv)) => {
+                    let target = Target::from_key(&cv.name.dotted());
+                    if !target.name.is_empty() {
+                        let sql_text = if pending_prefix.is_empty() {
+                            stmt.text
+                        } else {
+                            let mut combined = std::mem::take(&mut pending_prefix);
+                            combined.push(stmt.text);
+                            combined.join(";\n")
+                        };
+                        let kind = if cv.materialized {
+                            ModelKind::MaterializedView
+                        } else {
+                            ModelKind::View
+                        };
+                        entries.push(Entry::Model(Box::new(Model::new(target, kind, sql_text))));
+                    }
+                }
+                Ok(Statement::Declare { .. } | Statement::Set { .. }) => {
+                    pending_prefix.push(stmt.text);
+                }
+                Ok(
+                    Statement::CreateSchema(_)
+                    | Statement::Drop(_)
+                    | Statement::AlterTable(_)
+                    | Statement::CreateFunction(_)
+                    | Statement::CreateTableFunction(_)
+                    | Statement::CreateProcedure(_),
+                ) => {}
+                Ok(_) | Err(_) => {
+                    let sql_text = if pending_prefix.is_empty() {
+                        stmt.text
+                    } else {
+                        let mut combined = std::mem::take(&mut pending_prefix);
+                        combined.push(stmt.text);
+                        combined.join(";\n")
+                    };
+                    unnamed_count += 1;
+                    entries.push(Entry::Unnamed(sql_text));
+                }
+            }
+        }
+
+        let mut models = BTreeMap::new();
+        let mut sources: BTreeMap<String, Target> = BTreeMap::new();
+        let mut source_schema = SourceSchema::new();
+        let mut source_unique_keys = BTreeMap::new();
+        let mut unnamed_idx = 0usize;
+
+        for entry in entries {
+            match entry {
+                Entry::Ddl(ct) => {
+                    let target = Target::from_key(&ct.name.dotted());
+                    let key = target.key();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let cols: IndexMap<String, String> = ct
+                        .columns
+                        .iter()
+                        .map(|c| {
+                            (
+                                c.name.value.clone(),
+                                kumosql_sql::printer::data_type_to_sql(&c.data_type),
+                            )
+                        })
+                        .collect();
+                    let (unique_keys, _) = extract_ddl_constraints(&ct);
+                    sources.insert(key.clone(), target);
+                    source_schema.insert(key.clone(), cols);
+                    if !unique_keys.is_empty() {
+                        source_unique_keys.insert(key, unique_keys);
+                    }
+                }
+                Entry::Model(model) => {
+                    models.insert(model.key(), *model);
+                }
+                Entry::Unnamed(text) => {
+                    unnamed_idx += 1;
+                    let name = if unnamed_count == 1 {
+                        "query".to_string()
+                    } else {
+                        format!("query_{unnamed_idx}")
+                    };
+                    let model = Model::new(Target::from_key(&name), ModelKind::Sql, text);
+                    models.insert(model.key(), model);
+                }
+            }
+        }
+        sources.retain(|k, _| !models.keys().any(|m| m.eq_ignore_ascii_case(k)));
+
+        let mut pipeline = Pipeline {
+            models,
+            sources,
+            source_schema,
+            source_unique_keys,
+            limits: LineageLimits::from_env(),
+            ..Pipeline::default()
+        };
+        if let Some(schema_file) = schema {
+            pipeline.merge_source_schema(schema_file.to_source_schema());
+        }
+        pipeline
+    }
+
+    /// Overlay `CREATE TABLE` DDL onto this pipeline (populating `source_schema`, `sources`,
+    /// `source_unique_keys`, and invalidating cached analysis).
+    pub fn add_ddl(&mut self, ddl: &str) -> crate::error::Result<&mut Self> {
+        let parsed = crate::schema_file::parse_ddl_schema(ddl)?;
+        self.merge_source_schema(parsed.schema.to_source_schema());
+        for (table, keys) in parsed.unique_keys {
+            let target_key = self.resolve_existing_key(&table).unwrap_or(table);
+            if let Some(model) = self.models.get_mut(&target_key) {
+                for key in keys {
+                    if !model.unique_keys.contains(&key) {
+                        model.unique_keys.push(key.clone());
+                    }
+                    if !model.assertion_unique_keys.contains(&key) {
+                        model.assertion_unique_keys.push(key);
+                    }
+                }
+            } else {
+                let entry = self.source_unique_keys.entry(target_key).or_default();
+                for key in keys {
+                    if !entry.contains(&key) {
+                        entry.push(key);
+                    }
+                }
+            }
+        }
+        for (table, cols) in parsed.not_null {
+            if let Some(target_key) = self
+                .models
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(&table))
+                .cloned()
+            {
+                if let Some(model) = self.models.get_mut(&target_key) {
+                    for col in cols {
+                        if !model
+                            .non_null
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&col))
+                        {
+                            model.non_null.push(col);
+                        }
+                    }
+                }
+            }
+        }
+        self.invalidate();
+        Ok(self)
+    }
+
+    /// Build a pipeline from manually supplied table edges (`downstream -> [upstream]`) and
+    /// column-level lineage records without any SQL text.
+    pub fn from_lineage(
+        edges: impl IntoIterator<Item = (impl Into<String>, Vec<String>)>,
+        column_lineage: BTreeMap<String, Vec<ColumnLineage>>,
+        source_schema: Option<SourceSchema>,
+    ) -> Self {
+        let mut models: BTreeMap<String, Model> = BTreeMap::new();
+        let mut upstream_candidates: BTreeSet<String> = BTreeSet::new();
+
+        for (target_name, deps) in edges {
+            let target_key = target_name.into();
+            let mut model = Model::new(Target::from_key(&target_key), ModelKind::Table, "");
+            model.dependencies = deps
+                .iter()
+                .map(|d| {
+                    upstream_candidates.insert(d.clone());
+                    Target::from_key(d)
+                })
+                .collect();
+            models.insert(model.key(), model);
+        }
+
+        for (table, records) in &column_lineage {
+            for r in records {
+                for s in &r.sources {
+                    if !s.table.eq_ignore_ascii_case(table) {
+                        upstream_candidates.insert(s.table.clone());
+                    }
+                }
+            }
+            if !models.keys().any(|k| k.eq_ignore_ascii_case(table)) {
+                let mut model = Model::new(Target::from_key(table), ModelKind::Table, "");
+                let mut seen_deps: BTreeSet<String> = BTreeSet::new();
+                for r in records {
+                    for s in &r.sources {
+                        if !s.table.eq_ignore_ascii_case(table) && seen_deps.insert(s.table.clone())
+                        {
+                            model.dependencies.push(Target::from_key(&s.table));
+                        }
+                    }
+                }
+                models.insert(model.key(), model);
+            }
+        }
+
+        let source_schema = source_schema.unwrap_or_default();
+        for key in source_schema.keys() {
+            upstream_candidates.insert(key.clone());
+        }
+
+        let mut sources: BTreeMap<String, Target> = BTreeMap::new();
+        for candidate in upstream_candidates {
+            if !models.keys().any(|k| k.eq_ignore_ascii_case(&candidate))
+                && !sources.keys().any(|k| k.eq_ignore_ascii_case(&candidate))
+            {
+                let target = Target::from_key(&candidate);
+                sources.insert(target.key(), target);
+            }
+        }
+
+        Pipeline {
+            models,
+            sources,
+            source_schema,
+            manual_lineage: column_lineage,
+            limits: LineageLimits::from_env(),
+            ..Pipeline::default()
+        }
+    }
+
+    /// Builder helper to attach manually supplied column lineage for `table`.
+    pub fn with_manual_lineage(
+        mut self,
+        table: impl Into<String>,
+        records: Vec<ColumnLineage>,
+    ) -> Self {
+        self.add_manual_lineage(table, records);
+        self
+    }
+
+    /// Add or replace manually supplied column lineage for `table` and invalidate cached
+    /// analysis.
+    ///
+    /// If `table` is not yet a model in this pipeline, a stub model is registered (with
+    /// dependencies inferred from `records`) so graph, resolution, impact, and schema-change
+    /// queries can address it directly.
+    pub fn add_manual_lineage(
+        &mut self,
+        table: impl Into<String>,
+        records: Vec<ColumnLineage>,
+    ) -> &mut Self {
+        let raw_table = table.into();
+        let target_key = self
+            .resolve_existing_key(&raw_table)
+            .unwrap_or_else(|| Target::from_key(&raw_table).key());
+        if !target_key.is_empty() && !self.models.contains_key(&target_key) {
+            self.sources
+                .retain(|k, _| !k.eq_ignore_ascii_case(&target_key));
+            let mut model = Model::new(Target::from_key(&target_key), ModelKind::Table, "");
+            let mut seen_deps: BTreeSet<String> = BTreeSet::new();
+            for rec in &records {
+                for src in &rec.sources {
+                    if !src.table.eq_ignore_ascii_case(&target_key)
+                        && seen_deps.insert(src.table.to_lowercase())
+                    {
+                        model.dependencies.push(Target::from_key(&src.table));
+                    }
+                }
+            }
+            self.models.insert(target_key.clone(), model);
+        }
+        for rec in &records {
+            for src in &rec.sources {
+                if !src.table.is_empty() && self.resolve_existing_key(&src.table).is_none() {
+                    let t = Target::from_key(&src.table);
+                    if !t.key().is_empty() {
+                        self.sources.insert(t.key(), t);
+                    }
+                }
+            }
+        }
+        self.manual_lineage.insert(target_key, records);
+        self.invalidate();
+        self
+    }
+
+    fn resolve_existing_key(&self, table: &str) -> Option<String> {
+        if let Some(exact) = self
+            .models
+            .keys()
+            .chain(self.sources.keys())
+            .find(|k| k.eq_ignore_ascii_case(table))
+        {
+            return Some(exact.clone());
+        }
+        let parts = split_reference(table);
+        if parts.is_empty() {
+            return None;
+        }
+        let resolver = TargetResolver::new(self.models.keys().chain(self.sources.keys()).cloned());
+        resolver.resolve(&parts)
+    }
+
+    fn merge_source_schema(&mut self, incoming: SourceSchema) {
+        for (table, cols) in incoming {
+            let target_key = self
+                .resolve_existing_key(&table)
+                .unwrap_or_else(|| table.clone());
+            let is_model = self.models.contains_key(&target_key);
+            if !is_model && !self.sources.contains_key(&target_key) {
+                self.sources
+                    .insert(target_key.clone(), Target::from_key(&target_key));
+            }
+            let entry = self.source_schema.entry(target_key).or_default();
+            for (col, ty) in cols {
+                entry.entry(col).or_insert(ty);
+            }
         }
     }
 
