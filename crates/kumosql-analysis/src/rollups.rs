@@ -169,6 +169,18 @@ pub struct RollupOptions<'a> {
     pub mappings: Vec<GrainMapping>,
 }
 
+/// Find existing tables among `(name, sql)` pairs that hold the aggregated attributes of
+/// `target` at a finer grain.
+pub fn find_rollups_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    target: RollupTarget<'_>,
+    options: &RollupOptions<'_>,
+) -> Result<RollupResult, OverlapError> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    find_rollups(&pipeline, target, options)
+}
+
 /// Existing tables that hold the aggregated attributes of the target at a finer grain.
 pub fn find_rollups(
     pipeline: &Pipeline,

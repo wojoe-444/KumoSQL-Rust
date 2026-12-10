@@ -20,3 +20,7 @@ pub mod asset_index;
 pub mod bi_workbook;
 pub mod fsutil;
 pub mod notebook_text;
+
+pub use asset_index::{
+    ingest_queries, ingest_sql, rescan_references_in_memory, scan_files_in_memory, AssetIndex,
+};

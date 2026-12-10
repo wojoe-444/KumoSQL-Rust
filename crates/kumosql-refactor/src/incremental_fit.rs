@@ -280,6 +280,56 @@ impl Action {
             ..Action::default()
         }
     }
+
+    /// Build an advisor [`Action`] from a loaded [`kumosql_pipeline::Model`].
+    pub fn from_model(model: &kumosql_pipeline::Model) -> Self {
+        let name = if !model.target.name.is_empty() {
+            model.target.name.clone()
+        } else if !model.name.is_empty() {
+            model.name.clone()
+        } else {
+            model.key()
+        };
+        let (sql, ddl_partition) = if model.sql.trim().is_empty() {
+            (String::new(), None)
+        } else {
+            match kumosql_sql::parse_statement(&model.sql) {
+                Ok(Statement::CreateTable(ct)) => (
+                    ct.query
+                        .as_deref()
+                        .map(kumosql_sql::query_to_sql)
+                        .unwrap_or_default(),
+                    ct.partition_by.as_ref().map(kumosql_sql::expr_to_sql),
+                ),
+                Ok(Statement::CreateView(cv)) => (
+                    kumosql_sql::query_to_sql(&cv.query),
+                    cv.partition_by.as_ref().map(kumosql_sql::expr_to_sql),
+                ),
+                _ => (model.sql.clone(), None),
+            }
+        };
+        let error = if !sql.is_empty() && (sql.contains("${") || sql.contains("__sqlx_token_")) {
+            "an interpolation that is not self(), ref(), when(incremental(), ...) or incremental() ? a : b".into()
+        } else {
+            String::new()
+        };
+        let unique_key = model
+            .unique_keys
+            .iter()
+            .find(|k| k.len() == 1)
+            .or_else(|| model.unique_keys.first())
+            .cloned()
+            .unwrap_or_default();
+        Action {
+            name,
+            kind: model.kind.as_str().to_string(),
+            path: model.path.clone().unwrap_or_default(),
+            sql,
+            partition_by: model.partition_by.clone().or(ddl_partition),
+            unique_key,
+            error,
+        }
+    }
 }
 
 fn string_re() -> &'static str {
@@ -435,9 +485,23 @@ fn output_columns(action: &Action) -> Vec<(String, String)> {
 
 fn known_columns(action: &Action, overrides: Option<&SourceSchema>) -> Vec<(String, String)> {
     if let Some(found) = overrides.and_then(|o| {
-        o.iter()
+        if let Some((_, c)) = o
+            .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(&action.name))
-            .map(|(_, c)| c.clone())
+        {
+            return Some(c.clone());
+        }
+        if !action.name.contains('.') {
+            let suffix = format!(".{}", action.name.to_lowercase());
+            let mut matches = o
+                .iter()
+                .filter(|(name, _)| name.to_lowercase().ends_with(&suffix))
+                .map(|(_, c)| c);
+            if let (Some(first), None) = (matches.next(), matches.next()) {
+                return Some(first.clone());
+            }
+        }
+        None
     }) {
         return found;
     }
@@ -2792,6 +2856,103 @@ pub fn advise_project(root: &Path, options: &AdviseOptions) -> Vec<FitAdvice> {
             )
         })
         .collect()
+}
+
+fn convert_source_schema(schema: &kumosql_pipeline::SourceSchema) -> SourceSchema {
+    schema
+        .iter()
+        .map(|(table, cols)| {
+            (
+                table.clone(),
+                cols.iter()
+                    .map(|(col, ty)| (col.clone(), ty.clone()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Advice for every full-refresh table or plain SQL query in a [`kumosql_pipeline::Pipeline`].
+///
+/// Uses `pipeline.source_schema` when `options.source_schema` is `None`.
+pub fn advise_pipeline(
+    pipeline: &kumosql_pipeline::Pipeline,
+    options: &AdviseOptions,
+) -> Vec<FitAdvice> {
+    let mut actions = IndexMap::new();
+    let mut table_actions = Vec::new();
+    for model in pipeline.models.values() {
+        let action = Action::from_model(model);
+        if matches!(
+            model.kind,
+            kumosql_pipeline::ModelKind::Table | kumosql_pipeline::ModelKind::Sql
+        ) {
+            table_actions.push(action.clone());
+        }
+        actions.insert(action.name.to_lowercase(), action);
+    }
+    for (key, unique_keys) in &pipeline.source_unique_keys {
+        let target = kumosql_pipeline::Target::from_key(key);
+        let bare = target.name.to_lowercase();
+        if bare.is_empty() || actions.contains_key(&bare) {
+            continue;
+        }
+        let unique_key = unique_keys
+            .iter()
+            .find(|k| k.len() == 1)
+            .or_else(|| unique_keys.first())
+            .cloned()
+            .unwrap_or_default();
+        actions.insert(
+            bare,
+            Action {
+                name: target.name,
+                kind: "source".into(),
+                unique_key,
+                ..Action::default()
+            },
+        );
+    }
+    let pipeline_schema = options
+        .source_schema
+        .is_none()
+        .then(|| convert_source_schema(&pipeline.source_schema))
+        .filter(|s| !s.is_empty());
+    let source_schema = options.source_schema.as_ref().or(pipeline_schema.as_ref());
+    table_actions
+        .iter()
+        .take(options.limit.unwrap_or(usize::MAX))
+        .map(|a| {
+            advise_table(
+                a,
+                &actions,
+                source_schema,
+                options.table_bytes.as_ref(),
+                &options.assumptions,
+            )
+        })
+        .collect()
+}
+
+/// Advice for plain `(name, sql)` models with an optional [`kumosql_pipeline::SourceSchema`].
+pub fn advise_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    options: &AdviseOptions,
+) -> Vec<FitAdvice> {
+    let pipeline = kumosql_pipeline::Pipeline::from_queries(models, source_schema);
+    advise_pipeline(&pipeline, options)
+}
+
+/// Advice for a single SQL query or multi-statement script with an optional
+/// [`kumosql_pipeline::SchemaFile`].
+pub fn advise_script(
+    sql: &str,
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+    options: &AdviseOptions,
+) -> Vec<FitAdvice> {
+    let pipeline = kumosql_pipeline::Pipeline::from_sql_with_schema(sql, schema);
+    advise_pipeline(&pipeline, options)
 }
 
 /// How many tables have each status.

@@ -834,6 +834,15 @@ pub fn build_index(pipeline: &Pipeline, saved: Option<&Value>) -> ExpressionInde
     })
 }
 
+/// Build an expression index from `(name, sql)` pairs and optional source schema.
+pub fn build_index_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+) -> ExpressionIndex {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    build_index(&pipeline, None)
+}
+
 /// [`build_index`] with the part builder given (to observe which models are normalized again).
 pub fn build_index_with(
     pipeline: &Pipeline,

@@ -180,6 +180,99 @@ pub fn check_profile_containment(
     )
 }
 
+fn infer_values_kind(values: &[Json]) -> Option<(&'static str, &'static str)> {
+    let mut saw_num = false;
+    let mut saw_bool = false;
+    let mut saw_str = false;
+    for v in values {
+        match v {
+            Json::Null => {}
+            Json::Number(_) => saw_num = true,
+            Json::Bool(_) => saw_bool = true,
+            Json::String(_) => saw_str = true,
+            Json::Array(_) | Json::Object(_) => return Some(("other", "OTHER")),
+        }
+    }
+    match (saw_num, saw_bool, saw_str) {
+        (true, false, false) => Some(("numeric", "NUMERIC")),
+        (false, true, false) => Some(("boolean", "BOOL")),
+        (false, false, true) => Some(("string", "STRING")),
+        (false, false, false) => None,
+        _ => Some(("other", "OTHER")),
+    }
+}
+
+fn minimal_column_profile(
+    name: &str,
+    values: &[Json],
+    nulls: u64,
+    complete: bool,
+    kind: &str,
+    type_name: &str,
+) -> ColumnProfile {
+    let mut inline_nulls = 0u64;
+    let texts: Vec<String> = values
+        .iter()
+        .filter_map(|v| match v {
+            Json::Null => {
+                inline_nulls = inline_nulls.saturating_add(1);
+                None
+            }
+            Json::String(s) => Some(s.clone()),
+            Json::Number(n) => Some(n.to_string()),
+            Json::Bool(b) => Some(b.to_string()),
+            other => Some(other.to_string()),
+        })
+        .collect();
+    ColumnProfile {
+        name: name.into(),
+        r#type: type_name.into(),
+        kind: kind.into(),
+        non_null: texts.len() as u64,
+        null_count: nulls.saturating_add(inline_nulls),
+        null_fraction: None,
+        distinct: None,
+        unique_fraction: None,
+        min: Json::Null,
+        max: Json::Null,
+        mean: None,
+        stddev: None,
+        p25: Json::Null,
+        median: Json::Null,
+        p75: Json::Null,
+        min_length: None,
+        max_length: None,
+        mean_length: None,
+        top_values: Vec::new(),
+        flags: Vec::new(),
+        unit: "rows".into(),
+        values: Some(texts),
+        values_complete: complete,
+    }
+}
+
+/// Check value containment directly from raw distinct value lists without building a full
+/// [`DataProfile`].
+///
+/// `a_complete` and `b_complete` control whether each value list is treated as the complete set
+/// of distinct non-null values (`values_complete`).
+pub fn check_values_containment(
+    a_values: &[Json],
+    b_values: &[Json],
+    a_nulls: u64,
+    a_complete: bool,
+    b_complete: bool,
+) -> Containment {
+    let a_inferred = infer_values_kind(a_values);
+    let b_inferred = infer_values_kind(b_values);
+    let default = ("string", "STRING");
+    let (a_kind, a_type) = a_inferred.or(b_inferred).unwrap_or(default);
+    let (b_kind, b_type) = b_inferred.or(a_inferred).unwrap_or(default);
+    let col_a = minimal_column_profile("a", a_values, a_nulls, a_complete, a_kind, a_type);
+    let col_b = minimal_column_profile("b", b_values, 0, b_complete, b_kind, b_type);
+    check_containment(&col_a, &col_b)
+}
+
 fn comparison_of(a: &ValueSet, b: &ValueSet) -> Result<&'static str, String> {
     let readable = |k: &str| matches!(k, "numeric" | "string" | "boolean" | "temporal");
     if !readable(&a.kind) || !readable(&b.kind) {
@@ -382,6 +475,29 @@ pub fn load_profiles(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
     read_profile_file(path)
 }
 
+/// Parse profiles from JSON text (one profile, a list of them, or `{"profiles": [...]}`) with
+/// no disk I/O.
+pub fn parse_profiles(text: &str, source: &str) -> Result<Vec<DataProfile>, ProfileError> {
+    let invalid = |m: String| ProfileError::Invalid(m);
+    if text.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(invalid(format!("{source} is too large to read")));
+    }
+    let data: Json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| invalid(format!("{source} is not a readable data profile: {e}")))?;
+    let items: Vec<&Json> = match &data {
+        Json::Array(items) => items.iter().collect(),
+        Json::Object(map) if map.contains_key("profiles") => match &map["profiles"] {
+            Json::Array(items) => items.iter().collect(),
+            _ => return Err(invalid(format!("{source}: `profiles` is not a list"))),
+        },
+        other => vec![other],
+    };
+    items
+        .into_iter()
+        .map(|item| DataProfile::from_json(item).map_err(|e| invalid(format!("{source}: {e}"))))
+        .collect()
+}
+
 fn read_profile_file(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
     let invalid = |m: String| ProfileError::Invalid(m);
     let name = path
@@ -394,20 +510,7 @@ fn read_profile_file(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
     }
     let text =
         std::fs::read_to_string(path).map_err(|_| invalid(format!("{name} is not UTF-8 text")))?;
-    let data: Json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| invalid(format!("{name} is not a readable data profile: {e}")))?;
-    let items: Vec<&Json> = match &data {
-        Json::Array(items) => items.iter().collect(),
-        Json::Object(map) if map.contains_key("profiles") => match &map["profiles"] {
-            Json::Array(items) => items.iter().collect(),
-            _ => return Err(invalid(format!("{name}: `profiles` is not a list"))),
-        },
-        other => vec![other],
-    };
-    items
-        .into_iter()
-        .map(|item| DataProfile::from_json(item).map_err(|e| invalid(format!("{name}: {e}"))))
-        .collect()
+    parse_profiles(&text, &name)
 }
 
 fn same_table(profile_table: &str, wanted: &str) -> bool {
@@ -468,6 +571,12 @@ pub fn check_containment_in(
 /// [`check_containment_in`] over the profiles of a file or folder (see [`load_profiles`]).
 pub fn check_containment_file(path: &Path, a: &str, b: &str) -> Result<Containment, ProfileError> {
     let profiles = load_profiles(path)?;
+    check_containment_in(&profiles, a, b)
+}
+
+/// [`check_containment_in`] over profiles parsed from JSON text.
+pub fn check_containment_json(text: &str, a: &str, b: &str) -> Result<Containment, ProfileError> {
+    let profiles = parse_profiles(text, "profile")?;
     check_containment_in(&profiles, a, b)
 }
 

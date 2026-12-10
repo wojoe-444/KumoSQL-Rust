@@ -562,7 +562,7 @@ fn expand(
     deeper.push(key.to_string());
     let resolve = |name: &str| -> Option<String> {
         let found = pipeline.resolve(name)?;
-        (pipeline.models.contains_key(&found) && name.contains('.')).then_some(found)
+        pipeline.models.contains_key(&found).then_some(found)
     };
     let mut failed = false;
     let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
@@ -621,6 +621,19 @@ pub fn prove_queries(
         data["counterexample"] = serde_json::to_value(example).unwrap_or(Value::Null);
     }
     Ok(data)
+}
+
+/// Prove two models in a plain `(name, sql)` pipeline equivalent, layer by layer, with an
+/// optional [`kumosql_pipeline::SourceSchema`].
+pub fn prove_sql_models(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    first: &str,
+    second: &str,
+    options: &ProveModelsOptions,
+) -> Result<PipelineResult, String> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    prove_models(&pipeline, first, second, options)
 }
 
 /// The models of a pipeline by key (for building copies).

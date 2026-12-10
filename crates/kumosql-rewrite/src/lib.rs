@@ -60,7 +60,8 @@ pub use evidence_summary::{
     summarize_evidence, EvidenceGateError, EvidenceSummary, DEFAULT_MIN_CHANGED, SYNTHETIC_KIND,
 };
 pub use filter_pushdown::{
-    find_upstream_filter_proposals, FilterProposal, FilterPushdownResult, Refusal,
+    find_upstream_filter_proposals, find_upstream_filter_proposals_script,
+    find_upstream_filter_proposals_sql, FilterProposal, FilterPushdownResult, Refusal,
 };
 pub use format::{layout_only_change, FormatSqlRule};
 pub use inline_ctes::InlineSingleUseCtesRule;

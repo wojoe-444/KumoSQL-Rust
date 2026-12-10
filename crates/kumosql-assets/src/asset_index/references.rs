@@ -1398,6 +1398,66 @@ pub fn decode_text(data: &[u8]) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
 }
 
+fn normalize_in_memory_path(raw: &str) -> String {
+    let slash = raw.replace('\\', "/");
+    let mut trimmed = slash.as_str();
+    loop {
+        if let Some(rest) = trimmed.strip_prefix("./") {
+            trimmed = rest;
+        } else if let Some(rest) = trimmed.strip_prefix('/') {
+            trimmed = rest;
+        } else {
+            break;
+        }
+    }
+    trimmed.to_string()
+}
+
+fn in_skipped_dir(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let Some((_, folders)) = parts.split_last() else {
+        return false;
+    };
+    folders
+        .iter()
+        .any(|f| SKIP_DIRS.contains(f) || f.starts_with(".git"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_decoded_into_walk(
+    result: &mut Walk,
+    text: &str,
+    book: &NameBook,
+    label: &str,
+    kind: &str,
+    generated: bool,
+    size: u64,
+    digest: &str,
+) {
+    result.files.push(FileSeen {
+        path: label.to_string(),
+        size,
+        sha256: digest.to_string(),
+        kind: kind.into(),
+        generated,
+        scanned: true,
+    });
+    if kind == "workbook" {
+        return; // a workbook's tables come from its data sources (workbook_relation), not its XML text
+    }
+    result.references.extend(scan_text(
+        text,
+        book,
+        label,
+        Some(kind),
+        Some(generated),
+        digest,
+    ));
+    result
+        .references
+        .extend(file_name_references(label, book, kind, generated, digest));
+}
+
 /// Scan every text file under `root` (a folder or one file); paths are relative to `root`, after
 /// `label_prefix`. `budget` is the bytes left to read across walks.
 pub fn walk_and_scan(root: &Path, book: &NameBook, label_prefix: &str, budget: &mut i64) -> Walk {
@@ -1438,28 +1498,75 @@ pub fn walk_and_scan(root: &Path, book: &NameBook, label_prefix: &str, budget: &
         *budget -= data.len() as i64;
         let digest = sha256(&data);
         let text = decode_text(&data);
-        result.files.push(FileSeen {
-            path: label.clone(),
-            size,
-            sha256: digest.clone(),
-            kind: kind.into(),
-            generated,
-            scanned: true,
-        });
-        if kind == "workbook" {
-            continue; // a workbook's tables come from its data sources (workbook_relation), not its XML text
-        }
-        result.references.extend(scan_text(
+        scan_decoded_into_walk(
+            &mut result,
             &text,
             book,
             &label,
-            Some(kind),
-            Some(generated),
+            kind,
+            generated,
+            size,
             &digest,
-        ));
-        result
-            .references
-            .extend(file_name_references(&label, book, kind, generated, &digest));
+        );
+    }
+    result
+}
+
+/// Scan every text file in an in-memory `path -> text` map with zero filesystem I/O, matching
+/// [`walk_and_scan`]'s filtering, path normalization, and size/budget limits.
+pub fn scan_files_in_memory(
+    files: &BTreeMap<String, String>,
+    book: &NameBook,
+    label_prefix: &str,
+    budget: &mut i64,
+) -> Walk {
+    let mut result = Walk::default();
+    let mut entries: Vec<(String, &str)> = files
+        .iter()
+        .map(|(path, text)| (normalize_in_memory_path(path), text.as_str()))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for (relative, raw_text) in entries {
+        if relative.is_empty() || in_skipped_dir(&relative) || !seen.insert(relative.clone()) {
+            continue;
+        }
+        if result.files.len() >= MAX_FILES || *budget <= 0 {
+            result.truncated = true;
+            break;
+        }
+        let label = format!("{label_prefix}{relative}");
+        let Some(kind) = file_kind(&relative) else {
+            continue;
+        };
+        let generated = is_generated(&relative);
+        let data = raw_text.as_bytes();
+        let size = data.len() as u64;
+        if size > MAX_FILE_BYTES {
+            result.too_large.push(label.clone());
+            result.files.push(FileSeen {
+                path: label,
+                size,
+                sha256: String::new(),
+                kind: kind.into(),
+                generated,
+                scanned: false,
+            });
+            continue;
+        }
+        *budget -= data.len() as i64;
+        let digest = sha256(data);
+        let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+        scan_decoded_into_walk(
+            &mut result,
+            text,
+            book,
+            &label,
+            kind,
+            generated,
+            size,
+            &digest,
+        );
     }
     result
 }

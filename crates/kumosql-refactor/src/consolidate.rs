@@ -235,6 +235,35 @@ pub fn fold_sql(
     Ok(print(&final_query))
 }
 
+/// [`fold_sql`] over plain `(name, sql)` models without requiring a Dataform project.
+pub fn fold_sql_queries(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    members: &[String],
+    target: &str,
+) -> Result<String, ConsolidationError> {
+    let pipeline = Pipeline::from_queries(models, None);
+    let target_key = resolve_model(&pipeline, target).map_err(ConsolidationError::new)?;
+    let mut resolved_members = Vec::new();
+    for name in members {
+        let key = resolve_model(&pipeline, name).map_err(ConsolidationError::new)?;
+        if key != target_key && !resolved_members.contains(&key) {
+            resolved_members.push(key);
+        }
+    }
+    if resolved_members.is_empty() {
+        return Err(ConsolidationError::new(
+            "name at least one table to fold into the target",
+        ));
+    }
+    let ordered: Vec<String> = pipeline
+        .topological_order()
+        .iter()
+        .filter(|k| resolved_members.contains(k))
+        .cloned()
+        .collect();
+    fold_sql(&pipeline, &ordered, &target_key)
+}
+
 /// Options of [`consolidate_tables`].
 #[derive(Debug, Clone, Default)]
 pub struct ConsolidateOptions {
@@ -249,6 +278,19 @@ pub struct ConsolidateOptions {
 fn selection_assumption(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("limit") || lower.contains("tie")
+}
+
+/// [`consolidate_tables`] over plain `(name, sql)` models and an optional
+/// [`kumosql_pipeline::SourceSchema`], without requiring a Dataform project.
+pub fn consolidate_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    tables: &[String],
+    target: &str,
+    options: &ConsolidateOptions,
+) -> Result<ConsolidationResult, ConsolidationError> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    consolidate_tables(&pipeline, tables, target, options)
 }
 
 /// Fold `tables` into `target` and prove the new target returns the rows the old one did.

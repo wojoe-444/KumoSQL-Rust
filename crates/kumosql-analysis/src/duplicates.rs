@@ -496,6 +496,25 @@ pub fn near_duplicate_selects(
     )
 }
 
+/// Exact duplicate selects across `(name, sql)` pairs without constructing a [`Pipeline`].
+pub fn duplicate_selects_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    min_nodes: usize,
+) -> Vec<DuplicateGroup> {
+    let pipeline = Pipeline::from_queries(models, None);
+    duplicate_selects(&pipeline, min_nodes)
+}
+
+/// Near-duplicate selects across `(name, sql)` pairs without constructing a [`Pipeline`].
+pub fn near_duplicate_selects_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    min_nodes: usize,
+    threshold: f64,
+) -> Vec<NearDuplicateCluster> {
+    let pipeline = Pipeline::from_queries(models, None);
+    near_duplicate_selects(&pipeline, min_nodes, threshold)
+}
+
 // --------------------------------------------------------------- near
 
 /// Options of [`find_near_duplicates`].

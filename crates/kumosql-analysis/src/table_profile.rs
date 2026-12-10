@@ -19,7 +19,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use kumosql_pipeline::{
-    ColumnRef, ColumnTrace, LineageStatus, Model, ModelKind, Pipeline, Target, Transform,
+    ColumnRef, ColumnTrace, LineageStatus, Model, ModelKind, Pipeline, SchemaFile, Target,
+    Transform,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
@@ -385,6 +386,38 @@ pub fn profile_query(pipeline: &Pipeline, sql: &str, declared: &DeclaredGrains) 
     let scratch = scratch_pipeline(pipeline, sql, &key);
     let mut profiler = Profiler::new(&scratch, declared);
     profiler.profile(&key, Some("<query>"))
+}
+
+/// Profile a single SQL query (or DDL + query script) with an optional [`SchemaFile`] and
+/// optional [`DeclaredGrains`], without requiring a [`Pipeline`].
+pub fn profile_sql(
+    sql: &str,
+    schema: Option<&SchemaFile>,
+    declared_grains: Option<&DeclaredGrains>,
+) -> TableProfile {
+    let pipeline = Pipeline::from_sql_with_schema(sql, schema);
+    let empty = DeclaredGrains::new();
+    let declared = declared_grains.unwrap_or(&empty);
+    if pipeline.models.len() == 1 {
+        let key = pipeline.models.keys().next().expect("one model").clone();
+        let label = (key == "query").then_some("<query>");
+        let mut profiler = Profiler::new(&pipeline, declared);
+        return profiler.profile(&key, label);
+    }
+    if pipeline.models.contains_key("query") {
+        let mut profiler = Profiler::new(&pipeline, declared);
+        return profiler.profile("query", Some("<query>"));
+    }
+    if let Some(last_key) = pipeline
+        .topological_order()
+        .iter()
+        .rev()
+        .find(|k| pipeline.models.contains_key(*k))
+    {
+        let mut profiler = Profiler::new(&pipeline, declared);
+        return profiler.profile(last_key, None);
+    }
+    profile_query(&pipeline, sql, declared)
 }
 
 /// A pipeline with the models `sql` reads (directly or not) and `sql` itself as model `key`.

@@ -33,7 +33,9 @@ use sha2::{Digest, Sha256};
 use kumosql_pipeline::{LineageStatus, ModelKind, Pipeline, Transform};
 
 use super::principals as P;
-use super::references::{walk_and_scan, NameBook, Target, Walk, MAX_TOTAL_BYTES};
+use super::references::{
+    scan_files_in_memory, walk_and_scan, NameBook, Target, Walk, MAX_TOTAL_BYTES,
+};
 use super::store::{
     iso, now_iso, parse_time, AssetIndex, AssetIndexError, ColumnRow, DefinitionRow, EdgeKey,
     EdgeRow, FileRow, JobRef, JobRow, Keyed, NameOptions, RefRow, TableName,
@@ -591,6 +593,10 @@ pub fn ingest_pipeline(
     });
     let shown = location
         .map(posix)
+        .or_else(|| {
+            sid.and_then(|s| s.strip_prefix(&format!("{kind}:")))
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "memory:project".into());
     opts.insert("scan".into(), scan_list(scan));
     let project = pipeline.default_project.clone();
@@ -855,6 +861,65 @@ pub fn ingest_pipeline(
     }
     let extra = options(json!({"models": pipeline.models.len()}));
     code.finish(root.as_deref(), git, "ok", extra)
+}
+
+fn memory_location(source_name: &str, default_name: &str) -> String {
+    let name = source_name.trim();
+    if name.is_empty() {
+        format!("memory:{default_name}")
+    } else if name.starts_with("memory:") {
+        name.to_string()
+    } else {
+        format!("memory:{name}")
+    }
+}
+
+/// Ingest a single SQL query or multi-statement script (DDL, CTAS, views, DML/queries) into the
+/// asset index with zero filesystem I/O.
+///
+/// Builds an in-memory [`Pipeline`] via [`Pipeline::from_sql_with_schema`] and delegates to
+/// [`ingest_pipeline`] with `location = None`.
+pub fn ingest_sql(
+    index: &mut AssetIndex,
+    sql: &str,
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    let pipeline = Pipeline::from_sql_with_schema(sql, schema);
+    let location = memory_location(source_name, "sql");
+    let sid = source_id("sql", &location);
+    let opts = options(json!({"source_name": source_name}));
+    ingest_pipeline(index, &pipeline, "sql", None, opts, false, &[], Some(&sid))
+}
+
+/// Ingest `(name, sql)` model pairs into the asset index with zero filesystem I/O.
+///
+/// Builds an in-memory [`Pipeline`] via [`Pipeline::from_queries`] (promoting each named query to
+/// a table model so its definition, `writes` edge, and output columns are recorded) and delegates
+/// to [`ingest_pipeline`] with `location = None`.
+pub fn ingest_queries(
+    index: &mut AssetIndex,
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    let mut pipeline = Pipeline::from_queries(models, source_schema);
+    for model in pipeline.models.values_mut() {
+        model.kind = ModelKind::Table;
+    }
+    let location = memory_location(source_name, "queries");
+    let sid = source_id("queries", &location);
+    let opts = options(json!({"source_name": source_name}));
+    ingest_pipeline(
+        index,
+        &pipeline,
+        "queries",
+        None,
+        opts,
+        false,
+        &[],
+        Some(&sid),
+    )
 }
 
 // ------------------------------------------------------------------------------ scheduled-job SQL
@@ -2085,12 +2150,174 @@ pub fn ingest_docs(index: &mut AssetIndex, folder: &Path) -> Result<Summary, Ing
 
 // ------------------------------------------------------------------------- references, after ingest
 
+#[allow(clippy::too_many_arguments)]
+fn record_walk_results(
+    index: &mut AssetIndex,
+    source_id: &str,
+    walk: Walk,
+    files: &mut usize,
+    references: &mut usize,
+    too_large: &mut Vec<String>,
+    unreadable: &mut Vec<String>,
+    truncated: &mut bool,
+) {
+    for f in &walk.files {
+        let row = FileRow {
+            source: source_id.to_string(),
+            path: f.path.clone(),
+            size: f.size,
+            sha256: f.sha256.clone(),
+            file_kind: f.kind.clone(),
+            generated: f.generated,
+            scanned: f.scanned,
+        };
+        index.data.files.insert(row.key(), row);
+    }
+    for r in &walk.references {
+        index.data.refs.push(RefRow {
+            asset: r.asset.clone(),
+            source: source_id.to_string(),
+            path: r.path.clone(),
+            line: r.line,
+            col: r.col,
+            end_col: r.end_col,
+            offset: r.offset as i64,
+            length: r.length,
+            text: r.text.clone(),
+            parts: r.parts.clone(),
+            kind: r.kind.clone(),
+            form: r.form.clone(),
+            file_kind: r.file_kind.clone(),
+            generated: r.generated,
+            file_sha256: r.file_sha256.clone(),
+            context: r.context.clone(),
+            ambiguity: r.ambiguity,
+        });
+    }
+    *files += walk.files.len();
+    *references += walk.references.len();
+    too_large.extend(walk.too_large);
+    unreadable.extend(walk.unreadable);
+    *truncated |= walk.truncated;
+}
+
+fn record_scan_gaps(
+    index: &mut AssetIndex,
+    source_id: &str,
+    too_large: &[String],
+    unreadable: &[String],
+    truncated: bool,
+) -> Result<(), IngestError> {
+    // The gaps of all the source's folders together: the first 20 files of each kind, then
+    // one gap that counts the rest, so no file is left out without a word.
+    for label in too_large.iter().take(20) {
+        index.add_gap(
+            source_id,
+            &format!("file:{label}"),
+            "references",
+            "larger than 2 MB, not scanned",
+        )?;
+    }
+    if too_large.len() > 20 {
+        index.add_gap(
+            source_id,
+            "source:too_large",
+            "references",
+            &format!(
+                "{} more file(s) larger than 2 MB were not scanned",
+                too_large.len() - 20
+            ),
+        )?;
+    }
+    for label in unreadable.iter().take(20) {
+        index.add_gap(
+            source_id,
+            &format!("file:{label}"),
+            "references",
+            "could not be read, not scanned",
+        )?;
+    }
+    if unreadable.len() > 20 {
+        index.add_gap(
+            source_id,
+            "source:unreadable",
+            "references",
+            &format!(
+                "{} more file(s) could not be read and were not scanned",
+                unreadable.len() - 20
+            ),
+        )?;
+    }
+    if truncated {
+        index.add_gap(
+            source_id,
+            "source",
+            "references",
+            "the folder has more files or bytes than one scan reads; later files were not scanned",
+        )?;
+    }
+    Ok(())
+}
+
 /// Scan the files of every code and docs source for every table the index now knows.
 ///
 /// Run after each ingest, so a table one source adds is found in the files of every other. A
 /// source whose folder is gone keeps its earlier references and gets a gap that says so.
 pub fn rescan_references(index: &mut AssetIndex) -> Result<Summary, IngestError> {
     rescan_references_with(index, walk_and_scan)
+}
+
+/// Scan an in-memory `path -> text` map for every table the index now knows, with zero
+/// filesystem I/O.
+///
+/// Replaces files and references previously recorded by an earlier
+/// [`rescan_references_in_memory`] call while preserving disk-backed sources and their rows.
+pub fn rescan_references_in_memory(
+    index: &mut AssetIndex,
+    files: &BTreeMap<String, String>,
+) -> Result<Summary, IngestError> {
+    index.writable()?;
+    let targets = name_targets(index);
+    let book = NameBook::new(targets.iter());
+    let sid = source_id("files", "memory:files");
+    let when = now_iso();
+    index.upsert_source(&sid, "files", "memory:files", Map::new(), "", &when)?;
+    index
+        .data
+        .gaps
+        .retain(|_, g| !(g.source == sid && g.what == "references"));
+    index.data.files.retain(|_, f| f.source != sid);
+    index
+        .data
+        .refs
+        .retain(|r| r.source != sid || r.kind == "workbook_relation");
+
+    let mut budget = MAX_TOTAL_BYTES;
+    let walk = scan_files_in_memory(files, &book, "", &mut budget);
+    let (mut file_count, mut ref_count) = (0usize, 0usize);
+    let mut too_large = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut truncated = false;
+    record_walk_results(
+        index,
+        &sid,
+        walk,
+        &mut file_count,
+        &mut ref_count,
+        &mut too_large,
+        &mut unreadable,
+        &mut truncated,
+    );
+    record_scan_gaps(index, &sid, &too_large, &unreadable, truncated)?;
+    let status = if too_large.is_empty() && unreadable.is_empty() && !truncated {
+        "ok"
+    } else {
+        "partial"
+    };
+    let summary = options(json!({"files": file_count, "references": ref_count}));
+    index.finish_source(&sid, status, summary.clone())?;
+    index.commit()?;
+    Ok(summary)
 }
 
 /// [`rescan_references`] with the folder walk given, so a test can stand in for the file system.
@@ -2138,88 +2365,18 @@ fn rescan_references_with(
                 prefix_for(root, main.as_deref())
             };
             let walk = walk_and_scan(root, &book, &prefix, &mut budget);
-            for f in &walk.files {
-                let row = FileRow {
-                    source: source.id.clone(),
-                    path: f.path.clone(),
-                    size: f.size,
-                    sha256: f.sha256.clone(),
-                    file_kind: f.kind.clone(),
-                    generated: f.generated,
-                    scanned: f.scanned,
-                };
-                index.data.files.insert(row.key(), row);
-            }
-            for r in &walk.references {
-                index.data.refs.push(RefRow {
-                    asset: r.asset.clone(),
-                    source: source.id.clone(),
-                    path: r.path.clone(),
-                    line: r.line,
-                    col: r.col,
-                    end_col: r.end_col,
-                    offset: r.offset as i64,
-                    length: r.length,
-                    text: r.text.clone(),
-                    parts: r.parts.clone(),
-                    kind: r.kind.clone(),
-                    form: r.form.clone(),
-                    file_kind: r.file_kind.clone(),
-                    generated: r.generated,
-                    file_sha256: r.file_sha256.clone(),
-                    context: r.context.clone(),
-                    ambiguity: r.ambiguity,
-                });
-            }
-            files += walk.files.len();
-            references += walk.references.len();
-            too_large.extend(walk.too_large);
-            unreadable.extend(walk.unreadable);
-            truncated |= walk.truncated;
-        }
-        // The gaps of all the source's folders together: the first 20 files of each kind, then
-        // one gap that counts the rest, so no file is left out without a word.
-        for label in too_large.iter().take(20) {
-            index.add_gap(
+            record_walk_results(
+                index,
                 &source.id,
-                &format!("file:{label}"),
-                "references",
-                "larger than 2 MB, not scanned",
-            )?;
+                walk,
+                &mut files,
+                &mut references,
+                &mut too_large,
+                &mut unreadable,
+                &mut truncated,
+            );
         }
-        if too_large.len() > 20 {
-            index.add_gap(
-                &source.id,
-                "source:too_large",
-                "references",
-                &format!(
-                    "{} more file(s) larger than 2 MB were not scanned",
-                    too_large.len() - 20
-                ),
-            )?;
-        }
-        for label in unreadable.iter().take(20) {
-            index.add_gap(
-                &source.id,
-                &format!("file:{label}"),
-                "references",
-                "could not be read, not scanned",
-            )?;
-        }
-        if unreadable.len() > 20 {
-            index.add_gap(
-                &source.id,
-                "source:unreadable",
-                "references",
-                &format!(
-                    "{} more file(s) could not be read and were not scanned",
-                    unreadable.len() - 20
-                ),
-            )?;
-        }
-        if truncated {
-            index.add_gap(&source.id, "source", "references", "the folder has more files or bytes than one scan reads; later files were not scanned")?;
-        }
+        record_scan_gaps(index, &source.id, &too_large, &unreadable, truncated)?;
     }
     index.commit()?;
     Ok(options(json!({"files": files, "references": references})))
