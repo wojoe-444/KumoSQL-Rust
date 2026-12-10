@@ -107,6 +107,20 @@ pub fn find_repeated_work(pipeline: &Pipeline, options: &RepeatOptions) -> Vec<R
     found
 }
 
+/// Repeated logic and repeated scans across `(name, sql)` pairs and optional source schema.
+pub fn find_repeated_work_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    min_nodes: usize,
+) -> Vec<RepeatedWork> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    let options = RepeatOptions {
+        min_nodes,
+        ..RepeatOptions::default()
+    };
+    find_repeated_work(&pipeline, &options)
+}
+
 /// JSON form: `{"opportunities": [...]}`.
 pub fn repeated_work_report(pipeline: &Pipeline, options: &RepeatOptions) -> Value {
     json!({"opportunities": find_repeated_work(pipeline, options).iter().map(RepeatedWork::to_json).collect::<Vec<_>>()})

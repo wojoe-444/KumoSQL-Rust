@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
-use kumosql_pipeline::{build_query_graph, GraphOptions, ModelKind, ObservedRead, Pipeline};
+use kumosql_pipeline::{
+    build_query_graph, GraphOptions, ModelKind, ObservedRead, Pipeline, SchemaFile, SourceSchema,
+};
 use kumosql_prover::logic::{implies, PredicateFacts};
 use kumosql_sql::ast::*;
 use serde::Serialize;
@@ -114,9 +116,43 @@ fn stable_key(key: &str) -> String {
     format!("table:{}", key.to_lowercase())
 }
 
+fn projection_column_name(item: &SelectItem) -> Option<String> {
+    match item {
+        SelectItem::Expr { expr, alias } => alias
+            .as_ref()
+            .map(|a| a.value.clone())
+            .or_else(|| expr.implicit_name()),
+        SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard { .. } => None,
+    }
+}
+
+fn columns_match_query(declared: &[String], query: &Query) -> bool {
+    if declared.is_empty() {
+        return true;
+    }
+    let SetExpr::Select(select) = &query.body else {
+        return false;
+    };
+    if select.projection.len() != declared.len() {
+        return false;
+    }
+    declared.iter().zip(&select.projection).all(|(name, item)| {
+        projection_column_name(item).is_some_and(|col| col.eq_ignore_ascii_case(name))
+    })
+}
+
 fn parse_query(sql: &str) -> Option<Query> {
     match kumosql_sql::parse_statements(sql).ok()?.as_slice() {
         [Statement::Query(q)] => Some((**q).clone()),
+        [Statement::CreateTable(ct)] if !ct.temporary => {
+            let query = ct.query.as_deref()?;
+            let declared: Vec<String> = ct.columns.iter().map(|c| c.name.value.clone()).collect();
+            columns_match_query(&declared, query).then(|| query.clone())
+        }
+        [Statement::CreateView(cv)] => {
+            let declared: Vec<String> = cv.columns.iter().map(|c| c.name.value.clone()).collect();
+            columns_match_query(&declared, &cv.query).then(|| (*cv.query).clone())
+        }
         _ => None,
     }
 }
@@ -455,6 +491,32 @@ pub fn find_upstream_filter_proposals(
         }
     }
     result
+}
+
+/// Propose upstream filters for `(name, sql)` models whose consumers all agree.
+///
+/// Builds an in-memory [`Pipeline`] via [`Pipeline::from_queries`] with no filesystem access and
+/// delegates to [`find_upstream_filter_proposals`].
+pub fn find_upstream_filter_proposals_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<SourceSchema>,
+    observed_reads: &[ObservedRead],
+) -> FilterPushdownResult {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    find_upstream_filter_proposals(&pipeline, observed_reads)
+}
+
+/// Propose upstream filters across statements in a SQL script whose consumers all agree.
+///
+/// Builds an in-memory [`Pipeline`] via [`Pipeline::from_sql_with_schema`] with no filesystem
+/// access and delegates to [`find_upstream_filter_proposals`].
+pub fn find_upstream_filter_proposals_script(
+    sql: &str,
+    schema: Option<&SchemaFile>,
+    observed_reads: &[ObservedRead],
+) -> FilterPushdownResult {
+    let pipeline = Pipeline::from_sql_with_schema(sql, schema);
+    find_upstream_filter_proposals(&pipeline, observed_reads)
 }
 
 fn analysable(pipeline: &Pipeline, unparsed: &BTreeSet<String>, key: &str) -> Option<Query> {

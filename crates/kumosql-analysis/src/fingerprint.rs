@@ -232,6 +232,18 @@ fn known(columns: &[String]) -> bool {
     !columns.is_empty() && columns.iter().all(|c| !c.is_empty() && c != "*")
 }
 
+/// Plan an output comparison from `(name, sql)` pairs and optional source schema.
+pub fn plan_output_comparison_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    after: Option<Vec<(String, String)>>,
+    options: PlanOptions<'_>,
+) -> Result<ComparisonPlan, String> {
+    let before_pipeline = Pipeline::from_queries(models, source_schema.clone());
+    let after_pipeline = after.map(|a| Pipeline::from_queries(a, source_schema));
+    plan_output_comparison(&before_pipeline, after_pipeline.as_ref(), options)
+}
+
 /// Plan a comparison of every model's output before and after a refactor (`after` defaults to
 /// `before`: the same code built into two places).
 pub fn plan_output_comparison(

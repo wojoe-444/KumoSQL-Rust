@@ -72,13 +72,13 @@ pub mod value_containment;
 pub mod view_candidates;
 
 pub use duplicates::{
-    duplicate_selects, find_duplicates, find_near_duplicates, near_duplicate_selects,
-    DuplicateGroup, NearDuplicateCluster,
+    duplicate_selects, duplicate_selects_sql, find_duplicates, find_near_duplicates,
+    near_duplicate_selects, near_duplicate_selects_sql, DuplicateGroup, NearDuplicateCluster,
 };
-pub use overlap::{find_overlaps, OverlapResult};
-pub use rollups::{find_rollups, RollupResult};
+pub use overlap::{find_overlaps, find_overlaps_sql, OverlapResult};
+pub use rollups::{find_rollups, find_rollups_sql, RollupResult};
 pub use table_profile::{
-    profile_pipeline, profile_query, AttributeMeaning, DeclaredGrain, DeclaredGrains, Grain,
-    GrainStatus, RowScope, TableProfile,
+    profile_pipeline, profile_query, profile_sql, AttributeMeaning, DeclaredGrain, DeclaredGrains,
+    Grain, GrainStatus, RowScope, TableProfile,
 };
-pub use table_roles::{infer_roles, TableRole};
+pub use table_roles::{infer_roles, infer_roles_sql, TableRole};

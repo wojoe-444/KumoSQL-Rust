@@ -137,6 +137,17 @@ impl Default for SharedLogicOptions {
     }
 }
 
+/// Propose extracting repeated SELECTs across `(name, sql)` pairs into shared models.
+pub fn propose_shared_logic_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    observed_reads: &[ObservedRead],
+    options: &SharedLogicOptions,
+) -> Vec<SharedLogicProposal> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    propose_shared_logic(&pipeline, observed_reads, options)
+}
+
 /// Propose extracting repeated SELECTs, exact and near, into shared models.
 pub fn propose_shared_logic(
     pipeline: &Pipeline,

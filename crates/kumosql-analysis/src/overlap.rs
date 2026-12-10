@@ -191,6 +191,17 @@ fn confidence_order(c: &str) -> u8 {
     }
 }
 
+/// Find existing tables among `(name, sql)` pairs that already provide what `target` computes.
+pub fn find_overlaps_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    target: OverlapTarget<'_>,
+    options: &OverlapOptions<'_>,
+) -> Result<OverlapResult, OverlapError> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    find_overlaps(&pipeline, target, options)
+}
+
 /// Existing tables that already provide what the target computes. A model is never compared
 /// with itself.
 pub fn find_overlaps(

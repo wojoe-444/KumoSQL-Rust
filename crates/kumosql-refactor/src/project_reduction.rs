@@ -364,6 +364,93 @@ fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
     (candidates.len() == 1).then(|| candidates[0].clone())
 }
 
+fn init_project_models(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    includes: &BTreeSet<String>,
+) -> (
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    BTreeMap<String, bool>,
+    BTreeMap<String, BTreeSet<String>>,
+) {
+    let upstream = pipeline.upstream().clone();
+    let mut texts = BTreeMap::new();
+    let mut sql = BTreeMap::new();
+    let mut tokens = BTreeMap::new();
+    let mut movable_of = BTreeMap::new();
+    let mut reads = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let text = model
+            .path
+            .as_ref()
+            .and_then(|p| files.get(p))
+            .cloned()
+            .unwrap_or_else(|| {
+                if model.raw_text.is_empty() {
+                    model.sql.clone()
+                } else {
+                    model.raw_text.clone()
+                }
+            });
+        let local = js_locals(&text);
+        let mut body = model.sql.clone();
+        let mut ok = true;
+        for (sentinel, expression) in model.masked_tokens_pairs() {
+            if !body.contains(&sentinel) {
+                ok = false;
+                continue;
+            }
+            let token = token_for(&expression);
+            tokens.insert(token.clone(), expression.clone());
+            body = body.replace(&sentinel, &token);
+            ok = ok && movable(&expression, includes, &local);
+        }
+        if body.contains("__sqlx_token_") {
+            ok = false;
+        }
+        texts.insert(key.clone(), text);
+        sql.insert(key.clone(), body);
+        movable_of.insert(key.clone(), ok);
+        let mut r: BTreeSet<String> = upstream
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|u| pipeline.models.contains_key(*u) && *u != key)
+            .cloned()
+            .collect();
+        r.extend(
+            model
+                .dependencies
+                .iter()
+                .map(|d| d.key())
+                .filter(|d| pipeline.models.contains_key(d) && d != key),
+        );
+        reads.insert(key.clone(), r);
+    }
+    (texts, sql, tokens, movable_of, reads)
+}
+
+fn load_project_from_pipeline(pipeline: &Pipeline) -> Project {
+    let includes = BTreeSet::new();
+    let (texts, sql, tokens, movable, reads) =
+        init_project_models(pipeline, &BTreeMap::new(), &includes);
+    Project {
+        files: BTreeMap::new(),
+        pipeline: pipeline.clone(),
+        texts,
+        sql,
+        tokens,
+        movable,
+        reads,
+        ref_text: BTreeMap::new(),
+        declarations: BTreeMap::new(),
+        js_words: BTreeSet::new(),
+        include_words: BTreeSet::new(),
+    }
+}
+
 fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
@@ -390,54 +477,7 @@ fn load_project(
         .filter(|(p, _)| p.starts_with("includes/") && p.ends_with(".js"))
         .flat_map(|(_, t)| words_of(t))
         .collect();
-    let upstream = pipeline.upstream().clone();
-    let mut texts = BTreeMap::new();
-    let mut sql = BTreeMap::new();
-    let mut tokens = BTreeMap::new();
-    let mut movable_of = BTreeMap::new();
-    let mut reads = BTreeMap::new();
-    for (key, model) in &pipeline.models {
-        let text = model
-            .path
-            .as_ref()
-            .and_then(|p| files.get(p))
-            .cloned()
-            .unwrap_or_default();
-        let local = js_locals(&text);
-        let mut body = model.sql.clone();
-        let mut ok = true;
-        for (sentinel, expression) in model.masked_tokens_pairs() {
-            if !body.contains(&sentinel) {
-                ok = false;
-                continue;
-            }
-            let token = token_for(&expression);
-            tokens.insert(token.clone(), expression.clone());
-            body = body.replace(&sentinel, &token);
-            ok = ok && movable(&expression, &includes, &local);
-        }
-        if body.contains("__sqlx_token_") {
-            ok = false;
-        }
-        texts.insert(key.clone(), text);
-        sql.insert(key.clone(), body);
-        movable_of.insert(key.clone(), ok);
-        let mut r: BTreeSet<String> = upstream
-            .get(key)
-            .into_iter()
-            .flatten()
-            .filter(|u| pipeline.models.contains_key(*u) && *u != key)
-            .cloned()
-            .collect();
-        r.extend(
-            model
-                .dependencies
-                .iter()
-                .map(|d| d.key())
-                .filter(|d| pipeline.models.contains_key(d) && d != key),
-        );
-        reads.insert(key.clone(), r);
-    }
+    let (texts, sql, tokens, movable_of, reads) = init_project_models(&pipeline, &files, &includes);
     static REF: OnceLock<Regex> = OnceLock::new();
     let ref_re = re(&REF, r"\$\{\s*ref\(\s*(?P<args>[^)]*)\)\s*\}");
     let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
@@ -919,9 +959,16 @@ fn ref_for(
     {
         return None;
     }
-    if model
-        .and_then(|m| m.path.as_deref())
-        .is_some_and(|p| !p.ends_with(".sqlx"))
+    let is_sqlx_project = project.files.keys().any(|p| p.ends_with(".sqlx"))
+        || project
+            .pipeline
+            .models
+            .values()
+            .any(|m| m.path.as_deref().is_some_and(|p| p.ends_with(".sqlx")));
+    if !is_sqlx_project
+        || model
+            .and_then(|m| m.path.as_deref())
+            .is_some_and(|p| !p.ends_with(".sqlx"))
     {
         return None;
     }
@@ -1173,9 +1220,13 @@ fn new_file(
     table_type: &str,
 ) -> (String, String) {
     let first = readers.first().and_then(|r| project.pipeline.models.get(r));
-    let first_path = first
-        .and_then(|m| m.path.clone())
-        .unwrap_or_else(|| "definitions/x.sqlx".into());
+    let first_path = first.and_then(|m| m.path.clone()).unwrap_or_else(|| {
+        if project.files.is_empty() {
+            "x.sql".into()
+        } else {
+            "definitions/x.sqlx".into()
+        }
+    });
     let directory = first_path
         .rsplit_once('/')
         .map(|(d, _)| d.to_string())
@@ -1192,9 +1243,17 @@ fn new_file(
             format!("{directory}/{file}")
         }
     };
+    let path_taken = |candidate: &str| {
+        project.files.contains_key(candidate)
+            || project
+                .pipeline
+                .models
+                .iter()
+                .any(|(k, m)| m.path.as_deref().unwrap_or(&format!("{k}.sql")) == candidate)
+    };
     let mut path = join(format!("{name}{suffix}"));
     let mut n = 2;
-    while project.files.contains_key(&path) {
+    while path_taken(&path) {
         path = join(format!("{name}_{n}{suffix}"));
         n += 1;
     }
@@ -1239,18 +1298,25 @@ fn new_file(
     )
 }
 
-/// Complexity of a whole project: the structural score of every action's SQL, plus one per action.
-pub fn project_score(pipeline: &Pipeline) -> f64 {
-    let sum: f64 = pipeline
-        .models
-        .values()
-        .map(|m| {
-            kumosql_sql::complexity(&m.sql)
+/// Complexity of a set of SQL queries: the structural score of each query, plus one per query.
+pub fn project_score_sql(queries: impl IntoIterator<Item = impl AsRef<str>>) -> f64 {
+    let mut count = 0usize;
+    let sum: f64 = queries
+        .into_iter()
+        .map(|q| {
+            count += 1;
+            let sql = q.as_ref();
+            kumosql_sql::complexity(sql)
                 .map(|c| c.score)
-                .unwrap_or_else(|_| crate::util::round_to(m.sql.len() as f64 / 40.0, 1))
+                .unwrap_or_else(|_| crate::util::round_to(sql.len() as f64 / 40.0, 1))
         })
         .sum();
-    crate::util::round_to(sum + pipeline.models.len() as f64, 2)
+    crate::util::round_to(sum + count as f64, 2)
+}
+
+/// Complexity of a whole project: the structural score of every action's SQL, plus one per action.
+pub fn project_score(pipeline: &Pipeline) -> f64 {
+    project_score_sql(pipeline.models.values().map(|m| m.sql.as_str()))
 }
 
 fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Value> {
@@ -1360,7 +1426,40 @@ pub fn reduce_files(
 ) -> Result<ProjectReduction, ReductionError> {
     let started = Instant::now();
     let project = load_project(files, None)?;
-    let plan = plan(&project, keep, options)?;
+    run_reduction(&project, keep, options, started, false)
+}
+
+/// [`reduce_project`] on an already loaded [`Pipeline`] (no on-disk `.sqlx` file map required).
+pub fn reduce_pipeline(
+    pipeline: &Pipeline,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<ProjectReduction, ReductionError> {
+    let started = Instant::now();
+    let project = load_project_from_pipeline(pipeline);
+    run_reduction(&project, keep, options, started, true)
+}
+
+/// Reduce plain `(name, sql)` models around `keep` with an optional
+/// [`kumosql_pipeline::SourceSchema`], without Dataform `.sqlx` file maps.
+pub fn reduce_queries(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    keep: &[String],
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    options: &ReduceOptions,
+) -> Result<ProjectReduction, ReductionError> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    reduce_pipeline(&pipeline, keep, options)
+}
+
+fn run_reduction(
+    project: &Project,
+    keep: &[String],
+    options: &ReduceOptions,
+    started: Instant,
+    in_memory_pipeline: bool,
+) -> Result<ProjectReduction, ReductionError> {
+    let plan = plan(project, keep, options)?;
     if let Some(progress) = &options.progress {
         progress(&format!(
             "{} of {} actions are needed; {} stay as written",
@@ -1389,19 +1488,43 @@ pub fn reduce_files(
             Err(error) => notes.push(format!("queries were not rewritten: {error}")),
         }
     }
-    let mut result = build(
-        &project,
+    let (mut result, final_sql, added) = build_with_state(
+        project,
         &plan,
         minimized.as_ref(),
         &options.new_table_type,
         &notes,
     );
-    verify(&project, &mut result, &plan, options.timeout);
+    if in_memory_pipeline {
+        verify_pipeline(
+            project,
+            &mut result,
+            &plan,
+            &final_sql,
+            &added,
+            options.timeout,
+        );
+    } else {
+        verify(project, &mut result, &plan, options.timeout);
+    }
     if !result.verified && minimized.as_ref().is_some_and(|m| !m.moves.is_empty()) {
         notes.push("the rewritten queries did not re-prove after writing them back; only unneeded actions were removed".into());
         let timed_out_before = result.timed_out;
-        result = build(&project, &plan, None, &options.new_table_type, &notes);
-        verify(&project, &mut result, &plan, options.timeout);
+        let (rebuilt, final_sql, added) =
+            build_with_state(project, &plan, None, &options.new_table_type, &notes);
+        result = rebuilt;
+        if in_memory_pipeline {
+            verify_pipeline(
+                project,
+                &mut result,
+                &plan,
+                &final_sql,
+                &added,
+                options.timeout,
+            );
+        } else {
+            verify(project, &mut result, &plan, options.timeout);
+        }
         result.timed_out |= timed_out_before;
     }
     if let (true, Some(limit)) = (result.timed_out, options.timeout) {
@@ -1593,13 +1716,17 @@ fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
     out
 }
 
-fn build(
+fn build_with_state(
     project: &Project,
     plan: &Plan,
     minimized: Option<&TableMinimization>,
     table_type: &str,
     notes: &[String],
-) -> ProjectReduction {
+) -> (
+    ProjectReduction,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+) {
     let models = &project.pipeline.models;
     let mut final_sql: BTreeMap<String, String> = plan
         .needed
@@ -1716,20 +1843,29 @@ fn build(
                 after: new_text,
             });
             result.changed.push(key.clone());
+        } else if project.files.is_empty() {
+            files.push(FileChange {
+                path: format!("{key}.sql"),
+                action: "modify".into(),
+                before: project.sql[key].clone(),
+                after: format!("{}\n", body.trim_end()),
+            });
+            result.changed.push(key.clone());
         }
     }
     for (key, sql) in &added {
         let short = key.rsplit('.').next().unwrap_or(key).to_lowercase();
+        let allow_pathless = project.files.is_empty();
         let mut readers: Vec<String> = final_sql
             .iter()
             .filter(|(_, s)| s.to_lowercase().contains(&short))
             .map(|(k, _)| k.clone())
-            .filter(|k| models.get(k).is_some_and(|m| m.path.is_some()))
+            .filter(|k| allow_pathless || models.get(k).is_some_and(|m| m.path.is_some()))
             .collect();
         if readers.is_empty() {
             readers = final_sql
                 .keys()
-                .filter(|k| models.get(*k).is_some_and(|m| m.path.is_some()))
+                .filter(|k| allow_pathless || models.get(*k).is_some_and(|m| m.path.is_some()))
                 .take(1)
                 .cloned()
                 .collect();
@@ -1843,7 +1979,46 @@ fn build(
     result.fixed = fixed;
     result.dropped_assertions = dropped;
     result.files = files;
-    result
+    (result, final_sql, added)
+}
+
+fn verify_pipeline(
+    project: &Project,
+    result: &mut ProjectReduction,
+    plan: &Plan,
+    final_sql: &BTreeMap<String, String>,
+    added: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+) {
+    let mut reloaded = project.pipeline.clone();
+    reloaded.models.retain(|k, _| final_sql.contains_key(k));
+    for (key, sql) in final_sql {
+        if let Some(model) = reloaded.models.get_mut(key) {
+            model.sql = restore_tokens(sql, &project.tokens);
+            model.raw_text = model.sql.clone();
+        }
+    }
+    for (key, sql) in added {
+        let target = kumosql_pipeline::Target::from_key(key);
+        reloaded.models.insert(
+            key.clone(),
+            kumosql_pipeline::Model::new(
+                target,
+                ModelKind::Sql,
+                restore_tokens(sql, &project.tokens),
+            ),
+        );
+    }
+    reloaded.invalidate();
+    result.score_after = project_score(&reloaded);
+    result.actions_after = reloaded.models.len();
+    let after: Vec<(String, String)> = final_sql
+        .iter()
+        .chain(added.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let after_keys: BTreeSet<String> = reloaded.models.keys().cloned().collect();
+    verify_against_plan(result, plan, &after, &after_keys, timeout);
 }
 
 /// Apply the patch in memory, load the project again and re-prove every kept output.
@@ -1896,10 +2071,27 @@ fn verify(
         result.verified = false;
         return;
     }
+    let after: Vec<(String, String)> = reloaded
+        .pipeline
+        .models
+        .keys()
+        .map(|k| (k.clone(), reloaded.sql[k].clone()))
+        .collect();
+    let after_keys: BTreeSet<String> = reloaded.pipeline.models.keys().cloned().collect();
+    verify_against_plan(result, plan, &after, &after_keys, timeout);
+}
+
+fn verify_against_plan(
+    result: &mut ProjectReduction,
+    plan: &Plan,
+    after: &[(String, String)],
+    after_keys: &BTreeSet<String>,
+    timeout: Option<Duration>,
+) {
     let missing: Vec<&String> = result
         .keep
         .iter()
-        .filter(|k| !reloaded.pipeline.models.contains_key(*k))
+        .filter(|k| !after_keys.contains(*k))
         .collect();
     if !missing.is_empty() {
         result.notes.push(format!(
@@ -1913,31 +2105,24 @@ fn verify(
         result.verified = false;
         return;
     }
-    let after: Vec<(String, String)> = reloaded
-        .pipeline
-        .models
-        .keys()
-        .map(|k| (k.clone(), reloaded.sql[k].clone()))
-        .collect();
-    let after_keys: BTreeSet<&String> = reloaded.pipeline.models.keys().collect();
     let options = MinimizeOptions {
         sources: plan.sources.clone(),
         fixed: plan
             .fixed
             .iter()
-            .filter(|(k, _)| after_keys.contains(k))
+            .filter(|(k, _)| after_keys.contains(*k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         checked: plan
             .checked
             .iter()
-            .filter(|c| after_keys.contains(c))
+            .filter(|c| after_keys.contains(*c))
             .cloned()
             .collect(),
         timeout,
         ..MinimizeOptions::default()
     };
-    let verdicts = match verify_tables(&plan.tables, &after, &plan.protected, &options) {
+    let verdicts = match verify_tables(&plan.tables, after, &plan.protected, &options) {
         Ok(v) => v,
         Err(error) => {
             result

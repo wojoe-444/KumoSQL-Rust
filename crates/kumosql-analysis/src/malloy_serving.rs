@@ -124,6 +124,10 @@ pub struct ServingInput<'a> {
     pub pipeline: Option<&'a Pipeline>,
     /// Column types of base tables and of the target.
     pub schema: Option<&'a SchemaFile>,
+    /// Optional target SQL when `pipeline` is `None` or lacks the target model.
+    pub target_sql: Option<String>,
+    /// Optional declared grain keys for the target, used when no grain is derived from SQL.
+    pub target_grain: Option<Vec<String>>,
     pub options: ServingOptions,
 }
 
@@ -141,8 +145,22 @@ impl<'a> ServingInput<'a> {
             target: target.into(),
             pipeline: None,
             schema: None,
+            target_sql: None,
+            target_grain: None,
             options: ServingOptions::default(),
         }
+    }
+
+    /// Supply the target query SQL directly when no [`Pipeline`] holds it.
+    pub fn with_target_sql(mut self, sql: impl Into<String>) -> Self {
+        self.target_sql = Some(sql.into());
+        self
+    }
+
+    /// Declare the target's grain keys explicitly when they cannot be derived from SQL.
+    pub fn with_target_grain(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.target_grain = Some(keys.into_iter().map(Into::into).collect());
+        self
     }
 }
 
@@ -2821,9 +2839,64 @@ fn lower_set<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String
 /// reported.
 pub fn check_serving(input: &ServingInput<'_>) -> ServingReport {
     let model = build_model(input);
+    let synthesized: Option<Pipeline>;
+    let inline_sql_owned: Option<String> = input
+        .target_sql
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let trimmed = s.trim_end_matches(';').trim();
+            kumosql_sql::scripts::analyse_script(s)
+                .final_query_with_temps()
+                .map(|q| kumosql_sql::to_sql(&kumosql_sql::Statement::Query(Box::new(q))))
+                .unwrap_or_else(|| trimmed.to_string())
+        });
+    let inline_sql = inline_sql_owned.as_deref();
+    let effective_pipeline: Option<&Pipeline> = match (input.pipeline, inline_sql) {
+        (Some(p), Some(sql))
+            if p.resolve(&input.target)
+                .filter(|k| p.models.contains_key(k))
+                .is_none() =>
+        {
+            let mut ep = p.clone();
+            let target = kumosql_pipeline::Target::from_key(&input.target);
+            let key = target.key();
+            ep.models.insert(
+                key,
+                kumosql_pipeline::Model::new(target, kumosql_pipeline::ModelKind::Sql, sql),
+            );
+            if let Some(s) = input.schema {
+                for (table, cols) in s.to_source_schema() {
+                    ep.source_schema
+                        .entry(table.clone())
+                        .or_default()
+                        .extend(cols);
+                    let src_target = kumosql_pipeline::Target::from_key(&table);
+                    let src_key = src_target.key();
+                    if !ep.models.contains_key(&src_key) {
+                        ep.sources.entry(src_key).or_insert(src_target);
+                    }
+                }
+            }
+            ep.invalidate();
+            synthesized = Some(ep);
+            synthesized.as_ref()
+        }
+        (Some(p), _) => Some(p),
+        (None, Some(sql)) => {
+            let schema = input.schema.map(SchemaFile::to_source_schema);
+            synthesized = Some(Pipeline::from_queries(
+                [(input.target.as_str(), sql)],
+                schema,
+            ));
+            synthesized.as_ref()
+        }
+        (None, None) => None,
+    };
     let catalog = Catalog {
         schema: input.schema,
-        pipeline: input.pipeline,
+        pipeline: effective_pipeline,
     };
     let mut unknown = model.unknown.clone();
     let mut assumptions: BTreeSet<String> = BTreeSet::new();
@@ -2853,7 +2926,7 @@ pub fn check_serving(input: &ServingInput<'_>) -> ServingReport {
     let mut target_sql: Option<String> = None;
     let mut target_columns: Option<Vec<String>> = None;
     let mut target_complete = true;
-    if let Some(p) = input.pipeline {
+    if let Some(p) = effective_pipeline {
         match p
             .resolve(&input.target)
             .filter(|k| p.models.contains_key(k))
@@ -3037,12 +3110,19 @@ pub fn check_serving(input: &ServingInput<'_>) -> ServingReport {
         target_status: "unknown".into(),
         target_reason: Some("no target SQL to read a grain from".into()),
     };
-    if let (Some(p), Some(sql)) = (input.pipeline, &target_sql) {
+    if let (Some(p), Some(sql)) = (effective_pipeline, &target_sql) {
         let profile = profile_query(p, sql, &DeclaredGrains::new());
         grain.target_status = profile.grain.status.as_str().to_string();
         grain.target_reason = profile.grain.reason.clone();
         if profile.grain.known() {
             grain.target = Some(profile.grain.keys.clone());
+        }
+    }
+    if grain.target.is_none() {
+        if let Some(keys) = input.target_grain.as_ref().filter(|k| !k.is_empty()) {
+            grain.target = Some(keys.clone());
+            grain.target_status = "declared".into();
+            grain.target_reason = None;
         }
     }
 
@@ -3080,6 +3160,7 @@ pub fn check_serving(input: &ServingInput<'_>) -> ServingReport {
     let equivalence = (input.options.equivalence || input.options.synthetic).then(|| {
         equivalence_report(
             input,
+            effective_pipeline,
             &compiled,
             &per_column,
             target_columns.as_deref(),
@@ -3464,6 +3545,7 @@ fn compare(left: &str, right: &str, options: &ServingOptions, facts: &ProverSche
 #[allow(clippy::too_many_arguments)]
 fn equivalence_report(
     input: &ServingInput<'_>,
+    pipeline: Option<&Pipeline>,
     compiled: &[Option<CompiledRun>],
     per_column: &[ColumnSummary],
     target_columns: Option<&[String]>,
@@ -3530,7 +3612,7 @@ fn equivalence_report(
         );
     }
     let mut all_tables = tables.clone();
-    if let (Some(p), Some(key)) = (input.pipeline, target_model) {
+    if let (Some(p), Some(key)) = (pipeline, target_model) {
         if let Some(read) = p.table_reads().get(key) {
             all_tables.extend(read.iter().cloned());
         }
@@ -3622,6 +3704,8 @@ pub fn check_serving_path(
         target: target.to_string(),
         pipeline,
         schema,
+        target_sql: None,
+        target_grain: None,
         options,
     };
     Ok(check_serving(&input))

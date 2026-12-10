@@ -168,6 +168,15 @@ pub fn infer_roles(pipeline: &Pipeline, options: &RoleOptions) -> BTreeMap<Strin
         .collect()
 }
 
+/// Infer table roles from `(name, sql)` pairs and optional source schema.
+pub fn infer_roles_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+) -> BTreeMap<String, TableRole> {
+    let pipeline = Pipeline::from_queries(models, source_schema);
+    infer_roles(&pipeline, &RoleOptions::default())
+}
+
 /// JSON form: `{"tables": {name: role}}`.
 pub fn table_roles_report(pipeline: &Pipeline, options: &RoleOptions) -> Value {
     let roles = infer_roles(pipeline, options);

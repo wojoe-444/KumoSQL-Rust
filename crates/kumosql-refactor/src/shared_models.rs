@@ -358,31 +358,9 @@ fn find_ctes(query: &Query, name: &str) -> Vec<(Cte, bool)> {
     finder.found
 }
 
-fn site_problem(
-    model: &kumosql_pipeline::Model,
-    text: Option<&String>,
-    cte: &str,
-) -> (String, Vec<String>) {
+fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (String, Vec<String>) {
     let fail = |m: String| (m, Vec::new());
-    if !model
-        .path
-        .as_deref()
-        .is_some_and(|p| p.to_lowercase().ends_with(".sqlx"))
-    {
-        return fail("is not defined in a .sqlx file".into());
-    }
-    let Some(text) = text else {
-        return fail("its source file is not available".into());
-    };
-    let spans = cte_bodies(text, cte);
-    if spans.len() != 1 {
-        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
-    }
-    let problem = interpolation_problem(&text[spans[0].0..spans[0].1]);
-    if !problem.is_empty() {
-        return fail(problem);
-    }
-    let Ok(tree) = query_or_error(&model.sql) else {
+    let Ok(tree) = query_or_error(model_sql) else {
         return fail("its query could not be parsed".into());
     };
     let copies = find_ctes(&tree, cte);
@@ -411,8 +389,10 @@ fn site_problem(
                 .join(", ")
         ));
     }
-    if let Some(one) = reads.iter().find(|r| !inner.contains(*r)) {
-        return fail(format!("reads {one} without a dataset"));
+    if !allow_bare_reads {
+        if let Some(one) = reads.iter().find(|r| !inner.contains(*r)) {
+            return fail(format!("reads {one} without a dataset"));
+        }
     }
     let volatile = run_dependent(query);
     if !volatile.is_empty() {
@@ -428,11 +408,53 @@ fn site_problem(
     (String::new(), names)
 }
 
-/// Exact-duplicate groups with at least two copies that are WITH tables.
-pub fn repeated_ctes(
+fn site_problem(
+    model: &kumosql_pipeline::Model,
+    text: Option<&String>,
+    cte: &str,
+) -> (String, Vec<String>) {
+    let fail = |m: String| (m, Vec::new());
+    if !model
+        .path
+        .as_deref()
+        .is_some_and(|p| p.to_lowercase().ends_with(".sqlx"))
+    {
+        return fail("is not defined in a .sqlx file".into());
+    }
+    let Some(text) = text else {
+        return fail("its source file is not available".into());
+    };
+    let spans = cte_bodies(text, cte);
+    if spans.len() != 1 {
+        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
+    }
+    let problem = interpolation_problem(&text[spans[0].0..spans[0].1]);
+    if !problem.is_empty() {
+        return fail(problem);
+    }
+    cte_ast_problem(&model.sql, cte, false)
+}
+
+fn site_problem_sql(model: &kumosql_pipeline::Model, cte: &str) -> (String, Vec<String>) {
+    let fail = |m: String| (m, Vec::new());
+    if model.sql.contains("__sqlx_token_") {
+        return fail("uses Dataform expressions the prover cannot read".into());
+    }
+    let spans = cte_bodies(&model.sql, cte);
+    if spans.len() != 1 {
+        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
+    }
+    let problem = interpolation_problem(&model.sql[spans[0].0..spans[0].1]);
+    if !problem.is_empty() {
+        return fail(problem);
+    }
+    cte_ast_problem(&model.sql, cte, true)
+}
+
+fn collect_repeated_ctes(
     pipeline: &Pipeline,
-    files: &BTreeMap<String, String>,
     min_nodes: usize,
+    site_check: impl Fn(&kumosql_pipeline::Model, &str) -> (String, Vec<String>),
 ) -> Vec<RepeatedCte> {
     let mut groups = Vec::new();
     for group in kumosql_analysis::duplicate_selects(pipeline, min_nodes) {
@@ -459,7 +481,7 @@ pub fn repeated_ctes(
                 continue;
             }
             let path = model.path.clone().unwrap_or_default();
-            let (problem, columns) = site_problem(model, files.get(&path), cte);
+            let (problem, columns) = site_check(model, cte);
             item.sites.push(Site {
                 model: occurrence.model.clone(),
                 path,
@@ -492,6 +514,32 @@ pub fn repeated_ctes(
         groups.push(item);
     }
     groups
+}
+
+/// Exact-duplicate groups with at least two copies that are WITH tables.
+pub fn repeated_ctes(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    min_nodes: usize,
+) -> Vec<RepeatedCte> {
+    collect_repeated_ctes(pipeline, min_nodes, |model, cte| {
+        let path = model.path.as_deref().unwrap_or("");
+        site_problem(model, files.get(path), cte)
+    })
+}
+
+/// Exact-duplicate CTE groups in a [`Pipeline`] without requiring `.sqlx` file maps.
+pub fn repeated_ctes_pipeline(pipeline: &Pipeline, min_nodes: usize) -> Vec<RepeatedCte> {
+    collect_repeated_ctes(pipeline, min_nodes, site_problem_sql)
+}
+
+/// Exact-duplicate CTE groups across plain `(name, sql)` models without Dataform `.sqlx` files.
+pub fn repeated_ctes_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    min_nodes: usize,
+) -> Vec<RepeatedCte> {
+    let pipeline = Pipeline::from_queries(models, None);
+    repeated_ctes_pipeline(&pipeline, min_nodes)
 }
 
 // ---------------------------------------------------------------------------------- patch
@@ -549,31 +597,34 @@ pub struct SharedModelPatch {
     pub diagnostics: Vec<String>,
 }
 
+fn verdict_of(diagnostics: &[String], checks: &[ModelCheck]) -> &'static str {
+    if !diagnostics.is_empty() || checks.is_empty() {
+        return UNKNOWN;
+    }
+    let worst = checks
+        .iter()
+        .map(|c| c.label.as_str())
+        .max_by_key(|l| rank(l))
+        .unwrap_or(UNKNOWN);
+    match worst {
+        PROVEN | UNCHANGED => PROVEN,
+        PROVEN_WITH_ASSUMPTIONS => PROVEN_WITH_ASSUMPTIONS,
+        DIFFERS => DIFFERS,
+        _ => UNKNOWN,
+    }
+}
+
+fn assumptions_of(checks: &[ModelCheck]) -> Vec<String> {
+    crate::util::dedup_keep_order(checks.iter().flat_map(|c| c.assumptions.iter().cloned()))
+}
+
 impl SharedModelPatch {
     pub fn verdict(&self) -> &'static str {
-        if !self.diagnostics.is_empty() || self.checks.is_empty() {
-            return UNKNOWN;
-        }
-        let worst = self
-            .checks
-            .iter()
-            .map(|c| c.label.as_str())
-            .max_by_key(|l| rank(l))
-            .unwrap_or(UNKNOWN);
-        match worst {
-            PROVEN | UNCHANGED => PROVEN,
-            PROVEN_WITH_ASSUMPTIONS => PROVEN_WITH_ASSUMPTIONS,
-            DIFFERS => DIFFERS,
-            _ => UNKNOWN,
-        }
+        verdict_of(&self.diagnostics, &self.checks)
     }
 
     pub fn assumptions(&self) -> Vec<String> {
-        crate::util::dedup_keep_order(
-            self.checks
-                .iter()
-                .flat_map(|c| c.assumptions.iter().cloned()),
-        )
+        assumptions_of(&self.checks)
     }
 
     pub fn to_json(&self) -> Value {
@@ -581,6 +632,41 @@ impl SharedModelPatch {
             "group": self.group.to_json(), "name": self.name, "kind": self.kind, "new_file": self.new_file,
             "changed_files": self.files.keys().collect::<Vec<_>>(), "diff": self.diff,
             "verdict": self.verdict(), "assumptions": self.assumptions(),
+            "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
+            "diagnostics": self.diagnostics,
+        })
+    }
+}
+
+/// Result of [`extract_shared_cte_sql`]: the extracted CTE SQL, rewritten model SQLs, and checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedCteSql {
+    pub group: RepeatedCte,
+    pub name: String,
+    pub shared_sql: String,
+    /// Edited model key -> rewritten SQL.
+    pub models: BTreeMap<String, String>,
+    pub checks: Vec<ModelCheck>,
+    pub diagnostics: Vec<String>,
+}
+
+impl SharedCteSql {
+    pub fn verdict(&self) -> &'static str {
+        verdict_of(&self.diagnostics, &self.checks)
+    }
+
+    pub fn assumptions(&self) -> Vec<String> {
+        assumptions_of(&self.checks)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "group": self.group.to_json(),
+            "name": self.name,
+            "shared_sql": self.shared_sql,
+            "models": self.models,
+            "verdict": self.verdict(),
+            "assumptions": self.assumptions(),
             "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
             "diagnostics": self.diagnostics,
         })
@@ -742,6 +828,223 @@ pub struct ExtractOptions<'a> {
     pub min_nodes: Option<usize>,
 }
 
+fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) -> String {
+    let mut out = text.to_string();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for site in sites {
+        let spans = cte_bodies(&out, &site.cte);
+        let Some(&(low, high)) = spans.first() else {
+            continue;
+        };
+        let line_start = out[..low].rfind('\n').map_or(0, |i| i + 1);
+        let indent: String = out[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let columns = site
+            .columns
+            .iter()
+            .map(|c| kumosql_sql::printer::ident_to_sql(&Ident::new(c.clone())))
+            .collect::<Vec<_>>()
+            .join(", ");
+        edits.push((
+            low,
+            high,
+            format!("\n{indent}  SELECT {columns}\n{indent}  FROM {ref_expr}\n{indent}"),
+        ));
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (low, high, replacement) in edits {
+        out = format!("{}{}{}", &out[..low], replacement, &out[high..]);
+    }
+    out
+}
+
+fn verify_extraction(
+    before: &Pipeline,
+    after: &Pipeline,
+    shared_key: &str,
+    group: &RepeatedCte,
+    custom_prove: Option<&dyn Fn(&str, &str) -> EquivalenceResult>,
+) -> Vec<ModelCheck> {
+    let schema = crate::pipeline_equivalence::prover_schema(before);
+    let default_prove = move |old: &str, new: &str| {
+        prove_equivalent(
+            old,
+            new,
+            &ProveOptions::default().with_schema(schema.clone()),
+        )
+    };
+    let prove: &dyn Fn(&str, &str) -> EquivalenceResult = match custom_prove {
+        Some(p) => p,
+        None => &default_prove,
+    };
+    let shared_sql = after.models[shared_key].sql.clone();
+    let edited: BTreeSet<String> = group.sites.iter().map(|s| s.model.clone()).collect();
+    let mut checks = Vec::new();
+    for key in &edited {
+        let Some(model) = after.models.get(key) else {
+            checks.push(ModelCheck::edited(
+                key,
+                UNKNOWN,
+                "the model is missing after the patch",
+                Vec::new(),
+            ));
+            continue;
+        };
+        match inline(&model.sql, shared_key, &shared_sql) {
+            Err(why) => checks.push(ModelCheck::edited(key, UNKNOWN, why, Vec::new())),
+            Ok(inlined) => checks.push(check(prove, key, &before.models[key].sql, &inlined)),
+        }
+    }
+    let status: BTreeMap<String, ModelCheck> = checks
+        .iter()
+        .map(|c| (c.model.clone(), c.clone()))
+        .collect();
+    let downstream = before.downstream();
+    let mut via: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for origin in &edited {
+        let mut seen: BTreeSet<String> = BTreeSet::from([origin.clone()]);
+        let mut todo = vec![origin.clone()];
+        while let Some(node) = todo.pop() {
+            for child in downstream.get(&node).into_iter().flatten() {
+                if seen.insert(child.clone()) {
+                    todo.push(child.clone());
+                    via.entry(child.clone()).or_default().insert(origin.clone());
+                }
+            }
+        }
+    }
+    for (node, origins) in via {
+        if status.contains_key(&node) {
+            continue;
+        }
+        let proven = origins
+            .iter()
+            .all(|o| matches!(status[o].label.as_str(), PROVEN | PROVEN_WITH_ASSUMPTIONS));
+        let inherited: Vec<String> = if proven {
+            crate::util::dedup_keep_order(
+                origins
+                    .iter()
+                    .flat_map(|o| status[o].assumptions.iter().cloned()),
+            )
+        } else {
+            Vec::new()
+        };
+        checks.push(ModelCheck {
+            model: node,
+            role: "downstream".into(),
+            label: if proven { UNCHANGED } else { UNKNOWN }.into(),
+            reason: if proven {
+                "every edited model it reads returns the same rows"
+            } else {
+                "an edited model it reads was not proven"
+            }
+            .into(),
+            assumptions: inherited,
+            via: origins.into_iter().collect(),
+        });
+    }
+    checks
+}
+
+/// Extract repeated CTE `group_id` from plain `(name, sql)` models into a shared SQL query,
+/// returning the shared SQL, rewritten `(name -> sql)` map, and prover checks.
+pub fn extract_shared_cte_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    group_id: &str,
+    options: &ExtractOptions<'_>,
+) -> Result<SharedCteSql, SharedModelError> {
+    if let Some(name) = &options.name {
+        if !name_re().is_match(name) {
+            return Err(SharedModelError(
+                "the model name must be letters, digits and underscores, starting with a letter or underscore".into(),
+            ));
+        }
+    }
+    let loaded;
+    let before = match options.pipeline {
+        Some(p) => p,
+        None => {
+            loaded = Pipeline::from_queries(models, None);
+            &loaded
+        }
+    };
+    let group = repeated_ctes_pipeline(before, options.min_nodes.unwrap_or(12))
+        .into_iter()
+        .find(|g| g.id == group_id)
+        .ok_or_else(|| {
+            SharedModelError("no repeated WITH table with that id in this project".into())
+        })?;
+    if !group.extractable() {
+        return Err(SharedModelError(if group.problem.is_empty() {
+            "this group cannot be extracted".into()
+        } else {
+            group.problem.clone()
+        }));
+    }
+    let mut taken = model_names(before);
+    for site in &group.sites {
+        if let Some(model) = before.models.get(&site.model) {
+            if let Ok(tree) = query_or_error(&model.sql) {
+                taken.extend(cte_names(&tree));
+            }
+        }
+    }
+    let wanted = options
+        .name
+        .clone()
+        .unwrap_or_else(|| group.suggested_name());
+    if let Some(name) = &options.name {
+        if model_names(before).contains(&name.to_lowercase()) {
+            return Err(SharedModelError(format!(
+                "a table named {name} already exists in the project"
+            )));
+        }
+    }
+    let name = free_name(&wanted, &taken, &BTreeSet::new(), "")?;
+    let first = &group.sites[0];
+    let first_sql = &before.models[&first.model].sql;
+    let (start, end) = cte_bodies(first_sql, &first.cte)[0];
+    let shared_sql = dedent(&first_sql[start..end]);
+    let ref_expr = kumosql_sql::printer::ident_to_sql(&Ident::new(name.clone()));
+
+    let mut by_model: BTreeMap<&str, Vec<&Site>> = BTreeMap::new();
+    for site in &group.sites {
+        by_model.entry(site.model.as_str()).or_default().push(site);
+    }
+    let mut rewritten = BTreeMap::new();
+    let mut after = before.clone();
+    for (model_key, sites) in by_model {
+        let new_sql = rewrite_cte_bodies(&before.models[model_key].sql, &sites, &ref_expr);
+        if let Some(m) = after.models.get_mut(model_key) {
+            m.sql = new_sql.clone();
+            m.raw_text = new_sql.clone();
+        }
+        rewritten.insert(model_key.to_string(), new_sql);
+    }
+    let shared_target = kumosql_pipeline::Target::from_key(&name);
+    let shared_key = shared_target.key();
+    after.models.insert(
+        shared_key.clone(),
+        kumosql_pipeline::Model::new(
+            shared_target,
+            kumosql_pipeline::ModelKind::Sql,
+            shared_sql.clone(),
+        ),
+    );
+    after.invalidate();
+    let checks = verify_extraction(before, &after, &shared_key, &group, options.prove);
+    Ok(SharedCteSql {
+        group,
+        name,
+        shared_sql,
+        models: rewritten,
+        checks,
+        diagnostics: Vec::new(),
+    })
+}
+
 /// The patch that moves repeated CTE `group_id` into a new model, checked by the prover. `files` is
 /// the project as `{relative path: text}`; it is never written.
 pub fn extract_shared_model(
@@ -810,39 +1113,13 @@ pub fn extract_shared_model(
     for site in &group.sites {
         by_path.entry(&site.path).or_default().push(site);
     }
+    let ref_expr = format!("${{ref(\"{name}\")}}");
     let mut changed: BTreeMap<String, String> = BTreeMap::new();
     for (path, sites) in by_path {
-        let mut text = files[path].clone();
-        let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        for site in sites {
-            let spans = cte_bodies(&text, &site.cte);
-            let Some(&(low, high)) = spans.first() else {
-                continue;
-            };
-            let line_start = text[..low].rfind('\n').map_or(0, |i| i + 1);
-            let indent: String = text[line_start..]
-                .chars()
-                .take_while(|c| *c == ' ' || *c == '\t')
-                .collect();
-            let columns = site
-                .columns
-                .iter()
-                .map(|c| kumosql_sql::printer::ident_to_sql(&Ident::new(c.clone())))
-                .collect::<Vec<_>>()
-                .join(", ");
-            edits.push((
-                low,
-                high,
-                format!(
-                    "\n{indent}  SELECT {columns}\n{indent}  FROM ${{ref(\"{name}\")}}\n{indent}"
-                ),
-            ));
-        }
-        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
-        for (low, high, replacement) in edits {
-            text = format!("{}{}{}", &text[..low], replacement, &text[high..]);
-        }
-        changed.insert(path.clone(), text);
+        changed.insert(
+            path.clone(),
+            rewrite_cte_bodies(&files[path], &sites, &ref_expr),
+        );
     }
     changed.insert(new_file.clone(), new_text);
     let diff: String = changed
@@ -905,84 +1182,7 @@ pub fn extract_shared_model(
             diagnostics,
         });
     };
-    let schema = crate::pipeline_equivalence::prover_schema(before);
-    let default_prove = move |old: &str, new: &str| {
-        prove_equivalent(
-            old,
-            new,
-            &ProveOptions::default().with_schema(schema.clone()),
-        )
-    };
-    let prove: &dyn Fn(&str, &str) -> EquivalenceResult = match options.prove {
-        Some(p) => p,
-        None => &default_prove,
-    };
-    let shared_sql = after.models[&shared_key].sql.clone();
-    let edited: BTreeSet<String> = group.sites.iter().map(|s| s.model.clone()).collect();
-    let mut checks = Vec::new();
-    for key in &edited {
-        let Some(model) = after.models.get(key) else {
-            checks.push(ModelCheck::edited(
-                key,
-                UNKNOWN,
-                "the model is missing after the patch",
-                Vec::new(),
-            ));
-            continue;
-        };
-        match inline(&model.sql, &shared_key, &shared_sql) {
-            Err(why) => checks.push(ModelCheck::edited(key, UNKNOWN, why, Vec::new())),
-            Ok(inlined) => checks.push(check(prove, key, &before.models[key].sql, &inlined)),
-        }
-    }
-    let status: BTreeMap<String, ModelCheck> = checks
-        .iter()
-        .map(|c| (c.model.clone(), c.clone()))
-        .collect();
-    let downstream = before.downstream();
-    let mut via: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for origin in &edited {
-        let mut seen: BTreeSet<String> = BTreeSet::from([origin.clone()]);
-        let mut todo = vec![origin.clone()];
-        while let Some(node) = todo.pop() {
-            for child in downstream.get(&node).into_iter().flatten() {
-                if seen.insert(child.clone()) {
-                    todo.push(child.clone());
-                    via.entry(child.clone()).or_default().insert(origin.clone());
-                }
-            }
-        }
-    }
-    for (node, origins) in via {
-        if status.contains_key(&node) {
-            continue;
-        }
-        let proven = origins
-            .iter()
-            .all(|o| matches!(status[o].label.as_str(), PROVEN | PROVEN_WITH_ASSUMPTIONS));
-        let inherited: Vec<String> = if proven {
-            crate::util::dedup_keep_order(
-                origins
-                    .iter()
-                    .flat_map(|o| status[o].assumptions.iter().cloned()),
-            )
-        } else {
-            Vec::new()
-        };
-        checks.push(ModelCheck {
-            model: node,
-            role: "downstream".into(),
-            label: if proven { UNCHANGED } else { UNKNOWN }.into(),
-            reason: if proven {
-                "every edited model it reads returns the same rows"
-            } else {
-                "an edited model it reads was not proven"
-            }
-            .into(),
-            assumptions: inherited,
-            via: origins.into_iter().collect(),
-        });
-    }
+    let checks = verify_extraction(before, &after, &shared_key, &group, options.prove);
     Ok(SharedModelPatch {
         group,
         name,
