@@ -369,15 +369,153 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
     let is_json = path
         .extension()
         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("json"));
-    let data: Value = if is_json {
-        serde_json::from_str(&raw).map_err(|e| {
-            JobSqlError(format!(
-                "{where_} is not valid YAML or JSON: {}",
-                e.to_string().chars().take(120).collect::<String>()
-            ))
-        })?
+    let base = path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+    let parent = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let source_label = format!("{parent}/{}", file_name(path));
+    parse_manifest_with(
+        &raw,
+        is_json,
+        &where_,
+        source_label,
+        vec![path.to_path_buf()],
+        |script_val, label, problems, files| {
+            let relative = text_of(script_val, &format!("{label} script"), problems, true);
+            if relative.is_empty() {
+                return None;
+            }
+            let absolute = relative.starts_with(['/', '~', '\\'])
+                || relative
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(|c| *c == b':' && relative.as_bytes()[0].is_ascii_alphabetic());
+            if absolute {
+                problems.add(format!(
+                    "{label} script must be relative to the manifest, not absolute"
+                ));
+                return None;
+            }
+            let script_path = base.join(&relative);
+            if !script_path.is_file() {
+                problems.add(format!("{label} script {relative} is not a file"));
+                return None;
+            }
+            match read_text(
+                &script_path,
+                &format!("{label} script {relative}"),
+                MAX_SCRIPT_BYTES,
+            ) {
+                Err(e) => {
+                    problems.add(e.0);
+                    None
+                }
+                Ok(t) => {
+                    files.push(script_path);
+                    if t.trim().is_empty() {
+                        problems.add(format!("{label} script {relative} is empty"));
+                        None
+                    } else {
+                        Some((Some(relative.replace('\\', "/")), t))
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// Parse a job manifest YAML or JSON string in memory without touching disk.
+/// Each job's `script` field supplies its SQL script text inline.
+pub fn parse_manifest_str(text: &str, source: &str) -> R<JobSet> {
+    let where_ = if source.trim().is_empty() {
+        "job manifest".to_string()
     } else {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| {
+        format!("job manifest {source}")
+    };
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(JobSqlError(format!(
+            "{where_} is larger than {} MB",
+            MAX_MANIFEST_BYTES / 1_000_000
+        )));
+    }
+    let raw = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let is_json =
+        source.to_ascii_lowercase().ends_with(".json") || raw.trim_start().starts_with('{');
+    parse_manifest_with(
+        raw,
+        is_json,
+        &where_,
+        source.to_string(),
+        Vec::new(),
+        |script_val, label, problems, _| match script_val {
+            None | Some(Value::Null) => {
+                problems.add(format!("{label} script is missing"));
+                None
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                problems.add(format!("{label} script is empty"));
+                None
+            }
+            Some(Value::String(s)) => {
+                if s.len() as u64 > MAX_SCRIPT_BYTES {
+                    problems.add(format!(
+                        "{label} script is larger than {} MB",
+                        MAX_SCRIPT_BYTES / 1_000_000
+                    ));
+                    None
+                } else {
+                    Some((None, s.strip_prefix('\u{feff}').unwrap_or(s).to_string()))
+                }
+            }
+            Some(_) => {
+                problems.add(format!("{label} script must be text"));
+                None
+            }
+        },
+    )
+}
+
+fn parse_manifest_with<F>(
+    raw: &str,
+    is_json: bool,
+    where_: &str,
+    source_label: String,
+    initial_paths: Vec<PathBuf>,
+    mut resolve_script: F,
+) -> R<JobSet>
+where
+    F: FnMut(
+        Option<&Value>,
+        &str,
+        &mut Problems,
+        &mut Vec<PathBuf>,
+    ) -> Option<(Option<String>, String)>,
+{
+    let data: Value = if is_json {
+        match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(json_err) => {
+                let yaml: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|_| {
+                    JobSqlError(format!(
+                        "{where_} is not valid YAML or JSON: {}",
+                        json_err.to_string().chars().take(120).collect::<String>()
+                    ))
+                })?;
+                serde_json::to_value(yaml).map_err(|_| {
+                    JobSqlError(format!(
+                        "{where_} is not valid YAML or JSON: unsupported values"
+                    ))
+                })?
+            }
+        }
+    } else {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| {
             JobSqlError(format!(
                 "{where_} is not valid YAML or JSON: {}",
                 e.to_string()
@@ -401,7 +539,7 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
         )));
     };
     let mut problems = Problems::default();
-    check_keys(top, &TOP_KEYS, &where_, &mut problems);
+    check_keys(top, &TOP_KEYS, where_, &mut problems);
     let empty = serde_json::Map::new();
     let defaults = match top.get("defaults") {
         None | Some(Value::Null) => &empty,
@@ -435,13 +573,8 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
         problems.add(format!("it lists more than {MAX_JOBS} jobs"));
         entries.truncate(MAX_JOBS);
     }
-    let base = path
-        .canonicalize()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
     let mut scripts = Vec::new();
-    let mut files = vec![path.to_path_buf()];
+    let mut files = initial_paths;
     let mut seen: HashSet<String> = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
         let mut label = format!("jobs[{}]", index + 1);
@@ -462,12 +595,6 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
                 problems.add(format!("{label} is listed twice"));
             }
         }
-        let relative = text_of(
-            entry.get("script"),
-            &format!("{label} script"),
-            &mut problems,
-            true,
-        );
         let project = Some(text_of(
             entry.get("project"),
             &format!("{label} project"),
@@ -492,45 +619,13 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
         );
         let destination = table_text(destination, &format!("{label} destination"), &mut problems);
         let steps = manifest_steps(entry.get("steps"), &label, &mut problems);
-        let mut text: Option<String> = None;
-        if !relative.is_empty() {
-            let absolute = relative.starts_with(['/', '~', '\\'])
-                || relative
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|c| *c == b':' && relative.as_bytes()[0].is_ascii_alphabetic());
-            if absolute {
-                problems.add(format!(
-                    "{label} script must be relative to the manifest, not absolute"
-                ));
-            } else {
-                let script_path = base.join(&relative);
-                if !script_path.is_file() {
-                    problems.add(format!("{label} script {relative} is not a file"));
-                } else {
-                    match read_text(
-                        &script_path,
-                        &format!("{label} script {relative}"),
-                        MAX_SCRIPT_BYTES,
-                    ) {
-                        Err(e) => problems.add(e.0),
-                        Ok(t) => {
-                            files.push(script_path);
-                            if t.trim().is_empty() {
-                                problems.add(format!("{label} script {relative} is empty"));
-                            } else {
-                                text = Some(t);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let (false, Some(text)) = (job_id.is_empty(), text) {
+        let resolved_script =
+            resolve_script(entry.get("script"), &label, &mut problems, &mut files);
+        if let (false, Some((script_path, text))) = (job_id.is_empty(), resolved_script) {
             let script = JobScript {
                 job_id: job_id.clone(),
                 text,
-                path: Some(relative.replace('\\', "/")),
+                path: script_path,
                 project,
                 dataset,
                 destination,
@@ -545,14 +640,9 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
             scripts.push(script);
         }
     }
-    problems.check(&where_)?;
-    let parent = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    problems.check(where_)?;
     Ok(JobSet {
-        source: format!("{parent}/{}", file_name(path)),
+        source: source_label,
         scripts,
         summary: BTreeMap::new(),
         paths: files,
@@ -745,7 +835,14 @@ pub fn load_jobs(path: &Path) -> R<Vec<ObservedJob>> {
         .map_err(|e| JobSqlError(format!("{where_} cannot be read ({:?})", e.kind())))?;
     let text = String::from_utf8(raw)
         .map_err(|_| JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)")))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let csv = path
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"));
+    load_jobs_str(&text, &where_, csv)
+}
+
+fn load_jobs_str(text: &str, where_: &str, csv: bool) -> R<Vec<ObservedJob>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bad = |e: String| {
         JobSqlError(format!(
             "{where_} is not a job-history export (JSON, JSON lines or CSV): {}",
@@ -757,9 +854,6 @@ pub fn load_jobs(path: &Path) -> R<Vec<ObservedJob>> {
                 .collect::<String>()
         ))
     };
-    let csv = path
-        .extension()
-        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"));
     let mut records: Vec<serde_json::Map<String, Value>> = Vec::new();
     if csv {
         let mut reader = csv::ReaderBuilder::new()
@@ -808,6 +902,37 @@ fn is_temporary_destination(name: &str) -> bool {
 pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
     let path = path.as_ref();
     let jobs = load_jobs(path)?;
+    Ok(job_history_from_jobs(
+        jobs,
+        file_name(path),
+        vec![path.to_path_buf()],
+    ))
+}
+
+/// Parse a job-history export (JSON array, JSON lines, or CSV) from text without touching disk.
+pub fn parse_job_history_str(text: &str, source: &str) -> R<JobSet> {
+    let where_ = if source.trim().is_empty() {
+        "job history".to_string()
+    } else {
+        format!("job history {source}")
+    };
+    let lower_src = source.to_ascii_lowercase();
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
+    let is_csv = if lower_src.ends_with(".csv") {
+        true
+    } else if lower_src.ends_with(".json")
+        || lower_src.ends_with(".jsonl")
+        || lower_src.ends_with(".ndjson")
+    {
+        false
+    } else {
+        !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+    };
+    let jobs = load_jobs_str(text, &where_, is_csv)?;
+    Ok(job_history_from_jobs(jobs, source.to_string(), Vec::new()))
+}
+
+fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<PathBuf>) -> JobSet {
     let mut summary: BTreeMap<String, usize> = [
         "rows",
         "dry_runs",
@@ -986,12 +1111,12 @@ pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
         });
     }
     scripts.sort_by(|a, b| a.job_id.cmp(&b.job_id));
-    Ok(JobSet {
-        source: file_name(path),
+    JobSet {
+        source,
         scripts,
         summary,
-        paths: vec![path.to_path_buf()],
-    })
+        paths,
+    }
 }
 
 /// The jobs that ran the statements under one parent, in run order: a child job with child jobs

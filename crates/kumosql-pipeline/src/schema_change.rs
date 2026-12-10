@@ -190,7 +190,105 @@ pub fn assess_schema_change(
             continue;
         }
         let Some(query) = a.queries.get(model) else {
-            unknown.insert(model.clone(), "unparsed_model".into());
+            let records: Vec<&crate::types::ColumnLineage> = a
+                .records
+                .iter()
+                .filter(|(col, _)| &col.table == model)
+                .map(|(_, rec)| rec)
+                .collect();
+            let has_manual = pipeline.manual_lineage.iter().any(|(k, recs)| {
+                !recs.is_empty()
+                    && pipeline.resolve(k).as_deref().unwrap_or(k.as_str()) == model.as_str()
+            });
+            if !has_manual || records.is_empty() {
+                unknown.insert(model.clone(), "unparsed_model".into());
+                continue;
+            }
+            let mut broken: Vec<String> = Vec::new();
+            let mut model_retyped: Vec<String> = Vec::new();
+            let mut manual_unknown: Option<String> = None;
+            let check_ref_missing = |src: &crate::types::ColumnRef, broken: &mut Vec<String>| {
+                let src_key = pipeline
+                    .resolve(&src.table)
+                    .unwrap_or_else(|| src.table.clone());
+                if src.column != "*" {
+                    if let Some(cols) = schema.get(&src_key.to_lowercase()) {
+                        if !cols.iter().any(|c| c.eq_ignore_ascii_case(&src.column)) {
+                            let label = format!("{src_key}.{}", src.column);
+                            if !broken.contains(&label) {
+                                broken.push(label);
+                            }
+                        }
+                    }
+                }
+            };
+            for rec in &records {
+                if rec.status == crate::types::LineageStatus::Unknown
+                    || rec.column.column == "*"
+                    || rec.sources.iter().any(|s| s.column == "*")
+                {
+                    let reason = if rec.column.column == "*"
+                        || rec.sources.iter().any(|s| s.column == "*")
+                    {
+                        "unexpanded_star".to_string()
+                    } else {
+                        rec.reason
+                            .clone()
+                            .unwrap_or_else(|| "unknown_lineage".to_string())
+                    };
+                    manual_unknown.get_or_insert(reason);
+                }
+                for src in &rec.sources {
+                    check_ref_missing(src, &mut broken);
+                    let src_key = pipeline
+                        .resolve(&src.table)
+                        .unwrap_or_else(|| src.table.clone());
+                    if matches!(
+                        rec.transform,
+                        Transform::Passthrough | Transform::Rename | Transform::Union
+                    ) && retyped
+                        .get(&src_key)
+                        .is_some_and(|cols| cols.contains(&src.column.to_lowercase()))
+                        && !model_retyped.contains(&rec.column.column)
+                    {
+                        model_retyped.push(rec.column.column.clone());
+                    }
+                }
+                if let Some(filters) = &rec.filters {
+                    for f in filters {
+                        for fc in &f.columns {
+                            check_ref_missing(fc, &mut broken);
+                        }
+                    }
+                }
+            }
+            if let Some(reason) = manual_unknown {
+                unknown.insert(model.clone(), reason);
+            }
+            let distance_of = distance.get(model).copied().unwrap_or(1);
+            if !broken.is_empty() {
+                report.breaks.push(ModelEffect {
+                    model: model.clone(),
+                    distance: distance_of,
+                    broken,
+                    ..ModelEffect::default()
+                });
+                continue;
+            }
+            if !model_retyped.is_empty() {
+                retyped
+                    .entry(model.clone())
+                    .or_default()
+                    .extend(model_retyped.iter().map(|c| c.to_lowercase()));
+                report.output_changes.push(ModelEffect {
+                    model: model.clone(),
+                    distance: distance_of,
+                    broken: Vec::new(),
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    retyped: model_retyped,
+                });
+            }
             continue;
         };
         let catalog = SchemaCatalog {

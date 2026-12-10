@@ -75,11 +75,12 @@ pub mod view_definitions;
 pub mod workflow_configs;
 
 pub use actions::{
-    action_records, load_actions, ActionAssertions, ActionRecord, ActionRef, ActionUnknown,
-    ActionsReport,
+    action_records, action_records_sql, load_actions, ActionAssertions, ActionRecord, ActionRef,
+    ActionUnknown, ActionsReport,
 };
 pub use boundary::{
-    build_boundary, parse_boundary, read_boundary_file, Boundary, BoundarySpec, Consumer, Producer,
+    build_boundary, parse_boundary, parse_boundary_in_memory, read_boundary_file, Boundary,
+    BoundarySpec, Consumer, Producer,
 };
 pub use column_docs::{
     apply_attributes, apply_markdown_docs, lint_query, ColumnBook, LintFinding, LintReport,
@@ -97,7 +98,7 @@ pub use impact::{
     assess_change, assess_change_with, assess_change_with_reports, AffectedModel, ChangeImpact,
     ChangeKind, ImpactOptions, ObservedReader, Severity, UnknownReader, Via,
 };
-pub use lineage::LineageLimits;
+pub use lineage::{trace_query_sql, LineageLimits};
 pub use lineage_filters::{extract_model_filters, ModelFilters};
 pub use loader::{
     load_compiled_graph, load_compiled_graph_value, load_from_bytes, load_from_files,
@@ -113,10 +114,11 @@ pub use project_checks::{findings as project_findings, Finding};
 pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
-pub use schema_file::{PathMiss, SchemaField, SchemaFile};
+pub use schema_file::{parse_ddl_schema, DdlSchema, PathMiss, SchemaField, SchemaFile};
 pub use transforms::{
-    transform_summary, BreakingColumn, ColumnClass, ColumnTransform, RowCondition, RowFilters,
-    SourceColumn, TableTransforms, TransformInputs, TransformsReport, UnknownTable,
+    transform_summary, transform_summary_sql, BreakingColumn, ColumnClass, ColumnTransform,
+    RowCondition, RowFilters, SourceColumn, TableTransforms, TransformInputs, TransformsReport,
+    UnknownTable,
 };
 pub use types::*;
 pub use workflow_configs::{ProjectSettings, WorkflowConfig};

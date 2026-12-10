@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::loader::{load_sqlx_project_with, LoadOptions};
 use crate::pipeline::Pipeline;
+use crate::schema_file::SchemaFile;
 use crate::types::{is_asset_failure, ModelKind, Target};
 
 /// Diagnostic codes besides the asset failures that mean part of a file or config was not read.
@@ -125,6 +126,12 @@ pub struct ActionUnknown {
 pub fn load_actions(project_dir: &Path) -> Result<ActionsReport> {
     let pipeline = load_sqlx_project_with(project_dir, &LoadOptions::default())?;
     Ok(action_records(&pipeline))
+}
+
+/// Extract action records from a SQL string or multi-statement script (with optional schema).
+pub fn action_records_sql(sql: &str, schema: Option<&SchemaFile>) -> ActionsReport {
+    let pipeline = Pipeline::from_sql_with_schema(sql, schema);
+    action_records(&pipeline)
 }
 
 /// One record per action of `pipeline`, and what its loader could not read.

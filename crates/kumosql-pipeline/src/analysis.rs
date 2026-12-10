@@ -500,9 +500,97 @@ fn merge_records(before: &ColumnLineage, after: ColumnLineage) -> ColumnLineage 
     ))
 }
 
+fn apply_manual_lineage(
+    a: &mut Analysis,
+    schema: &mut HashMap<String, Vec<String>>,
+    pipeline: &Pipeline,
+    key: &str,
+    manual_records: &[ColumnLineage],
+) {
+    if manual_records.is_empty() {
+        return;
+    }
+    let mut outputs = a.outputs.get(key).cloned().unwrap_or_default();
+    let mut consumed = a.consumed.remove(key).unwrap_or_default();
+    let had_conditions = a.conditions.contains_key(key);
+    let mut conditions = a.conditions.remove(key).unwrap_or_default();
+    let mut all_filters_known = !a.outputs.contains_key(key) || had_conditions;
+
+    for record in manual_records {
+        let sources: BTreeSet<ColumnRef> = record
+            .sources
+            .iter()
+            .map(|s| {
+                let table = pipeline
+                    .resolve(&s.table)
+                    .unwrap_or_else(|| s.table.clone());
+                ColumnRef::with_path(table, s.column.clone(), s.path.clone())
+            })
+            .collect();
+        let col_ref = ColumnRef::with_path(
+            key.to_string(),
+            record.column.column.clone(),
+            record.column.path.clone(),
+        );
+        if col_ref.path.is_empty()
+            && !outputs
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(&col_ref.column))
+        {
+            outputs.push(col_ref.column.clone());
+        }
+        consumed.extend(sources.iter().cloned());
+        match &record.filters {
+            Some(filters) => {
+                for f in filters {
+                    for fc in &f.columns {
+                        let t = pipeline
+                            .resolve(&fc.table)
+                            .unwrap_or_else(|| fc.table.clone());
+                        let resolved_fc =
+                            ColumnRef::with_path(t, fc.column.clone(), fc.path.clone());
+                        consumed.insert(resolved_fc.clone());
+                        conditions.insert(resolved_fc);
+                    }
+                }
+            }
+            None => {
+                all_filters_known = false;
+            }
+        }
+        let mut normalized = record.clone();
+        normalized.column = col_ref.clone();
+        normalized.sources = sources.clone();
+        a.lineage.insert(col_ref.clone(), sources);
+        a.records.insert(col_ref, normalized);
+    }
+
+    a.consumed.insert(key.to_string(), consumed);
+    if all_filters_known {
+        a.conditions.insert(key.to_string(), conditions);
+    }
+    if !outputs.is_empty() {
+        if !outputs.iter().any(|o| o == "*") {
+            schema.insert(key.to_lowercase(), outputs.clone());
+        }
+        a.outputs.insert(key.to_string(), outputs);
+    }
+}
+
 /// Run the analysis of `pipeline`.
 pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut a = Analysis::default();
+    let mut manual_by_key: BTreeMap<String, Vec<ColumnLineage>> = BTreeMap::new();
+    for (table, records) in &pipeline.manual_lineage {
+        if records.is_empty() {
+            continue;
+        }
+        let target_key = pipeline.resolve(table).unwrap_or_else(|| table.clone());
+        manual_by_key
+            .entry(target_key)
+            .or_default()
+            .extend(records.iter().cloned());
+    }
     let procedure_word = Regex::new(r"(?i)\bprocedure\b").expect("valid regex");
     let function_word = Regex::new(r"(?i)\btable\s+function\b").expect("valid regex");
     let texts: Vec<&str> = pipeline
@@ -537,6 +625,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     };
 
     for (key, model) in &pipeline.models {
+        let has_manual = manual_by_key.contains_key(key);
         let mut parents: BTreeSet<String> = model
             .dependencies
             .iter()
@@ -594,7 +683,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 a.statements_matched += matched;
                 a.statements_by_model
                     .insert(key.clone(), (considered, matched));
-                if prepared.is_none() && kept > 0 && unknown == 0 && sa.untraced_kept() > 0 {
+                if prepared.is_none() && has_manual {
+                    // Stub models with manual lineage carry no query of their own.
+                } else if prepared.is_none() && kept > 0 && unknown == 0 && sa.untraced_kept() > 0 {
                     a.diagnostics.push(PipelineDiagnostic::new(
                         key.clone(),
                         "skipped_statements",
@@ -852,7 +943,11 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let columns_known = analysis.as_ref().is_some_and(|sa| {
             sa.unknown().is_empty() && sa.untraced_kept() == 0 && (prepared.is_some() || kept == 0)
         });
-        if !model.sql.trim().is_empty() && model.dependencies.is_empty() && !columns_known {
+        if !model.sql.trim().is_empty()
+            && model.dependencies.is_empty()
+            && !columns_known
+            && !has_manual
+        {
             let table_level = analysis
                 .as_ref()
                 .is_some_and(|sa| sa.unknown().is_empty() && (prepared.is_some() || kept > 0));
@@ -867,6 +962,19 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             prepared_by_key.insert(key.clone(), p);
         }
         a.upstream.insert(key.clone(), parents);
+    }
+    for (target_key, records) in &manual_by_key {
+        let parents = a.upstream.entry(target_key.clone()).or_default();
+        for record in records {
+            for src in &record.sources {
+                let src_key = pipeline
+                    .resolve(&src.table)
+                    .unwrap_or_else(|| src.table.clone());
+                if &src_key != target_key {
+                    parents.insert(src_key);
+                }
+            }
+        }
     }
     for (target, sources) in &written {
         let entry = a.upstream.entry(target.clone()).or_default();
@@ -929,7 +1037,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         if let Some(columns) = &shape {
             schema.insert(key.to_lowercase(), columns.clone());
         }
-        if units.is_empty() {
+        let manual_records = manual_by_key.get(&key);
+        if units.is_empty() && manual_records.is_none() {
             let parents = a.upstream.get(&key).cloned().unwrap_or_default();
             a.opaque_readers_of.extend(parents);
             if let Some(columns) = &shape {
@@ -1275,6 +1384,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
         if let Some(columns) = &shape {
             apply_declared(&mut a, &mut schema, &key, columns);
+        }
+        if let Some(records) = manual_records {
+            apply_manual_lineage(&mut a, &mut schema, pipeline, &key, records);
         }
     }
 

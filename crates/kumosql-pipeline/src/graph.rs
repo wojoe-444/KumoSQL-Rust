@@ -561,6 +561,23 @@ pub fn build_query_graph(
             }
         }
     }
+    for (table, records) in &pipeline.manual_lineage {
+        let (downstream, down_kind, down_resolved) = resolve_static(table);
+        add(&mut nodes, node_for(&downstream, &down_kind, down_resolved));
+        for record in records {
+            for src in &record.sources {
+                let (up, kind, resolved) = resolve_static(&src.table);
+                if up.eq_ignore_ascii_case(&downstream) {
+                    continue;
+                }
+                add(&mut nodes, node_for(&up, &kind, resolved));
+                evidence
+                    .entry((up.to_lowercase(), downstream.to_lowercase()))
+                    .or_default()
+                    .declared = true;
+            }
+        }
+    }
     for (written, feeders) in &a.written_into {
         add(
             &mut nodes,

@@ -325,6 +325,7 @@ struct Project<'a> {
     book: ColumnBook,
     source_keys: BTreeMap<String, Vec<Vec<String>>>,
     source_paths: BTreeMap<String, String>,
+    ddl_schema: SourceSchema,
     computed_identities: bool,
     incomplete_js: bool,
     reads_output: Vec<(String, Target)>,
@@ -887,6 +888,25 @@ fn js_asset_config(action: &JsAction) -> SqlxConfig {
     config_from_js(&map)
 }
 
+fn parse_pure_ddl_statements(text: &str) -> Option<Vec<kumosql_sql::ast::CreateTable>> {
+    let stmts = kumosql_sql::scripts::split_script(text);
+    if stmts.is_empty() {
+        return None;
+    }
+    let mut tables = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        match kumosql_sql::parse_statement(&stmt.text) {
+            Ok(kumosql_sql::ast::Statement::CreateTable(ct))
+                if !ct.temporary && ct.query.is_none() && !ct.columns.is_empty() =>
+            {
+                tables.push(*ct);
+            }
+            _ => return None,
+        }
+    }
+    (!tables.is_empty()).then_some(tables)
+}
+
 fn build(
     files: BTreeMap<String, String>,
     diagnostics: Vec<PipelineDiagnostic>,
@@ -903,6 +923,7 @@ fn build(
         book: ColumnBook::default(),
         source_keys: BTreeMap::new(),
         source_paths: BTreeMap::new(),
+        ddl_schema: SourceSchema::new(),
         computed_identities: false,
         incomplete_js: false,
         reads_output: Vec::new(),
@@ -1039,6 +1060,35 @@ fn build(
             .map_or(file_name, |(s, _)| s)
             .to_string();
         if l.ends_with(".sql") && !block.is_match(text) {
+            if let Some(ddl_tables) = parse_pure_ddl_statements(text) {
+                for ct in ddl_tables {
+                    let target = Target::from_key(&ct.name.dotted());
+                    let key = target.key();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    project.add_known(&target.name, target.clone());
+                    project
+                        .source_paths
+                        .insert(key.clone(), path.replace('\\', "/"));
+                    let cols: IndexMap<String, String> = ct
+                        .columns
+                        .iter()
+                        .map(|c| {
+                            (
+                                c.name.value.clone(),
+                                kumosql_sql::printer::data_type_to_sql(&c.data_type),
+                            )
+                        })
+                        .collect();
+                    project.ddl_schema.insert(key.clone(), cols);
+                    let (unique_keys, _) = crate::schema_file::extract_ddl_constraints(&ct);
+                    if !unique_keys.is_empty() {
+                        project.source_keys.insert(key, unique_keys);
+                    }
+                }
+                continue;
+            }
             let mut model = Model::new(
                 Target::new("", "", stem.clone()),
                 ModelKind::Sql,
@@ -1106,10 +1156,30 @@ fn build(
             }
         }
     }
+    for key in project.ddl_schema.keys() {
+        if !project.models.keys().any(|m| m.eq_ignore_ascii_case(key))
+            && !project.sources.keys().any(|s| s.eq_ignore_ascii_case(key))
+        {
+            project.sources.insert(key.clone(), Target::from_key(key));
+        }
+    }
+    let mut source_schema = project.ddl_schema;
+    if let Some(provided) = &options.source_schema {
+        for (table, cols) in provided {
+            if let Some(existing) = source_schema
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(table))
+                .cloned()
+            {
+                source_schema.remove(&existing);
+            }
+            source_schema.insert(table.clone(), cols.clone());
+        }
+    }
     let mut pipeline = Pipeline {
         models: project.models,
         sources: project.sources,
-        source_schema: options.source_schema.clone().unwrap_or_default(),
+        source_schema,
         diagnostics: project.diagnostics,
         default_project: project.settings.default_project.clone(),
         default_dataset: project.settings.default_dataset.clone(),

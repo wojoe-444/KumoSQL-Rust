@@ -90,7 +90,8 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::known_schema;
 use crate::lineage::{is_template_token, AGGREGATES};
 use crate::pipeline::Pipeline;
-use crate::types::{ColumnLineage, FilterKind, LineageStatus, Model, ModelKind, Transform};
+use crate::schema_file::SchemaFile;
+use crate::types::{ColumnLineage, FilterKind, LineageStatus, Model, ModelKind, Target, Transform};
 
 const MAX_DEPTH: usize = 40;
 /// Aggregates that pick one of the values of a group rather than combine them.
@@ -361,6 +362,33 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
     }
     report.tables.sort_by(|a, b| a.table.cmp(&b.table));
     report
+}
+
+/// Summarise a SQL query or script directly without needing a Dataform project on disk.
+///
+/// Builds a [`Pipeline`] via [`Pipeline::from_sql_with_schema`]. When `sql` registers a single
+/// unnamed query (`"query"`) and `name` is provided, that query is renamed to `name`; otherwise
+/// `name` selects one table from the pipeline.
+pub fn transform_summary_sql(
+    sql: &str,
+    name: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> TransformsReport {
+    let mut pipeline = Pipeline::from_sql_with_schema(sql, schema);
+    let table_filter = match name {
+        Some(custom) if pipeline.models.len() == 1 && pipeline.models.contains_key("query") => {
+            if let Some(mut model) = pipeline.models.remove("query") {
+                let target = Target::from_key(custom);
+                model.name = target.name.clone();
+                model.target = target;
+                pipeline.models.insert(model.key(), model);
+                pipeline.invalidate();
+            }
+            None
+        }
+        other => other,
+    };
+    transform_summary(&pipeline, table_filter)
 }
 
 /// Whether a model is a query that builds a table.

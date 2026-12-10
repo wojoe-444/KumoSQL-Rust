@@ -584,12 +584,16 @@ pub fn read_repository_with(
     treeish: &str,
 ) -> Result<FetchedProject> {
     let (blobs, skipped) = tree_blobs_with(options, repository, treeish)?;
-    if !blobs
-        .keys()
-        .any(|p| CONFIG_FILES.contains(&p.as_str()) || p.to_lowercase().ends_with(".sqlx"))
-    {
+    if !blobs.keys().any(|p| {
+        let lower = p.to_lowercase();
+        let name = p.rsplit('/').next().unwrap_or(p);
+        CONFIG_FILES.contains(&name)
+            || lower.ends_with(".sqlx")
+            || lower.ends_with(".sql")
+            || lower.ends_with(".js")
+    }) {
         return Err(PipelineError::Git(
-            "This repository does not appear to contain a Dataform project (no .sqlx files or workflow_settings.yaml)".into(),
+            "This repository does not appear to contain any SQL or Dataform project files (.sql, .sqlx, .js, or workflow_settings.yaml)".into(),
         ));
     }
     if blobs.len() > MAX_FILES {
