@@ -8,6 +8,9 @@
 //!   proposed query), [`source_grain`] (grains stated by configs, assertions, Malloy, docs or the
 //!   caller, each with its origin), [`table_roles`] (dimension, fact, bridge or unknown, from
 //!   evidence).
+//! * **Assertions as facts**: [`assertion_facts`] (Dataform inline claims and standalone assertion
+//!   SQL as `kumosql-facts` facts with exact scope, `NULL` semantics, disabled status and place;
+//!   what cannot be stated exactly is returned as unmined, with a reason).
 //! * **Repeated logic**: [`duplicates`] (exact canonical duplicates and near-duplicate clusters
 //!   with clause differences and shared-model suggestions), [`repeated_work`], [`shared_logic`]
 //!   (extraction proposals, ready only when every consumer is proven unchanged),
@@ -44,6 +47,7 @@
 
 #![allow(clippy::type_complexity)]
 
+pub mod assertion_facts;
 pub mod audit_columns;
 pub mod crosswalk;
 pub mod data_profile;

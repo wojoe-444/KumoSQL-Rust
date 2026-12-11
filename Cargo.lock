@@ -1063,6 +1063,7 @@ dependencies = [
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-sql",
