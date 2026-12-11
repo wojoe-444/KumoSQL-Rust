@@ -1180,6 +1180,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-facts"
+version = "0.2.1"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-mcp"
 version = "0.2.1"
 dependencies = [
