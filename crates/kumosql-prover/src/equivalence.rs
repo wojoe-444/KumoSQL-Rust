@@ -540,20 +540,14 @@ pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
     Some(format!(
         "WITH
 left_counts AS (
-  SELECT
-    TO_JSON_STRING(left_row) AS row_signature,
-    FORMAT('%T', left_row) AS row_typed,
-    COUNT(*) AS row_count
+  SELECT TO_JSON_STRING(left_row) AS row_signature, FORMAT('%T', left_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {left}
   ) AS left_row
   GROUP BY row_signature, row_typed
 ),
 right_counts AS (
-  SELECT
-    TO_JSON_STRING(right_row) AS row_signature,
-    FORMAT('%T', right_row) AS row_typed,
-    COUNT(*) AS row_count
+  SELECT TO_JSON_STRING(right_row) AS row_signature, FORMAT('%T', right_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {right}
   ) AS right_row
@@ -561,8 +555,6 @@ right_counts AS (
 ),
 joined_counts AS (
   SELECT
-    COALESCE(left_counts.row_signature, right_counts.row_signature) AS row_signature,
-    COALESCE(left_counts.row_typed, right_counts.row_typed) AS row_typed,
     COALESCE(left_counts.row_count, 0) AS left_count,
     COALESCE(right_counts.row_count, 0) AS right_count
   FROM left_counts
