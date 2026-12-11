@@ -4,7 +4,8 @@
 //! `ignore_row_order: false`), refutes them with a checked counterexample, or answers
 //! [`EquivalenceStatus::Unknown`]. Unknown is always preferred to wrong: a proof needs every step
 //! to be sound under BigQuery's bag semantics and three-valued logic, and every fact or modeling
-//! assumption it rests on is listed in [`EquivalenceResult::assumptions`].
+//! assumption it rests on is listed in [`EquivalenceResult::assumptions`]. Closed-query proofs
+//! also require matching inferred output column types, even when both queries return zero rows.
 //!
 //! [`prove_statements`] does the same for scripts and Dataform SQLX files: blocks other than SQL
 //! must be identical, `${...}` interpolations are masked by content (the same interpolation is
@@ -12,7 +13,10 @@
 //! equivalent when their headers match and their queries are, and other statements must be equal.
 //!
 //! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
-//! execution check, never a proof.
+//! execution check, never a proof. It compares emitted rows by both `TO_JSON_STRING` (capturing
+//! column names and values) and `FORMAT('%T', ...)` (capturing BigQuery runtime value types such
+//! as `DATE` vs `STRING`), but cannot check declared column schemas on empty or all-`NULL`
+//! results.
 
 use std::sync::Arc;
 
@@ -429,17 +433,12 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => return EquivalenceResult::unknown(format!("SQLX: {e}")),
         };
-        let blocks = |s: &[kumosql_sql::SqlxSection]| -> Vec<(SqlxSectionKind, String)> {
+        fn blocks(s: &[kumosql_sql::SqlxSection]) -> Vec<(SqlxSectionKind, &str)> {
             s.iter()
                 .filter(|x| x.is_block())
-                .map(|x| {
-                    (
-                        x.kind.clone(),
-                        x.text.split_whitespace().collect::<Vec<_>>().join(" "),
-                    )
-                })
+                .map(|x| (x.kind.clone(), x.text.trim()))
                 .collect()
-        };
+        }
         if blocks(&ls) != blocks(&rs) {
             return EquivalenceResult::unknown(
                 "the SQLX files differ outside their SQL (config, js, pre/post operations)",
@@ -520,6 +519,14 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
 
 /// BigQuery SQL comparing two query results as bags (`equivalent` is TRUE when every row occurs
 /// equally often in both). `None` unless both are single read-only queries.
+///
+/// Rows are grouped by both `TO_JSON_STRING(row)` (which preserves column/field names and values)
+/// and `FORMAT('%T', row)` (which preserves BigQuery runtime types for non-`NULL` values,
+/// distinguishing e.g. `DATE` from `STRING` and `INT64` from `FLOAT64`). Because this is a
+/// runtime bag check over emitted rows, empty results and columns whose values are all `NULL`
+/// (`FORMAT('%T', ...)` prints untyped `NULL`) do not verify declared output schemas; callers who
+/// need strict schema compatibility on empty or all-`NULL` results should compare schemas
+/// separately (for example via BigQuery dry-run metadata or `kumosql-types`).
 pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
     let left = left.trim().trim_end_matches(';').trim();
     let right = right.trim().trim_end_matches(';').trim();
@@ -533,27 +540,26 @@ pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
     Some(format!(
         "WITH
 left_counts AS (
-  SELECT TO_JSON_STRING(left_row) AS row_signature, COUNT(*) AS row_count
+  SELECT TO_JSON_STRING(left_row) AS row_signature, FORMAT('%T', left_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {left}
   ) AS left_row
-  GROUP BY row_signature
+  GROUP BY row_signature, row_typed
 ),
 right_counts AS (
-  SELECT TO_JSON_STRING(right_row) AS row_signature, COUNT(*) AS row_count
+  SELECT TO_JSON_STRING(right_row) AS row_signature, FORMAT('%T', right_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {right}
   ) AS right_row
-  GROUP BY row_signature
+  GROUP BY row_signature, row_typed
 ),
 joined_counts AS (
   SELECT
-    COALESCE(left_counts.row_signature, right_counts.row_signature) AS row_signature,
     COALESCE(left_counts.row_count, 0) AS left_count,
     COALESCE(right_counts.row_count, 0) AS right_count
   FROM left_counts
   FULL OUTER JOIN right_counts
-    USING (row_signature)
+    USING (row_signature, row_typed)
 )
 SELECT COUNTIF(left_count != right_count) = 0 AS equivalent
 FROM joined_counts"
@@ -573,6 +579,21 @@ mod tests {
         let sql = build_bag_verifier_sql("SELECT a FROM t", "SELECT a FROM u;").unwrap();
         assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
         assert!(build_bag_verifier_sql("DELETE FROM t WHERE TRUE", "SELECT 1").is_none());
+    }
+
+    #[test]
+    fn verifier_sql_distinguishes_date_and_string_via_typed_signature() {
+        let left = "SELECT DATE '2026-01-01' AS x";
+        let right = "SELECT '2026-01-01' AS x";
+        let sql = build_bag_verifier_sql(left, right).unwrap();
+        assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
+        assert!(sql.contains("TO_JSON_STRING(left_row)"), "{sql}");
+        assert!(sql.contains("FORMAT('%T', left_row)"), "{sql}");
+        assert!(sql.contains("FORMAT('%T', right_row)"), "{sql}");
+        assert!(sql.contains("USING (row_signature, row_typed)"), "{sql}");
+
+        let eq = prove(left, right);
+        assert_eq!(eq.status, EquivalenceStatus::NotEquivalent, "{eq:#?}");
     }
 
     #[test]
