@@ -26,6 +26,7 @@ pub mod fact;
 pub mod graph;
 pub mod ident;
 pub mod predicate;
+pub mod propagation;
 pub mod value;
 
 pub use admission::{
