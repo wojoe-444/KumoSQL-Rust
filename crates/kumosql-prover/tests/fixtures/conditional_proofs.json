@@ -1,0 +1,1227 @@
+{
+  "format_version": 1,
+  "description": "Adversarial fixtures for conditional SQL proofs. Each case is one proposed rewrite with the premises it needs and tiny databases that show what happens with and without each premise. See tests/conditional_fixtures/README.md.",
+  "cases": [
+    {
+      "id": "fd-duplicate-rows-group-by-collapse",
+      "title": "GROUP BY a, b collapses to GROUP BY a under a -> b, with duplicate identical rows",
+      "category": "fd_duplicate_rows",
+      "validity": "valid",
+      "why": "A functional dependency a -> b (NULL-safe) says rows that agree on a agree on b; it allows duplicate identical rows, and MAX(b) then returns the one shared value, NULL included.",
+      "rule_families": ["functional_dependency"],
+      "rewrite": {
+        "original": "SELECT a, b FROM t GROUP BY a, b",
+        "proposed": "SELECT a, MAX(b) AS b FROM t GROUP BY a"
+      },
+      "tables": { "t": { "columns": ["a", "b"] } },
+      "premises": [
+        {
+          "id": "fd_a_b",
+          "kind": "functional_dependency",
+          "description": "a -> b under NULL-safe equality: rows with equal a (NULLs equal) have equal b (NULLs equal). The table may still hold duplicate identical rows. A group mixing NULL and a value violates it, which COUNT(DISTINCT b) > 1 alone would miss.",
+          "violation_sql": "SELECT a FROM t GROUP BY a HAVING COUNT(DISTINCT b) > 1 OR (COUNT(b) > 0 AND COUNT(b) < COUNT(*))"
+        }
+      ],
+      "instances": [
+        {
+          "id": "duplicate-identical-rows",
+          "role": "support",
+          "note": "The FD holds although (1, 10) appears twice.",
+          "tables": { "t": [[1, 10], [1, 10], [2, 20]] },
+          "original": [[1, 10], [2, 20]],
+          "proposed": [[1, 10], [2, 20]]
+        },
+        {
+          "id": "null-dependent-in-every-row",
+          "role": "support",
+          "note": "A NULL dependent that is NULL in every row of the group still satisfies the NULL-safe FD.",
+          "tables": { "t": [[1, null], [1, null]] },
+          "original": [[1, null]],
+          "proposed": [[1, null]]
+        },
+        {
+          "id": "empty-table",
+          "role": "support",
+          "note": "A grouped query over an empty table returns no rows on both sides.",
+          "tables": {},
+          "original": [],
+          "proposed": []
+        },
+        {
+          "id": "two-values-for-one-key",
+          "role": "witness",
+          "note": "Without the FD the original keeps both (1, 10) and (1, 20); MAX keeps one.",
+          "tables": { "t": [[1, 10], [1, 20]] },
+          "violates": ["fd_a_b"],
+          "original": [[1, 10], [1, 20]],
+          "proposed": [[1, 20]]
+        },
+        {
+          "id": "null-mixed-with-a-value",
+          "role": "witness",
+          "note": "NULL and 5 under one key violate the FD; MAX ignores the NULL and drops the (1, NULL) group row.",
+          "tables": { "t": [[1, null], [1, 5]] },
+          "violates": ["fd_a_b"],
+          "original": [[1, null], [1, 5]],
+          "proposed": [[1, 5]]
+        }
+      ]
+    },
+    {
+      "id": "fd-is-not-a-key-distinct-removal",
+      "title": "An FD does not make rows unique, so DISTINCT cannot be dropped",
+      "category": "fd_duplicate_rows",
+      "validity": "invalid",
+      "why": "a -> b holds on a bag with duplicate identical rows, so SELECT DISTINCT a, b still removes them. Removing DISTINCT needs a key (or a proof of no duplicates), not an FD.",
+      "rule_families": ["functional_dependency"],
+      "rewrite": {
+        "original": "SELECT DISTINCT a, b FROM t",
+        "proposed": "SELECT a, b FROM t"
+      },
+      "tables": { "t": { "columns": ["a", "b"] } },
+      "premises": [
+        {
+          "id": "fd_a_b",
+          "kind": "functional_dependency",
+          "description": "a -> b under NULL-safe equality, duplicates allowed.",
+          "violation_sql": "SELECT a FROM t GROUP BY a HAVING COUNT(DISTINCT b) > 1 OR (COUNT(b) > 0 AND COUNT(b) < COUNT(*))"
+        }
+      ],
+      "instances": [
+        {
+          "id": "duplicate-identical-rows",
+          "role": "counterexample",
+          "note": "The FD holds and DISTINCT collapses the duplicate pair.",
+          "tables": { "t": [[1, 10], [1, 10]] },
+          "original": [[1, 10]],
+          "proposed": [[1, 10], [1, 10]]
+        },
+        {
+          "id": "all-rows-distinct",
+          "role": "support",
+          "note": "Without duplicates the two queries agree; this is why the mistake survives casual testing.",
+          "tables": { "t": [[1, 10], [2, 20]] },
+          "original": [[1, 10], [2, 20]],
+          "proposed": [[1, 10], [2, 20]]
+        },
+        {
+          "id": "fd-violated-but-no-duplicates",
+          "role": "edge",
+          "note": "Violating the FD is irrelevant here: the rewrite only cares about duplicate rows.",
+          "tables": { "t": [[1, 10], [1, 20]] },
+          "violates": ["fd_a_b"],
+          "original": [[1, 10], [1, 20]],
+          "proposed": [[1, 10], [1, 20]]
+        }
+      ]
+    },
+    {
+      "id": "nullable-key-null-safe-unique-distinct-removal",
+      "title": "A NULL-safe composite key lets DISTINCT go, NULL components included",
+      "category": "nullable_composite_key",
+      "validity": "valid",
+      "why": "If no two rows are equal under NULL-safe comparison, DISTINCT (which also compares NULLs as equal) removes nothing.",
+      "rule_families": ["functional_dependency", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT DISTINCT a, b FROM t",
+        "proposed": "SELECT a, b FROM t"
+      },
+      "tables": { "t": { "columns": ["a", "b"] } },
+      "premises": [
+        {
+          "id": "unique_ab_null_safe",
+          "kind": "unique_key",
+          "description": "No two rows agree on (a, b) when NULLs compare equal (primary-key semantics, which is also how the prover's unique keys read).",
+          "violation_sql": "SELECT a, b FROM t GROUP BY a, b HAVING COUNT(*) > 1",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": { "t": { "columns": ["a", "b"], "unique_keys": [["a", "b"]] } }
+      },
+      "instances": [
+        {
+          "id": "nulls-in-different-positions",
+          "role": "support",
+          "note": "(1, NULL), (2, NULL), (NULL, NULL) and (1, 2) are pairwise distinct under NULL-safe comparison.",
+          "tables": { "t": [[1, null], [2, null], [null, null], [1, 2]] },
+          "original": [[1, null], [2, null], [null, null], [1, 2]],
+          "proposed": [[1, null], [2, null], [null, null], [1, 2]]
+        },
+        {
+          "id": "repeated-null-component",
+          "role": "witness",
+          "note": "(1, NULL) twice breaks NULL-safe uniqueness and DISTINCT collapses it.",
+          "tables": { "t": [[1, null], [1, null]] },
+          "violates": ["unique_ab_null_safe"],
+          "original": [[1, null]],
+          "proposed": [[1, null], [1, null]]
+        }
+      ]
+    },
+    {
+      "id": "nullable-key-sql-unique-is-not-enough",
+      "title": "SQL UNIQUE (NULLs distinct) does not justify dropping DISTINCT",
+      "category": "nullable_composite_key",
+      "validity": "invalid",
+      "why": "A constraint that treats rows with a NULL component as distinct allows (1, NULL) twice, but DISTINCT and GROUP BY compare NULLs as equal. The premise must be the NULL-safe key.",
+      "rule_families": ["functional_dependency", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT DISTINCT a, b FROM t",
+        "proposed": "SELECT a, b FROM t"
+      },
+      "tables": { "t": { "columns": ["a", "b"] } },
+      "premises": [
+        {
+          "id": "unique_ab_nulls_distinct",
+          "kind": "unique_key",
+          "description": "SQL UNIQUE semantics: rows with every key column non-NULL are pairwise distinct; rows with a NULL component are exempt.",
+          "violation_sql": "SELECT a, b FROM t WHERE a IS NOT NULL AND b IS NOT NULL GROUP BY a, b HAVING COUNT(*) > 1"
+        }
+      ],
+      "instances": [
+        {
+          "id": "repeated-null-component",
+          "role": "counterexample",
+          "note": "The weaker key holds and the NULL-safe duplicate is collapsed by DISTINCT.",
+          "tables": { "t": [[1, null], [1, null]] },
+          "original": [[1, null]],
+          "proposed": [[1, null], [1, null]]
+        },
+        {
+          "id": "no-nulls",
+          "role": "support",
+          "note": "Rows without NULLs cannot tell the two key semantics apart.",
+          "tables": { "t": [[1, 2], [3, 4]] },
+          "original": [[1, 2], [3, 4]],
+          "proposed": [[1, 2], [3, 4]]
+        }
+      ]
+    },
+    {
+      "id": "nullable-composite-fk-left-to-inner",
+      "title": "LEFT JOIN becomes INNER JOIN on a composite key only when every key column is non-NULL and covered",
+      "category": "nullable_composite_key",
+      "validity": "valid",
+      "why": "Every child row needs at least one parent match. A foreign key exempts rows with a NULL component, and such a row never matches an equality join, so NOT NULL on the key columns is a separate premise. Parent uniqueness is not needed: it only changes how often a row appears, equally on both sides.",
+      "rule_families": ["inclusion_join"],
+      "rewrite": {
+        "original": "SELECT c.id FROM child c LEFT JOIN parent p ON c.a = p.a AND c.b = p.b",
+        "proposed": "SELECT c.id FROM child c JOIN parent p ON c.a = p.a AND c.b = p.b"
+      },
+      "tables": {
+        "child": { "columns": ["id", "a", "b"] },
+        "parent": { "columns": ["a", "b"] }
+      },
+      "premises": [
+        {
+          "id": "fk_child_ab_parent_ab",
+          "kind": "inclusion",
+          "description": "Every child row whose a and b are both non-NULL has a parent row with the same a and b (match-simple foreign key; the parent need not be unique).",
+          "violation_sql": "SELECT c.id FROM child c WHERE c.a IS NOT NULL AND c.b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent p WHERE p.a = c.a AND p.b = c.b)",
+          "in_prover_schema": true
+        },
+        {
+          "id": "child_ab_not_null",
+          "kind": "not_null",
+          "description": "child.a and child.b are never NULL.",
+          "violation_sql": "SELECT id FROM child WHERE a IS NULL OR b IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "child": {
+            "columns": ["id", "a", "b"],
+            "not_null": ["a", "b"],
+            "foreign_keys": [{ "columns": ["a", "b"], "parent": "parent", "parent_columns": ["a", "b"] }]
+          },
+          "parent": { "columns": ["a", "b"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "every-child-covered",
+          "role": "support",
+          "note": "Two children share the parent key (1, 1).",
+          "tables": { "child": [[1, 1, 1], [2, 1, 2], [3, 1, 1]], "parent": [[1, 1], [1, 2]] },
+          "original": [[1], [2], [3]],
+          "proposed": [[1], [2], [3]]
+        },
+        {
+          "id": "duplicate-parent-keys",
+          "role": "support",
+          "note": "A non-unique parent fans both queries out identically, so uniqueness is not a premise of this rewrite.",
+          "tables": { "child": [[1, 1, 1]], "parent": [[1, 1], [1, 1]] },
+          "original": [[1], [1]],
+          "proposed": [[1], [1]]
+        },
+        {
+          "id": "child-without-parent",
+          "role": "witness",
+          "note": "The LEFT JOIN keeps child 1; the INNER JOIN drops it.",
+          "tables": { "child": [[1, 9, 9]], "parent": [[1, 1]] },
+          "violates": ["fk_child_ab_parent_ab"],
+          "original": [[1]],
+          "proposed": []
+        },
+        {
+          "id": "null-key-component",
+          "role": "witness",
+          "note": "(1, NULL) is exempt from the foreign key yet never joins.",
+          "tables": { "child": [[1, 1, null]], "parent": [[1, 2]] },
+          "violates": ["child_ab_not_null"],
+          "original": [[1]],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "nullable-composite-fk-without-not-null",
+      "title": "A match-simple foreign key alone does not justify LEFT to INNER",
+      "category": "nullable_composite_key",
+      "validity": "invalid",
+      "why": "A child row with a NULL key component satisfies the foreign key and still has no join partner.",
+      "rule_families": ["inclusion_join"],
+      "rewrite": {
+        "original": "SELECT c.id FROM child c LEFT JOIN parent p ON c.a = p.a AND c.b = p.b",
+        "proposed": "SELECT c.id FROM child c JOIN parent p ON c.a = p.a AND c.b = p.b"
+      },
+      "tables": {
+        "child": { "columns": ["id", "a", "b"] },
+        "parent": { "columns": ["a", "b"] }
+      },
+      "premises": [
+        {
+          "id": "fk_child_ab_parent_ab",
+          "kind": "inclusion",
+          "description": "Match-simple foreign key: child rows with both a and b non-NULL have a parent row.",
+          "violation_sql": "SELECT c.id FROM child c WHERE c.a IS NOT NULL AND c.b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent p WHERE p.a = c.a AND p.b = c.b)",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "child": {
+            "columns": ["id", "a", "b"],
+            "foreign_keys": [{ "columns": ["a", "b"], "parent": "parent", "parent_columns": ["a", "b"] }]
+          },
+          "parent": { "columns": ["a", "b"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "null-key-component",
+          "role": "counterexample",
+          "note": "The foreign key holds vacuously for (1, NULL).",
+          "tables": { "child": [[1, 1, null]], "parent": [] },
+          "original": [[1]],
+          "proposed": []
+        },
+        {
+          "id": "fully-keyed-child",
+          "role": "support",
+          "note": "Rows without NULLs cannot expose the gap.",
+          "tables": { "child": [[1, 1, 1]], "parent": [[1, 1]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        }
+      ]
+    },
+    {
+      "id": "filtered-parent-scoped-coverage-left-to-inner",
+      "title": "LEFT to INNER against active customers needs coverage by active customers",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "The join keeps only customers with active = TRUE, so the relationship that must hold is child -> active customers (scoped), plus a non-NULL key.",
+      "rule_families": ["inclusion_join", "row_conditions"],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.active = TRUE"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id"] },
+        "customers": { "columns": ["id", "active"] }
+      },
+      "premises": [
+        {
+          "id": "orders_cust_in_active_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id and active = TRUE (inclusion into the filtered parent).",
+          "violation_sql": "SELECT o.id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id AND c.active = TRUE)"
+        },
+        {
+          "id": "orders_cust_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL"
+        }
+      ],
+      "instances": [
+        {
+          "id": "all-orders-have-active-customers",
+          "role": "support",
+          "note": "Customer 12 is inactive and unreferenced.",
+          "tables": { "orders": [[1, 10], [2, 11]], "customers": [[10, true], [11, true], [12, false]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [2]]
+        },
+        {
+          "id": "order-of-inactive-customer",
+          "role": "witness",
+          "note": "Inclusion into all customers holds, but not into active customers; the INNER JOIN drops order 2.",
+          "tables": { "orders": [[1, 10], [2, 12]], "customers": [[10, true], [11, true], [12, false]] },
+          "violates": ["orders_cust_in_active_customers"],
+          "original": [[1], [2]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "order-without-customer-id",
+          "role": "witness",
+          "note": "A NULL cust_id is exempt from the inclusion and still unmatched.",
+          "tables": { "orders": [[1, null]], "customers": [[10, true]] },
+          "violates": ["orders_cust_not_null"],
+          "original": [[1]],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "filtered-parent-unscoped-inclusion-is-insufficient",
+      "title": "Coverage by all customers does not cover the active customers a join targets",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "Filtering the parent can destroy an inclusion: every order may reference a customer, yet the referenced customer may be inactive.",
+      "rule_families": ["inclusion_join", "row_conditions"],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.active = TRUE"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id"] },
+        "customers": { "columns": ["id", "active"] }
+      },
+      "premises": [
+        {
+          "id": "orders_cust_in_all_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id, active or not.",
+          "violation_sql": "SELECT o.id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "in_prover_schema": true
+        },
+        {
+          "id": "orders_cust_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "cust_id"],
+            "not_null": ["cust_id"],
+            "foreign_keys": [{ "columns": ["cust_id"], "parent": "customers", "parent_columns": ["id"] }]
+          },
+          "customers": { "columns": ["id", "active"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "order-of-inactive-customer",
+          "role": "counterexample",
+          "note": "Customer 12 exists but is inactive, so the join predicate has no match.",
+          "tables": { "orders": [[1, 12]], "customers": [[12, false]] },
+          "original": [[1]],
+          "proposed": []
+        },
+        {
+          "id": "active-customer-only",
+          "role": "support",
+          "note": "With only active customers the gap stays invisible.",
+          "tables": { "orders": [[1, 10]], "customers": [[10, true]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        }
+      ]
+    },
+    {
+      "id": "filtered-child-keeps-inclusion",
+      "title": "Filtering the child preserves an inclusion that holds for the whole child",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "A subset of child rows still has parents: the inclusion over all orders implies it over the open orders. The premise is stronger than the rewrite needs; a scoped premise on open orders would also do.",
+      "rule_families": ["inclusion_join"],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id WHERE o.status = 'open'",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id WHERE o.status = 'open'"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id", "status"] },
+        "customers": { "columns": ["id"] }
+      },
+      "premises": [
+        {
+          "id": "orders_cust_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id.",
+          "violation_sql": "SELECT o.id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "in_prover_schema": true
+        },
+        {
+          "id": "orders_cust_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "cust_id", "status"],
+            "not_null": ["cust_id"],
+            "foreign_keys": [{ "columns": ["cust_id"], "parent": "customers", "parent_columns": ["id"] }]
+          },
+          "customers": { "columns": ["id"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "covered-open-and-closed-orders",
+          "role": "support",
+          "note": "The filter removes order 2 before or after the join with the same result.",
+          "tables": { "orders": [[1, 10, "open"], [2, 11, "closed"]], "customers": [[10], [11]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "closed-order-without-customer",
+          "role": "edge",
+          "note": "The unscoped inclusion fails only on a closed order, which the filter removes: the weaker scoped premise would still hold.",
+          "tables": { "orders": [[1, 10, "open"], [2, 99, "closed"]], "customers": [[10]] },
+          "violates": ["orders_cust_in_customers"],
+          "original": [[1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "open-order-without-customer",
+          "role": "witness",
+          "note": "An open order with no customer is dropped by the INNER JOIN.",
+          "tables": { "orders": [[1, 99, "open"]], "customers": [] },
+          "violates": ["orders_cust_in_customers"],
+          "original": [[1]],
+          "proposed": []
+        },
+        {
+          "id": "open-order-without-customer-id",
+          "role": "witness",
+          "note": "A NULL cust_id is exempt from the inclusion and never joins.",
+          "tables": { "orders": [[1, null, "open"]], "customers": [[10]] },
+          "violates": ["orders_cust_not_null"],
+          "original": [[1]],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "fanout-semi-join-to-inner-join",
+      "title": "IN (subquery) becomes a JOIN only against a unique parent key",
+      "category": "fanout",
+      "validity": "valid",
+      "why": "A semi-join keeps each order once; a join repeats an order once per matching customer row. Uniqueness of the parent key removes the repetition. Coverage is not needed: both sides drop unmatched orders.",
+      "rule_families": ["inclusion_join", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o WHERE o.cust_id IN (SELECT id FROM customers)",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id"] },
+        "customers": { "columns": ["id"] }
+      },
+      "premises": [
+        {
+          "id": "customers_id_unique",
+          "kind": "unique_key",
+          "description": "No two customers rows agree on id (NULL-safe).",
+          "violation_sql": "SELECT id FROM customers GROUP BY id HAVING COUNT(*) > 1",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": { "columns": ["id", "cust_id"] },
+          "customers": { "columns": ["id"], "unique_keys": [["id"]] }
+        }
+      },
+      "instances": [
+        {
+          "id": "matched-null-and-unmatched-orders",
+          "role": "support",
+          "note": "Order 2 has a NULL key and order 3 has no customer; neither query returns them.",
+          "tables": { "orders": [[1, 10], [2, null], [3, 99]], "customers": [[10], [11]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "empty-parent",
+          "role": "support",
+          "note": "An empty parent returns nothing on both sides.",
+          "tables": { "orders": [[1, 10]], "customers": [] },
+          "original": [],
+          "proposed": []
+        },
+        {
+          "id": "duplicated-parent-key",
+          "role": "witness",
+          "note": "Customer 10 twice repeats order 1 in the join.",
+          "tables": { "orders": [[1, 10]], "customers": [[10], [10]] },
+          "violates": ["customers_id_unique"],
+          "original": [[1]],
+          "proposed": [[1], [1]]
+        }
+      ]
+    },
+    {
+      "id": "fanout-mutual-inclusion-is-not-uniqueness",
+      "title": "Mutual inclusion of key sets does not stop a join from fanning out",
+      "category": "fanout",
+      "validity": "invalid",
+      "why": "a.k within b.k and b.k within a.k make the two key sets equal as sets; b may still repeat a value, and the join then repeats rows of a.",
+      "rule_families": ["inclusion_join", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT a.k FROM a JOIN b ON a.k = b.k",
+        "proposed": "SELECT k FROM a"
+      },
+      "tables": { "a": { "columns": ["k"] }, "b": { "columns": ["k"] } },
+      "premises": [
+        {
+          "id": "a_k_not_null",
+          "kind": "not_null",
+          "description": "a.k is never NULL.",
+          "violation_sql": "SELECT k FROM a WHERE k IS NULL",
+          "in_prover_schema": true
+        },
+        {
+          "id": "a_k_in_b_k",
+          "kind": "inclusion",
+          "description": "Every non-NULL a.k appears in b.k.",
+          "violation_sql": "SELECT k FROM a WHERE k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM b WHERE b.k = a.k)",
+          "in_prover_schema": true
+        },
+        {
+          "id": "b_k_in_a_k",
+          "kind": "inclusion",
+          "description": "Every non-NULL b.k appears in a.k (the reverse inclusion).",
+          "violation_sql": "SELECT k FROM b WHERE k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM a WHERE a.k = b.k)",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "a": {
+            "columns": ["k"],
+            "not_null": ["k"],
+            "foreign_keys": [{ "columns": ["k"], "parent": "b", "parent_columns": ["k"] }]
+          },
+          "b": {
+            "columns": ["k"],
+            "foreign_keys": [{ "columns": ["k"], "parent": "a", "parent_columns": ["k"] }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "repeated-value-in-b",
+          "role": "counterexample",
+          "note": "Both inclusions hold; b repeats 1, so the join returns 1 twice.",
+          "tables": { "a": [[1]], "b": [[1], [1]] },
+          "original": [[1], [1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "equal-key-sets-without-repeats",
+          "role": "support",
+          "note": "Without a repeated value the two queries agree.",
+          "tables": { "a": [[1], [2]], "b": [[1], [2]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [2]]
+        }
+      ]
+    },
+    {
+      "id": "fanout-left-join-aggregate-needs-unique-parent",
+      "title": "A LEFT JOIN that feeds an aggregate can be dropped only when the parent key is unique",
+      "category": "fanout",
+      "validity": "valid",
+      "why": "A LEFT JOIN never loses a left row, so coverage is irrelevant, but each left row is repeated once per matching right row and SUM then counts it repeatedly.",
+      "rule_families": ["uniqueness", "inclusion_join"],
+      "rewrite": {
+        "original": "SELECT SUM(o.amount) AS total FROM orders o LEFT JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT SUM(amount) AS total FROM orders"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id", "amount"] },
+        "customers": { "columns": ["id"] }
+      },
+      "premises": [
+        {
+          "id": "customers_id_unique",
+          "kind": "unique_key",
+          "description": "No two customers rows agree on id (NULL-safe).",
+          "violation_sql": "SELECT id FROM customers GROUP BY id HAVING COUNT(*) > 1",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": { "columns": ["id", "cust_id", "amount"] },
+          "customers": { "columns": ["id"], "unique_keys": [["id"]] }
+        }
+      },
+      "instances": [
+        {
+          "id": "matched-and-unmatched-orders",
+          "role": "support",
+          "note": "The unmatched order keeps its amount in both queries.",
+          "tables": { "orders": [[1, 10, 5], [2, 99, 7]], "customers": [[10]] },
+          "original": [[12]],
+          "proposed": [[12]]
+        },
+        {
+          "id": "empty-input",
+          "role": "support",
+          "note": "SUM over no rows is NULL on both sides.",
+          "tables": {},
+          "original": [[null]],
+          "proposed": [[null]]
+        },
+        {
+          "id": "duplicated-parent-key",
+          "role": "witness",
+          "note": "Order 1's amount is summed twice after the join.",
+          "tables": { "orders": [[1, 10, 5]], "customers": [[10], [10]] },
+          "violates": ["customers_id_unique"],
+          "original": [[10]],
+          "proposed": [[5]]
+        }
+      ]
+    },
+    {
+      "id": "disjoint-branches-union-distinct-to-all",
+      "title": "UNION DISTINCT becomes UNION ALL only for disjoint branches that are each duplicate-free",
+      "category": "disjoint_branches",
+      "validity": "valid",
+      "why": "UNION DISTINCT removes duplicates across branches and inside each branch (NULLs compare equal). UNION ALL is the same only if the branches share no value and neither repeats one.",
+      "rule_families": ["union_disjoint", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT k FROM a UNION DISTINCT SELECT k FROM b",
+        "proposed": "SELECT k FROM a UNION ALL SELECT k FROM b"
+      },
+      "tables": { "a": { "columns": ["k"] }, "b": { "columns": ["k"] } },
+      "premises": [
+        {
+          "id": "a_k_unique",
+          "kind": "unique_key",
+          "description": "No two rows of a agree on k (NULL-safe).",
+          "violation_sql": "SELECT k FROM a GROUP BY k HAVING COUNT(*) > 1"
+        },
+        {
+          "id": "b_k_unique",
+          "kind": "unique_key",
+          "description": "No two rows of b agree on k (NULL-safe).",
+          "violation_sql": "SELECT k FROM b GROUP BY k HAVING COUNT(*) > 1"
+        },
+        {
+          "id": "a_b_disjoint",
+          "kind": "disjointness",
+          "description": "No value, NULL included, appears in both a.k and b.k.",
+          "violation_sql": "SELECT k FROM a INTERSECT DISTINCT SELECT k FROM b"
+        }
+      ],
+      "instances": [
+        {
+          "id": "disjoint-unique-with-null",
+          "role": "support",
+          "note": "A single NULL in b is fine.",
+          "tables": { "a": [[1], [2]], "b": [[3], [null]] },
+          "original": [[1], [2], [3], [null]],
+          "proposed": [[1], [2], [3], [null]]
+        },
+        {
+          "id": "both-empty",
+          "role": "support",
+          "note": "Empty branches agree.",
+          "tables": {},
+          "original": [],
+          "proposed": []
+        },
+        {
+          "id": "shared-value",
+          "role": "witness",
+          "note": "1 appears in both branches.",
+          "tables": { "a": [[1]], "b": [[1]] },
+          "violates": ["a_b_disjoint"],
+          "original": [[1]],
+          "proposed": [[1], [1]]
+        },
+        {
+          "id": "shared-null",
+          "role": "witness",
+          "note": "NULL in both branches overlaps under NULL-safe comparison.",
+          "tables": { "a": [[null]], "b": [[null]] },
+          "violates": ["a_b_disjoint"],
+          "original": [[null]],
+          "proposed": [[null], [null]]
+        },
+        {
+          "id": "duplicate-inside-a",
+          "role": "witness",
+          "note": "The branches are disjoint but a repeats 1.",
+          "tables": { "a": [[1], [1]], "b": [[2]] },
+          "violates": ["a_k_unique"],
+          "original": [[1], [2]],
+          "proposed": [[1], [1], [2]]
+        },
+        {
+          "id": "duplicate-inside-b",
+          "role": "witness",
+          "note": "The branches are disjoint but b repeats 2.",
+          "tables": { "a": [[1]], "b": [[2], [2]] },
+          "violates": ["b_k_unique"],
+          "original": [[1], [2]],
+          "proposed": [[1], [2], [2]]
+        }
+      ]
+    },
+    {
+      "id": "disjoint-branches-with-internal-duplicates",
+      "title": "Disjointness alone does not remove duplicates inside a branch",
+      "category": "disjoint_branches",
+      "validity": "invalid",
+      "why": "Disjoint branches cannot share a value, but UNION DISTINCT also removes repeats within one branch, which UNION ALL keeps.",
+      "rule_families": ["union_disjoint", "uniqueness"],
+      "rewrite": {
+        "original": "SELECT k FROM a UNION DISTINCT SELECT k FROM b",
+        "proposed": "SELECT k FROM a UNION ALL SELECT k FROM b"
+      },
+      "tables": { "a": { "columns": ["k"] }, "b": { "columns": ["k"] } },
+      "premises": [
+        {
+          "id": "a_b_disjoint",
+          "kind": "disjointness",
+          "description": "No value, NULL included, appears in both a.k and b.k.",
+          "violation_sql": "SELECT k FROM a INTERSECT DISTINCT SELECT k FROM b"
+        }
+      ],
+      "instances": [
+        {
+          "id": "duplicate-inside-a",
+          "role": "counterexample",
+          "note": "Disjoint, yet a repeats 1.",
+          "tables": { "a": [[1], [1]], "b": [[2]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [1], [2]]
+        },
+        {
+          "id": "disjoint-unique",
+          "role": "support",
+          "note": "Without internal duplicates the queries agree.",
+          "tables": { "a": [[1]], "b": [[2]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [2]]
+        }
+      ]
+    },
+    {
+      "id": "disjoint-branches-shared-spine-is-not-disjointness",
+      "title": "Both branches included in one spine does not make them disjoint",
+      "category": "disjoint_branches",
+      "validity": "invalid",
+      "why": "Inclusion of a.k and b.k in a common spine, and uniqueness of each branch, say nothing about whether the two branches pick the same spine value.",
+      "rule_families": ["union_disjoint", "inclusion_join"],
+      "rewrite": {
+        "original": "SELECT k FROM a UNION DISTINCT SELECT k FROM b",
+        "proposed": "SELECT k FROM a UNION ALL SELECT k FROM b"
+      },
+      "tables": {
+        "spine": { "columns": ["k"] },
+        "a": { "columns": ["k"] },
+        "b": { "columns": ["k"] }
+      },
+      "premises": [
+        {
+          "id": "a_in_spine",
+          "kind": "inclusion",
+          "description": "Every non-NULL a.k appears in spine.k.",
+          "violation_sql": "SELECT k FROM a WHERE k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM spine WHERE spine.k = a.k)"
+        },
+        {
+          "id": "b_in_spine",
+          "kind": "inclusion",
+          "description": "Every non-NULL b.k appears in spine.k.",
+          "violation_sql": "SELECT k FROM b WHERE k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM spine WHERE spine.k = b.k)"
+        },
+        {
+          "id": "a_k_unique",
+          "kind": "unique_key",
+          "description": "No two rows of a agree on k (NULL-safe).",
+          "violation_sql": "SELECT k FROM a GROUP BY k HAVING COUNT(*) > 1"
+        },
+        {
+          "id": "b_k_unique",
+          "kind": "unique_key",
+          "description": "No two rows of b agree on k (NULL-safe).",
+          "violation_sql": "SELECT k FROM b GROUP BY k HAVING COUNT(*) > 1"
+        }
+      ],
+      "instances": [
+        {
+          "id": "same-spine-value-in-both",
+          "role": "counterexample",
+          "note": "Both branches take spine value 1.",
+          "tables": { "spine": [[1]], "a": [[1]], "b": [[1]] },
+          "original": [[1]],
+          "proposed": [[1], [1]]
+        },
+        {
+          "id": "different-spine-values",
+          "role": "support",
+          "note": "Branches that happen to pick different values hide the gap.",
+          "tables": { "spine": [[1], [2]], "a": [[1]], "b": [[2]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [2]]
+        }
+      ]
+    },
+    {
+      "id": "outer-join-null-extension-not-null-parent-column",
+      "title": "NOT NULL on a null-supplying column does not hold after the outer join",
+      "category": "outer_join_null_extension",
+      "validity": "invalid",
+      "why": "customers.name is never NULL in the table, but an unmatched order is null-extended: c.name IS NULL is TRUE for it. Facts about the parent must be guarded by the match.",
+      "rule_families": ["row_conditions", "null_extension"],
+      "rewrite": {
+        "original": "SELECT o.id, c.name IS NULL AS missing_name FROM orders o LEFT JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT o.id, FALSE AS missing_name FROM orders o LEFT JOIN customers c ON o.cust_id = c.id"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id"] },
+        "customers": { "columns": ["id", "name"] }
+      },
+      "premises": [
+        {
+          "id": "customers_name_not_null",
+          "kind": "not_null",
+          "description": "customers.name is never NULL in the customers table.",
+          "violation_sql": "SELECT id FROM customers WHERE name IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": { "columns": ["id", "cust_id"] },
+          "customers": { "columns": ["id", "name"], "not_null": ["name"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "unmatched-order",
+          "role": "counterexample",
+          "note": "The null-extended row makes c.name NULL although the column is NOT NULL.",
+          "tables": { "orders": [[1, 99]], "customers": [] },
+          "original": [[1, true]],
+          "proposed": [[1, false]]
+        },
+        {
+          "id": "matched-order",
+          "role": "support",
+          "note": "A matched row has a real name.",
+          "tables": { "orders": [[1, 10]], "customers": [[10, "a"]] },
+          "original": [[1, false]],
+          "proposed": [[1, false]]
+        }
+      ]
+    },
+    {
+      "id": "outer-join-null-extension-guarded-by-coverage",
+      "title": "The parent fact is usable once every child row is known to match",
+      "category": "outer_join_null_extension",
+      "validity": "valid",
+      "why": "With coverage no row is null-extended, so the NOT NULL fact on the matched parent row applies. Each of the three premises is needed.",
+      "rule_families": ["row_conditions", "null_extension", "inclusion_join"],
+      "rewrite": {
+        "original": "SELECT o.id, c.name IS NULL AS missing_name FROM orders o LEFT JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT o.id, FALSE AS missing_name FROM orders o LEFT JOIN customers c ON o.cust_id = c.id"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust_id"] },
+        "customers": { "columns": ["id", "name"] }
+      },
+      "premises": [
+        {
+          "id": "customers_name_not_null",
+          "kind": "not_null",
+          "description": "customers.name is never NULL in the customers table.",
+          "violation_sql": "SELECT id FROM customers WHERE name IS NULL",
+          "in_prover_schema": true
+        },
+        {
+          "id": "orders_cust_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id.",
+          "violation_sql": "SELECT o.id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "in_prover_schema": true
+        },
+        {
+          "id": "orders_cust_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "cust_id"],
+            "not_null": ["cust_id"],
+            "foreign_keys": [{ "columns": ["cust_id"], "parent": "customers", "parent_columns": ["id"] }]
+          },
+          "customers": { "columns": ["id", "name"], "not_null": ["name"] }
+        }
+      },
+      "instances": [
+        {
+          "id": "covered-orders-with-names",
+          "role": "support",
+          "note": "Two orders share one customer; fanout affects both queries equally.",
+          "tables": { "orders": [[1, 10], [2, 10]], "customers": [[10, "a"]] },
+          "original": [[1, false], [2, false]],
+          "proposed": [[1, false], [2, false]]
+        },
+        {
+          "id": "matched-customer-with-null-name",
+          "role": "witness",
+          "note": "The parent column fact is violated and the matched row has a NULL name.",
+          "tables": { "orders": [[1, 10]], "customers": [[10, null]] },
+          "violates": ["customers_name_not_null"],
+          "original": [[1, true]],
+          "proposed": [[1, false]]
+        },
+        {
+          "id": "order-without-customer",
+          "role": "witness",
+          "note": "The unmatched order is null-extended.",
+          "tables": { "orders": [[1, 99]], "customers": [[10, "a"]] },
+          "violates": ["orders_cust_in_customers"],
+          "original": [[1, true]],
+          "proposed": [[1, false]]
+        },
+        {
+          "id": "order-without-customer-id",
+          "role": "witness",
+          "note": "A NULL cust_id is exempt from the inclusion and null-extended.",
+          "tables": { "orders": [[1, null]], "customers": [[10, "a"]] },
+          "violates": ["orders_cust_not_null"],
+          "original": [[1, true]],
+          "proposed": [[1, false]]
+        }
+      ]
+    },
+    {
+      "id": "empty-input-coalesce-sum-needs-a-value",
+      "title": "COALESCE(SUM(x), 0) equals SUM(x) only when some non-NULL x exists",
+      "category": "empty_input",
+      "validity": "valid",
+      "why": "A global aggregate over no rows, or over only NULLs, returns one row with NULL; COALESCE turns it into 0. NOT NULL on x does not help for an empty table.",
+      "rule_families": ["row_conditions", "empty_input"],
+      "rewrite": {
+        "original": "SELECT COALESCE(SUM(x), 0) AS s FROM t",
+        "proposed": "SELECT SUM(x) AS s FROM t"
+      },
+      "tables": { "t": { "columns": ["x"] } },
+      "premises": [
+        {
+          "id": "t_has_non_null_x",
+          "kind": "cardinality",
+          "description": "At least one row of t has a non-NULL x.",
+          "violation_sql": "SELECT n FROM (SELECT COUNT(x) AS n FROM t) AS counts WHERE n = 0"
+        }
+      ],
+      "instances": [
+        {
+          "id": "value-and-null",
+          "role": "support",
+          "note": "One non-NULL value is enough.",
+          "tables": { "t": [[1], [null]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "empty-table",
+          "role": "witness",
+          "note": "The global aggregate still returns a row: 0 versus NULL.",
+          "tables": {},
+          "violates": ["t_has_non_null_x"],
+          "original": [[0]],
+          "proposed": [[null]]
+        },
+        {
+          "id": "only-nulls",
+          "role": "witness",
+          "note": "SUM of only NULLs is NULL.",
+          "tables": { "t": [[null], [null]] },
+          "violates": ["t_has_non_null_x"],
+          "original": [[0]],
+          "proposed": [[null]]
+        }
+      ]
+    },
+    {
+      "id": "empty-input-not-null-alone-is-insufficient",
+      "title": "NOT NULL x does not justify dropping COALESCE on an aggregate",
+      "category": "empty_input",
+      "validity": "invalid",
+      "why": "An empty table satisfies NOT NULL vacuously and SUM over it is NULL.",
+      "rule_families": ["row_conditions", "empty_input"],
+      "rewrite": {
+        "original": "SELECT COALESCE(SUM(x), 0) AS s FROM t",
+        "proposed": "SELECT SUM(x) AS s FROM t"
+      },
+      "tables": { "t": { "columns": ["x"] } },
+      "premises": [
+        {
+          "id": "t_x_not_null",
+          "kind": "not_null",
+          "description": "t.x is never NULL.",
+          "violation_sql": "SELECT x FROM t WHERE x IS NULL",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": { "t": { "columns": ["x"], "not_null": ["x"] } }
+      },
+      "instances": [
+        {
+          "id": "empty-table",
+          "role": "counterexample",
+          "note": "NOT NULL holds vacuously; the aggregate row differs.",
+          "tables": {},
+          "original": [[0]],
+          "proposed": [[null]]
+        },
+        {
+          "id": "non-empty-table",
+          "role": "support",
+          "note": "A non-empty NOT NULL table hides the gap.",
+          "tables": { "t": [[1], [2]] },
+          "original": [[3]],
+          "proposed": [[3]]
+        }
+      ]
+    },
+    {
+      "id": "empty-input-cross-join-single-row-config",
+      "title": "CROSS JOIN with a configuration table is a no-op only if it has exactly one row",
+      "category": "empty_input",
+      "validity": "valid",
+      "why": "An empty cfg removes every row and a two-row cfg doubles them; the two bounds are separate premises.",
+      "rule_families": ["cardinality", "empty_input"],
+      "rewrite": {
+        "original": "SELECT t.a FROM t CROSS JOIN cfg",
+        "proposed": "SELECT a FROM t"
+      },
+      "tables": { "t": { "columns": ["a"] }, "cfg": { "columns": ["v"] } },
+      "premises": [
+        {
+          "id": "cfg_at_least_one_row",
+          "kind": "cardinality",
+          "description": "cfg has at least one row.",
+          "violation_sql": "SELECT n FROM (SELECT COUNT(*) AS n FROM cfg) AS counts WHERE n = 0"
+        },
+        {
+          "id": "cfg_at_most_one_row",
+          "kind": "cardinality",
+          "description": "cfg has at most one row.",
+          "violation_sql": "SELECT n FROM (SELECT COUNT(*) AS n FROM cfg) AS counts WHERE n > 1"
+        }
+      ],
+      "instances": [
+        {
+          "id": "single-config-row",
+          "role": "support",
+          "note": "One config row leaves t unchanged.",
+          "tables": { "t": [[1], [2]], "cfg": [[7]] },
+          "original": [[1], [2]],
+          "proposed": [[1], [2]]
+        },
+        {
+          "id": "empty-config",
+          "role": "witness",
+          "note": "The CROSS JOIN with an empty table is empty.",
+          "tables": { "t": [[1]], "cfg": [] },
+          "violates": ["cfg_at_least_one_row"],
+          "original": [],
+          "proposed": [[1]]
+        },
+        {
+          "id": "two-config-rows",
+          "role": "witness",
+          "note": "Two config rows double the output.",
+          "tables": { "t": [[1]], "cfg": [[7], [8]] },
+          "violates": ["cfg_at_most_one_row"],
+          "original": [[1], [1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "everything-empty",
+          "role": "edge",
+          "note": "With t empty too, the empty config does not change the result.",
+          "tables": {},
+          "violates": ["cfg_at_least_one_row"],
+          "original": [],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "fd-row-number-latest-row-per-key",
+      "title": "Latest row per key equals an aggregate when the dependent column is determined by the key",
+      "category": "fd_duplicate_rows",
+      "validity": "valid",
+      "why": "ROW_NUMBER() = 1 picks one row per order_id; if order_id -> customer_id every candidate row has the same customer_id, so MAX(customer_id) returns it whatever the tie-break. UNSUPPORTED in the in-repo evaluator (window functions): the case is reported as unsupported, never as verified.",
+      "rule_families": ["functional_dependency"],
+      "rewrite": {
+        "original": "SELECT order_id, customer_id FROM (SELECT order_id, customer_id, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC) AS rn FROM events) AS ranked WHERE rn = 1",
+        "proposed": "SELECT order_id, MAX(customer_id) AS customer_id FROM events GROUP BY order_id"
+      },
+      "tables": { "events": { "columns": ["order_id", "customer_id", "updated_at"] } },
+      "premises": [
+        {
+          "id": "fd_order_customer",
+          "kind": "functional_dependency",
+          "description": "order_id -> customer_id under NULL-safe equality.",
+          "violation_sql": "SELECT order_id FROM events GROUP BY order_id HAVING COUNT(DISTINCT customer_id) > 1 OR (COUNT(customer_id) > 0 AND COUNT(customer_id) < COUNT(*))"
+        }
+      ],
+      "execution": { "status": "unsupported", "reason_contains": "window functions" },
+      "instances": [
+        {
+          "id": "repeated-events-same-customer",
+          "role": "support",
+          "note": "Two events for one order share the customer; the expected bags are not declared because they cannot be executed.",
+          "tables": { "events": [[1, "c1", 1], [1, "c1", 2]] }
+        },
+        {
+          "id": "customer-changes-between-events",
+          "role": "witness",
+          "note": "With two customers for one order the latest row (c1) and MAX (c2) disagree.",
+          "tables": { "events": [[1, "c2", 1], [1, "c1", 2]] },
+          "violates": ["fd_order_customer"]
+        }
+      ]
+    }
+  ]
+}
