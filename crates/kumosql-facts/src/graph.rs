@@ -619,3 +619,71 @@ impl TryFrom<GraphData> for FactGraph {
         Ok(graph)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nn(c: &str) -> Fact {
+        Fact::not_null("t", c).build().unwrap()
+    }
+
+    fn derivation(conclusion: &Fact, rule: &str, premise: &Fact) -> Derivation {
+        let premises = vec![premise.id()];
+        Derivation {
+            id: DerivationId::compute(&conclusion.id(), rule, &premises),
+            rule: rule.to_owned(),
+            premises,
+        }
+    }
+
+    fn node(fact: &Fact, given: bool, derivations: Vec<Derivation>) -> NodeData {
+        NodeData {
+            id: fact.id(),
+            fact: fact.clone(),
+            given,
+            derivations,
+        }
+    }
+
+    #[test]
+    fn loading_a_consistent_but_circular_graph_is_refused() {
+        let (x, y) = (nn("x"), nn("y"));
+        let data = GraphData {
+            schema: GRAPH_SCHEMA.to_owned(),
+            facts: vec![
+                node(&x, true, vec![derivation(&x, "r", &y)]),
+                node(&y, false, vec![derivation(&y, "r", &x)]),
+            ],
+        };
+        let err = FactGraph::try_from(data).unwrap_err();
+        assert!(matches!(err, GraphError::CircularSupport { ref cycle } if cycle.len() == 2));
+    }
+
+    #[test]
+    fn loading_a_self_supporting_fact_is_refused() {
+        let x = nn("x");
+        let data = GraphData {
+            schema: GRAPH_SCHEMA.to_owned(),
+            facts: vec![node(&x, true, vec![derivation(&x, "r", &x)])],
+        };
+        assert!(matches!(
+            FactGraph::try_from(data),
+            Err(GraphError::CircularSupport { .. })
+        ));
+    }
+
+    #[test]
+    fn loading_an_acyclic_graph_works() {
+        let (x, y) = (nn("x"), nn("y"));
+        let data = GraphData {
+            schema: GRAPH_SCHEMA.to_owned(),
+            facts: vec![
+                node(&y, false, vec![derivation(&y, "r", &x)]),
+                node(&x, true, vec![]),
+            ],
+        };
+        let g = FactGraph::try_from(data).unwrap();
+        assert!(g.supported().contains(&y.id()));
+    }
+}
