@@ -350,6 +350,44 @@ fn statements_and_scripts() {
     assert!(!r.proven());
 }
 
+#[test]
+fn sqlx_block_changes_inside_quoted_literals_are_never_proven() {
+    let cases = [
+        (
+            "pre_operations { DELETE FROM logs WHERE tag = 'a  b' }\nSELECT 1 AS x",
+            "pre_operations { DELETE FROM logs WHERE tag = 'a b' }\nSELECT 1 AS x",
+        ),
+        (
+            "post_operations { DELETE FROM logs WHERE tag = 'a  b' }\nSELECT 1 AS x",
+            "post_operations { DELETE FROM logs WHERE tag = 'a b' }\nSELECT 1 AS x",
+        ),
+        (
+            "config { type: \"table\", description: \"a  b\" }\nSELECT 1 AS x",
+            "config { type: \"table\", description: \"a b\" }\nSELECT 1 AS x",
+        ),
+        (
+            "js { const tag = 'a  b'; }\nSELECT 1 AS x",
+            "js { const tag = 'a b'; }\nSELECT 1 AS x",
+        ),
+    ];
+    for (left, right) in cases {
+        for (a, b) in [(left, right), (right, left)] {
+            let r = prove_statements(a, b, &opts());
+            assert_ne!(
+                r.status,
+                EquivalenceStatus::Proven,
+                "SQLX block literal whitespace change must not be proven\n  {a}\n  {b}\n{r:#?}"
+            );
+        }
+    }
+    let same_block = prove_statements(
+        "pre_operations { DELETE FROM logs WHERE tag = 'a  b' }\nSELECT a FROM t WHERE b = 1 AND c = 2",
+        "pre_operations { DELETE FROM logs WHERE tag = 'a  b' }\nSELECT a FROM t WHERE c = 2 AND b = 1",
+        &opts(),
+    );
+    assert!(same_block.proven(), "{same_block:#?}");
+}
+
 // ------------------------------------------------------------- refutations
 
 #[test]

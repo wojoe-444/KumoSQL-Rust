@@ -301,6 +301,66 @@ fn queries_that_read_no_data_are_compared_by_value() {
     ));
 }
 
+#[test]
+fn empty_and_null_closed_queries_require_matching_output_types() {
+    let incompatible = [
+        (
+            "SELECT 1 AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+        ),
+        ("SELECT 1 AS x WHERE FALSE", "SELECT TRUE AS x WHERE FALSE"),
+        ("SELECT 1 + NULL AS x", "SELECT (1 = NULL) AS x"),
+        (
+            "SELECT NULL AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+        ),
+        (
+            "SELECT * FROM (SELECT 1 AS x) WHERE FALSE",
+            "SELECT * FROM (SELECT 'hello' AS x) WHERE FALSE",
+        ),
+    ];
+    for (left, right) in incompatible {
+        for (a, b) in [(left, right), (right, left)] {
+            let r = prove_equivalent(a, b, &ProveOptions::default());
+            assert_ne!(
+                r.status,
+                EquivalenceStatus::Proven,
+                "incompatible closed-query output types must not be proven\n  {a}\n  {b}\n{r:#?}"
+            );
+        }
+    }
+    assert_ne!(
+        prove_equivalent(
+            "SELECT 1 AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+            &ProveOptions {
+                compare_names: false,
+                ..ProveOptions::default()
+            },
+        )
+        .status,
+        EquivalenceStatus::Proven
+    );
+
+    // Same-type empty closed queries remain provable.
+    assert!(proves(
+        "SELECT 1 AS x WHERE FALSE",
+        "SELECT 2 AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT 'a' AS x WHERE FALSE",
+        "SELECT 'b' AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2) WHERE x > 10",
+        "SELECT 1 AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT NULL) WHERE x > 10",
+        "SELECT 1 AS x WHERE FALSE"
+    ));
+}
+
 // ------------------------------------------------------------ set operations
 
 #[test]

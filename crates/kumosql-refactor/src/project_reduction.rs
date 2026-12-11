@@ -140,22 +140,63 @@ impl ProjectReduction {
     }
 
     /// Write the reduced project into `root` (a copy of the original project). This is the only
-    /// function that edits files; it refuses a reduction that did not verify.
+    /// function that edits files; it refuses a reduction that did not verify, and checks every
+    /// target path before modifying or deleting any file: `modify` and `delete` targets must still
+    /// match `before`, and `add` targets must not already exist.
     pub fn apply(&self, root: &Path) -> Result<(), ReductionError> {
         if !self.verified {
             return Err(ReductionError(
                 "the reduction did not verify; nothing was written".into(),
             ));
         }
+        let mut planned = Vec::with_capacity(self.files.len());
+        let mut seen = BTreeSet::new();
         for change in &self.files {
-            let path = root.join(
-                kumosql_core::paths::validate_relative_project_path(&change.path)
-                    .map_err(|e| ReductionError(e.to_string()))?,
-            );
-            if change.action == "delete" {
-                if path.exists() {
-                    std::fs::remove_file(&path).map_err(|e| ReductionError(e.to_string()))?;
+            let relative = kumosql_core::paths::validate_relative_project_path(&change.path)
+                .map_err(|e| ReductionError(e.to_string()))?;
+            if !seen.insert(relative.clone()) {
+                return Err(ReductionError(format!(
+                    "{}: duplicate patch entry for the same path; nothing was written",
+                    change.path
+                )));
+            }
+            let path = kumosql_core::paths::ensure_within_root(root, &relative)
+                .map_err(|e| ReductionError(e.to_string()))?;
+            match change.action.as_str() {
+                "add" => {
+                    if std::fs::symlink_metadata(&path).is_ok() {
+                        return Err(ReductionError(format!(
+                            "{}: file already exists at planned addition path; nothing was written",
+                            change.path
+                        )));
+                    }
                 }
+                "modify" | "delete" => {
+                    let current = std::fs::read_to_string(&path).map_err(|e| {
+                        ReductionError(format!(
+                            "{}: could not read file before {} ({e}); nothing was written",
+                            change.path, change.action
+                        ))
+                    })?;
+                    if current != change.before {
+                        return Err(ReductionError(format!(
+                            "{}: file changed since the reduction was generated; nothing was written",
+                            change.path
+                        )));
+                    }
+                }
+                other => {
+                    return Err(ReductionError(format!(
+                        "{}: unsupported patch action '{other}'; nothing was written",
+                        change.path
+                    )));
+                }
+            }
+            planned.push((path, change));
+        }
+        for (path, change) in planned {
+            if change.action == "delete" {
+                std::fs::remove_file(&path).map_err(|e| ReductionError(e.to_string()))?;
                 continue;
             }
             if let Some(parent) = path.parent() {
@@ -1602,7 +1643,8 @@ fn plan(
             } else {
                 "reads nothing the kept outputs need".to_string()
             };
-            dropped_assertions.push(json!({"model": key, "path": model.path, "why": why}));
+            let path = patch_path(project, key, model.path.as_deref());
+            dropped_assertions.push(json!({"model": key, "path": path, "why": why}));
             needed.remove(key);
         }
     }
@@ -1716,6 +1758,11 @@ fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
     out
 }
 
+fn patch_path(project: &Project, key: &str, path: Option<&str>) -> Option<String> {
+    path.map(str::to_string)
+        .or_else(|| project.files.is_empty().then(|| format!("{key}.sql")))
+}
+
 fn build_with_state(
     project: &Project,
     plan: &Plan,
@@ -1782,9 +1829,8 @@ fn build_with_state(
         } else {
             "not needed by any kept output".into()
         };
-        removed.push(
-            json!({"model": key, "path": model.path, "kind": model.kind.as_str(), "why": why}),
-        );
+        let path = patch_path(project, key, model.path.as_deref());
+        removed.push(json!({"model": key, "path": path, "kind": model.kind.as_str(), "why": why}));
     }
     let added_keys: BTreeSet<String> = added.keys().cloned().collect();
     let mut known: BTreeMap<String, String> = models
@@ -1847,7 +1893,7 @@ fn build_with_state(
             files.push(FileChange {
                 path: format!("{key}.sql"),
                 action: "modify".into(),
-                before: project.sql[key].clone(),
+                before: text,
                 after: format!("{}\n", body.trim_end()),
             });
             result.changed.push(key.clone());
@@ -1904,12 +1950,23 @@ fn build_with_state(
         }
     }
     for entry in removed.iter().chain(dropped.iter()) {
-        if let Some(path) = entry["path"].as_str() {
-            let model = entry["model"].as_str().unwrap_or("");
+        if entry["config"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let model = entry["model"].as_str().unwrap_or("");
+        let path = entry["path"].as_str().map(str::to_string).or_else(|| {
+            (!model.is_empty() && project.files.is_empty()).then(|| format!("{model}.sql"))
+        });
+        if let Some(path) = path {
             files.push(FileChange {
-                path: path.to_string(),
+                path,
                 action: "delete".into(),
-                before: project.texts.get(model).cloned().unwrap_or_default(),
+                before: project
+                    .texts
+                    .get(model)
+                    .cloned()
+                    .or_else(|| project.sql.get(model).cloned())
+                    .unwrap_or_default(),
                 after: String::new(),
             });
         }
@@ -1990,6 +2047,50 @@ fn verify_pipeline(
     added: &BTreeMap<String, String>,
     timeout: Option<Duration>,
 ) {
+    let file_actions: BTreeSet<(&str, &str)> = result
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.action.as_str()))
+        .collect();
+    for (key, model) in &project.pipeline.models {
+        let Some(path) = patch_path(project, key, model.path.as_deref()) else {
+            continue;
+        };
+        if !final_sql.contains_key(key) {
+            if !file_actions.contains(&(path.as_str(), "delete")) {
+                result.notes.push(format!(
+                    "{key}: removed from the pipeline but missing a delete patch for {path}"
+                ));
+                result.verified = false;
+                return;
+            }
+        } else if final_sql[key] != project.sql[key]
+            && !file_actions.contains(&(path.as_str(), "modify"))
+        {
+            result.notes.push(format!(
+                "{key}: modified in the pipeline but missing a modify patch for {path}"
+            ));
+            result.verified = false;
+            return;
+        }
+    }
+    let added_paths: BTreeMap<&str, &str> = result
+        .added
+        .iter()
+        .filter_map(|entry| Some((entry["model"].as_str()?, entry["path"].as_str()?)))
+        .collect();
+    for key in added.keys() {
+        let ok = added_paths
+            .get(key.as_str())
+            .is_some_and(|path| file_actions.contains(&(*path, "add")));
+        if !ok {
+            result.notes.push(format!(
+                "{key}: added to the pipeline but missing an add patch"
+            ));
+            result.verified = false;
+            return;
+        }
+    }
     let mut reloaded = project.pipeline.clone();
     reloaded.models.retain(|k, _| final_sql.contains_key(k));
     for (key, sql) in final_sql {
