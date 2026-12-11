@@ -27,6 +27,9 @@ use kumosql_sql::sqlx::{
 use regex::Regex;
 use serde_json::Value;
 
+use crate::assertion_scope::{
+    disabled_state, generated_claim, scope_from_compiled, scope_from_config, ConfigPlace,
+};
 use crate::column_docs::{columns_from_js, compiled_columns, ColumnBook};
 use crate::error::{PipelineError, Result};
 use crate::js_project::{read_js, JsAction};
@@ -312,6 +315,7 @@ struct Asset {
     post: Vec<String>,
     raw: String,
     docs_label: String,
+    scope: AssertionScope,
 }
 
 struct Project<'a> {
@@ -520,10 +524,17 @@ impl Project<'_> {
             }
             return None;
         }
+        let place = sections.config_offset.map(|offset| ConfigPlace {
+            path: relative,
+            file: raw,
+            offset,
+        });
+        let scope = scope_from_config(&config, place.as_ref(), sections.config_unreadable);
         Some(Asset {
             relative: relative.to_string(),
             kind,
             target,
+            scope,
             config,
             body: sections.body,
             pre: sections.pre,
@@ -539,6 +550,7 @@ impl Project<'_> {
         let key = asset.target.key();
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
+        let mut declared_dependencies: Vec<Target> = Vec::new();
         let note_refs = |refs: &[Target],
                          problems_in: &[(String, String)],
                          deps: &mut Vec<Target>,
@@ -612,6 +624,9 @@ impl Project<'_> {
                                 target.name
                             ),
                         ));
+                    }
+                    if !declared_dependencies.contains(&target) {
+                        declared_dependencies.push(target.clone());
                     }
                     if !dependencies.contains(&target) {
                         dependencies.push(target);
@@ -696,6 +711,24 @@ impl Project<'_> {
         }
         model.assertion_unique_keys = asserted_keys;
         model.row_conditions = config.assertions.row_conditions.clone();
+        model.assertion_scope = asset.scope;
+        if asset.kind == ModelKind::Assertion {
+            let mut references: Vec<Target> = Vec::new();
+            for target in &full.refs {
+                if !references.contains(target) {
+                    references.push(target.clone());
+                }
+            }
+            model.standalone_assertion = Some(StandaloneAssertion {
+                references,
+                references_exact: true,
+                declared_dependencies,
+                parent: None,
+                unresolved_expressions: model.masked_expressions.clone(),
+                unresolved_config: config.computed.clone(),
+                disabled: disabled_state(config),
+            });
+        }
         model.columns_doc = columns_doc;
         model.config_reads = config_reads;
         model.config_reads_unread = config_reads_unread;
@@ -796,6 +829,10 @@ struct SectionTexts {
     body: String,
     pre: Vec<String>,
     post: Vec<String>,
+    /// Byte offset of the config block in the file, when the file is `.sqlx` source.
+    config_offset: Option<usize>,
+    /// The config block could not be read as an object.
+    config_unreadable: bool,
 }
 
 /// A config read with regular expressions when the config is not a readable object.
@@ -820,15 +857,22 @@ fn read_sqlx(
     let mut config = SqlxConfig::default();
     let mut problem = None;
     let mut out = SectionTexts::default();
+    let mut offset = 0usize;
     for section in &sections {
+        let section_offset = offset;
+        offset += section.text.len();
         match &section.kind {
-            SqlxSectionKind::Config => match parse_sqlx_config(&section.text) {
-                Ok(c) => config = c,
-                Err(e) => {
-                    config = regex_config(&section.text);
-                    problem = Some(e.to_string());
+            SqlxSectionKind::Config => {
+                out.config_offset = Some(section_offset);
+                match parse_sqlx_config(&section.text) {
+                    Ok(c) => config = c,
+                    Err(e) => {
+                        config = regex_config(&section.text);
+                        problem = Some(e.to_string());
+                        out.config_unreadable = true;
+                    }
                 }
-            },
+            }
             SqlxSectionKind::Sql => out.body.push_str(&section.text),
             SqlxSectionKind::PreOperations => out.pre.push(section.body().to_string()),
             SqlxSectionKind::PostOperations => out.post.push(section.body().to_string()),
@@ -1132,6 +1176,9 @@ fn build(
             body: action.query.clone(),
             pre: action.pre_ops.clone(),
             post: action.post_ops.clone(),
+            // the config is rebuilt from values, so nothing in it has a place in the file
+            config_offset: None,
+            config_unreadable: false,
         };
         let label = format!("columns config in {path}");
         if let Some(asset) =
@@ -1282,8 +1329,9 @@ pub fn load_compiled_graph_value(
     let mut models: BTreeMap<String, Model> = BTreeMap::new();
     let mut book = ColumnBook::default();
     // parent table key -> keys / columns its generated assertions check
-    let mut generated_keys: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
-    let mut generated_non_null_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut generated_keys: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+    let mut generated_non_null_columns: BTreeMap<String, Vec<(String, Vec<String>)>> =
+        BTreeMap::new();
     for (list, default_kind) in [
         ("tables", ModelKind::Table),
         ("assertions", ModelKind::Assertion),
@@ -1388,6 +1436,26 @@ pub fn load_compiled_graph_value(
             model.unique_keys = member_keys(asserted);
             model.assertion_unique_keys = model.unique_keys.clone();
             model.row_conditions = strings(asserted.get("rowConditions"));
+            let compiled_disabled = match map.get("disabled") {
+                Some(Value::Bool(true)) => DisabledState::Disabled,
+                Some(Value::Bool(false)) | None => DisabledState::Enabled,
+                Some(_) => DisabledState::Unknown,
+            };
+            let merge_value = map
+                .get("uniqueKey")
+                .filter(|v| !matches!(v, Value::Array(a) if a.is_empty()));
+            model.assertion_scope = scope_from_compiled(asserted, merge_value, compiled_disabled);
+            if list == "assertions" {
+                model.standalone_assertion = Some(StandaloneAssertion {
+                    references: model.dependencies.clone(),
+                    references_exact: false,
+                    declared_dependencies: Vec::new(),
+                    parent: map.get("parentAction").and_then(|p| target_of(Some(p))),
+                    unresolved_expressions: Vec::new(),
+                    unresolved_config: Vec::new(),
+                    disabled: compiled_disabled,
+                });
+            }
             // The merge key of an incremental table, kept as this crate has always read it.
             let top_key = strings(map.get("uniqueKey"));
             if !top_key.is_empty() && !model.unique_keys.contains(&top_key) {
@@ -1435,12 +1503,12 @@ pub fn load_compiled_graph_value(
                         generated_keys
                             .entry(parent.key())
                             .or_default()
-                            .push(columns);
+                            .push((key.clone(), columns));
                     } else if let Some(columns) = generated_non_null(&parent, query) {
                         generated_non_null_columns
                             .entry(parent.key())
                             .or_default()
-                            .extend(columns);
+                            .push((key.clone(), columns));
                     }
                 }
             }
@@ -1450,7 +1518,12 @@ pub fn load_compiled_graph_value(
     for (parent, keys) in generated_keys {
         if let Some(model) = models.get_mut(&parent) {
             if model.kind != ModelKind::Assertion {
-                for key in keys {
+                for (assertion, key) in keys {
+                    model.assertion_scope.claims.push(generated_claim(
+                        AssertionClaimKind::UniqueKey,
+                        key.clone(),
+                        &assertion,
+                    ));
                     if !model.unique_keys.contains(&key) {
                         model.unique_keys.push(key);
                     }
@@ -1461,9 +1534,16 @@ pub fn load_compiled_graph_value(
     for (parent, columns) in generated_non_null_columns {
         if let Some(model) = models.get_mut(&parent) {
             if model.kind != ModelKind::Assertion {
-                for column in columns {
-                    if !model.non_null.contains(&column) {
-                        model.non_null.push(column);
+                for (assertion, columns) in columns {
+                    for column in columns {
+                        model.assertion_scope.claims.push(generated_claim(
+                            AssertionClaimKind::NonNull,
+                            vec![column.clone()],
+                            &assertion,
+                        ));
+                        if !model.non_null.contains(&column) {
+                            model.non_null.push(column);
+                        }
                     }
                 }
             }
