@@ -218,10 +218,10 @@ impl PropagationRule for GroupRule {
     }
 }
 
-/// The default rule for a join: drops every fact on both inputs and says so. Register a rule
-/// that handles [`Step::Join`] with
-/// [`Propagator::with_rule`](crate::propagation::Propagator::with_rule) to replace it (issue
-/// #62).
+/// A conservative join rule: drops every fact on both inputs and says so. [`JoinRule`](crate::propagation::JoinRule)
+/// is the default; register this one with
+/// [`Propagator::with_rule`](crate::propagation::Propagator::with_rule) to opt out of join
+/// reasoning.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JoinPlaceholderRule;
 

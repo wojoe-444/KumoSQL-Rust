@@ -226,20 +226,29 @@ fn union_distinct_is_unique_over_all_columns() {
 }
 
 #[test]
-fn joins_stop_facts_and_leave_a_documented_hook() {
-    let (g, report, _) = run(
-        &[(
-            "j.t",
-            "SELECT o.id, c.name FROM raw.orders o JOIN raw.customers c ON o.customer_id = c.id",
-        )],
-        &[
-            ("raw.orders", &["id", "customer_id"]),
-            ("raw.customers", &["id", "name"]),
-        ],
-        vec![unique("raw.orders", &["id"])],
-    );
+fn a_join_keeps_the_left_key_only_when_the_right_side_is_unique_on_the_join_key() {
+    let tables: &[(&str, &[&str])] = &[
+        ("raw.orders", &["id", "customer_id"]),
+        ("raw.customers", &["id", "name"]),
+    ];
+    let query = [(
+        "j.t",
+        "SELECT o.id, c.name FROM raw.orders o JOIN raw.customers c ON o.customer_id = c.id",
+    )];
+    // Customers are not known to be unique: an order can match several, so its key repeats.
+    let (g, report, _) = run(&query, tables, vec![unique("raw.orders", &["id"])]);
     assert!(!holds(&g, &unique("j.t", &["id"])));
-    assert!(reasons(&report).contains(&DropReason::JoinNotModeled));
+    assert!(reasons(&report).contains(&DropReason::JoinFanout));
+    // With a unique customer key the order grain survives.
+    let (g, _, _) = run(
+        &query,
+        tables,
+        vec![
+            unique("raw.orders", &["id"]),
+            unique("raw.customers", &["id"]),
+        ],
+    );
+    assert!(holds(&g, &unique("j.t", &["id"])));
 }
 
 #[test]

@@ -17,7 +17,9 @@
 //! * plain `GROUP BY` (columns, expressions, ordinals) and global aggregates;
 //! * `UNION ALL` / `UNION DISTINCT` chains;
 //! * joins become [`Step::Join`] over a relation that exposes every input column as
-//!   `alias.column`. The default rules drop facts there; issue #62 supplies the rules.
+//!   `alias.column`. The `ON` condition is split into `=` keys, conjuncts over one side (a
+//!   structured left or right condition) and an unmodeled residual; the join rule decides what
+//!   survives coverage, fanout and null extension.
 //!
 //! Everything else (`INTERSECT`, `EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, pipe
 //! syntax, recursive CTEs, time travel, `INSERT`/`MERGE`, incremental models, models with
@@ -797,6 +799,8 @@ impl<'a> Planner<'a> {
                 .map(|c| (right.qualifier.clone(), c.clone(), c.clone()))
                 .collect();
             let (mut residual, mut keys) = (Vec::new(), Vec::new());
+            let (mut left_conds, mut right_conds): (Vec<Predicate>, Vec<Predicate>) =
+                (Vec::new(), Vec::new());
             let left_for_keys: Vec<(String, String, String)> = if let Some(raw) = &left_is_raw {
                 raw.columns
                     .iter()
@@ -849,7 +853,25 @@ impl<'a> Planner<'a> {
                         };
                         match pair {
                             Some((l, r)) => keys.push((l, r)),
-                            None => residual.push(expr_to_sql(c)),
+                            None => {
+                                // A conjunct over one side's columns only becomes a structured
+                                // side condition; anything else stays an unmodeled residual.
+                                let side_only = |want_left: bool| {
+                                    to_predicate(c, &|e| {
+                                        ident_parts(e)
+                                            .and_then(|p| resolve_side(&p))
+                                            .filter(|(is_left, _)| *is_left == want_left)
+                                            .map(|(_, name)| name)
+                                    })
+                                };
+                                if let Some(p) = side_only(true) {
+                                    left_conds.push(p);
+                                } else if let Some(p) = side_only(false) {
+                                    right_conds.push(p);
+                                } else {
+                                    residual.push(expr_to_sql(c));
+                                }
+                            }
                         }
                     }
                 }
@@ -871,6 +893,12 @@ impl<'a> Planner<'a> {
             }
             for (l, r) in keys {
                 step = step.on(l, r);
+            }
+            for p in left_conds {
+                step = step.with_left_condition(p);
+            }
+            for p in right_conds {
+                step = step.with_right_condition(p);
             }
             if !residual.is_empty() {
                 step = step.with_residual(residual.join(" AND "));

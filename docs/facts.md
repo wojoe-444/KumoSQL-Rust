@@ -111,7 +111,7 @@ Explanations contain fact descriptions, evidence labels and structural text, nev
 
 `kumosql_facts::propagation` carries facts through query structure. It is **independent of project loading**: a query is described as data (`Step`: `Project`, `Filter`, `Group`, `Union`, `Join`, `Opaque`, naming relations, column maps and predicates), so this crate never reads SQL, a project or a catalog. The bridge that turns parsed queries and lineage into steps lives in `kumosql_pipeline::fact_propagation` (`plan_query`, `plan_pipeline`, `propagate_pipeline`).
 
-Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a derived fact inherits the assumptions of its exact premises, and `lost_without` / `explain` give the premise path. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
+Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a derived fact inherits the assumptions of its exact premises, and `lost_without` / `explain` give the premise path. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `join_fanout`, `join_may_drop_rows`, `join_null_extension`, `join_input_absent`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
 
 | Step | Carried | Dropped or weakened |
 |---|---|---|
@@ -119,10 +119,24 @@ Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a 
 | Filter (`WHERE`, `QUALIFY`, `LIMIT`, `DISTINCT`) | keys, FDs, non-null; row predicates strengthened by the condition; null-rejecting conditions add non-null; `col = literal` adds a constant-column FD; inclusion with the filtered relation as the **child** | inclusion with the filtered relation as the **parent**, unless the filter is exact, reads only parent key columns and each conjunct already holds on the child side |
 | Group (`GROUP BY`, global aggregate) | key uniqueness (null-safe); non-null and FDs among keys; bag inclusion weakens to set | anything reading an aggregate or a hidden key |
 | Union (`ALL`, `DISTINCT`) | non-null (all branches); disjunction of row conditions; uniqueness only with unique branches **and** provable pairwise disjointness on the key; inclusion as child (all branches, set) or parent (one branch); `DISTINCT` adds all-column uniqueness | FDs, scoped and custom facts; bag inclusion into `UNION DISTINCT` |
-| Join | nothing yet. `JoinPlaceholderRule` drops with `join_not_modeled`; implement `PropagationRule` for `Step::Join` and register it with `Propagator::with_rule` (issue #62) | everything |
+| Join (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, semi, anti) | each input's facts renamed; on a null-extended side, row predicates and non-null are **guarded** (`key IS NULL OR P`), uniqueness is null-extended; inclusions as child (bag becomes set under fanout) or as parent when every row is kept; a key of one side stays a key only when the other side is unique on the equated columns (`JoinRule`) | facts mentioning a hidden column; with a fanout the left key (`join_fanout`); an unmodeled residual disables coverage (`join_may_drop_rows`, `join_null_extension`, `join_input_absent`) |
 | Opaque (incremental models, `INTERSECT`/`EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, recursive CTEs, unresolved lineage) | nothing | everything |
 
 The driver orders steps by the relations they read, skips cycles and relations with several producers (`SkippedStep`), and still runs steps downstream of them. Soundness is tested against the reference evaluator on random executed plans (`tests/propagation_soundness.rs`, including tests that show the harness catches an unsound rule) and against the #55 fixture corpus (`kumosql-pipeline/tests/fact_propagation_fixtures.rs`).
+
+### Joins
+
+`propagation::JoinRule` (the default join rule) and `propagation::JoinAnalysis` share one analysis of a `JoinStep`. A `JoinStep` carries the equi pairs, the one-sided `ON` conjuncts (`left_condition`, `right_condition`, input column names), an optional cross-side residual, and the kind. No new fact kind is needed: coverage is an `Inclusion` plus non-null child columns, "at most one match" is a `Unique` on the equated columns of the other side, and conclusions are ordinary derivations with exact premise ids.
+
+`JoinAnalysis` answers, per side, with the supporting facts and the first missing premise:
+
+- `matches(side)` returns separate lower (`Zero`/`Scoped`/`AtLeastOne`) and upper (`Unbounded`/`AtMostOne`) bounds, and `cardinality(side)` returns `ZeroOrOne`, `ExactlyOne`, `OneOrMore` or `Unknown`;
+- `preserves_rows(side)` (can the join drop rows of this input?), `avoids_fanout(side)` (can it duplicate them?), `avoids_null_extension(side)`, `preserves_grain(side)` and `grain(side)`;
+- `output_keys()` lists keys of the output, and `explain()` renders structure only, never row values.
+
+Soundness rules: both sides are tracked; a left join can duplicate left rows; facts on a null-extended side are guarded unless an inclusion collapses the outer join to an inner join; a parent filter in `ON` must be contained in the inclusion's parent scope; inclusion is not uniqueness and mutual inclusion is not uniqueness; `NULL` keys never match, so coverage needs non-null child columns. Soundness is tested against an independent executor on random joins of every kind (`tests/join_soundness.rs`, trial count via `JOIN_TRIALS`, including a test that shows the harness catches an unsound rule) and against the #55 fixture corpus.
+
+Unsupported (nothing is concluded): composing inclusions, non-emptiness (so cross joins preserve nothing), functional-dependency-based uniqueness, equalities other than `=`, alias closure of equated keys, `NOT IN` as an anti join, and anti joins claiming row preservation. The pipeline bridge splits `ON` conjuncts into equi pairs, one-sided conditions and residual text; it does not yet emit semi or anti steps from `EXISTS` / `IN`.
 
 ## Extension points
 

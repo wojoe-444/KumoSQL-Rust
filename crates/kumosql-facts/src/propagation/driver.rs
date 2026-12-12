@@ -6,10 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::FactGraph;
 use crate::ident::{FactId, Relation};
+use crate::propagation::join::JoinRule;
 use crate::propagation::rule::{DropReason, Dropped, InputFact, Outcome, PropagationRule};
-use crate::propagation::single::{
-    FilterRule, GroupRule, JoinPlaceholderRule, OpaqueRule, ProjectRule,
-};
+use crate::propagation::single::{FilterRule, GroupRule, OpaqueRule, ProjectRule};
 use crate::propagation::step::Step;
 use crate::propagation::union::UnionRule;
 
@@ -323,7 +322,7 @@ impl Propagator {
                 Box::new(FilterRule),
                 Box::new(GroupRule),
                 Box::new(UnionRule),
-                Box::new(JoinPlaceholderRule),
+                Box::new(JoinRule),
                 Box::new(OpaqueRule),
             ],
         }
