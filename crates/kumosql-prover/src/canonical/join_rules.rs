@@ -207,9 +207,11 @@ impl Canon<'_> {
                 let inner = plain_select(subquery)?;
                 // Equality has to preserve distinct group keys. Coercing an INT64 key to
                 // FLOAT64, for example, can make two groups equal to the same probe value.
-                let compared: HashSet<String> = on_parts
+                // The entire ON moves into EXISTS. Even after covering the key, an
+                // unchecked residual can lose a coercion when its IF/CASE is folded.
+                let compared = on_parts
                     .iter()
-                    .filter_map(|p| match p.unnested() {
+                    .map(|p| match p.unnested() {
                         Expr::BinaryOp {
                             left,
                             op: BinaryOperator::Eq,
@@ -226,7 +228,7 @@ impl Canon<'_> {
                         }
                         _ => None,
                     })
-                    .collect();
+                    .collect::<Option<HashSet<_>>>()?;
                 if !unique_on(subquery, &compared) {
                     return None;
                 }

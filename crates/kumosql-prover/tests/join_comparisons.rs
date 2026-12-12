@@ -212,3 +212,48 @@ fn coverage_requires_the_whole_predicate_on_a_preserved_child() {
         false,
     );
 }
+
+#[test]
+fn semi_join_preserves_residual_coercion() {
+    // With x = k = 2^53 and y = x + 1, IF returns FLOAT64 and rounds y to k.
+    // The integer comparison in EXISTS instead rejects this probe.
+    for unique in [true, false] {
+        let dim = TableSchema::new(["k"]).with_types([("k", "INT64")]);
+        let schema = ProverSchema::new()
+            .with_table(
+                "probes",
+                TableSchema::new(["x", "y", "f"]).with_types([
+                    ("x", "INT64"),
+                    ("y", "INT64"),
+                    ("f", "FLOAT64"),
+                ]),
+            )
+            .with_table(
+                "dim",
+                if unique {
+                    dim.with_unique_key(["k"])
+                } else {
+                    dim
+                },
+            );
+        for derived in ["SELECT DISTINCT k FROM dim", "SELECT k FROM dim GROUP BY k"] {
+            let join = |on: &str| format!("{BASE} JOIN ({derived}) d ON {on}");
+            let exists = |on: &str| {
+                format!("{BASE} WHERE EXISTS (SELECT 1 FROM (SELECT k FROM dim) d WHERE {on})")
+            };
+            let exact = "d.k=a.x AND a.y=d.k";
+            check(&join(exact), &exists(exact), schema.clone(), true);
+            for (on, predicate) in [
+                ("d.k=a.x AND IF(TRUE,a.y,a.f)=d.k", exact),
+                (
+                    "d.k=CASE WHEN TRUE THEN a.y ELSE a.f END AND a.x=d.k",
+                    exact,
+                ),
+                ("d.k=a.x AND IF(TRUE,a.y,a.f)=a.x", "d.k=a.x AND a.y=a.x"),
+                ("d.k=a.x AND IF(TRUE,a.y,a.f)>d.k", "d.k=a.x AND a.y>d.k"),
+            ] {
+                check(&join(on), &exists(predicate), schema.clone(), false);
+            }
+        }
+    }
+}
