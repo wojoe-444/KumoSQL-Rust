@@ -735,7 +735,7 @@ fn validate(case: &Case) -> Result<(), String> {
     Ok(())
 }
 
-fn json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(Result::ok)
