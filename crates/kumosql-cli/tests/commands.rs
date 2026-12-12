@@ -295,13 +295,14 @@ fn serve_checks_runs_against_a_project_target() {
     };
 
     let doc = serve(&fixture("schema.json"));
-    assert_eq!(doc["equivalence"]["status"], "unknown");
+    assert_eq!(doc["equivalence"]["status"], "proved");
     let prover = &doc["equivalence"]["stacked"]["prover"];
-    assert_eq!(prover["status"], "unknown");
-    assert!(prover["reason"]
-        .as_str()
+    assert_eq!(prover["status"], "proved");
+    assert!(prover["assumptions"]
+        .as_array()
         .unwrap()
-        .contains("aggregation order"));
+        .iter()
+        .any(|a| a.as_str().unwrap().contains("aggregation order")));
 
     // Keep both the input amount and the declared target revenue exact.
     let mut schema: Value = serde_json::from_str(include_str!("fixtures/schema.json")).unwrap();
