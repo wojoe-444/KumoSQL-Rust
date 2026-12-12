@@ -1,0 +1,138 @@
+{
+  "bounds": {
+    "max_databases": 48,
+    "max_rows_per_table": 3
+  },
+  "classification": "out_of_domain:rows:[0]",
+  "compare_names": true,
+  "declared": {
+    "tables": {
+      "t": {
+        "columns": [
+          "k",
+          "v"
+        ],
+        "foreign_keys": [],
+        "not_null": [],
+        "row_conditions": [],
+        "types": {
+          "k": "INT64",
+          "v": "STRING"
+        },
+        "unique_keys": [
+          [
+            "k"
+          ]
+        ]
+      }
+    }
+  },
+  "discharged": [],
+  "format": "kumosql-proof-challenge-replay-1",
+  "found_at": {
+    "index": 11,
+    "recipe": "duplicate[0]"
+  },
+  "generator": "proof-challenge-gen-1",
+  "id": "planted_declared_key",
+  "left": {
+    "columns": [
+      [
+        "k",
+        "INT64"
+      ],
+      [
+        "v",
+        "STRING"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        1,
+        "a"
+      ]
+    ]
+  },
+  "left_sql": "SELECT DISTINCT k, v FROM t",
+  "mode": "planted",
+  "note": "Planted claim. The difference needs a repeated key, which violates the declared premise: out of domain, not a refutation.",
+  "observed": {
+    "admitted": true,
+    "gate": "planted_admitted",
+    "prover": "planted"
+  },
+  "ordered": false,
+  "origin": "planted",
+  "premises": [
+    {
+      "source": "declared_facts",
+      "state": "violated",
+      "text": "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)"
+    },
+    {
+      "source": "scope",
+      "state": "holds",
+      "text": "runtime errors (division by zero, overflow, failed casts) are not modeled"
+    }
+  ],
+  "proof_path": "planted",
+  "prover": "planted",
+  "right": {
+    "columns": [
+      [
+        "k",
+        "INT64"
+      ],
+      [
+        "v",
+        "STRING"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        1,
+        "a"
+      ],
+      [
+        1,
+        "a"
+      ]
+    ]
+  },
+  "right_sql": "SELECT k, v FROM t",
+  "rows": {
+    "t": [
+      [
+        1,
+        "a"
+      ],
+      [
+        1,
+        "a"
+      ]
+    ]
+  },
+  "rule": "planted: DISTINCT removal on a declared key",
+  "seed": 303,
+  "shrunk_from": {
+    "left_sql": "SELECT DISTINCT k, v FROM t",
+    "right_sql": "SELECT k, v FROM t"
+  },
+  "tables": [
+    {
+      "columns": [
+        [
+          "k",
+          "INT64"
+        ],
+        [
+          "v",
+          "STRING"
+        ]
+      ],
+      "name": "t"
+    }
+  ]
+}

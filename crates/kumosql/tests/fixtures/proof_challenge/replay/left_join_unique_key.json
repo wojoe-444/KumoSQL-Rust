@@ -1,0 +1,172 @@
+{
+  "bounds": {
+    "max_databases": 48,
+    "max_rows_per_table": 3
+  },
+  "classification": "out_of_domain:rows:[1, 3]",
+  "compare_names": true,
+  "declared": {
+    "tables": {
+      "c": {
+        "columns": [
+          "id",
+          "name"
+        ],
+        "foreign_keys": [],
+        "not_null": [],
+        "row_conditions": [],
+        "types": {
+          "id": "INT64",
+          "name": "STRING"
+        },
+        "unique_keys": [
+          [
+            "id"
+          ]
+        ]
+      },
+      "o": {
+        "columns": [
+          "id",
+          "cid"
+        ],
+        "foreign_keys": [],
+        "not_null": [],
+        "row_conditions": [],
+        "types": {
+          "cid": "INT64",
+          "id": "INT64"
+        },
+        "unique_keys": []
+      }
+    }
+  },
+  "discharged": [],
+  "format": "kumosql-proof-challenge-replay-1",
+  "found_at": {
+    "index": 11,
+    "recipe": "duplicate[0]"
+  },
+  "generator": "proof-challenge-gen-1",
+  "id": "left_join_unique_key",
+  "left": {
+    "columns": [
+      [
+        "id",
+        "INT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  "left_sql": "SELECT o.id FROM o LEFT JOIN c ON o.cid = c.id",
+  "mode": "targeted",
+  "note": "Two dimension rows share the key, so the join fans out. The proof consumes the declared key: out of domain, not a refutation.",
+  "observed": {
+    "admitted": true,
+    "at": "2dbcb90",
+    "gate": "proven",
+    "prover_status": "proven",
+    "verdict": "admitted_on_declared_premise"
+  },
+  "ordered": false,
+  "origin": "targeted",
+  "premises": [
+    {
+      "source": "schema",
+      "state": "holds",
+      "text": "join columns c.id and o.cid have the same INT64 type (declared)"
+    },
+    {
+      "source": "declared_facts",
+      "state": "violated",
+      "text": "(id) is unique in c (declared key)"
+    },
+    {
+      "source": "scope",
+      "state": "holds",
+      "text": "runtime errors (division by zero, overflow, failed casts) are not modeled"
+    },
+    {
+      "source": "declared_facts",
+      "state": "violated",
+      "text": "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)"
+    }
+  ],
+  "proof_path": "canonical",
+  "prover": "public",
+  "right": {
+    "columns": [
+      [
+        "id",
+        "INT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        1
+      ]
+    ]
+  },
+  "right_sql": "SELECT o.id FROM o",
+  "rows": {
+    "c": [
+      [
+        1,
+        "a"
+      ],
+      [
+        1,
+        "a"
+      ]
+    ],
+    "o": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "rule": "LEFT JOIN elimination needing a declared unique key",
+  "seed": 303,
+  "shrunk_from": {
+    "left_sql": "SELECT o.id, o.cid FROM o LEFT JOIN c ON o.cid = c.id",
+    "right_sql": "SELECT o.id, o.cid FROM o"
+  },
+  "tables": [
+    {
+      "columns": [
+        [
+          "id",
+          "INT64"
+        ],
+        [
+          "cid",
+          "INT64"
+        ]
+      ],
+      "name": "o"
+    },
+    {
+      "columns": [
+        [
+          "id",
+          "INT64"
+        ],
+        [
+          "name",
+          "STRING"
+        ]
+      ],
+      "name": "c"
+    }
+  ]
+}

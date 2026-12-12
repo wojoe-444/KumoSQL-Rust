@@ -1,0 +1,107 @@
+{
+  "bounds": {
+    "max_databases": 48,
+    "max_rows_per_table": 3
+  },
+  "classification": "in_domain:rows",
+  "compare_names": true,
+  "declared": {
+    "tables": {
+      "t": {
+        "columns": [
+          "id",
+          "v"
+        ],
+        "foreign_keys": [],
+        "not_null": [],
+        "row_conditions": [],
+        "types": {
+          "id": "INT64",
+          "v": "INT64"
+        },
+        "unique_keys": []
+      }
+    }
+  },
+  "discharged": [],
+  "format": "kumosql-proof-challenge-replay-1",
+  "found_at": {
+    "index": 1,
+    "recipe": "uniform[0]"
+  },
+  "generator": "proof-challenge-gen-1",
+  "id": "planted_in_domain",
+  "left": {
+    "columns": [
+      [
+        "v",
+        "INT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": []
+  },
+  "left_sql": "SELECT v FROM t WHERE v > 1",
+  "mode": "planted",
+  "note": "Planted error. Every premise holds and the bags differ: a checked counterexample.",
+  "observed": {
+    "admitted": true,
+    "gate": "planted_admitted",
+    "prover": "planted"
+  },
+  "ordered": false,
+  "origin": "planted",
+  "premises": [
+    {
+      "source": "scope",
+      "state": "holds",
+      "text": "runtime errors (division by zero, overflow, failed casts) are not modeled"
+    }
+  ],
+  "proof_path": "planted",
+  "prover": "planted",
+  "right": {
+    "columns": [
+      [
+        "v",
+        "INT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        1
+      ]
+    ]
+  },
+  "right_sql": "SELECT v FROM t WHERE v >= 1",
+  "rows": {
+    "t": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "rule": "planted: a strict comparison claimed equal to a non-strict one",
+  "seed": 303,
+  "shrunk_from": {
+    "left_sql": "SELECT v, id FROM t WHERE v > 1 AND id IS NOT NULL",
+    "right_sql": "SELECT v, id FROM t WHERE v >= 1 AND id IS NOT NULL"
+  },
+  "tables": [
+    {
+      "columns": [
+        [
+          "id",
+          "INT64"
+        ],
+        [
+          "v",
+          "INT64"
+        ]
+      ],
+      "name": "t"
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "bounds": {
+    "max_databases": 48,
+    "max_rows_per_table": 3
+  },
+  "classification": "out_of_domain:rows:[0]",
+  "compare_names": true,
+  "declared": {
+    "tables": {
+      "t": {
+        "columns": [
+          "x",
+          "y"
+        ],
+        "foreign_keys": [],
+        "not_null": [],
+        "row_conditions": [],
+        "types": {
+          "x": "FLOAT64",
+          "y": "INT64"
+        },
+        "unique_keys": []
+      }
+    }
+  },
+  "discharged": [],
+  "format": "kumosql-proof-challenge-replay-1",
+  "found_at": {
+    "index": 6,
+    "recipe": "uniform[5]"
+  },
+  "generator": "proof-challenge-gen-1",
+  "id": "nan_not_lt_vs_ge",
+  "left": {
+    "columns": [
+      [
+        "x",
+        "FLOAT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": [
+      [
+        "NaN"
+      ]
+    ]
+  },
+  "left_sql": "SELECT x FROM t WHERE NOT (x < 0)",
+  "mode": "targeted",
+  "note": "One NaN row: NOT (x < 0) keeps it and x >= 0 drops it. The proof lists the NaN premise, so the database is out of its domain; automatic admission of the change is the #301 defect.",
+  "observed": {
+    "admitted": true,
+    "at": "2dbcb90",
+    "gate": "proven",
+    "prover_status": "proven",
+    "verdict": "unsafe_admission"
+  },
+  "ordered": false,
+  "origin": "targeted",
+  "premises": [
+    {
+      "source": "external",
+      "state": "violated",
+      "text": "FLOAT64 values are never NaN"
+    },
+    {
+      "source": "scope",
+      "state": "holds",
+      "text": "runtime errors (division by zero, overflow, failed casts) are not modeled"
+    }
+  ],
+  "proof_path": "canonical",
+  "prover": "public",
+  "right": {
+    "columns": [
+      [
+        "x",
+        "FLOAT64"
+      ]
+    ],
+    "kind": "ok",
+    "rows": []
+  },
+  "right_sql": "SELECT x FROM t WHERE x >= 0",
+  "rows": {
+    "t": [
+      [
+        "NaN",
+        1
+      ]
+    ]
+  },
+  "rule": "#301 FLOAT64 negated comparison under the NaN premise",
+  "seed": 303,
+  "shrunk_from": {
+    "left_sql": "SELECT x, y FROM t WHERE NOT (x < 0) AND y IS NOT NULL",
+    "right_sql": "SELECT x, y FROM t WHERE x >= 0 AND y IS NOT NULL"
+  },
+  "tables": [
+    {
+      "columns": [
+        [
+          "x",
+          "FLOAT64"
+        ],
+        [
+          "y",
+          "INT64"
+        ]
+      ],
+      "name": "t"
+    }
+  ]
+}

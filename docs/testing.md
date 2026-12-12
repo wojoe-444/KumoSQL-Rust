@@ -25,3 +25,11 @@ cargo test -p kumosql --test four_mode_harness -- --nocapture
 ```
 
 Runs the same BigQuery pairs with SQL alone, names and types, assertion-free project definitions and explicit contracts, and prints per-family denominators for each mode, raw and credited. See [the harness guide](four-mode-harness.md) for the fixture format and scoring rules.
+
+## Proof challenge
+
+```sh
+cargo test --offline -j 2 -p kumosql --test proof_challenge -- --nocapture
+```
+
+Runs the harness's successful proofs and targeted rules on seeded synthetic databases with `kumosql-eval`, and checks each listed premise on the data. The run fails on an in-domain counterexample or an unsafe automatic admission that the known-issue ledger does not list. Add `--ignored` for the extended run. See [the proof challenge guide](proof-challenge.md).
