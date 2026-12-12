@@ -52,6 +52,8 @@ pub use containment_input::{
 mod sql;
 pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
+mod local;
+pub use local::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -81,6 +83,10 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Assets,
+    ChangeReport,
+    McpTools,
+    McpCall,
     Facts,
     Checks,
     Error,
@@ -88,7 +94,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 15] = [
+    pub const ALL: [Command; 19] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -101,6 +107,10 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Assets,
+        Command::ChangeReport,
+        Command::McpTools,
+        Command::McpCall,
         Command::Facts,
         Command::Checks,
         Command::Error,
@@ -121,6 +131,10 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Assets => "assets",
+            Command::ChangeReport => "change-report",
+            Command::McpTools => "mcp-tools",
+            Command::McpCall => "mcp-call",
             Command::Facts => "facts",
             Command::Checks => "checks",
             Command::Error => "error",
@@ -147,6 +161,10 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Assets => "kumosql/assets/v1",
+            Command::ChangeReport => "kumosql/change-report/v1",
+            Command::McpTools => "kumosql/mcp-tools/v1",
+            Command::McpCall => "kumosql/mcp-call/v1",
             Command::Facts => "kumosql/facts/v1",
             Command::Checks => "kumosql/checks/v1",
             Command::Error => "kumosql/error/v1",
@@ -170,6 +188,10 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Assets => include_str!("../schemas/v1/assets.schema.json"),
+            Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
+            Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
+            Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
             Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
@@ -818,6 +840,22 @@ pub enum Request {
         set: bool,
         same_tie_breaking: bool,
     },
+    Assets {
+        kind: AssetKind,
+        path: PathBuf,
+    },
+    ChangeReport {
+        base: PathBuf,
+        head: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    McpTools,
+    McpCall {
+        project_dir: PathBuf,
+        tool: String,
+        arguments: ToolArguments,
+        schema: Option<PathBuf>,
+    },
     Facts {
         project_dir: PathBuf,
         schema: Option<PathBuf>,
@@ -924,7 +962,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::ProveWithContracts { schema, .. }
-        | Request::Checks { schema, .. } => schema.as_deref(),
+        | Request::Checks { schema, .. }
+        | Request::ChangeReport { schema, .. }
+        | Request::McpCall { schema, .. } => schema.as_deref(),
         Request::Schema { .. } if text.is_some() => {
             return Output::error(
                 &CliError::new(
@@ -940,12 +980,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Check { .. }
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
+        | Request::Assets { .. }
+        | Request::McpTools
             if text.is_some() =>
         {
             return Output::error(
                 &CliError::new(
                     ErrorKind::BadArguments,
-                    "inline query commands take no input schema",
+                    "this command takes no input schema",
                 ),
                 pretty,
             );
@@ -956,6 +998,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Check { .. }
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
+        | Request::Assets { .. }
+        | Request::McpTools
         | Request::Schema { .. } => None,
     };
     let loaded = match load_schema_input(path, text) {
@@ -1060,6 +1104,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             same_tie_breaking,
         } => Output::document(
             query_containment(narrow, broad, *set, *same_tie_breaking),
+            pretty,
+        ),
+        Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
+        Request::ChangeReport { base, head, .. } => {
+            Output::document(local::change_report_with_schema(base, head, schema), pretty)
+        }
+        Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::McpCall {
+            project_dir,
+            tool,
+            arguments,
+            ..
+        } => Output::document(
+            local::mcp_call_with_schema(project_dir, tool, arguments, schema),
             pretty,
         ),
         Request::Facts { project_dir, .. } => {

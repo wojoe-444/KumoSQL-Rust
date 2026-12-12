@@ -17,6 +17,11 @@
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
+| `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
+| `kumosql change-report <base> <head>` | Model changes between two local Dataform folders |
+| `kumosql mcp tools` | Available local MCP tools and their input schemas |
+| `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
@@ -84,7 +89,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## The envelope
 
@@ -225,6 +230,39 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 ```json
 {"schema":"kumosql/containment/v1","kumosql_version":"0.3.0","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
+
+### Scan local assets
+
+```sh
+kumosql assets tableau sales.twb
+kumosql assets notebook sales.ipynb
+```
+
+Pass one file or a folder to scan recursively for `.twb` and `.twbx` workbooks or `.ipynb` notebooks. Both commands return `kumosql/assets/v1`. Check `files` for the number of matching files and `unknown` for files, sources or cells the scanner could not read. Each entry in `references` gives the table, relation (`reads` or `writes`), relative file, actor (data source or one-based cell), origin and confidence.
+
+Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau scans cover declared relations and custom SQL. Notebook scans inspect code cells beginning with `%%bigquery` or `%%sql`. Other code, markdown and outputs do not count as SQL references. The scanner builds a temporary index in memory. It never executes cells or SQL, opens a data connection, edits a workbook or saves an index.
+
+### Compare two Dataform snapshots
+
+```sh
+kumosql change-report base head --pretty
+```
+
+Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. Costs are unavailable because this command takes no billing data. Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+
+### Discover and call local MCP tools
+
+```sh
+kumosql mcp tools
+kumosql mcp call dataform list_tables
+kumosql mcp call dataform describe_table --arguments describe.json
+```
+
+For the last example, `describe.json` contains `{"table":"summary","max_bytes":1000}`. The file must contain a JSON object. Omitting it supplies `{}`. Each entry in `tools` includes an `inputSchema` with accepted arguments. The available tools are `list_tables`, `find_tables`, `describe_table`, `trace_column`, `impact`, `rows_filtered` and `find_existing`. Unsupported tools, invalid arguments and unresolved requests return an input error.
+
+The `result` object contains the tool's answer, with tool-specific fields, counts and next steps. The tool bounds the compact answer to about 2 KB by default. Use `max_bytes` (1,000–20,000) or `offset` for paging. Successful answers may contain expressions from the project. Treat them as project data. Suggestions in an answer can mention other server tools. Only the tools listed by `mcp tools` are callable here.
+
+Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable.
 
 ### Facts, proofs and checks
 

@@ -19,6 +19,7 @@ pub mod parser;
 pub mod printer;
 pub mod scripts;
 pub mod source_map;
+pub mod splice;
 pub mod sqlx;
 pub mod token;
 pub mod validation;

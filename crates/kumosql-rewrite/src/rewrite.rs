@@ -779,6 +779,8 @@ pub fn apply_rule_in(
 }
 
 /// Apply built-in rules in order, verifying every step and the end-to-end result.
+/// The full [`canonical_rule_order`] repeats until no step changes the text. Other
+/// sequences run once, including explicitly requested pairs of inverse rules.
 pub fn apply_rules<S: AsRef<str>>(names: &[S], sql: &str) -> Result<PipelineResult, RegistryError> {
     apply_rules_in(default_registry(), names, sql)
 }
@@ -795,10 +797,44 @@ pub fn apply_rules_in<S: AsRef<str>>(
         .collect::<Result<_, _>>()?;
     let mut steps = Vec::new();
     let mut current = sql.to_string();
-    for rule in &rules {
-        let step = apply_rule_instance(rule.as_ref(), &current);
-        current = step.sql.clone();
-        steps.push(step);
+    let canonical =
+        registry.has_builtins && names.iter().map(AsRef::as_ref).eq(canonical_rule_order());
+    // Later rules can expose earlier ones (e.g. removing DISTINCT makes two CTEs
+    // identical). Keep the evidence for every productive pass, including its order.
+    // Bound unexpected oscillation and fail closed instead of returning a partial edit.
+    const MAX_PASSES: usize = 16;
+    for pass in 0..MAX_PASSES {
+        let start = steps.len();
+        for rule in &rules {
+            let step = apply_rule_instance(rule.as_ref(), &current);
+            current.clone_from(&step.sql);
+            steps.push(step);
+        }
+        if !canonical || steps[start..].iter().any(|s| !s.rule_success) {
+            break;
+        }
+        if steps[start..]
+            .iter()
+            .all(|s| s.changes == 0 && s.input_sql == s.sql)
+        {
+            if pass > 0 {
+                steps.truncate(start);
+            }
+            break;
+        }
+        if pass + 1 == MAX_PASSES {
+            let diagnostic = RuleDiagnostic::new(
+                -1,
+                "transform_error",
+                "the canonical rewrite did not reach a fixed point",
+            );
+            steps.push(result_from_output(
+                "canonical_rule_order",
+                &current,
+                RuleOutput::unchanged(sql, 0, 0, vec![diagnostic]),
+                &ProveOptions::default(),
+            ));
+        }
     }
     Ok(combine_steps(sql, steps))
 }

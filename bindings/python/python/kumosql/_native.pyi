@@ -12,6 +12,20 @@ VERSION: str
 MAX_CONTAINMENT_BYTES: int
 MAX_SCHEMA_BYTES: int
 
+def scan_tableau(path: _Path) -> tuple[int, str]: ...
+def scan_notebook(path: _Path) -> tuple[int, str]: ...
+def change_report(
+    base: _Path, head: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def mcp_tools() -> tuple[int, str]: ...
+def mcp_call(
+    project_dir: _Path,
+    tool: str,
+    arguments: str,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+
 def actions(
     project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...

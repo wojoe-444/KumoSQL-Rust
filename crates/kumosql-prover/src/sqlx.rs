@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kumosql_sql::sqlx::{
     content_sentinel, is_relation_reference, mask_sqlx, masked_template_problem,
-    split_sqlx_sections, with_preserved_whitespace,
+    split_sqlx_sections, with_preserved_whitespace, SqlxSectionKind,
 };
 
 pub(crate) const DYNAMIC: &str =
@@ -16,7 +16,7 @@ pub(crate) struct Input<'a> {
     original: &'a str,
     body_start: usize,
     body: &'a str,
-    blocks: Vec<String>,
+    blocks: Vec<(SqlxSectionKind, String)>,
     // One entry per distinct interpolation, including repeated uses of the same relation.
     names: BTreeMap<String, String>,
     targets: BTreeMap<String, String>,
@@ -34,7 +34,7 @@ impl<'a> Input<'a> {
             let mut found = false;
             for section in sections {
                 if section.is_block() {
-                    blocks.push(section.text.trim().to_owned());
+                    blocks.push((section.kind, section.text.trim().to_owned()));
                 } else if !section.text.trim().is_empty()
                     && !kumosql_sql::tokenize(&section.text).is_ok_and(|t| t.is_empty())
                 {
@@ -129,6 +129,14 @@ impl<'a> Input<'a> {
             );
         }
         Ok((l, r))
+    }
+
+    /// Only a static query has a known final projection for SQLX output claims.
+    pub fn output_keys(&self) -> Vec<crate::tie_determinism::SqlxKey> {
+        if self.dynamic {
+            return Vec::new();
+        }
+        crate::tie_determinism::sqlx_keys(&self.blocks)
     }
 
     pub fn is_sqlx(&self) -> bool {

@@ -13,13 +13,15 @@ use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request};
 use malloy_args::{bad_args, TextArgs};
 
+mod local_args;
+
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
-Malloy serving and saved data profiles";
+Malloy serving, saved data profiles and assets";
 
 const LONG_ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
-Malloy serving and saved data profiles.
+Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
@@ -48,14 +50,15 @@ struct Cli {
     command: Cmd,
 }
 
-/// Flags for commands that read files.
+/// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
     /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
     /// {"table": {"fields": [...]}} with nested records, or
     /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms` and `facts` (declared tables), `serve` and `prove` (column types).
-    /// Elsewhere it is read and checked but changes nothing.
+    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared
+    /// tables), `serve` and `prove` (column types). Elsewhere it is read and checked but changes
+    /// nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -181,6 +184,8 @@ enum Cmd {
         #[arg(long)]
         set: bool,
     },
+    #[command(flatten)]
+    Local(local_args::Local),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -318,6 +323,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             pair.left == "-" || pair.right == "-",
         ),
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
+        Cmd::Local(local) => match local.common_mut() {
+            Some(common) => (&mut common.schema, common.pretty, false),
+            None => return Ok(None),
+        },
         Cmd::Format(_)
         | Cmd::Rewrite { .. }
         | Cmd::Check(_)
@@ -563,6 +572,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 pair.output.pretty,
             )
         }
+        Cmd::Local(local) => local.request(),
         Cmd::Facts {
             project_dir,
             common,

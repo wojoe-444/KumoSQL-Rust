@@ -57,7 +57,11 @@ struct Side {
 
 fn side(query: &Query, catalog: &Catalog) -> Option<Side> {
     let (plan, root) = Plan::lower(query, catalog).ok()?;
-    if plan.bindings.iter().any(|binding| binding.alias.is_empty()) {
+    if plan
+        .bindings
+        .iter()
+        .any(|binding| binding.alias.as_ref().is_none_or(String::is_empty))
+    {
         return None;
     }
     let node = &plan.nodes[root.0];

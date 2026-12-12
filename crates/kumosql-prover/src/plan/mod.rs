@@ -71,13 +71,21 @@ enum Lineage {
     Base(BindingId),
     Element(BindingId),
     Offset(BindingId),
+    PivotCell {
+        binding: BindingId,
+        bucket: usize,
+        aggregate: usize,
+    },
+    UnpivotValue(BindingId, usize),
+    UnpivotLabel(BindingId),
     Copy(SlotId),
     Output(ExprId),
 }
 
 struct Binding<'a> {
     scope: ScopeId,
-    alias: String,
+    // An anonymous relation contributes columns, but no range variable.
+    alias: Option<String>,
     factor: &'a TableFactor,
 }
 
@@ -116,6 +124,25 @@ enum Op {
         kind: JoinKind,
         on: Option<ExprId>,
     },
+    // Group the entire input, including rows matching no bucket. Empty keys
+    // mean one global group, even for empty input. Each bucket independently
+    // selects a bag by equality (IS NULL for Null), then evaluates each call.
+    Pivot {
+        input: NodeId,
+        binding: BindingId,
+        keys: Vec<SlotId>,
+        selector: ExprId,
+        buckets: Vec<ReshapeLiteral>,
+        aggregates: Vec<PivotCall>,
+    },
+    // Emit one row per input row and entry, retaining duplicate entries.
+    // EXCLUDE drops an entry iff every value in this tuple is NULL.
+    Unpivot {
+        input: NodeId,
+        binding: BindingId,
+        entries: Vec<UnpivotEntry>,
+        include_nulls: bool,
+    },
     Join {
         left: NodeId,
         right: NodeId,
@@ -126,6 +153,34 @@ enum Op {
     // Fused aggregate and projection. Keys remain available even if hidden.
     Group(NodeId, Grouping),
     Distinct(NodeId),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReshapeLiteral {
+    Null,
+    Int(i64),
+    Bool(bool),
+    String(String),
+}
+
+struct UnpivotEntry {
+    values: Vec<SlotId>,
+    label: ReshapeLiteral,
+}
+
+struct PivotCall {
+    function: PivotFunction,
+    distinct: bool,
+    hazards: Hazards,
+}
+
+enum PivotFunction {
+    CountStar,
+    Count(ExprId),
+    CountIf(ExprId),
+    Sum(ExprId),
+    Min(ExprId),
+    Max(ExprId),
 }
 
 enum Grouping {
@@ -227,19 +282,14 @@ impl<'a> Plan<'a> {
     fn node(&mut self, scope: ScopeId, op: Op, slots: Vec<SlotId>, open: bool) -> NodeId {
         let id = NodeId(self.nodes.len());
         // Groups can pick different representatives for collated or floating values.
+        let arbitrary = |ty: &Type| !matches!(ty, Type::Known(Domain::Int64 | Domain::Bool));
+        let arbitrary_slot = |s: &SlotId| arbitrary(&self.slots[s.0].ty);
         let arbitrary_representative = match &op {
-            Op::Distinct(_) => slots.iter().any(|s| {
-                !matches!(
-                    self.slots[s.0].ty,
-                    Type::Known(Domain::Int64 | Domain::Bool)
-                )
-            }),
-            Op::Group(_, Grouping::Keys(keys)) => keys.iter().any(|e| {
-                !matches!(
-                    self.expressions[e.0].ty,
-                    Type::Known(Domain::Int64 | Domain::Bool)
-                )
-            }),
+            Op::Pivot { keys, .. } => keys.iter().any(arbitrary_slot),
+            Op::Distinct(_) => slots.iter().any(arbitrary_slot),
+            Op::Group(_, Grouping::Keys(keys)) => {
+                keys.iter().any(|e| arbitrary(&self.expressions[e.0].ty))
+            }
             _ => false,
         };
         self.nodes.push(Node {

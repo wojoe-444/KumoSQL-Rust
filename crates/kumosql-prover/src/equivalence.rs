@@ -29,7 +29,7 @@ use serde::Serialize;
 
 use crate::schema::ProverSchema;
 use crate::search::SearchConfig;
-use crate::smt::{prove_queries_for_fallback, Condition, Counterexample, SmtOptions, SmtStatus};
+use crate::smt::{prove_queries_with_keys, Condition, Counterexample, SmtOptions, SmtStatus};
 use crate::synthetic::{
     check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
 };
@@ -259,7 +259,13 @@ pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> Equival
         Err(e) => return EquivalenceResult::unknown(e),
     };
     let bound = bound_options(&left, opts);
-    let mut result = prove_parsed(&l, &r, bound.as_ref().unwrap_or(opts), left.dynamic);
+    let mut result = prove_parsed(
+        &l,
+        &r,
+        bound.as_ref().unwrap_or(opts),
+        left.dynamic,
+        &left.output_keys(),
+    );
     if !left.interpolated() {
         result.verifier_sql = build_bag_verifier_sql(&left.sql, &right.sql);
     }
@@ -274,11 +280,12 @@ pub(crate) fn prove_parsed(
     r: &Query,
     opts: &ProveOptions,
     dynamic: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
 ) -> EquivalenceResult {
     let (smt, allow_fallback) = if dynamic {
         (crate::smt::dynamic_identity(l, r, &opts.smt()), false)
     } else {
-        prove_queries_for_fallback(l, r, &opts.smt())
+        prove_queries_with_keys(l, r, &opts.smt(), keys)
     };
     let mut out = EquivalenceResult {
         status: match smt.status {
@@ -394,7 +401,7 @@ fn statement_pair(
     dynamic: bool,
 ) -> EquivalenceResult {
     match (l, r) {
-        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic),
+        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic, &[]),
         _ => match (header(l), header(r)) {
             (Some((lh, lq)), Some((rh, rq))) => {
                 if lh != rh {
@@ -402,7 +409,7 @@ fn statement_pair(
                         "the statements write different objects, or the same object with different options",
                     );
                 }
-                let mut inner = prove_parsed(&lq, &rq, opts, dynamic);
+                let mut inner = prove_parsed(&lq, &rq, opts, dynamic, &[]);
                 if inner.proven() {
                     inner.reason = format!(
                         "both statements write the same object with the same options; {}",
@@ -488,7 +495,12 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         return EquivalenceResult::unknown("a call to a case-sensitive script function changed");
     }
     if ls.len() == 1 {
-        let mut out = statement_pair(&ls[0], &rs[0], opts, dynamic);
+        let mut out = match (&ls[0], &rs[0]) {
+            (Statement::Query(a), Statement::Query(b)) => {
+                prove_parsed(a, b, opts, dynamic, &left.output_keys())
+            }
+            (a, b) => statement_pair(a, b, opts, dynamic),
+        };
         if !dynamic
             && !left.interpolated()
             && matches!((&ls[0], &rs[0]), (Statement::Query(_), Statement::Query(_)))
