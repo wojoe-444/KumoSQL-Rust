@@ -101,10 +101,21 @@ impl RowCondition {
         scope: Option<&str>,
         predicate: &str,
     ) -> Result<Self, RowConditionError> {
+        let expression = |text: &str, part| {
+            let input =
+                crate::sqlx::Input::new(text).map_err(|_| RowConditionError::Parse(part))?;
+            if input.interpolated() {
+                return Err(RowConditionError::Unsupported {
+                    part,
+                    what: "an uncompiled Dataform expression".into(),
+                });
+            }
+            Ok(input.sql.into_owned())
+        };
         let condition = RowCondition {
             label: label.into(),
-            scope: scope.map(str::to_owned),
-            predicate: predicate.to_owned(),
+            scope: scope.map(|s| expression(s, "scope")).transpose()?,
+            predicate: expression(predicate, "predicate")?,
             unknown_permitted: false,
         };
         condition.parts()?;

@@ -3,30 +3,62 @@
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/lineage.schema.json",
   "title": "kumosql lineage",
   "type": "object",
-  "required": ["schema", "kumosql_version", "tables", "columns", "conditions", "opaque", "unresolved"],
-  "additionalProperties": false,
+  "required": ["schema", "kumosql_version"],
+  "unevaluatedProperties": false,
   "properties": {
     "schema": {"const": "kumosql/lineage/v1"},
-    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
-    "tables": {"type": "array", "items": {"type": "string"}},
-    "columns": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["name", "sources", "transform", "unknown"],
-        "additionalProperties": false,
-        "properties": {
-          "name": {"type": "string"},
-          "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
-          "transform": {"type": "string"},
-          "unknown": {"type": ["string", "null"]}
-        }
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"}
+  },
+  "oneOf": [
+    {
+      "required": ["tables", "columns", "conditions", "opaque", "unresolved"],
+      "properties": {
+        "tables": {"type": "array", "items": {"type": "string"}},
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "sources", "transform", "unknown"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
+              "transform": {"type": "string"},
+              "unknown": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "conditions": {"type": "array", "items": {"$ref": "#/$defs/source"}},
+        "opaque": {"type": ["string", "null"]},
+        "unresolved": {"type": "array", "items": {"type": "string"}}
       }
     },
-    "conditions": {"type": "array", "items": {"$ref": "#/$defs/source"}},
-    "opaque": {"type": ["string", "null"]},
-    "unresolved": {"type": "array", "items": {"type": "string"}}
-  },
+    {
+      "required": ["column_lineage", "node_identities", "complete", "gaps"],
+      "properties": {
+        "column_lineage": { "type": "array", "items": { "$ref": "#/$defs/row" } },
+        "node_identities": {
+          "description": "Scheduled job writers keyed by destination node.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["job_id", "step"],
+            "additionalProperties": false,
+            "properties": {
+              "job_id": { "type": "string" },
+              "step": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "complete": { "type": "boolean", "description": "True when no pipeline gap blocks lineage." },
+        "gaps": {
+          "description": "Counts by pipeline gap code, including informational gaps.",
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  ],
   "$defs": {
     "source": {
       "type": "object",
@@ -36,6 +68,67 @@
         "table": {"type": "string"},
         "column": {"type": "string"},
         "path": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["node", "column"],
+        "additionalProperties": false,
+        "properties": {
+          "node": { "type": "string" },
+          "column": { "type": "string" },
+          "field": { "type": "string" }
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": ["node", "column", "sources", "transform", "status", "complete"],
+      "oneOf": [{ "required": ["filters"] }, { "required": ["filters_unknown"] }],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string" },
+        "column": { "type": "string" },
+        "sources": { "$ref": "#/$defs/columns" },
+        "transform": { "enum": ["passthrough", "rename", "computed", "aggregated", "windowed", "literal", "union", "unknown"] },
+        "status": { "enum": ["traced", "constant", "unknown"] },
+        "complete": { "type": "boolean", "description": "Whether the upstream trace of this column is complete." },
+        "reason": { "type": "string" },
+        "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
+        "filters_unknown": { "const": true },
+        "expression": { "type": "string" },
+        "aggregation_keys": { "$ref": "#/$defs/strings" },
+        "partition_keys": { "$ref": "#/$defs/strings" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } }
+      }
+    },
+    "filter": {
+      "type": "object",
+      "required": ["kind", "condition", "scope", "effect", "columns", "touches"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["where", "join", "having", "qualify", "exists", "in_subquery"] },
+        "condition": { "type": "string" },
+        "scope": { "type": "string" },
+        "effect": { "enum": ["limits_rows", "matches_only", "excludes_rows", "feeds_value"] },
+        "columns": { "$ref": "#/$defs/columns" },
+        "touches": { "enum": ["traced_column", "joined_column", "other_column", "constant", "unattributed"] },
+        "columns_complete": { "const": false },
+        "incremental_only": { "const": true }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["reference", "scope", "expression", "aggregation_keys"],
+      "additionalProperties": false,
+      "properties": {
+        "reference": { "type": "string" },
+        "scope": { "type": "string" },
+        "expression": { "type": ["string", "null"] },
+        "aggregation_keys": { "anyOf": [{ "$ref": "#/$defs/strings" }, { "type": "null" }] }
       }
     }
   }
