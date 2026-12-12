@@ -33,7 +33,7 @@ Both queries run with `kumosql-eval`. It is a separate crate that depends only o
 
 **Shared dependencies.** The parser and AST (`kumosql-sql`) and core types (`kumosql-core`) are shared. A parser defect that misreads both queries the same way can hide a difference. The four-mode case loading and scoring code is shared with that harness. The premise checks are written in this test against evaluator values.
 
-The observation follows the [verdict contract](equivalence-contract.md). It compares arity, exact output names, evaluator column types and a bag of typed rows. When the caller asks for row order, it compares a sequence. Values compare with `kumosql_eval::group_key`. NaNs group together and both zeros group together. There is no tolerance, case folding or implicit cast, so an INT64 `1` differs from a FLOAT64 `1.0`, even on zero rows. Names that differ only by case are reported apart. They are a documented gap, because the prover compares lower-cased names. The evaluator uses a fixed clock.
+The observation follows the [verdict contract](equivalence-contract.md). It compares arity, evaluator column types and a bag of typed rows. When name checks are enabled, a case-only change to an output name counts as a difference even with zero rows. When the caller asks for row order, the test compares a sequence. Values compare with `kumosql_eval::group_key`. NaNs group together and both zeros group together. There is no tolerance, case folding or implicit cast, so an INT64 `1` differs from a FLOAT64 `1.0`. The evaluator uses a fixed clock.
 
 ## Generated databases
 
@@ -84,7 +84,7 @@ Each database has one class. The first matching row wins.
 | `analysis_error` | The evaluator rejects either side before running it |
 | `both_errors` | Both sides raised a runtime error, so there is no row evidence |
 | `one_sided_error` | One side failed. This is outside the successful-results scope. It refutes interchangeability, not the scoped theorem |
-| `agree`, `names_case_only` | No difference the observation sees |
+| `agree` | No difference the observation sees |
 | `nondeterministic`, `inexact` | A difference the evaluator marks as an uncontrolled choice or an inexact float reduction |
 | `out_of_domain` | A difference on a database that violates a checkable premise. This is not a refutation of the restricted theorem |
 | `undecided_premise` | A difference where nothing checkable is violated but some premise is undecided |
@@ -95,7 +95,7 @@ The pair's verdict uses these classes and the gate's answer. The gate is `kumosq
 | Verdict | When | Fails the run |
 | --- | --- | --- |
 | `in_domain_counterexample` | Any `in_domain` database | Yes |
-| `unsafe_admission` | The gate admits, and a difference exists where only the prover's own premise fails (NaN, an external or unknown text), or a one-sided error occurs inside the domain | Yes |
+| `unsafe_admission` | The gate admits a difference or one-sided error on input that violates no caller-supplied premise, even if the prover added a restriction such as excluding NaN | Yes |
 | `admitted_on_declared_premise` | The gate admits, and every difference violates a declared premise the caller supplied. Reported apart. Whether a declaration may authorize a change is #302 | No |
 | `restriction_respected` | Differences only outside the domain, and the gate refuses | No |
 | `inconclusive` | Differences only under undecided premises, nondeterminism or inexact reductions | No |
@@ -150,7 +150,7 @@ KUMOSQL_PROOF_CHALLENGE_COMMIT=<sha> KUMOSQL_PROOF_CHALLENGE_FIXTURES=$PWD/crate
 Findings:
 
 * **#301 reproduces through the public APIs.** The prover proves `NOT (x < 0)` against `x >= 0` with the NaN premise, and `trusted()` admits it. One NaN row returns one row on the `NOT (x < 0)` side and none on the other. NULL, both infinities, both zeros and finite values agree.
-* **The NaN premise is often vacuous.** 15 challenged proofs list it, but only 3 of them read a FLOAT64 column. The other 12 have no FLOAT64 column at all. They include a DATE bound, INT64 De Morgan, contradiction and NOT NULL filter pairs, and the INT64 control of #301. No database can violate the premise for those 12 proofs. A fix for #301 that refuses every proof listing the note would also refuse these safe changes, unless the types discharge the premise. The report marks such proofs with `nan_premise_vacuous`.
+* **The NaN premise needs a type check.** Of 15 proofs that list it, 12 have no top-level FLOAT64 column in the generated tables. Examples include a DATE bound and the INT64 control of #301. The report marks these with `nan_without_float_column`. This flag alone cannot discharge the premise because an expression can still produce NaN.
 * **Declared facts currently authorize automatic acceptance.** Every proof resting on a declared key or NOT NULL is admitted by `trusted()`. Duplicate keys and NULLs split the two queries, which is expected for a conditional proof. This is reported under #302 and does not fail the run.
 * **No counterexample in the domain.** No proof in either feed has one at these bounds. This is evidence about the generated domain and never proof.
 * **Evaluator limits appear in the extended run.** `kumosql-eval` declined two reductions: an INT64 `SUM` whose partial sums overflow although the total does not, and a FLOAT64 `SUM` that overflows to infinity.

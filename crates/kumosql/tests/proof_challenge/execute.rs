@@ -83,8 +83,7 @@ pub enum Observation {
     Arity,
     /// Exact output names differ beyond case.
     Names(String),
-    /// Exact output names differ by case only. The prover compares lower-cased names, so this is
-    /// a documented gap of the observation, reported apart and never a refutation by itself.
+    /// Exact output names differ by case only. This still violates a requested name check.
     NamesCaseOnly(String),
     /// Output column types differ.
     Types(String),
@@ -109,7 +108,7 @@ impl Observation {
 
     /// A difference the requested observation can see.
     pub fn differs(&self) -> bool {
-        !matches!(self, Observation::Agree | Observation::NamesCaseOnly(_))
+        !matches!(self, Observation::Agree)
     }
 }
 

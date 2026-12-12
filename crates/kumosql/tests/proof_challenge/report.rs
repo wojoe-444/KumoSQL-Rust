@@ -17,7 +17,6 @@ pub const FORMAT: &str = "kumosql-proof-challenge-report-1";
 /// Database classes in report order.
 pub const CLASSES: &[&str] = &[
     "agree",
-    "names_case_only",
     "out_of_domain",
     "one_sided_error",
     "undecided_premise",
@@ -37,10 +36,8 @@ pub fn scope(c: &Challenge) -> &'static str {
     }
 }
 
-/// The proof lists the NaN premise although no generated table has a FLOAT64 column, so no
-/// database can violate it. Such a premise follows from the types; a gate that refuses every
-/// proof listing it would also refuse these changes.
-pub fn nan_premise_vacuous(c: &Challenge) -> bool {
+/// Only describes generated base columns. Expressions may still produce NaN.
+pub fn nan_without_float_column(c: &Challenge) -> bool {
     c.premises.iter().any(|p| p.check == Check::NoNan)
         && c.candidate.shapes().is_ok_and(|shapes| {
             shapes.iter().all(|s| {
@@ -69,7 +66,7 @@ pub fn entry(c: &Challenge) -> Json {
         "evidence_mode": k.evidence_mode,
         "analyst_outcome": k.analyst_outcome,
         "scope": scope(c),
-        "nan_premise_vacuous": nan_premise_vacuous(c),
+        "nan_without_float_column": nan_without_float_column(c),
         "premises": c.premises.iter().map(|p| json!({"text": p.text, "source": p.source})).collect::<Vec<_>>(),
         "admission": {"admitted": c.admission.admitted, "status": c.admission.status},
         "examined": c.tally.examined,
@@ -165,9 +162,9 @@ pub fn text(challenges: &[Challenge], bounds: Bounds) -> String {
         .collect();
     let _ = writeln!(
         s,
-        "NaN premise listed by {} proofs, vacuous (no FLOAT64 column generated) for {}",
+        "NaN premise listed by {} proofs, no FLOAT64 column generated for {}",
         nan.len(),
-        nan.iter().filter(|c| nan_premise_vacuous(c)).count()
+        nan.iter().filter(|c| nan_without_float_column(c)).count()
     );
     let _ = writeln!(
         s,

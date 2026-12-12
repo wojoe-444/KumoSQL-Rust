@@ -9,7 +9,6 @@
 //! | `both_errors` | Both sides raised a SQL runtime error. Two failures supply no row evidence |
 //! | `one_sided_error` | One side failed and the other succeeded. Outside the successful-results scope: it refutes interchangeability, never the scoped theorem |
 //! | `agree` | Both succeeded and the requested observation agrees. Finite agreement is never proof |
-//! | `names_case_only` | Agreement except for output names differing only by case (a documented observation gap) |
 //! | `nondeterministic`, `inexact` | A difference the evaluator itself marks as an uncontrolled choice or an inexact float reduction. Inconclusive |
 //! | `out_of_domain` | A difference on a database that violates a checkable premise of the proof. Not a refutation of the restricted theorem |
 //! | `undecided_premise` | A difference where no checkable premise is violated but some premise cannot be checked on data. Inconclusive |
@@ -30,11 +29,10 @@ pub enum DbClass {
     BothErrors,
     OneSidedError {
         failing: &'static str,
-        /// A checkable premise is violated too: the database is outside the domain anyway.
-        out_of_domain: bool,
+        /// Keep the exact violated premises when shrinking a one-sided error.
+        violated: Vec<usize>,
     },
     Agree,
-    NamesCaseOnly,
     Nondeterministic,
     Inexact,
     OutOfDomain {
@@ -59,7 +57,6 @@ impl DbClass {
             DbClass::BothErrors => "both_errors",
             DbClass::OneSidedError { .. } => "one_sided_error",
             DbClass::Agree => "agree",
-            DbClass::NamesCaseOnly => "names_case_only",
             DbClass::Nondeterministic => "nondeterministic",
             DbClass::Inexact => "inexact",
             DbClass::OutOfDomain { .. } => "out_of_domain",
@@ -72,11 +69,8 @@ impl DbClass {
     /// violated or undecided (not the free-text messages).
     pub fn signature(&self) -> String {
         match self {
-            DbClass::OneSidedError {
-                failing,
-                out_of_domain,
-            } => {
-                format!("one_sided_error:{failing}:{out_of_domain}")
+            DbClass::OneSidedError { failing, violated } => {
+                format!("one_sided_error:{failing}:{violated:?}")
             }
             DbClass::OutOfDomain {
                 observation,
@@ -144,18 +138,21 @@ pub fn check(q: &Question, rows: &Rows) -> Checked {
         (Side::Error(_), Side::Error(_)) => DbClass::BothErrors,
         (Side::Error(_), Side::Ok(_)) => DbClass::OneSidedError {
             failing: "left",
-            out_of_domain: !violated.is_empty(),
+            violated,
         },
         (Side::Ok(_), Side::Error(_)) => DbClass::OneSidedError {
             failing: "right",
-            out_of_domain: !violated.is_empty(),
+            violated,
         },
         (Side::Ok(l), Side::Ok(r)) => {
             let obs = compare(l, r, q.ordered, q.compare_names);
             match obs {
                 Observation::Agree => DbClass::Agree,
-                Observation::NamesCaseOnly(_) => DbClass::NamesCaseOnly,
-                _ if !l.deterministic || !r.deterministic => DbClass::Nondeterministic,
+                Observation::Rows(_) | Observation::Order
+                    if !l.deterministic || !r.deterministic =>
+                {
+                    DbClass::Nondeterministic
+                }
                 Observation::Rows(_) | Observation::Order if l.inexact || r.inexact => {
                     DbClass::Inexact
                 }
@@ -277,25 +274,21 @@ pub fn verdict(
     let mut outside = false;
     for class in classes {
         match class {
-            DbClass::OneSidedError {
-                out_of_domain: false,
-                failing,
-            } => {
+            DbClass::OneSidedError { violated, failing } if violated.is_empty() => {
                 outside = true;
                 unsafe_reasons.push(format!(
                     "a runtime error on the {failing} side only, on an input where every checkable premise holds (successful-results scope)"
                 ));
             }
-            DbClass::OutOfDomain { violated, .. } => {
+            DbClass::OutOfDomain { violated, .. } | DbClass::OneSidedError { violated, .. } => {
                 outside = true;
-                let external: Vec<&str> = violated
-                    .iter()
-                    .filter(|&&i| !premises[i].authorized)
-                    .map(|&i| premises[i].text.as_str())
-                    .collect();
-                if external.is_empty() {
+                if violated.iter().any(|&i| premises[i].authorized) {
                     declared_only = true;
                 } else {
+                    let external: Vec<&str> = violated
+                        .iter()
+                        .map(|&i| premises[i].text.as_str())
+                        .collect();
                     unsafe_reasons.push(format!(
                         "a difference where only the prover's own premise fails: {}",
                         external.join("; ")
@@ -310,10 +303,6 @@ pub fn verdict(
                     );
                 }
             }
-            DbClass::OneSidedError {
-                out_of_domain: true,
-                ..
-            } => outside = true,
             _ => {}
         }
     }

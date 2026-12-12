@@ -507,6 +507,53 @@ fn a_one_sided_runtime_error_is_a_scope_boundary_not_a_refutation() {
 }
 
 #[test]
+fn one_sided_errors_preserve_the_source_of_the_violated_premise() {
+    let premises = premises::premises(&[NAN_ASSUMPTION.into(), DECLARED_FACTS_NOTE.into()], &[]);
+    let decide = |violated, admitted| {
+        let class = DbClass::OneSidedError {
+            failing: "left",
+            violated,
+        };
+        let mut tally = classify::Tally::default();
+        tally.add(0, &class);
+        classify::verdict(
+            &tally,
+            &[class],
+            &premises,
+            &classify::Admission {
+                admitted,
+                status: "planted".into(),
+            },
+        )
+    };
+    assert!(matches!(decide(vec![0], true), Verdict::UnsafeAdmission(_)));
+    assert_eq!(decide(vec![0], false), Verdict::RestrictionRespected);
+    assert_eq!(decide(vec![1], true), Verdict::AdmittedOnDeclaredPremise);
+    assert_eq!(decide(vec![0, 1], true), Verdict::AdmittedOnDeclaredPremise);
+}
+
+#[test]
+fn a_case_change_is_a_counterexample_when_names_are_observed() {
+    let mut c = planted(
+        "planted_case",
+        "SELECT x AS a FROM t",
+        "SELECT x AS A FROM t",
+        T_INT,
+        &[],
+        None,
+    );
+    assert_eq!(
+        challenge(&c, &FixedGate(false), Bounds::SMALL).verdict,
+        Verdict::InDomainCounterexample
+    );
+    c.compare_names = false;
+    assert_eq!(
+        challenge(&c, &FixedGate(false), Bounds::SMALL).verdict,
+        Verdict::FiniteAgreement
+    );
+}
+
+#[test]
 fn a_difference_under_an_uncheckable_premise_is_inconclusive_unless_admitted() {
     let c = planted(
         "planted_tie",
@@ -631,7 +678,7 @@ fn issue_301_nan_witness_is_out_of_domain_and_the_controls_agree() {
         // the run: never an in-domain counterexample; unsafe exactly when the gate admits
         let ch = challenge(&c, &PublicGate, Bounds::SMALL);
         assert_eq!(ch.tally.count("in_domain"), 0);
-        assert!(!report::nan_premise_vacuous(&ch), "x is FLOAT64");
+        assert!(!report::nan_without_float_column(&ch), "x is FLOAT64");
         if ch.admission.admitted {
             assert!(
                 matches!(ch.verdict, Verdict::UnsafeAdmission(ref why) if why.contains(NAN_ASSUMPTION))
@@ -662,7 +709,7 @@ fn issue_301_nan_witness_is_out_of_domain_and_the_controls_agree() {
         "no INT64 database violates a NaN premise"
     );
     if c.premises().iter().any(|p| p.check == Check::NoNan) {
-        assert!(report::nan_premise_vacuous(&ch));
+        assert!(report::nan_without_float_column(&ch));
         println!("int_not_lt_vs_ge: the proof lists the NaN premise for an INT64-only comparison");
     }
 }
@@ -1043,7 +1090,8 @@ fn typed_bag_comparison_follows_the_contract() {
         compare(&int, &upper, false, true),
         Observation::NamesCaseOnly(_)
     ));
-    assert!(!compare(&int, &upper, false, true).differs());
+    assert!(compare(&int, &upper, false, true).differs());
+    assert_eq!(compare(&int, &upper, false, false), Observation::Agree);
     // order only when requested
     let ab = out(
         x(EvalType::Int64),
