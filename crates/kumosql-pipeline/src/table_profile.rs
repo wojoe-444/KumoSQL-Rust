@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use kumosql_pipeline::{
+use crate::{
     ColumnRef, ColumnTrace, LineageStatus, Model, ModelKind, Pipeline, SchemaFile, Target,
     Transform,
 };
