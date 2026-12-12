@@ -46,8 +46,9 @@ use kumosql_facts::{
     admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
     FactGraph, FactId, Matching, PolicyKind, Reason, ReasonCode, SelectionPolicy, Status,
 };
+use kumosql_facts::{CmpOp, Predicate, Term, UnknownHandling, Value};
 use kumosql_prover::schema::normalize_table_key;
-use kumosql_prover::{ProverSchema, TableSchema};
+use kumosql_prover::{ProverSchema, RowCondition, TableSchema};
 
 /// A fact in the prover's own vocabulary, table names normalized (lower case, dotted).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,20 @@ pub enum ProverFact {
         table: String,
         /// The key columns (lower case).
         columns: Vec<String>,
+    },
+    /// `TableSchema::row_conditions`: in every row of `table` where `scope` is TRUE,
+    /// `predicate` is TRUE (or, with `unknown_permitted`, not FALSE). Columns are bare names.
+    RowCondition {
+        /// The table.
+        table: String,
+        /// How a proof names the condition (the fact's description).
+        label: String,
+        /// SQL over the table's columns; `None` is every row.
+        scope: Option<String>,
+        /// SQL over the table's columns.
+        predicate: String,
+        /// `true`: a row may make the predicate UNKNOWN.
+        unknown_permitted: bool,
     },
     /// `TableSchema::foreign_keys`: set inclusion into the whole parent, no uniqueness claim.
     ForeignKey {
@@ -126,7 +141,8 @@ pub enum CarryReason {
     SqlMatchingUnique,
     /// The schema has no functional dependencies.
     FunctionalDependency,
-    /// The schema has no row predicates.
+    /// The prover cannot read the row predicate (a column name or literal outside what it
+    /// reads); the reason is in [`CarriedFact::detail`].
     RowPredicate,
     /// The schema knows nothing of a custom kind.
     Custom,
@@ -262,7 +278,7 @@ impl ProverBridge {
                 .filter(|e| !e.disabled)
                 .map(|e| e.label.clone())
                 .collect();
-            match classify(fact) {
+            match classify(fact, &decision.description) {
                 Ok(target) => converted.push(ConvertedFact {
                     fact: decision.fact.clone(),
                     description: decision.description.clone(),
@@ -339,6 +355,19 @@ impl ProverBridge {
                         columns: columns.clone(),
                     })
                 }
+                ProverFact::RowCondition {
+                    table,
+                    label,
+                    scope,
+                    predicate,
+                    unknown_permitted,
+                } => resolve(schema, table).map(|table| ProverFact::RowCondition {
+                    table,
+                    label: label.clone(),
+                    scope: scope.clone(),
+                    predicate: predicate.clone(),
+                    unknown_permitted: *unknown_permitted,
+                }),
                 ProverFact::ForeignKey {
                     table,
                     columns,
@@ -500,7 +529,7 @@ fn lower(columns: &[kumosql_facts::Column]) -> Option<Vec<String>> {
 }
 
 /// The prover fact an admitted fact states exactly, or why there is none.
-fn classify(fact: &Fact) -> Result<ProverFact, (CarryReason, String)> {
+fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, String)> {
     let scoped = |what: &str| {
         (
             CarryReason::Scoped,
@@ -561,16 +590,105 @@ fn classify(fact: &Fact) -> Result<ProverFact, (CarryReason, String)> {
             CarryReason::FunctionalDependency,
             "the schema has no functional dependencies".to_owned(),
         )),
-        Fact::RowPredicate(_) => Err((
-            CarryReason::RowPredicate,
-            "the schema has no row predicates".to_owned(),
-        )),
+        Fact::RowPredicate(r) => {
+            let unreadable = |why: String| (CarryReason::RowPredicate, why);
+            let scope = if r.scope.filter.is_always() {
+                None
+            } else {
+                Some(predicate_sql(&r.scope.filter).map_err(unreadable)?)
+            };
+            let predicate = predicate_sql(&r.predicate).map_err(unreadable)?;
+            let unknown_permitted = r.unknown == UnknownHandling::Permitted;
+            // the prover reads only the fragment it can prove things about: check it now so a
+            // condition it would drop stays visible as carried, with the reason
+            let mut condition = RowCondition::new(description, scope.as_deref(), &predicate)
+                .map_err(|e| {
+                    unreadable(format!("the prover cannot read this row condition: {e}"))
+                })?;
+            condition.unknown_permitted = unknown_permitted;
+            Ok(ProverFact::RowCondition {
+                table: normalize_table_key(r.scope.relation.as_str()),
+                label: condition.label,
+                scope: condition.scope,
+                predicate: condition.predicate,
+                unknown_permitted,
+            })
+        }
         Fact::Custom(c) => Err((
             CarryReason::Custom,
             format!("the schema does not know the custom kind `{}`", c.kind),
         )),
         _ => Err((CarryReason::Other, "an unknown fact kind".to_owned())),
     }
+}
+
+/// A fact predicate as SQL over bare, quoted column names. Every operator keeps its three-valued
+/// meaning (`IN` with a NULL, `NOT` of UNKNOWN); an empty `IN` list is FALSE as in the facts.
+fn predicate_sql(p: &Predicate) -> Result<String, String> {
+    fn term(t: &Term) -> Result<String, String> {
+        Ok(match t {
+            Term::Column { name } => quote_column(name.as_str())?,
+            Term::Value { value } => value_sql(value)?,
+        })
+    }
+    Ok(match p {
+        Predicate::True => "TRUE".to_owned(),
+        Predicate::False => "FALSE".to_owned(),
+        Predicate::Compare { cmp, left, right } => {
+            let op = match cmp {
+                CmpOp::Eq => "=",
+                CmpOp::Ne => "<>",
+                CmpOp::Lt => "<",
+                CmpOp::Le => "<=",
+                CmpOp::Gt => ">",
+                CmpOp::Ge => ">=",
+                CmpOp::NotDistinct => "IS NOT DISTINCT FROM",
+                CmpOp::Distinct => "IS DISTINCT FROM",
+            };
+            format!("({} {op} {})", term(left)?, term(right)?)
+        }
+        Predicate::IsNull { term: t } => format!("({} IS NULL)", term(t)?),
+        Predicate::In { term: t, values } => {
+            if values.is_empty() {
+                "FALSE".to_owned()
+            } else {
+                let items: Result<Vec<String>, String> = values.iter().map(value_sql).collect();
+                format!("({} IN ({}))", term(t)?, items?.join(", "))
+            }
+        }
+        Predicate::Not { operand } => format!("(NOT {})", predicate_sql(operand)?),
+        Predicate::And { operands } if operands.is_empty() => "TRUE".to_owned(),
+        Predicate::Or { operands } if operands.is_empty() => "FALSE".to_owned(),
+        Predicate::And { operands } => join(operands, "AND")?,
+        Predicate::Or { operands } => join(operands, "OR")?,
+    })
+}
+
+fn join(operands: &[Predicate], op: &str) -> Result<String, String> {
+    let parts: Result<Vec<String>, String> = operands.iter().map(predicate_sql).collect();
+    Ok(format!("({})", parts?.join(&format!(" {op} "))))
+}
+
+fn quote_column(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.chars().any(char::is_control) || name.contains('`') {
+        return Err("a column name the prover does not read".to_owned());
+    }
+    Ok(format!("`{name}`"))
+}
+
+fn value_sql(v: &Value) -> Result<String, String> {
+    Ok(match v {
+        Value::Null => "NULL".to_owned(),
+        Value::Bool(true) => "TRUE".to_owned(),
+        Value::Bool(false) => "FALSE".to_owned(),
+        Value::Int(i) => i.to_string(),
+        Value::Str(s) => {
+            if s.chars().any(char::is_control) {
+                return Err("a string literal with a control character".to_owned());
+            }
+            format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+        }
+    })
 }
 
 /// The key of the one table `name` names in `schema`, the normalized name when none does, or an
@@ -616,6 +734,22 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
             table,
             TableSchema::default().with_unique_key(columns.iter().map(String::as_str)),
         ),
+        ProverFact::RowCondition {
+            table,
+            label,
+            scope,
+            predicate,
+            unknown_permitted,
+        } => {
+            let mut fragment = TableSchema::default();
+            fragment.row_conditions.push(RowCondition {
+                label: label.clone(),
+                scope: scope.clone(),
+                predicate: predicate.clone(),
+                unknown_permitted: *unknown_permitted,
+            });
+            (table, fragment)
+        }
         ProverFact::ForeignKey {
             table,
             columns,

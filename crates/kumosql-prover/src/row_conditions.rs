@@ -156,7 +156,8 @@ impl RowCondition {
     fn parts(&self) -> Result<(Option<Expr>, Expr), RowConditionError> {
         let scope = match &self.scope {
             Some(text) => {
-                let e = kumosql_sql::parse_expr(text).map_err(|_| RowConditionError::Parse("scope"))?;
+                let e =
+                    kumosql_sql::parse_expr(text).map_err(|_| RowConditionError::Parse("scope"))?;
                 check_fragment(&e, "scope")?;
                 Some(e)
             }
@@ -419,7 +420,10 @@ fn error_free(e: &Expr, division: bool) -> bool {
         Expr::UnaryOp {
             op: UnaryOperator::Minus,
             expr,
-        } => matches!(expr.unnested(), Expr::Literal(Literal::Int(_) | Literal::Float(_))),
+        } => matches!(
+            expr.unnested(),
+            Expr::Literal(Literal::Int(_) | Literal::Float(_))
+        ),
         Expr::BinaryOp { left, op, right } => match op {
             BinaryOperator::And
             | BinaryOperator::Or
@@ -566,7 +570,7 @@ pub(crate) struct PairProof {
 /// The types a value expression can take, by what its result positions (the arms of `CASE`,
 /// `IF` and `COALESCE`, or the expression itself) are made of: a column's declared type (or the
 /// column itself when it is undeclared), `FLOAT64`/`NUMERIC`/... for a literal of that kind, `BOOL` for
-/// a predicate. An `INT64` literal and `NULL` take the type of what they sit beside, so they only
+/// a predicate. An integer or string literal and `NULL` coerce to the type of what they sit beside, so they only
 /// count when nothing else is there.
 ///
 /// Dropping an unreachable arm must not change the type a query returns: `CASE WHEN dead THEN 2.5
@@ -577,11 +581,13 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
         e: &Expr,
         facts: &PredicateFacts,
         out: &mut std::collections::BTreeSet<String>,
-        int_literal: &mut bool,
+        loose: &mut std::collections::BTreeSet<String>,
     ) -> Option<()> {
         match e.unnested() {
             Expr::Literal(Literal::Null) => {}
-            Expr::Literal(Literal::Int(_)) => *int_literal = true,
+            Expr::Literal(Literal::Int(_)) => {
+                loose.insert("INT64".into());
+            }
             Expr::Literal(Literal::Float(_)) => {
                 out.insert("FLOAT64".into());
             }
@@ -592,7 +598,7 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
                 out.insert("BIGNUMERIC".into());
             }
             Expr::Literal(Literal::String(_)) => {
-                out.insert("STRING".into());
+                loose.insert("STRING".into());
             }
             Expr::Literal(Literal::Bool(_)) => {
                 out.insert("BOOL".into());
@@ -620,16 +626,16 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
                 ..
             } => {
                 for b in branches {
-                    go(&b.result, facts, out, int_literal)?;
+                    go(&b.result, facts, out, loose)?;
                 }
                 if let Some(x) = else_result {
-                    go(x, facts, out, int_literal)?;
+                    go(x, facts, out, loose)?;
                 }
             }
             Expr::Function(f) if matches!(f.upper_name().as_str(), "IF") && f.args.len() == 3 => {
                 for a in &f.args[1..] {
                     match a {
-                        FunctionArg::Expr(x) => go(x, facts, out, int_literal)?,
+                        FunctionArg::Expr(x) => go(x, facts, out, loose)?,
                         _ => return None,
                     }
                 }
@@ -637,7 +643,7 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
             Expr::Function(f) if matches!(f.upper_name().as_str(), "COALESCE" | "IFNULL") => {
                 for a in &f.args {
                     match a {
-                        FunctionArg::Expr(x) => go(x, facts, out, int_literal)?,
+                        FunctionArg::Expr(x) => go(x, facts, out, loose)?,
                         _ => return None,
                     }
                 }
@@ -675,16 +681,16 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
             Expr::UnaryOp {
                 op: UnaryOperator::Minus,
                 expr,
-            } => go(expr, facts, out, int_literal)?,
+            } => go(expr, facts, out, loose)?,
             _ => return None,
         }
         Some(())
     }
     let mut out = std::collections::BTreeSet::new();
-    let mut int_literal = false;
-    go(e, facts, &mut out, &mut int_literal)?;
-    if out.is_empty() && int_literal {
-        out.insert("INT64".into());
+    let mut loose = std::collections::BTreeSet::new();
+    go(e, facts, &mut out, &mut loose)?;
+    if out.is_empty() {
+        out = loose;
     }
     Some(out)
 }
@@ -731,6 +737,12 @@ pub(crate) fn prove_pair(
             }
         }
     }
+    // conditions that no row can satisfy together make every claim about a row hold vacuously:
+    // such a proof says nothing, so it is not offered (inconsistent contracts are refused
+    // earlier, at admission; this guards direct schema use)
+    if vacuous(&keep) {
+        return None;
+    }
     let mut final_facts = facts.clone();
     final_facts.row_axioms = keep.clone();
     let notes = attempt(a, b, is_filter, &final_facts)?;
@@ -743,6 +755,53 @@ pub(crate) fn prove_pair(
         }
     }
     Some(PairProof { premises, notes })
+}
+
+/// Whether the declared conditions among `axioms` cannot all hold of one row.
+fn vacuous(axioms: &[RowAxiom]) -> bool {
+    let declared: Vec<RowAxiom> = axioms
+        .iter()
+        .filter(|a| a.label.is_some())
+        .cloned()
+        .collect();
+    if declared.is_empty() {
+        return false;
+    }
+    let mut probe: Option<Expr> = None;
+    for axiom in &declared {
+        let mut exprs: Vec<&Expr> = vec![&axiom.predicate];
+        exprs.extend(axiom.scope.as_ref());
+        exprs.extend(axiom.present_when.as_ref());
+        for e in exprs {
+            crate::util::visit_shallow(e, &mut |x| {
+                if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                    // `x IS NULL OR x IS NOT NULL` is TRUE in every row and mentions the column
+                    let both = Expr::binary(
+                        Expr::IsNull {
+                            expr: Box::new(x.clone()),
+                            negated: false,
+                        },
+                        BinaryOperator::Or,
+                        Expr::IsNull {
+                            expr: Box::new(x.clone()),
+                            negated: true,
+                        },
+                    );
+                    probe = Some(match probe.take() {
+                        Some(p) => Expr::binary(p, BinaryOperator::And, both),
+                        None => both,
+                    });
+                }
+            });
+        }
+    }
+    let Some(probe) = probe else { return false };
+    let facts = PredicateFacts {
+        row_axioms: declared,
+        ..PredicateFacts::default()
+    };
+    // "never TRUE" of a tautology holds only when no row satisfies the axioms
+    never_true(&probe, &facts).holds()
 }
 
 /// Whether a select-list expression may be compared value by value: no aggregate, window call
@@ -811,8 +870,8 @@ mod tests {
 
     #[test]
     fn check_sql_matches_the_reading() {
-        let strict = RowCondition::new("c", Some("status = 'paid'"), "paid_at IS NOT NULL")
-            .expect("valid");
+        let strict =
+            RowCondition::new("c", Some("status = 'paid'"), "paid_at IS NOT NULL").expect("valid");
         assert_eq!(
             strict.check_sql("sales.orders"),
             "SELECT 1 AS violation FROM `sales.orders` WHERE (status = 'paid') AND (paid_at IS NOT NULL) IS NOT TRUE"
@@ -854,15 +913,33 @@ mod tests {
             "o.paid_at IS NOT NULL",
             false,
         )]);
-        let guarded = p("CASE WHEN o.status = 'paid' THEN COALESCE(o.paid_at, 0) ELSE o.paid_at END");
+        let guarded =
+            p("CASE WHEN o.status = 'paid' THEN COALESCE(o.paid_at, 0) ELSE o.paid_at END");
         let plain = p("o.paid_at");
         let proof = prove_pair(&guarded, &plain, false, &facts).expect("the arm is in scope");
         assert_eq!(proof.premises.len(), 1);
         // outside the scope the premise says nothing
         let unscoped = p("COALESCE(o.paid_at, 0)");
         assert!(prove_pair(&unscoped, &plain, false, &facts).is_none());
-        let other = p("CASE WHEN o.status = 'refunded' THEN COALESCE(o.paid_at, 0) ELSE o.paid_at END");
+        let other =
+            p("CASE WHEN o.status = 'refunded' THEN COALESCE(o.paid_at, 0) ELSE o.paid_at END");
         assert!(prove_pair(&other, &plain, false, &facts).is_none());
+    }
+
+    #[test]
+    fn conditions_no_row_can_satisfy_together_are_vacuous() {
+        let low = axiom("low", None, "t.amount < 0", false);
+        let high = axiom("high", None, "t.amount > 10", false);
+        assert!(vacuous(&[low.clone(), high.clone()]));
+        assert!(!vacuous(std::slice::from_ref(&low)));
+        // scoped conditions on different rows do not contradict each other
+        let a = axiom("a", Some("t.s = 'x'"), "t.amount < 0", false);
+        let b = axiom("b", Some("t.s = 'y'"), "t.amount > 10", false);
+        assert!(!vacuous(&[a, b]));
+        // a structural WHERE clause is not a declared condition
+        let mut where_false = axiom("w", None, "FALSE", false);
+        where_false.label = None;
+        assert!(!vacuous(&[low, where_false]));
     }
 
     #[test]
@@ -871,13 +948,8 @@ mod tests {
             axiom("range", None, "t.x >= 0", false),
             axiom("enum", None, "t.y IN ('a', 'b')", false),
         ]);
-        let proof = prove_pair(
-            &p("t.x >= 0 AND t.x IS NOT NULL"),
-            &p("TRUE"),
-            true,
-            &facts,
-        )
-        .expect("range implies it");
+        let proof = prove_pair(&p("t.x >= 0 AND t.x IS NOT NULL"), &p("TRUE"), true, &facts)
+            .expect("range implies it");
         assert_eq!(proof.premises.len(), 1);
         assert!(proof.premises[0].contains("range"));
     }

@@ -303,7 +303,8 @@ fn scoped_facts_are_carried_never_widened() {
         Fact::functional_dependency("customers", ["id"], ["name"])
             .build()
             .unwrap(),
-        Fact::row_predicate("orders", Predicate::ge(col("amount"), lit(0)))
+        // a column name the prover does not read (a backtick) cannot become a row condition
+        Fact::row_predicate("orders", Predicate::ge(col("am`ount"), lit(0)))
             .build()
             .unwrap(),
         Fact::custom("acme/x").build().unwrap(),
@@ -486,4 +487,128 @@ fn explanations_come_from_the_admission_report() {
     let id = set.contracts()[0].fact.id();
     let text = b.admission().explain(set.graph(), &id).unwrap().render();
     assert!(text.contains("test#0"), "{text}");
+}
+
+// ------------------------------------------------------------------ row conditions (#64)
+
+mod row_conditions {
+    use super::*;
+    use kumosql_prover::{prove_equivalent_smt, SmtOptions, SmtStatus};
+
+    fn proves(schema: &ProverSchema, a: &str, b: &str) -> kumosql_prover::SmtEquivalenceResult {
+        let opts = SmtOptions {
+            schema: Some(schema),
+            counterexamples: false,
+            conditional: false,
+            ..SmtOptions::default()
+        };
+        prove_equivalent_smt(a, b, &opts)
+    }
+
+    fn paid_has_paid_at() -> Fact {
+        Fact::row_predicate("orders", Predicate::is_not_null(col("paid_at")))
+            .filter(Predicate::eq(col("status"), lit("paid")))
+            .build()
+            .unwrap()
+    }
+
+    const ABSORBED: &str = "SELECT id FROM orders WHERE status = 'paid' AND paid_at IS NOT NULL";
+    const PLAIN: &str = "SELECT id FROM orders WHERE status = 'paid'";
+
+    #[test]
+    fn an_admitted_row_predicate_reaches_the_prover_with_its_scope_and_reading() {
+        let set = declared([paid_has_paid_at()]);
+        let b = bridge(&set, SelectionPolicy::contractual());
+        assert!(b.carried().is_empty(), "{:?}", b.carried());
+        assert_eq!(b.converted().len(), 1);
+        let (schema, report) = b.to_schema();
+        assert_eq!(report.applied.len(), 1);
+        let c = &schema.tables["orders"].row_conditions[0];
+        assert_eq!(c.scope.as_deref(), Some("(`status` = 'paid')"));
+        assert!(c.predicate.contains("paid_at"), "{}", c.predicate);
+        assert!(!c.unknown_permitted);
+        // the proof lists the condition (and the contract's own assumption is in the notes)
+        let r = proves(&schema, ABSORBED, PLAIN);
+        assert_eq!(r.status, SmtStatus::Proven, "{:?}", r.diagnostics);
+        assert!(r.assumptions.iter().any(|a| a.contains("row condition")));
+        assert!(!b.notes(&report).assumptions.is_empty());
+    }
+
+    #[test]
+    fn without_the_contract_nothing_is_proven() {
+        let mut empty = ProverSchema::new();
+        empty.add_table(
+            "orders",
+            kumosql_prover::TableSchema::new(["id", "status", "paid_at"]),
+        );
+        assert_ne!(proves(&empty, ABSORBED, PLAIN).status, SmtStatus::Proven);
+    }
+
+    #[test]
+    fn a_disabled_or_hypothetical_contract_gives_the_prover_nothing() {
+        let mut set = ContractSet::named("t");
+        set.add(Contract::declared(paid_has_paid_at()).disabled())
+            .unwrap();
+        let b = bridge(&set, SelectionPolicy::contractual());
+        assert!(b.converted().is_empty());
+        assert_ne!(
+            proves(&b.to_schema().0, ABSORBED, PLAIN).status,
+            SmtStatus::Proven
+        );
+        let mut set = ContractSet::named("t");
+        set.add(Contract::hypothesis(paid_has_paid_at())).unwrap();
+        let b = bridge(&set, SelectionPolicy::contractual());
+        assert!(b.converted().is_empty());
+        assert_ne!(
+            proves(&b.to_schema().0, ABSORBED, PLAIN).status,
+            SmtStatus::Proven
+        );
+    }
+
+    #[test]
+    fn a_check_that_permits_unknown_stays_a_check_that_permits_unknown() {
+        let fact = Fact::row_predicate("orders", Predicate::ge(col("amount"), lit(0)))
+            .unknown_permitted()
+            .build()
+            .unwrap();
+        let b = bridge(&declared([fact]), SelectionPolicy::contractual());
+        let (schema, _) = b.to_schema();
+        assert!(schema.tables["orders"].row_conditions[0].unknown_permitted);
+        // NULL amounts still pass the check: the filter is not removed
+        assert_ne!(
+            proves(
+                &schema,
+                "SELECT id FROM orders WHERE amount >= 0",
+                "SELECT id FROM orders"
+            )
+            .status,
+            SmtStatus::Proven
+        );
+        assert_eq!(
+            proves(
+                &schema,
+                "SELECT id FROM orders WHERE amount < 0",
+                "SELECT id FROM orders WHERE FALSE"
+            )
+            .status,
+            SmtStatus::Proven
+        );
+    }
+
+    #[test]
+    fn string_literals_survive_the_conversion() {
+        let fact = Fact::row_predicate("orders", Predicate::eq(col("note"), lit("it's a \\ path")))
+            .build()
+            .unwrap();
+        let b = bridge(&declared([fact]), SelectionPolicy::contractual());
+        assert_eq!(b.converted().len(), 1, "{:?}", b.carried());
+        let c = &b.to_schema().0.tables["orders"].row_conditions[0];
+        // quote and backslash are escaped in the SQL text, and the prover accepts it
+        assert!(
+            c.predicate.contains("it\\'s a \\\\ path"),
+            "{}",
+            c.predicate
+        );
+        assert!(kumosql_prover::RowCondition::new("c", None, &c.predicate).is_ok());
+    }
 }

@@ -111,8 +111,9 @@ The caller chooses the policy; there is no default. Under every policy a failed 
 | non-null | `not_null` | every row is in scope |
 | unique | `unique_keys` | every row is in scope **and** matching is `null_safe` (a schema key treats `NULL`s as equal; SQL `UNIQUE` lets `NULL` keys repeat) |
 | inclusion | `foreign_keys` | child **and** parent are unfiltered; `sql` matching (the schema's key is `MATCH SIMPLE`) or the stronger `null_safe` |
+| row predicate | `row_conditions` (scope, predicate, `unknown_permitted`) | the prover can read it: columns and literals, comparisons, `IS NULL`, `IN`, `NOT`/`AND`/`OR`. Scope and UNKNOWN handling are kept; see [Row conditions in proofs](row-conditions.md) |
 
-A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child, a filtered parent, a non-null-safe unique key, functional dependencies, row predicates and custom facts are **carried**, not converted.
+A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child, a filtered parent, a non-null-safe unique key, functional dependencies, row predicates the prover cannot read and custom facts are **carried**, not converted.
 
 ### Tables
 
@@ -132,5 +133,5 @@ The pipeline's own facts (assertions, declarations, schema snapshot) enter as be
 * Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.
 * A manifest's `observations` and `origin` are its author's statements. The bridge trusts them exactly as far as the policy does; nothing here runs a check. Produce evidence with your own checks.
 * Implication between facts: a scoped fact never substitutes for an unscoped one and a stronger check never covers a weaker claim. A contract is used only when exactly its own fact is admitted.
-* Facts the schema cannot express (scoped facts, functional dependencies, row predicates, SQL-matching keys) are carried but not yet used by any prover rule.
+* Facts the schema cannot express (scoped inclusions and keys, functional dependencies, SQL-matching keys, custom kinds) are carried but not yet used by any prover rule. Row predicates are used: [Row conditions in proofs](row-conditions.md).
 * Consistency checking is the bounded one described in [facts.md](facts.md).
