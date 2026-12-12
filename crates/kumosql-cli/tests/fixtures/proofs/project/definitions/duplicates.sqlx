@@ -1,0 +1,2 @@
+config { type: "assertion" }
+SELECT id FROM ${ref("orders")} GROUP BY id HAVING COUNT(*) > 1

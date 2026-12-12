@@ -6,7 +6,7 @@
 | --- | --- |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -16,6 +16,8 @@
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
+| `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
 
 ## Inline queries
@@ -81,7 +83,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms` (columns of declared tables, so `SELECT *` expands), and `serve` (column types of base tables and the target). The other analysis commands, `actions`, `malloy`, and `containment`, accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report.
 
 ## The envelope
 
@@ -183,9 +185,13 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 {"schema":"kumosql/containment/v1","kumosql_version":"0.3.0","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
+### Facts, proofs and checks
+
+The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
 ### `kumosql schema <command>`
 
-Prints the JSON Schema for `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, or `error` exactly as shipped.
+Prints the JSON Schema for the selected command or `error` exactly as shipped.
 
 ## Schema versioning
 

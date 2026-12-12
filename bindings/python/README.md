@@ -80,6 +80,9 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
+| `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
+| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
+| `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
 `schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes any name listed in `kumosql.COMMANDS`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
