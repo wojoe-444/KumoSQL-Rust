@@ -3,12 +3,17 @@ name: Auto-merge
 # Enables GitHub auto-merge on pull requests opened by the repository owner.
 # GitHub still waits for every required check and review before merging.
 #
-# Security: this workflow runs on `pull_request_target` with a write token, so
-# it never checks out or executes pull request code, and it passes event data
-# to the shell only through environment variables.
+# Security: this workflow deliberately uses `pull_request`, not
+# `pull_request_target`. GitHub blocks `pull_request_target` by default in
+# public repositories, which ended every run as a `startup_failure` with no
+# jobs. The job `if` below only admits same-repository pull requests opened by
+# the owner, so the write token never reaches fork code (GitHub gives fork
+# pull requests a read-only token regardless). The workflow never checks out or
+# executes pull request code, and it passes event data to the shell only
+# through environment variables.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types:
       - opened

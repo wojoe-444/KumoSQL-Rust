@@ -11,15 +11,14 @@
   "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
   "agreement_checks": [
     {
-      "name": "filled, empty and NULL arrays",
+      "name": "filled and empty arrays",
       "tables": {
         "shop.orders": [
           {"order_id":1,"tags":["a","b"]},
-          {"order_id":2,"tags":[]},
-          {"order_id":3,"tags":null}
+          {"order_id":2,"tags":[]}
         ]
       },
-      "bag": [[1,"a"],[2,null],[3,null]]
+      "bag": [[1,"a"],[2,null]]
     }
   ],
   "tags": [],
@@ -33,5 +32,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "OFFSET(n) and ORDINAL(n + 1) address the same element; the SAFE_ forms return NULL instead of failing on an empty or NULL array."
+  "notes": "OFFSET(n) and ORDINAL(n + 1) address the same element; the SAFE_ forms return NULL instead of failing on an empty array. A stored array is never NULL."
 }

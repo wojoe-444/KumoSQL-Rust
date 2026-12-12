@@ -395,7 +395,7 @@ impl FactGraph {
 
     /// Premises before conclusions; ties by id. Complete only for acyclic graphs (which every
     /// constructed graph is).
-    fn topological_order(&self) -> Vec<FactId> {
+    pub(crate) fn topological_order(&self) -> Vec<FactId> {
         let mut waiting: BTreeMap<&FactId, usize> = BTreeMap::new();
         let mut dependents: BTreeMap<&FactId, Vec<&FactId>> = BTreeMap::new();
         for (id, node) in &self.nodes {

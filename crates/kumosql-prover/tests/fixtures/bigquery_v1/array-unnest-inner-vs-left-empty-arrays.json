@@ -13,12 +13,11 @@
     "tables": {
       "shop.orders": [
         {"order_id":1,"tags":["a","b"]},
-        {"order_id":2,"tags":[]},
-        {"order_id":3,"tags":null}
+        {"order_id":2,"tags":[]}
       ]
     },
     "left_bag": [[1,"a"],[1,"b"]],
-    "right_bag": [[1,"a"],[1,"b"],[2,null],[3,null]]
+    "right_bag": [[1,"a"],[1,"b"],[2,null]]
   },
   "tags": [],
   "provenance": {
@@ -31,5 +30,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "The LEFT JOIN keeps orders whose array is empty or NULL, with a NULL element."
+  "notes": "The LEFT JOIN keeps orders whose array is empty, with a NULL element. A stored array is never NULL."
 }

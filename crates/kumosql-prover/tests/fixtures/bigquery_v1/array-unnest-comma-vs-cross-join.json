@@ -11,16 +11,15 @@
   "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
   "agreement_checks": [
     {
-      "name": "empty and NULL arrays produce no rows",
+      "name": "an empty array produces no rows",
       "tables": {
         "shop.orders": [
           {"order_id":1,"tags":["a","b"]},
           {"order_id":2,"tags":[]},
-          {"order_id":3,"tags":null},
-          {"order_id":4,"tags":["a"]}
+          {"order_id":3,"tags":["a"]}
         ]
       },
-      "bag": [[1,"a"],[1,"b"],[4,"a"]]
+      "bag": [[1,"a"],[1,"b"],[3,"a"]]
     },
     {"name":"empty input","tables":{},"bag":[]}
   ],
@@ -35,5 +34,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "The comma is a CROSS JOIN. An empty array and a NULL array both unnest to zero rows."
+  "notes": "The comma is a CROSS JOIN. An empty array unnests to zero rows. A stored array is never NULL."
 }

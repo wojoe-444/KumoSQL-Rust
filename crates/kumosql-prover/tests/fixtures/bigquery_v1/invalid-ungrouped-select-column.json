@@ -4,8 +4,8 @@
   "family": "grouping",
   "split": "held_out",
   "expected": "invalid",
-  "weakest_mode": "schema",
-  "mode_verdicts": {"sql":"unknown","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"invalid","schema":"invalid","project":"invalid","contracts":"invalid"},
   "left_sql": "SELECT customer_id, amount FROM shop.orders GROUP BY customer_id",
   "right_sql": "SELECT customer_id, SUM(amount) AS amount FROM shop.orders GROUP BY customer_id",
   "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","amount":"INT64"}},
@@ -22,5 +22,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "amount is neither a grouping key nor inside an aggregate."
+  "notes": "amount is neither a grouping key nor inside an aggregate, so the left query fails analysis. SQL alone is enough: if shop.orders has an amount column it is ungrouped, and if it does not the name is unresolved, so the query is rejected either way and no column type or table definition is needed."
 }

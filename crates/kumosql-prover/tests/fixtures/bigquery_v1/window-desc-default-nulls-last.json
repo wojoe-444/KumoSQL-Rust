@@ -7,7 +7,7 @@
   "weakest_mode": "sql",
   "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
   "left_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC, order_id) = 1",
-  "right_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC NULLS LAST, order_id) = 1",
+  "right_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount IS NULL, amount DESC, order_id) = 1",
   "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
   "agreement_checks": [
     {
@@ -32,12 +32,12 @@
   "provenance": {
     "source": "original",
     "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
-    "technique": "BigQuery NULL ordering default"
+    "technique": "BigQuery NULL ordering default, spelled out without NULLS LAST"
   },
   "review": {
     "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "In BigQuery NULL is the smallest value: ASC puts NULLs first and DESC puts them last by default, so NULLS LAST is the default for DESC. (PostgreSQL has the opposite default.)"
+  "notes": "In BigQuery NULL is the smallest value: ASC puts NULLs first and DESC puts them last by default, so DESC already places NULLs last, exactly as the explicit leading sort key amount IS NULL (FALSE before TRUE) does. The window ORDER BY grammar in the BigQuery documentation has no NULLS FIRST or NULLS LAST modifier, so the explicit form is written with IS NULL. (PostgreSQL has the opposite default.)"
 }

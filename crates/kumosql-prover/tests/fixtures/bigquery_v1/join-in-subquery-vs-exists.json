@@ -37,5 +37,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "Inside WHERE an unknown IN result is rejected just like a false one, so IN and EXISTS agree even when NULLs are present. The same pair differs once negated (see join-not-in-vs-not-exists-null)."
+  "notes": "Inside WHERE an unknown IN result is rejected just like a false one, so IN and EXISTS agree even when NULLs are present. The pair is not interchangeable once negated, where NOT IN and NOT EXISTS treat NULLs differently."
 }
