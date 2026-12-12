@@ -1,5 +1,6 @@
 use kumosql_sql::parser::{
-    parse_query_strict, parse_script, parse_statement_strict, parse_statements_strict,
+    parse_query_plain, parse_query_strict, parse_script, parse_statement_strict,
+    parse_statements_strict,
 };
 use kumosql_sql::sqlx::{content_sentinel, mask_sqlx};
 use kumosql_sql::{
@@ -103,6 +104,18 @@ fn multi_statement_and_errors_keep_offsets_after_masks() {
             SqlError::Lex { line: 6, .. } | SqlError::Parse { line: 6, .. }
         ));
     }
+}
+
+#[test]
+fn plain_query_round_trips_literal_templates_without_authorizing_execution() {
+    let sql = "SELECT '${name}' AS label, '${unfinished' AS text";
+    let query = parse_query_plain(sql).unwrap();
+    let printed = query_to_sql(&query);
+    assert!(printed.contains("${name}") && printed.contains("${unfinished"));
+    assert_eq!(parse_query_plain(&printed).unwrap(), query);
+    assert!(parse_query_strict(sql).is_err());
+    assert!(parse_query_plain("SELECT * FROM ${self()}").is_err());
+    assert!(parse_query_plain("SELECT 1; SELECT 2").is_err());
 }
 
 #[test]

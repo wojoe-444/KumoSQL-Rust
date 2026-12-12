@@ -72,8 +72,19 @@ pub fn parse_script(sql: &str) -> Result<ParsedScript> {
 /// This does not check whether the statements are read-only.
 pub fn parse_statements_strict(sql: &str) -> Result<Vec<Statement>> {
     sqlx_input::ensure_compiled(sql)?;
+    plain_statements(sql)
+}
+
+fn plain_statements(sql: &str) -> Result<Vec<Statement>> {
     let tokens = tokenize(sql)?;
     Ok(Parser::new(sql, tokens).parse_statement_list()?.0)
+}
+
+/// Parse one GoogleSQL query without interpreting SQLX syntax. Use this for
+/// plain SQL round trips where template-like text in a literal must survive.
+/// For execution, use [`parse_query_strict`] to reject unresolved placeholders.
+pub fn parse_query_plain(sql: &str) -> Result<Query> {
+    as_query(sql, one_statement(sql, plain_statements(sql)?)?)
 }
 
 /// [`parse_statements_strict`] requiring exactly one statement.

@@ -14,6 +14,7 @@
 
 use kumosql_sql::ast::{BinaryOperator, Expr, Query};
 use kumosql_sql::error::line_column;
+use kumosql_sql::parser::parse_query_plain;
 use kumosql_sql::sqlx::mask_sqlx_with_spans;
 use kumosql_sql::{looks_like_sqlx, parse_query_with_spans, split_sqlx_sections, SqlError};
 
@@ -90,7 +91,7 @@ fn check_with(query: &Query, describe: impl Fn(&Expr) -> String) -> ParseCheck {
         }
     });
     let printed = kumosql_sql::printer::query_to_sql_compact(query);
-    match kumosql_sql::parse_query(&printed) {
+    match parse_query_plain(&printed) {
         Ok(again) if again == *query => {}
         Ok(_) => out
             .misreads
@@ -106,7 +107,7 @@ fn check_with(query: &Query, describe: impl Fn(&Expr) -> String) -> ParseCheck {
 pub fn check_sql(sql: &str) -> ParseCheck {
     // Try SQL first so block-like text and template syntax in ordinary SQL literals
     // and comments retain their original meaning.
-    let result = match kumosql_sql::parse_query(sql) {
+    let result = match parse_query_plain(sql) {
         Ok(query) => return check(&query),
         Err(_) if looks_like_sqlx(sql.trim_start_matches('\u{feff}')) => check_sqlx(sql),
         Err(error) => Err(error),
