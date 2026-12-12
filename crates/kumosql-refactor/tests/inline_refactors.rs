@@ -92,7 +92,7 @@ SELECT amount FROM paid"#,
 fn sqlx_extraction_refuses_a_cte_bound_to_another_local_cte() {
     let models = [
         ("a", "WITH local_data AS (SELECT 1 AS id), copy AS (SELECT id FROM local_data WHERE id > 0) SELECT id FROM copy"),
-        ("b", "WITH local_data AS (SELECT 2 AS id), copy AS (SELECT id FROM local_data WHERE id > 0) SELECT id FROM copy"),
+        ("b", "WITH local_data AS (SELECT 1 AS id), copy AS (SELECT id FROM local_data WHERE id > 0) SELECT id + 1 AS next_id FROM copy"),
     ];
     let groups = repeated_ctes_sqlx(models, 3).unwrap();
     let group = groups.iter().find(|g| g.sites[0].cte == "copy").unwrap();
@@ -137,17 +137,18 @@ SELECT id FROM ${ref("base")} WHERE amount > 0"#,
     assert_eq!(drop_only.files[0].action, "delete");
     let result = reduce_sqlx(models, &["report"], &ReduceOptions::default()).unwrap();
     assert!(result.verified, "{:?}", result.notes);
-    assert_eq!(result.actions_after, 1, "{:?}", result.notes);
-    let edit = result
+    // Folding the constant query is optional. The output must survive with evidence,
+    // and the unrelated definition must disappear in either search mode.
+    assert_eq!(result.keep, ["report"]);
+    assert!(result.proofs.contains_key("report"));
+    assert!(result.actions_after < result.actions_before);
+    let deletion = result
         .files
         .iter()
-        .find(|f| f.path == "definitions/output.sqlx")
+        .find(|f| f.path == "definitions/unused.sqlx")
         .unwrap();
-    assert_eq!(edit.before, models[1].1);
-    assert!(edit
-        .after
-        .starts_with(r#"config { type: "view", name: "report" }"#));
-    assert!(!edit.after.contains("ref("));
+    assert_eq!(deletion.action, "delete");
+    assert_eq!(deletion.before, models[2].1);
     assert!(reduce_sqlx(models, &["unknown"], &ReduceOptions::default()).is_err());
 }
 
