@@ -10,6 +10,8 @@ use crate::source_map::{Hint, ItemRec, Recorder};
 use crate::token::{is_reserved_keyword, tokenize, Punct, Span, Token, TokenKind};
 use serde::{Deserialize, Serialize};
 
+mod sqlx_input;
+
 const MAX_DEPTH: usize = 200;
 
 /// What a significant token turned out to be, as the parser read it. Used by the formatter to
@@ -29,7 +31,8 @@ pub enum TokenRole {
 #[derive(Debug, Clone)]
 pub struct ParsedScript {
     pub statements: Vec<Statement>,
-    /// The significant tokens.
+    /// Significant source tokens. A SQLX interpolation occupies its original range, even
+    /// when the parser supplied a clause keyword to interpret it.
     pub tokens: Vec<Token>,
     /// The role of each significant token.
     pub roles: Vec<TokenRole>,
@@ -38,15 +41,24 @@ pub struct ParsedScript {
 }
 
 /// Parse every statement of `sql` (separated by semicolons; a trailing one is optional).
+/// For SQLX this analyzes the SQL body only. See [`parse_script`].
 pub fn parse_statements(sql: &str) -> Result<Vec<Statement>> {
     Ok(parse_script(sql)?.statements)
 }
 
 /// Parse `sql` keeping its tokens, their roles and each statement's span.
+///
+/// Dataform blocks are skipped and interpolations become opaque, content-derived identifiers
+/// in the AST. No JavaScript runs. Spans always index the input, including any SQLX blocks.
+/// Printed analysis trees can contain placeholders. Use [`parse_statements_strict`] on
+/// compiled SQL before execution.
 pub fn parse_script(sql: &str) -> Result<ParsedScript> {
-    let tokens = tokenize(sql)?;
+    let tokens = sqlx_input::tokens(sql, tokenize)?;
     let mut parser = Parser::new(sql, tokens);
     let (statements, spans) = parser.parse_statement_list()?;
+    if sql.contains("${") {
+        sqlx_input::restore_tokens(sql, &mut parser.tokens, &mut parser.roles);
+    }
     Ok(ParsedScript {
         statements,
         roles: parser.roles,
@@ -55,9 +67,31 @@ pub fn parse_script(sql: &str) -> Result<ParsedScript> {
     })
 }
 
+/// Parse compiled GoogleSQL without SQLX preprocessing. Reject unresolved templates
+/// and SQLX placeholders, including ones in quoted names or literals.
+/// This does not check whether the statements are read-only.
+pub fn parse_statements_strict(sql: &str) -> Result<Vec<Statement>> {
+    sqlx_input::ensure_compiled(sql)?;
+    let tokens = tokenize(sql)?;
+    Ok(Parser::new(sql, tokens).parse_statement_list()?.0)
+}
+
+/// [`parse_statements_strict`] requiring exactly one statement.
+pub fn parse_statement_strict(sql: &str) -> Result<Statement> {
+    one_statement(sql, parse_statements_strict(sql)?)
+}
+
+/// [`parse_statement_strict`] requiring a query.
+pub fn parse_query_strict(sql: &str) -> Result<Query> {
+    as_query(sql, parse_statement_strict(sql)?)
+}
+
 /// Parse exactly one statement.
 pub fn parse_statement(sql: &str) -> Result<Statement> {
-    let mut statements = parse_statements(sql)?;
+    one_statement(sql, parse_statements(sql)?)
+}
+
+fn one_statement(sql: &str, mut statements: Vec<Statement>) -> Result<Statement> {
     match statements.len() {
         1 => Ok(statements.remove(0)),
         0 => Err(SqlError::parse(
@@ -74,8 +108,13 @@ pub fn parse_statement(sql: &str) -> Result<Statement> {
 }
 
 /// Parse exactly one query (a trailing semicolon is allowed).
+/// SQLX is accepted for analysis as in [`parse_script`].
 pub fn parse_query(sql: &str) -> Result<Query> {
-    match parse_statement(sql)? {
+    as_query(sql, parse_statement(sql)?)
+}
+
+fn as_query(sql: &str, statement: Statement) -> Result<Query> {
+    match statement {
         Statement::Query(q) => Ok(*q),
         _ => Err(SqlError::parse(
             sql,
@@ -98,7 +137,7 @@ pub fn parse_query(sql: &str) -> Result<Query> {
 ///
 /// Queries BigQuery accepts parse exactly as with [`parse_statements`].
 pub fn parse_statements_extended(sql: &str) -> Result<Vec<Statement>> {
-    let tokens = crate::token::tokenize_extended(sql)?;
+    let tokens = sqlx_input::tokens(sql, crate::token::tokenize_extended)?;
     let mut parser = Parser::new(sql, tokens).with_extended_syntax();
     Ok(parser.parse_statement_list()?.0)
 }
@@ -118,7 +157,7 @@ pub fn parse_query_extended(sql: &str) -> Result<Query> {
 
 /// Parse one expression.
 pub fn parse_expr(sql: &str) -> Result<Expr> {
-    let tokens = tokenize(sql)?;
+    let tokens = sqlx_input::tokens(sql, tokenize)?;
     let mut parser = Parser::new(sql, tokens);
     let expr = parser.parse_expr()?;
     parser.expect_end()?;
@@ -4424,24 +4463,15 @@ fn describe(token: &Token) -> String {
 
 /// [`parse_statement`] that also records source spans (see [`crate::source_map`]).
 pub(crate) fn parse_statement_recorded(sql: &str) -> Result<(Statement, Recorder)> {
-    let tokens = tokenize(sql)?;
+    let tokens = sqlx_input::tokens(sql, tokenize)?;
     let mut parser = Parser::new(sql, tokens).with_recorder();
-    let (mut statements, _) = parser.parse_statement_list()?;
-    let whole = Span::new(0, sql.len());
-    let statement = match statements.len() {
-        1 => statements.remove(0),
-        0 => return Err(SqlError::parse(sql, whole, "expected a statement")),
-        n => {
-            let message = format!("expected one statement, found {n}");
-            return Err(SqlError::parse(sql, whole, message));
-        }
-    };
+    let statement = one_statement(sql, parser.parse_statement_list()?.0)?;
     Ok((statement, parser.take_recorder()))
 }
 
 /// [`parse_expr`] that also records source spans (see [`crate::source_map`]).
 pub(crate) fn parse_expr_recorded(sql: &str) -> Result<(Expr, Recorder)> {
-    let tokens = tokenize(sql)?;
+    let tokens = sqlx_input::tokens(sql, tokenize)?;
     let mut parser = Parser::new(sql, tokens).with_recorder();
     let expr = parser.parse_expr()?;
     parser.expect_end()?;

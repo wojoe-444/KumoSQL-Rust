@@ -78,7 +78,7 @@ impl TableFunction {
     /// The function a `CREATE [TEMP] TABLE FUNCTION` statement defines, with its name. `ANY TYPE` and `TABLE`
     /// parameters are declined.
     pub fn from_sql(sql: &str) -> Result<(String, TableFunction), EvalFailure> {
-        let statement = kumosql_sql::parse_statement(sql)
+        let statement = kumosql_sql::parser::parse_statement_strict(sql)
             .map_err(|e| unsup(format!("the table function does not parse here: {e}")))?;
         let kumosql_sql::Statement::CreateTableFunction(def) = statement else {
             return Err(unsup("not a CREATE TABLE FUNCTION statement"));

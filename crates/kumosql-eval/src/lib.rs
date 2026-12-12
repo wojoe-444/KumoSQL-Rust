@@ -61,7 +61,7 @@ pub fn evaluate(
     db: &Database,
     options: &EvalOptions,
 ) -> Result<EvalResult, EvalFailure> {
-    let statement = kumosql_sql::parse_statement(sql)
+    let statement = kumosql_sql::parser::parse_statement_strict(sql)
         .map_err(|e| unsup(format!("the query does not parse here: {e}")))?;
     evaluate_statement(&statement, db, options)
 }

@@ -102,7 +102,8 @@ impl DuckDbExecutor {
 
     /// The DuckDB text of generated GoogleSQL.
     fn translate(&self, sql: &str) -> Result<String, ProfileError> {
-        let statement = kumosql_sql::parse_statement(sql)
+        // This tree is rendered and executed, so it must contain only concrete SQL.
+        let statement = kumosql_sql::parser::parse_statement_strict(sql)
             .map_err(|e| invalid(format!("the generated query does not parse: {e}")))?;
         kumosql_duckdb::translate_generated(&statement).map_err(|what| {
             invalid(format!(
