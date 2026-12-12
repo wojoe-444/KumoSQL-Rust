@@ -1,12 +1,12 @@
-//! Offline checks of the BigQuery analyst fixture set `crates/kumosql-prover/tests/fixtures/bigquery_v1`.
+//! Offline checks of the BigQuery analyst fixture set `tests/fixtures/bigquery_v1` of this crate.
 //!
 //! The fixtures are expected answers written by hand (see that directory's `README.md`). This file
-//! re-derives every database-backed claim with the pure-Rust reference evaluator of this crate, which
-//! does not depend on the prover, so the expected bags are checked independently of the engine under
+//! re-derives every database-backed claim with the pure-Rust reference evaluator `kumosql-eval` (a
+//! dev-dependency of this crate), which does not depend on the prover, so the expected bags are checked independently of the engine under
 //! test. It also pins the structure of the set: formats, the four input modes, the coverage matrix and
 //! the held-out partition. Nothing here touches a warehouse or the network.
 //!
-//! Run it with `cargo test -p kumosql-eval --test bigquery_analyst_fixtures`.
+//! Run it with `cargo test -p kumosql-prover --test bigquery_analyst_fixtures`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -107,7 +107,7 @@ struct Fixture {
 // ------------------------------------------------------------------------------------------------
 
 fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kumosql-prover/tests/fixtures/bigquery_v1")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bigquery_v1")
 }
 
 fn load() -> Vec<Fixture> {
@@ -260,6 +260,21 @@ fn build_db(f: &Fixture, tables: &Tables) -> Result<Database, String> {
                 return Err(format!(
                     "{table}: row keys {keys:?} differ from the schema {want:?}"
                 ));
+            }
+            // BigQuery stores a NULL array as an empty array and rejects NULL array elements, so
+            // a database holding either cannot exist and must not serve as a witness or agreement.
+            for (c, ty) in &cols {
+                if matches!(ty, EvalType::Array(_)) {
+                    match &obj[c] {
+                        J::Null => {
+                            return Err(format!("{table}.{c}: a stored ARRAY is never NULL"))
+                        }
+                        J::Array(items) if items.iter().any(J::is_null) => {
+                            return Err(format!("{table}.{c}: a stored ARRAY has no NULL element"))
+                        }
+                        _ => {}
+                    }
+                }
             }
             let row = cols
                 .iter()
@@ -502,10 +517,12 @@ fn every_fixture_is_well_formed() {
                     "{id}: unknown must carry an unknown_reason"
                 );
                 assert!(
-                    !f.nondeterministic_sides.is_empty()
-                        || !f.settling_facts.is_empty()
-                        || !f.inexact_sides.is_empty(),
-                    "{id}: unknown must name nondeterministic or inexact sides, or the settling facts"
+                    !f.nondeterministic_sides.is_empty() || !f.inexact_sides.is_empty(),
+                    "{id}: unknown must name nondeterministic or inexact sides"
+                );
+                assert!(
+                    f.settling_facts.is_empty(),
+                    "{id}: an unknown pair has no settling facts; undeclared facts make a pair different"
                 );
             }
             _ => unreachable!(),
@@ -546,7 +563,7 @@ fn coverage_matrix_and_held_out_partition() {
         );
     }
     assert!(count(&|f| f.expected == "unknown" && !f.nondeterministic_sides.is_empty()) >= 2);
-    assert!(count(&|f| f.expected == "unknown" && !f.settling_facts.is_empty()) >= 1);
+    assert!(count(&|f| f.expected == "different" && !f.settling_facts.is_empty()) >= 1);
     for verdict in ["invalid", "unknown"] {
         assert!(
             count(&|f| f.expected == verdict && f.split == "held_out") >= 1,
@@ -611,6 +628,7 @@ fn coverage_matrix_and_held_out_partition() {
         "fanout-grouped-dimension-cte-left-join",
         "fanout-upstream-model-grouped-dimension",
         "fanout-declared-unique-key-left-join",
+        "fanout-undeclared-unique-key-left-join",
         "fanout-collated-comparison-defeats-binary-grouped-key",
     ] {
         assert!(ids.contains(id), "missing orders fanout fixture {id}");
@@ -869,11 +887,16 @@ fn nondeterministic_unknowns_are_flagged_by_the_reference_evaluator() {
 }
 
 #[test]
-fn unknown_with_settling_facts_is_a_conditional_equivalence() {
+fn settling_facts_flip_a_different_pair_to_equivalent() {
     // The settling fact must really be the one that flips the pair: it holds on the agreement
-    // database and fails on the witness.
+    // databases and fails on the witness.
     let fixtures = load();
     for f in fixtures.iter().filter(|f| !f.settling_facts.is_empty()) {
+        assert_eq!(
+            f.expected, "different",
+            "{}: settling_facts belong to a different pair",
+            f.id
+        );
         let settling: Vec<Contract> = f
             .settling_facts
             .iter()
@@ -946,4 +969,43 @@ fn summary_by_family_and_verdict() {
         eprintln!("{family:9} {split:12} {expected:10} {n}");
     }
     assert_eq!(table.values().sum::<usize>(), fixtures.len());
+}
+
+#[test]
+fn development_cases_never_name_held_out_cases() {
+    // A development file that mentions a held-out id would reveal part of the held-out set.
+    let fixtures = load();
+    let held: Vec<&str> = fixtures
+        .iter()
+        .filter(|f| f.split == "held_out")
+        .map(|f| f.id.as_str())
+        .collect();
+    for f in fixtures.iter().filter(|f| f.split == "development") {
+        let text = fs::read_to_string(fixture_dir().join(format!("{}.json", f.id))).unwrap();
+        for id in &held {
+            assert!(
+                !text.contains(id),
+                "{}: a development case must not name the held-out case {id}",
+                f.id
+            );
+        }
+    }
+}
+
+#[test]
+fn window_order_by_has_no_null_ordering_modifier() {
+    // The documented window specification is `ORDER BY expression [ASC | DESC]`; NULLS FIRST and
+    // NULLS LAST belong to the query-level ORDER BY only.
+    let over_nulls =
+        regex::Regex::new(r"(?is)\bover\s*\((?:[^()]|\([^()]*\))*\bnulls\s+(?:first|last)\b")
+            .unwrap();
+    for f in load() {
+        for sql in [&f.left_sql, &f.right_sql] {
+            assert!(
+                !over_nulls.is_match(sql),
+                "{}: NULLS FIRST/LAST inside OVER (...) is not BigQuery syntax: {sql}",
+                f.id
+            );
+        }
+    }
 }

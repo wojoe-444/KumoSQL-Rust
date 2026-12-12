@@ -1257,9 +1257,11 @@ dependencies = [
 name = "kumosql-prover"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "hex",
  "indexmap",
  "kumosql-core",
+ "kumosql-eval",
  "kumosql-sql",
  "rand 0.8.8",
  "regex",
