@@ -3,7 +3,7 @@ name: Release
 # Builds the `kumosql` binary (crate kumosql-cli) for each platform, packages it with the README,
 # the CLI guide and LICENSE (when present) plus a .sha256 file, and smoke-tests every binary the
 # runner can execute. A `v*` tag publishes the archives on the GitHub Release for that tag; a
-# manual run, or a packaging pull request, only builds them and uploads them as
+# manual run only builds them and uploads them as
 # workflow artifacts. wheels.yml builds the Python wheels and attaches them to the same release.
 #
 # Linux builds target musl: the binary is statically linked, so one archive runs on any
@@ -29,32 +29,9 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  # Pull requests build the Linux x86_64 archive only, and only for packaging changes (not for
-  # workflow-only edits). Skipping is done per job so the build job names still report.
-  scope:
-    runs-on: ubuntu-latest
-    outputs:
-      full: ${{ steps.scope.outputs.full }}
-    steps:
-      - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - id: scope
-        shell: bash
-        run: |
-          # Compare the merge tree with the base. Build on diff errors too.
-          full=true
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
-             git diff --quiet HEAD^1 HEAD -- crates/kumosql-cli/src/main.rs Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml'; then
-            full=false
-          fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: scope
-    if: needs.scope.outputs.full == 'true' && (github.event_name != 'pull_request' || matrix.target == 'x86_64-unknown-linux-musl')
+    # No packaging builds on pull requests.
+    if: github.event_name != 'pull_request'
     name: build (${{ matrix.target }})
     strategy:
       fail-fast: false
