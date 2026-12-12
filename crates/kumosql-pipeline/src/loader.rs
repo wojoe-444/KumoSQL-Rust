@@ -333,7 +333,9 @@ struct Project<'a> {
     ddl_schema: SourceSchema,
     computed_identities: bool,
     incomplete_js: bool,
-    reads_output: Vec<(String, Target)>,
+    /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
+    /// Config dependencies only order execution, so they are not here.
+    reads_output: Vec<(String, Target, &'static str)>,
     _files: std::marker::PhantomData<&'a ()>,
 }
 
@@ -552,6 +554,8 @@ impl Project<'_> {
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
         let mut declared_dependencies: Vec<Target> = Vec::new();
+        // ref() and resolve() read a table's output. A config dependency only orders execution.
+        let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
         let mut render_variants = |text: &str, allow_incremental: bool| {
             let full = render(text, &resolver, &asset.target, false);
             let incremental = (allow_incremental && full.has_incremental)
@@ -560,6 +564,16 @@ impl Project<'_> {
                 for target in &rendered.refs {
                     if !dependencies.contains(target) {
                         dependencies.push(target.clone());
+                    }
+                }
+                let reads = rendered
+                    .refs
+                    .iter()
+                    .map(|t| (t, "ref"))
+                    .chain(rendered.resolved.iter().map(|t| (t, "resolve")));
+                for (target, function) in reads {
+                    if !output_reads.iter().any(|(t, _)| t == target) {
+                        output_reads.push((target.clone(), function));
                     }
                 }
                 for problem in &rendered.problems {
@@ -648,8 +662,8 @@ impl Project<'_> {
         for (code, message) in problems {
             self.diag(key.clone(), &code, message);
         }
-        for dependency in &dependencies {
-            self.reads_output.push((key.clone(), dependency.clone()));
+        for (target, function) in output_reads {
+            self.reads_output.push((key.clone(), target, function));
         }
         let mask_body = |body: &str| {
             if asset.kind == ModelKind::Operations && body.contains("---") {
@@ -1223,11 +1237,11 @@ fn build(
         project.second_step(asset);
     }
     let reads = std::mem::take(&mut project.reads_output);
-    for (reader, target) in reads {
+    for (reader, target, function) in reads {
         if let Some(operation) = project.models.get(&target.key()) {
             if operation.kind == ModelKind::Operations && !operation.has_output {
                 let message = format!(
-                    "ref() names the operations action {:?}, which has no output (hasOutput), so Dataform rejects the project",
+                    "{function}() names the operations action {:?}, which has no output (hasOutput), so Dataform rejects the project",
                     target.name
                 );
                 project.diag(reader, "ref_to_operation_without_output", message);

@@ -217,6 +217,83 @@ fn operation_project(model: &str) -> Pipeline {
     load_from_files(&files, None).unwrap()
 }
 
+/// A dependency only orders execution. ref() and resolve() read output, so they need it.
+#[test]
+fn operations_without_output_allow_ordering_but_not_reads() {
+    let load = |delta: &str, model: &str| {
+        let files = [
+            (
+                "workflow_settings.yaml".into(),
+                "defaultProject: p\ndefaultDataset: d\ndefaultLocation: US\n".into(),
+            ),
+            ("definitions/delta.sqlx".into(), delta.into()),
+            ("definitions/m.sqlx".into(), model.into()),
+        ]
+        .into();
+        load_from_files(&files, None).unwrap()
+    };
+    let no_output = "config {type:'operations'}\nSELECT 1 AS id";
+    let with_output =
+        "config {type:'operations', hasOutput: true}\nCREATE TABLE ${self()} AS SELECT 1 AS id";
+    let cases = [
+        (
+            r#"config {type:"view", dependencies:["delta"]}
+SELECT 1 AS id"#,
+            true,
+            None,
+        ),
+        (
+            r#"config {type:"view"}
+SELECT * FROM ${resolve("delta")}"#,
+            false,
+            Some("resolve()"),
+        ),
+        (
+            r#"config {type:"view"}
+SELECT * FROM ${ref("delta")}"#,
+            true,
+            Some("ref()"),
+        ),
+        (
+            r#"config {type:"incremental"}
+pre_operations {
+  ${when(incremental(), `DELETE FROM ${self()} WHERE id IN (SELECT id FROM ${resolve("delta")})`, "")}
+}
+SELECT 1 AS id"#,
+            false,
+            Some("resolve()"),
+        ),
+    ];
+    for (model, edge, error) in cases {
+        let p = load(no_output, model);
+        let deps: Vec<String> = p.models["p.d.m"]
+            .dependencies
+            .iter()
+            .map(Target::key)
+            .collect();
+        assert_eq!(deps.contains(&"p.d.delta".to_string()), edge, "{model}");
+        let codes: Vec<(&str, &str)> = p
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.message.as_str()))
+            .collect();
+        match error {
+            None => assert!(p.diagnostics.is_empty(), "{model}: {codes:?}"),
+            Some(function) => {
+                assert_eq!(codes.len(), 1, "{model}: {codes:?}");
+                assert_eq!(codes[0].0, "ref_to_operation_without_output");
+                assert!(codes[0].1.starts_with(function), "{codes:?}");
+                assert_eq!(p.diagnostics[0].model, "p.d.m");
+            }
+        }
+        // The control: an operation with output may be read and ordered alike.
+        let p = load(with_output, model);
+        assert!(p.diagnostics.is_empty(), "{model}: {:?}", p.diagnostics);
+        let deps = &p.models["p.d.m"].dependencies;
+        assert_eq!(deps.iter().any(|t| t.key() == "p.d.delta"), edge);
+    }
+}
+
 #[test]
 fn incremental_pre_operations_keep_both_branches_without_a_query_condition() {
     let p = operation_project(
