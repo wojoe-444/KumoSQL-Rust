@@ -130,7 +130,7 @@ Explanations contain fact descriptions, evidence labels and structural text, nev
 
 `kumosql_facts::propagation` carries facts through query structure. It is **independent of project loading**: a query is described as data (`Step`: `Project`, `Filter`, `Group`, `Union`, `Join`, `Opaque`, naming relations, column maps and predicates), so this crate never reads SQL, a project or a catalog. The bridge that turns parsed queries and lineage into steps lives in `kumosql_pipeline::fact_propagation` (`plan_query`, `plan_pipeline`, `propagate_pipeline`).
 
-Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a derived fact inherits the assumptions of its exact premises, and `lost_without` / `explain` give the premise path. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `join_fanout`, `join_may_drop_rows`, `join_null_extension`, `join_input_absent`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
+Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`. Use `lost_without` and `explain` to inspect structural dependencies. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `join_fanout`, `join_may_drop_rows`, `join_null_extension`, `join_input_absent`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
 
 | Step | Carried | Dropped or weakened |
 |---|---|---|
@@ -142,6 +142,21 @@ Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a 
 | Opaque (incremental models, `INTERSECT`/`EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, recursive CTEs, unresolved lineage) | nothing | everything |
 
 The driver orders steps by the relations they read, skips cycles and relations with several producers (`SkippedStep`), and still runs steps downstream of them. Soundness is tested against the reference evaluator on random executed plans (`tests/propagation_soundness.rs`, including tests that show the harness catches an unsound rule) and against the #55 fixture corpus (`kumosql-pipeline/tests/fact_propagation_fixtures.rs`).
+
+### Admission with a trusted plan
+
+`FactGraph::supported` describes structural reachability. Plain `admit` cannot establish cross-relation transfers or premise-free filter guarantees. To replay a subset of the table above, supply the current resolved plan independently of the recorded report.
+
+```rust
+let trace = Propagator::new().run(&plan, &mut graph);
+let decisions = trace.admit_with_plan(&plan, &graph, &evidence, policy, &ctx);
+```
+
+The caller vouches for relation identities, resolved columns, types and the plan's correspondence to the actual query. Keep the plan and predicates local. The report stores a versioned SHA-256 digest of the entire serialized plan. Changing even an unrelated step invalidates replay. Missing fingerprints, cycles and duplicate producers disable replay. The digest detects stale input and provides no authentication. Replay separately checks the scheduled step, exact graph edge, scopes, column bindings, matching semantics and conclusion. Unsupported edges receive no extra authority. Independent support can still qualify.
+
+Replay carries all-row uniqueness and non-null facts through complete filters without deduplication and projections containing only direct bindings with unique output names. It can establish the exact TRUE filter predicate and non-nullness from strict comparisons or explicit IS NOT NULL in positive conjunctions. A filter guarantee needs a matching recorded edge. Evidence stays on its original fact. Admission rechecks policy, failures and conflicts, and carries each surviving path's assumptions. Use `authorizes` for unconditional decisions.
+
+This is a bounded precursor to #106. It excludes scoped transfers, expression projections, partial filters, grouping, unions, joins, dependencies and inclusions. It does not bind SQL, schema or comparison options outside the plan. Rebuild the trusted plan after those change. Bump the replay digest domain on rule corrections and regenerate reports. Serialized decisions are for inspection only. Rerun admission for each new context.
 
 ### Joins
 

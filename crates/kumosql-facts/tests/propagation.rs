@@ -1175,13 +1175,14 @@ fn a_model_reading_itself_and_a_doubly_produced_relation_are_skipped() {
 fn derived_facts_inherit_assumptions_and_can_be_lost() {
     let key = unique("raw", &["id"]);
     let mut g = graph_with([key.clone()]);
-    run(
-        &mut g,
-        vec![
-            FilterStep::where_clause("raw", "f", Predicate::gt(col("id"), lit(0))).into(),
-            ProjectStep::new("f", "stg").column("k", "id").into(),
-        ],
-    );
+    let plan = PropagationPlan::new()
+        .with_step(FilterStep::where_clause(
+            "raw",
+            "f",
+            Predicate::gt(col("id"), lit(0)),
+        ))
+        .with_step(ProjectStep::new("f", "stg").column("k", "id"));
+    let trace = Propagator::new().run(&plan, &mut g);
     let end = unique("stg", &["k"]);
     assert!(holds(&g, &end));
     assert!(g.lost_without(&[key.id()]).unwrap().contains(&end.id()));
@@ -1198,7 +1199,16 @@ fn derived_facts_inherit_assumptions_and_can_be_lost() {
     evidence
         .attach_to(&key, Evidence::declared("contracts/raw.yml"))
         .unwrap();
-    let report = admit(
+    let plain = admit(
+        &g,
+        &evidence,
+        SelectionPolicy::contractual(),
+        &AdmissionContext::new(),
+    );
+    assert!(!plain.admitted().contains(&end.id()));
+    assert!(!plain.authorizes(&step_fact.id()));
+    let report = trace.admit_with_plan(
+        &plan,
         &g,
         &evidence,
         SelectionPolicy::contractual(),
@@ -1209,6 +1219,23 @@ fn derived_facts_inherit_assumptions_and_can_be_lost() {
         .is_some_and(|d| d.status == Status::Admitted));
     assert!(!report.authorizes(&end.id()));
     assert!(report.authorizes(&step_fact.id()));
+    assert_eq!(report.conditions(&end.id()), report.conditions(&key.id()));
+    assert!(report
+        .explain(&g, &end.id())
+        .unwrap()
+        .steps
+        .iter()
+        .flat_map(|step| &step.derivations)
+        .all(|d| d.admitted));
+    let strict = trace.admit_with_plan(
+        &plan,
+        &g,
+        &evidence,
+        SelectionPolicy::strict(),
+        &AdmissionContext::new(),
+    );
+    assert!(!strict.admitted().contains(&end.id()));
+    assert!(strict.authorizes(&step_fact.id()));
 }
 
 #[test]

@@ -1,0 +1,309 @@
+//! Replay checks the current plan and graph even if the report was fabricated.
+use kumosql_facts::propagation::*;
+use kumosql_facts::*;
+
+fn nn(rel: &str, name: &str) -> Fact {
+    Fact::not_null(rel, name).build().unwrap()
+}
+
+fn strict(
+    trace: &PropagationReport,
+    plan: &PropagationPlan,
+    graph: &FactGraph,
+    evidence: &EvidenceTable,
+) -> AdmissionReport {
+    trace.admit_with_plan(
+        plan,
+        graph,
+        evidence,
+        SelectionPolicy::strict(),
+        &AdmissionContext::new(),
+    )
+}
+
+fn enforce(graph: &mut FactGraph, evidence: &mut EvidenceTable, f: Fact) -> FactId {
+    let id = graph.assume(f).unwrap();
+    evidence
+        .attach(id.clone(), Evidence::warehouse_enforced("source"))
+        .unwrap();
+    id
+}
+
+#[test]
+fn replay_binds_plan_graph_and_filter_semantics() {
+    let plan = PropagationPlan::new()
+        .with_step(FilterStep::where_clause(
+            "t",
+            "f",
+            Predicate::gt(col("x"), lit(0)),
+        ))
+        .with_step(ProjectStep::new("f", "u").column("k", "x"));
+    let mut g = FactGraph::new();
+    let e = EvidenceTable::new();
+    let trace = Propagator::new().run(&plan, &mut g);
+    let mut trace: PropagationReport =
+        serde_json::from_slice(&serde_json::to_vec(&trace).unwrap()).unwrap();
+    let g: FactGraph = serde_json::from_slice(&serde_json::to_vec(&g).unwrap()).unwrap();
+    let k = nn("u", "k").id();
+    assert!(strict(&trace, &plan, &g, &e).authorizes(&k));
+    let mut changed = plan.clone();
+    changed.steps[0] = FilterStep::where_clause("t", "f", Predicate::gt(col("x"), lit(1))).into();
+    assert!(!strict(&trace, &changed, &g, &e).authorizes(&k));
+    let mut altered = FactGraph::new();
+    let x = altered
+        .derive(nn("f", "x"), "filter/where_not_null", [])
+        .unwrap();
+    altered
+        .derive(nn("u", "k"), "project/not_null", [])
+        .unwrap();
+    assert!(!strict(&trace, &plan, &altered, &e).authorizes(&k));
+    altered
+        .derive(nn("u", "k"), "project/not_null", [x])
+        .unwrap();
+    assert!(strict(&trace, &plan, &altered, &e).authorizes(&k));
+
+    // Even a freshly recomputed digest cannot make a NULL-accepting filter strict.
+    changed.steps[0] =
+        FilterStep::where_clause("t", "f", Predicate::distinct(col("x"), lit(1))).into();
+    trace.plan_fingerprint = Propagator::new()
+        .run(&changed, &mut FactGraph::new())
+        .plan_fingerprint;
+    assert!(!strict(&trace, &changed, &g, &e).authorizes(&k));
+    trace.plan_fingerprint = None;
+    assert!(!strict(&trace, &plan, &g, &e).authorizes(&k));
+}
+
+#[test]
+fn matching_forged_graph_and_report_cannot_promote_unrelated_facts() {
+    for step in [
+        ProjectStep::new("t", "u").column("k", "other"),
+        ProjectStep::new("t", "u").opaque_column("k", "cast", ["x"]),
+        ProjectStep::new("t", "u")
+            .column("k", "x")
+            .column("k", "other"),
+        ProjectStep::new("t", "u").column("k", "x"),
+    ] {
+        let plan = PropagationPlan::new().with_step(step.clone());
+        for (premise, goal, rule) in [
+            (nn("other", "x"), nn("u", "k"), "project/not_null"),
+            (nn("t", "x"), nn("v", "k"), "project/not_null"),
+            (
+                Fact::not_null("t", "x")
+                    .filter(Predicate::is_null(col("y")))
+                    .build()
+                    .unwrap(),
+                nn("u", "k"),
+                "project/not_null",
+            ),
+            (nn("t", "x"), nn("u", "k"), "project/unknown"),
+            (nn("t", "x"), nn("u", "k"), "project/not_null"),
+        ] {
+            let mut g = FactGraph::new();
+            let mut e = EvidenceTable::new();
+            let src = enforce(&mut g, &mut e, premise.clone());
+            let mut trace = Propagator::new().run(&plan, &mut FactGraph::new());
+            let fact = g.derive(goal.clone(), rule, [src.clone()]).unwrap();
+            trace.steps[0].derived.push(DerivationRecord {
+                fact: fact.clone(),
+                rule: rule.into(),
+                premises: vec![src],
+            });
+            assert!(g.supported().contains(&fact));
+            let valid = step == ProjectStep::new("t", "u").column("k", "x")
+                && premise == nn("t", "x")
+                && goal == nn("u", "k")
+                && rule == "project/not_null";
+            assert_eq!(strict(&trace, &plan, &g, &e).authorizes(&fact), valid);
+        }
+    }
+}
+
+#[test]
+fn failure_blocks_exports_but_independent_support_survives() {
+    let plan = PropagationPlan::new()
+        .with_step(ProjectStep::new("t", "u").column("k", "x"))
+        .with_step(ProjectStep::new("u", "v").column("id", "k"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let src = enforce(&mut g, &mut e, nn("t", "x"));
+    let trace = Propagator::new().run(&plan, &mut g);
+    let mid = nn("u", "k").id();
+    let end = nn("v", "id").id();
+    let failed =
+        |id: FactId| Evidence::asserted("check").observed(Observation::failed(id, Timestamp(1)));
+    e.attach(src.clone(), failed(src)).unwrap();
+    assert!(!strict(&trace, &plan, &g, &e).authorizes(&end));
+    enforce(&mut g, &mut e, nn("u", "k"));
+    let report = strict(&trace, &plan, &g, &e);
+    assert!(report.authorizes(&end));
+    assert!(
+        !report
+            .explain(&g, &mid)
+            .unwrap()
+            .steps
+            .last()
+            .unwrap()
+            .derivations[0]
+            .admitted
+    );
+    e.attach(mid.clone(), failed(mid)).unwrap();
+    assert!(!strict(&trace, &plan, &g, &e).authorizes(&end));
+}
+
+#[test]
+fn joint_failure_on_destination_withholds_both_exports() {
+    let plan = PropagationPlan::new()
+        .with_step(ProjectStep::new("t", "u").column("a", "x").column("b", "y"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    for c in ["x", "y"] {
+        enforce(&mut g, &mut e, nn("t", c));
+    }
+    let trace = Propagator::new().run(&plan, &mut g);
+    let both = g
+        .assume(
+            Fact::row_predicate(
+                "u",
+                Predicate::is_not_null(col("a")).and(Predicate::is_not_null(col("b"))),
+            )
+            .build()
+            .unwrap(),
+        )
+        .unwrap();
+    e.attach(
+        both.clone(),
+        Evidence::asserted("check").observed(Observation::failed(both, Timestamp(1))),
+    )
+    .unwrap();
+    let report = strict(&trace, &plan, &g, &e);
+    for c in ["a", "b"] {
+        assert_eq!(
+            report.decision(&nn("u", c).id()).unwrap().status,
+            Status::Withheld
+        );
+    }
+}
+
+#[test]
+fn evidence_stays_at_source_and_conflicts_propagate() {
+    let plan = PropagationPlan::new().with_step(ProjectStep::new("t", "u").column("k", "x"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let src = g.assume(nn("t", "x")).unwrap();
+    e.attach(
+        src.clone(),
+        Evidence::asserted("check").observed(
+            Observation::passed(src.clone(), Timestamp(1)).with_population(Population::NonEmpty),
+        ),
+    )
+    .unwrap();
+    let trace = Propagator::new().run(&plan, &mut g);
+    let end = nn("u", "k").id();
+    let ctx = AdmissionContext::new().at(Timestamp(10));
+    let policy = SelectionPolicy::strict().with_max_observation_age(2);
+    assert!(!trace
+        .admit_with_plan(&plan, &g, &e, policy, &ctx)
+        .authorizes(&end));
+    let r = trace.admit_with_plan(
+        &plan,
+        &g,
+        &e,
+        SelectionPolicy::contractual().with_max_observation_age(2),
+        &ctx,
+    );
+    assert_eq!(r.conditions(&end), r.conditions(&src));
+    assert!(r.conditions(&end).unwrap()[0].assumptions[0]
+        .kinds
+        .contains(&AssumptionKind::StaleObservation));
+    assert!(strict(&trace, &plan, &g, &e).authorizes(&end));
+    assert!(e.records(&end).is_empty());
+    enforce(
+        &mut g,
+        &mut e,
+        Fact::row_predicate("t", Predicate::is_null(col("x")))
+            .build()
+            .unwrap(),
+    );
+    let r = strict(&trace, &plan, &g, &e);
+    assert_eq!(r.decision(&end).unwrap().status, Status::Withheld);
+    assert!(r
+        .decision(&end)
+        .unwrap()
+        .reasons
+        .iter()
+        .any(|reason| reason.code == ReasonCode::Withheld && reason.facts.contains(&src)));
+}
+
+#[test]
+fn unsupported_steps_and_ambiguous_producers_remain_structural() {
+    let filter = FilterStep::where_clause("t", "u", Predicate::is_not_null(col("x")));
+    for plan in [
+        PropagationPlan::new().with_step(filter.clone().incomplete()),
+        PropagationPlan::new().with_step(filter.clone().distinct_over(["x"])),
+        PropagationPlan::new().with_step(GroupStep::new("t", "u").key(GroupKey::column("x", "x"))),
+    ] {
+        let mut g = FactGraph::new();
+        let mut e = EvidenceTable::new();
+        enforce(&mut g, &mut e, nn("t", "x"));
+        let trace = Propagator::new().run(&plan, &mut g);
+        let goal = nn("u", "x").id();
+        assert!(g.supported().contains(&goal));
+        assert!(!strict(&trace, &plan, &g, &e).authorizes(&goal));
+    }
+    let mut g = FactGraph::new();
+    let plan = PropagationPlan::new().with_step(filter.clone());
+    let mut trace = Propagator::new().run(&plan, &mut g);
+    let ambiguous = plan.with_step(filter);
+    trace.plan_fingerprint = Propagator::new().run(&ambiguous, &mut g).plan_fingerprint;
+    assert!(!strict(&trace, &ambiguous, &g, &EvidenceTable::new()).authorizes(&nn("u", "x").id()));
+}
+
+#[test]
+fn composite_keys_require_a_bijection_and_the_same_null_semantics() {
+    let plan = PropagationPlan::new().with_step(
+        ProjectStep::new("t", "u")
+            .column("a", "y")
+            .column("b", "x")
+            .column("c", "x"),
+    );
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let src = enforce(
+        &mut g,
+        &mut e,
+        Fact::unique("t")
+            .columns(["x", "y"])
+            .matching(Matching::Sql)
+            .build()
+            .unwrap(),
+    );
+    let mut trace = Propagator::new().run(&plan, &mut g);
+    let key = |columns: &[&str], matching| {
+        Fact::unique("u")
+            .columns(columns.iter().copied())
+            .matching(matching)
+            .build()
+            .unwrap()
+    };
+    let valid = key(&["a", "b"], Matching::Sql);
+    let invalid = [
+        key(&["a", "b"], Matching::NullSafe),
+        key(&["b", "c"], Matching::Sql),
+        key(&["a"], Matching::Sql),
+    ];
+    for goal in &invalid {
+        let fact = g
+            .derive(goal.clone(), "project/unique", [src.clone()])
+            .unwrap();
+        trace.steps[0].derived.push(DerivationRecord {
+            fact,
+            rule: "project/unique".into(),
+            premises: vec![src.clone()],
+        });
+    }
+    let report = strict(&trace, &plan, &g, &e);
+    assert!(report.authorizes(&valid.id()));
+    for goal in invalid {
+        assert!(!report.authorizes(&goal.id()));
+    }
+}

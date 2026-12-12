@@ -3,8 +3,9 @@
 //! Given facts about the inputs of a query (a key, a non-null column, an inclusion, a row
 //! condition), this module concludes what still holds of its output, and records **every**
 //! conclusion as a derivation (rule name and exact premise ids) in a
-//! [`FactGraph`](crate::FactGraph). Explanations, loss queries (`lost_without`) and inherited
-//! assumptions (`admit`) then work on propagated facts exactly as on given ones.
+//! [`FactGraph`](crate::FactGraph). Explanations and loss queries describe structural support.
+//! For policy decisions use [`PropagationReport::admit_with_plan`] with an independently
+//! trusted plan. Plain [`crate::admit`] cannot check a change of relation.
 //!
 //! # Where this lives
 //!
@@ -47,6 +48,7 @@ mod driver;
 mod join;
 mod nullability;
 mod remap;
+mod replay;
 mod rule;
 mod single;
 mod step;

@@ -297,3 +297,39 @@ fn unresolved_lineage_is_opaque() {
     assert!(plan.notes.contains_key("stg.t"));
     assert!(!holds(&g, &unique("stg.t", &["id"])));
 }
+
+#[test]
+fn replay_uses_the_current_pipeline_plan() {
+    use kumosql_facts::{AdmissionContext, Evidence, EvidenceTable, SelectionPolicy};
+
+    let key = unique("raw.t", &["id"]);
+    let (graph, trace, pipeline) = run(
+        &[("stg.t", "SELECT id AS k FROM raw.t WHERE id > 0")],
+        &[("raw.t", &["id"])],
+        vec![key.clone()],
+    );
+    let mut evidence = EvidenceTable::new();
+    evidence.attach_to(&key, Evidence::declared("key")).unwrap();
+    let replay = |pipeline: &Pipeline| {
+        trace.admit_with_plan(
+            &plan_pipeline(pipeline).plan,
+            &graph,
+            &evidence,
+            SelectionPolicy::contractual(),
+            &AdmissionContext::new(),
+        )
+    };
+    let current = replay(&pipeline);
+    let output = unique("stg.t", &["k"]).id();
+    assert!(current.admitted().contains(&output));
+    assert_eq!(current.conditions(&output), current.conditions(&key.id()));
+    assert!(current.authorizes(&not_null("stg.t", "k").id()));
+
+    let changed = Pipeline::from_queries(
+        [("stg.t", "SELECT id AS k FROM raw.t WHERE id IS NULL")],
+        Some(schema(&[("raw.t", &["id"])])),
+    );
+    let stale = replay(&changed);
+    assert!(!stale.admitted().contains(&output));
+    assert!(!stale.authorizes(&not_null("stg.t", "k").id()));
+}

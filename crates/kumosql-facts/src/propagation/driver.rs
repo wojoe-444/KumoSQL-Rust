@@ -80,6 +80,9 @@ pub struct SkippedStep {
 /// Everything a propagation run did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PropagationReport {
+    /// Versioned digest of the exact plan. Absent on legacy reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_fingerprint: Option<String>,
     /// The steps that ran, in the order they ran.
     pub steps: Vec<StepReport>,
     /// The steps that did not.
@@ -366,6 +369,7 @@ impl Propagator {
         let (order, skipped) = plan.schedule();
         let mut index = RelationIndex::from_graph(graph);
         let mut report = PropagationReport {
+            plan_fingerprint: plan.fingerprint(),
             steps: Vec::with_capacity(order.len()),
             skipped,
         };
