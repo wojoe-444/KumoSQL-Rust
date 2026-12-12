@@ -53,6 +53,75 @@ fn collated_probe_can_match_two_ordinary_keys() {
 const LEFT: &str = "SELECT a.x FROM probes a LEFT JOIN dim b ON a.x = b.k";
 const INNER: &str = "SELECT a.x FROM probes a JOIN dim b ON a.x = b.k";
 
+fn anti_schema(probe: &str, key: &str) -> ProverSchema {
+    ProverSchema::new()
+        .with_table("probes", TableSchema::new(["x"]).with_types([("x", probe)]))
+        .with_table("dim", TableSchema::new(["k"]).with_types([("k", key)]))
+}
+
+#[test]
+fn anti_join_keeps_representative_sensitive_groups() {
+    // A STRING declaration permits und:ci. Å and a + combining ring can share
+    // a group. With probes 1 and 2, either representative leaves one probe
+    // unmatched, while the ungrouped input matches both.
+    for derived in [
+        "SELECT DISTINCT k, 1 AS m FROM dim",
+        "SELECT k, 1 AS m FROM dim GROUP BY k",
+    ] {
+        let schema = anti_schema("INT64", "STRING");
+        let anti = format!("{BASE} LEFT JOIN ({derived}) d ON LENGTH(d.k) = a.x WHERE d.m IS NULL");
+        check(
+            &anti,
+            &format!("{BASE} WHERE NOT EXISTS (SELECT 1 FROM dim WHERE LENGTH(k) = a.x)"),
+            schema.clone(),
+            false,
+        );
+        check(
+            &anti,
+            &format!(
+                "{BASE} WHERE NOT EXISTS (SELECT 1 FROM ({derived}) d WHERE LENGTH(d.k) = a.x)"
+            ),
+            schema,
+            true,
+        );
+    }
+}
+
+#[test]
+fn anti_join_checks_the_whole_match_before_removing_groups() {
+    for derived in ["SELECT DISTINCT k FROM dim", "SELECT k FROM dim GROUP BY k"] {
+        let anti = format!("{BASE} LEFT JOIN ({derived}) d ON a.x = d.k");
+        let raw = format!("{BASE} WHERE NOT EXISTS (SELECT 1 FROM dim WHERE a.x = k");
+        for ty in ["INT64", "STRING"] {
+            check(
+                &format!("{anti} WHERE d.k IS NULL"),
+                &format!("{raw})"),
+                anti_schema(ty, ty),
+                true,
+            );
+        }
+        // 'A' and 'a' can both match the probe. Removing the collation
+        // in the residual distinguishes those spellings.
+        let left = format!("{anti} AND COLLATE(d.k, '') = 'A' WHERE d.k IS NULL");
+        let right = format!("{raw} AND COLLATE(k, '') = 'A')");
+        let opts = ProveOptions {
+            counterexamples: false,
+            ..Default::default()
+        }
+        .with_schema(anti_schema("STRING", "STRING"));
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            let r = prove_equivalent(a, b, &opts);
+            assert_eq!(r.status, EquivalenceStatus::Unknown, "{r:#?}");
+            // A separate retry can remove grouping if dim.k is unique.
+            for c in r.conditions {
+                assert_eq!(c.kind, ConditionKind::Unique);
+                assert_eq!(c.table, "dim");
+                assert_eq!(c.columns, ["k"]);
+            }
+        }
+    }
+}
+
 fn keys(probe: &str, key: &str, unique: bool, required: bool) -> ProverSchema {
     let mut a = TableSchema::new(["x", "f"])
         .with_types([("x", probe), ("f", "FLOAT64")])
