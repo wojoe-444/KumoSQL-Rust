@@ -352,6 +352,32 @@ fn compare_queries_proves_refutes_and_admits_unknown() {
 }
 
 #[test]
+fn check_query_keeps_unkeyed_tables_in_tie_resolution() {
+    let f = fixture();
+    common::write(
+        f.root(),
+        "definitions/sources/other_totals.sqlx",
+        r#"config { type: "declaration", schema: "other", name: "customer_totals" }"#,
+    );
+    let p = project(&f, false);
+    // The qualified reference supplies a grain that the ambiguous bare name cannot use.
+    for (table, tied) in [("customer_totals", true), ("core.customer_totals", false)] {
+        let sql = format!(
+            "WITH known AS (SELECT customer_id FROM acme.core.customer_totals)
+             SELECT customer_id, n FROM {table} ORDER BY customer_id LIMIT 1"
+        );
+        let answer = ask(&p, "check_query", json!({"sql": sql}));
+        assert_eq!(
+            list(&answer, "findings")
+                .iter()
+                .any(|x| x["check"] == "ties"),
+            tied,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn check_query_runs_the_offline_checks() {
     let f = fixture();
     let p = project(&f, true);

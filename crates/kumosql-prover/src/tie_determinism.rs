@@ -66,6 +66,9 @@ impl TieReport {
 }
 
 /// Analyse a query (SQLX interpolations are masked first).
+///
+/// Include every table in `unique_keys`, using an empty list for tables without known
+/// keys. Use [`crate::ProverSchema::unique_key_map`] to preserve the full namespace.
 pub fn check_tie_determinism(
     sql: &str,
     unique_keys: &HashMap<String, Vec<Vec<String>>>,
@@ -92,7 +95,7 @@ pub fn check_tie_determinism(
     }
 }
 
-/// Analyse a parsed query.
+/// Analyse a parsed query with the same complete table map as [`check_tie_determinism`].
 pub fn check_query_ties(q: &Query, unique_keys: &HashMap<String, Vec<Vec<String>>>) -> TieReport {
     let mut a = Analyzer {
         keys: unique_keys

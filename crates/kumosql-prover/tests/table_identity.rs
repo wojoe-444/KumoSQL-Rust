@@ -466,6 +466,54 @@ fn tie_keys() -> std::collections::HashMap<String, Vec<Vec<String>>> {
     [("sales.customers".to_string(), vec![vec!["id".to_string()]])].into()
 }
 
+fn check_ordering(schema: &ProverSchema, table: &str, deterministic: bool) {
+    for sql in [
+        format!("SELECT * FROM (SELECT id, payload FROM {table} ORDER BY id LIMIT 1)"),
+        format!("SELECT payload, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM {table}"),
+    ] {
+        let result = prove_equivalent(&sql, &sql, &options(schema.clone()));
+        assert_eq!(result.proven(), deterministic, "{sql}: {result:#?}");
+        if !deterministic {
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.contains("same_tie_breaking")),
+                "{sql}: {result:#?}"
+            );
+        }
+    }
+}
+
+fn keyed_orders() -> ProverSchema {
+    ProverSchema::new().with_table(
+        "p.sales.orders",
+        TableSchema::new(["id", "payload"]).with_unique_key(["ID"]),
+    )
+}
+
+#[test]
+fn tie_analysis_respects_an_exact_unkeyed_table() {
+    let schema = keyed_orders().with_table("sales.orders", TableSchema::new(["id", "payload"]));
+    check_ordering(&schema, "sales.orders", false);
+    check_ordering(&schema, "p.sales.orders", true);
+}
+
+#[test]
+fn tie_analysis_counts_unkeyed_suffix_candidates() {
+    let schema = keyed_orders().with_table("q.sales.orders", TableSchema::new(["id", "payload"]));
+    check_ordering(&schema, "sales.orders", false);
+    check_ordering(&schema, "p.sales.orders", true);
+}
+
+#[test]
+fn tie_analysis_accepts_only_case_matching_unambiguous_suffixes() {
+    let schema = keyed_orders().with_table("q.sales.Orders", TableSchema::new(["id", "payload"]));
+    check_ordering(&schema, "sales.orders", true);
+    check_ordering(&schema, "sales.Orders", false);
+    check_ordering(&schema, "P.sales.orders", false);
+}
+
 #[test]
 fn tie_analysis_uses_a_key_only_for_the_table_it_was_declared_for() {
     let sql = |table: &str| format!("SELECT id FROM {table} ORDER BY id LIMIT 3");

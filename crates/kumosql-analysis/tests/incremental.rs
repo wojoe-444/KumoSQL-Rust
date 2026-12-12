@@ -190,6 +190,22 @@ fn full_rerun_merge_on_a_growing_key_is_safe() {
 }
 
 #[test]
+fn tie_reasons_resolve_sources_before_using_keys() {
+    let mut m = model("", "");
+    m.full_sql = "SELECT id, v FROM sales.events ORDER BY id LIMIT 1".into();
+    let mut sources = BTreeMap::from([("p.sales.events".into(), events()["events"].clone())]);
+    assert!(tie_reasons(&m, &sources).is_empty());
+    let unkeyed = SourceTable::new(&[("id", "INT64"), ("v", "INT64")]);
+    sources.insert("q.sales.Events".into(), unkeyed.clone());
+    assert!(tie_reasons(&m, &sources).is_empty());
+    sources.insert("q.sales.events".into(), unkeyed.clone());
+    assert!(!tie_reasons(&m, &sources).is_empty());
+    sources.remove("q.sales.events");
+    sources.insert("sales.events".into(), unkeyed);
+    assert!(!tie_reasons(&m, &sources).is_empty());
+}
+
+#[test]
 fn row_order_dependence_is_nondeterministic() {
     let m = parse_incremental_sqlx(
         "config { type: \"incremental\", uniqueKey: [\"v\"] }\nSELECT v, id FROM ${ref(\"events\")}\nQUALIFY ROW_NUMBER() OVER (PARTITION BY v) = 1",

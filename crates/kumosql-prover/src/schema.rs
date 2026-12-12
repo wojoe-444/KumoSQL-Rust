@@ -426,10 +426,11 @@ impl ProverSchema {
     }
 
     /// Unique keys per table, in the shape [`crate::tie_determinism::check_tie_determinism`] takes.
+    /// Tables without keys have an empty list. Their names can be exact matches or make
+    /// a shorter spelling ambiguous, so callers must keep them during name resolution.
     pub fn unique_key_map(&self) -> std::collections::HashMap<String, Vec<Vec<String>>> {
         self.tables
             .iter()
-            .filter(|(_, t)| !t.unique_keys.is_empty())
             .map(|(k, t)| (k.clone(), t.unique_keys.clone()))
             .collect()
     }
