@@ -2404,12 +2404,14 @@ pub fn tie_reasons(
 ) -> Vec<String> {
     let keys: HashMap<String, Vec<Vec<String>>> = sources
         .iter()
-        .filter(|(_, t)| !t.key.is_empty())
         .map(|(n, t)| {
-            (
-                n.to_lowercase(),
-                vec![t.key.iter().map(|k| k.to_lowercase()).collect()],
-            )
+            // An unkeyed source still participates in exact and suffix resolution.
+            let keys = if t.key.is_empty() {
+                Vec::new()
+            } else {
+                vec![t.key.clone()]
+            };
+            (n.clone(), keys)
         })
         .collect();
     let report = kumosql_prover::check_tie_determinism(&model.full_sql, &keys);

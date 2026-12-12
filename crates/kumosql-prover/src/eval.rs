@@ -36,7 +36,8 @@ pub struct Table {
     pub rows: Vec<Vec<Value>>,
 }
 
-/// Tables by lower-cased dotted name.
+/// Tables by dotted name, backticks removed and letter case kept (table names are
+/// case-sensitive).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct Database {
     pub tables: IndexMap<String, Table>,
@@ -52,29 +53,12 @@ impl Database {
             .insert(crate::schema::normalize_table_key(name), table);
     }
 
-    /// The table a name refers to: the exact key, or the one key it is a suffix of.
+    /// The table a name refers to: the table inserted under exactly that name, or the one table
+    /// whose name ends with it (never a table inserted under a shorter name). Case-sensitive.
     pub fn lookup(&self, name: &TableName) -> Option<&Table> {
-        let key = name.key();
-        if let Some(t) = self.tables.get(&key) {
-            return Some(t);
-        }
-        let parts: Vec<&str> = key.split('.').collect();
-        let mut found = None;
-        for (k, t) in &self.tables {
-            let kp: Vec<&str> = k.split('.').collect();
-            let hit = if parts.len() <= kp.len() {
-                kp[kp.len() - parts.len()..] == parts[..]
-            } else {
-                parts[parts.len() - kp.len()..] == kp[..]
-            };
-            if hit {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(t);
-            }
-        }
-        found
+        let key =
+            crate::schema::resolve_among(self.tables.keys().map(String::as_str), &name.dotted())?;
+        self.tables.get(key)
     }
 }
 

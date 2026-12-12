@@ -704,12 +704,14 @@ fn type_findings(p: &Project, draft: &Draft) -> TypeOutcome {
 // ------------------------------------------------------------------ ties
 
 fn tie_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>, Vec<String>) {
-    let mut keys: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    // Resolve against all project tables. Registering a query spelling as a table
+    // would turn a potentially ambiguous suffix into an exact match.
+    let mut keys: HashMap<String, Vec<Vec<String>>> =
+        p.tables().iter().map(|k| (k.clone(), Vec::new())).collect();
     let mut facts = Vec::new();
-    for (spelled, key) in &draft.tables {
+    for (_, key) in &draft.tables {
         let Some(key) = key else { continue };
         if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
-            keys.insert(spelled.clone(), vec![grain.clone()]);
             keys.insert(key.clone(), vec![grain.clone()]);
             facts.push(format!(
                 "{} has one row per ({})",
