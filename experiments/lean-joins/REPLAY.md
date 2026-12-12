@@ -43,6 +43,22 @@ A separate local Rust replay comparison accepted the two originals and rejected
 all 63 mutations. These finite controls do not prove agreement between checkers.
 Rejection can mean unsupported input rather than a false rewrite.
 
+The trial asserts the rejecting stage for each case by name, not only the
+totals. Twelve further digest-only controls sit outside the 63. Each one
+changes a single claimed fingerprint, either before, after or schema, in one
+of two ways: one changed hex digit, or another bound input's correct
+fingerprint. Sources, schema, options and steps stay the valid originals.
+Each control must be rejected twice, independently. The adapter must reject
+the bytes, and Lean must reject the same claim after the original bytes bind.
+The stale-source cases fail the narrow grammar before any fingerprint
+comparison, so before these controls no trial case failed either digest
+guard. Disabling one guard at a time in private scratch copies of the adapter
+(before, after, schema) and of the Lean `bound` check (each field, and all
+three) made the trial fail every time. For each adapter guard, exactly the
+four controls for its fingerprint changed stage. Only the adapter guards are
+also covered by the unit tests. The Rust checker was not run on these twelve
+controls.
+
 ## Trusted boundary and decision
 
 Python checks a fixed grouped join and a narrow two-threshold grammar with
