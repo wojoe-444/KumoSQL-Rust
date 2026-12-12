@@ -64,15 +64,31 @@ pub const CHECKED_BY_USER: &str = "checked by the user";
 pub const CHECKED_BY_QUERY: &str = "checked with a query";
 pub const INFERRED: &str = "inferred from the model's query";
 pub const ENFORCED: &str = "enforced by BigQuery";
+/// A standalone contract whose enforcement the caller authorized
+/// ([`kumosql_contracts::Authorization::trust_enforcement`]). Neither BigQuery nor this server was
+/// asked: the caller vouches that the warehouse enforces it.
+pub const ENFORCEMENT_AUTHORIZED: &str = "enforcement authorized by the caller, not checked here";
+/// A standalone contract whose recorded check result the caller authorized
+/// ([`kumosql_contracts::Authorization::trust_observations`]). This server did not run the check.
+pub const CHECK_AUTHORIZED: &str = "check result authorized by the caller, not run here";
 
 fn status_rank(status: &str) -> u8 {
     match status {
         ENFORCED => 0,
         INFERRED => 1,
         CHECKED_BY_QUERY => 2,
-        CHECKED_BY_USER => 3,
+        CHECKED_BY_USER | ENFORCEMENT_AUTHORIZED | CHECK_AUTHORIZED => 3,
         _ => 4,
     }
+}
+
+/// Statuses that no query or warehouse reading backs here: the answer gives the query that counts
+/// the rows breaking the fact, and says to run it.
+fn needs_check(status: &str) -> bool {
+    matches!(
+        status,
+        NOT_CHECKED | CHECKED_BY_USER | ENFORCEMENT_AUTHORIZED | CHECK_AUTHORIZED
+    )
 }
 
 fn status_note(status: &str) -> Option<&'static str> {
@@ -80,6 +96,8 @@ fn status_note(status: &str) -> Option<&'static str> {
         CHECKED_BY_QUERY => Some("Dataform runs the assertion with the pipeline; its last result is not read here"),
         ENFORCED => Some("a REQUIRED column in the schema snapshot; BigQuery rejects NULLs while the column stays REQUIRED"),
         INFERRED => Some("the model's query groups or deduplicates by these columns, so each value set is one row of a table or view it builds"),
+        ENFORCEMENT_AUTHORIZED => Some("the caller that loaded the contracts vouches that the warehouse enforces this; this server cannot see the warehouse"),
+        CHECK_AUTHORIZED => Some("the caller that loaded the contracts vouches for a recorded passing check; this server did not run it"),
         _ => None,
     }
 }
@@ -217,7 +235,7 @@ impl ProjectFacts {
             "from" => clip(&from.join("; "), 160),
             "status" => status,
         };
-        if status == NOT_CHECKED || status == CHECKED_BY_USER {
+        if needs_check(status) {
             let check = if let Some((child, parent, parent_columns)) = fk {
                 Condition::foreign_key(table, child, parent, parent_columns).check_sql
             } else if kind == "not_null" {
@@ -252,15 +270,24 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
         match proof_pipeline(&p.pipeline, denied.as_deref()) {
             Some((pipeline, withheld)) => {
                 let view = Project::new(pipeline, p.settings.clone()).with_inputs(p.inputs.clone());
-                build_facts(&view, withheld)
+                build_facts(&view, withheld, denied.as_deref())
             }
-            None => build_facts(p, Vec::new()),
+            None => build_facts(p, Vec::new(), denied.as_deref()),
         }
     })
 }
 
-fn build_facts(p: &Project, withheld: Vec<String>) -> ProjectFacts {
+/// `denied` is [`kumosql_refactor::pipeline_equivalence::assertions_denied`]'s answer: when the
+/// project's own facts may not rest a proof under the bridge's policy, no grain (declared,
+/// asserted, from Malloy or docs, `--assume-grain`, or derived from a query that may read one) is
+/// written as a unique key, and under the exploratory policy no snapshot column either. Each is
+/// listed with its origin instead. The schema keeps its tables and columns, and the contracts the
+/// bridge admitted are applied on top as before.
+fn build_facts(p: &Project, withheld: Vec<String>, denied: Option<&str>) -> ProjectFacts {
     {
+        let exploratory = p.inputs.contracts.as_deref().is_some_and(|b| {
+            kumosql_refactor::pipeline_equivalence::policy_name(b) == "exploratory"
+        });
         let mut used_config = 0usize;
         let mut facts = ProjectFacts {
             schema: ProverSchema::new(),
@@ -321,6 +348,15 @@ fn build_facts(p: &Project, withheld: Vec<String>) -> ProjectFacts {
             }
             if let Some(rows) = p.snapshot_columns(key) {
                 for row in rows.iter().filter(|r| r.is_nullable == Some(false)) {
+                    if exploratory {
+                        facts.withheld.push(format!(
+                            "schema snapshot: {}.{} is REQUIRED was not used: {}",
+                            bare(key),
+                            row.column,
+                            denied.unwrap_or_default()
+                        ));
+                        continue;
+                    }
                     not_null.push(row.column.clone());
                     facts.record(
                         &name,
@@ -331,7 +367,24 @@ fn build_facts(p: &Project, withheld: Vec<String>) -> ProjectFacts {
                     );
                 }
             }
-            if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
+            if let Some(why) = denied {
+                if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
+                    let origin = p
+                        .grain_claim(key)
+                        .map(|c| c.origin.clone())
+                        .or_else(|| {
+                            p.profiles()
+                                .get(key)
+                                .and_then(|prof| p.grain_origin(key, &prof.grain))
+                        })
+                        .unwrap_or_else(|| "the project".to_string());
+                    facts.withheld.push(format!(
+                        "grain ({}) of {} ({origin}) was not used: {why}",
+                        grain.join(", "),
+                        bare(key)
+                    ));
+                }
+            } else if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
                 table = table.with_unique_key(grain.iter().map(String::as_str));
                 let derived = p.profiles().get(key).is_some_and(|prof| {
                     prof.grain.known() && prof.grain.status == GrainStatus::Derived
@@ -392,8 +445,10 @@ fn apply_contracts(
             continue;
         };
         let status = match c.support {
-            Support::Enforced => ENFORCED,
-            Support::Verified => CHECKED_BY_USER,
+            // both are claims the caller authorized ([`kumosql_contracts::Authorization`]); this
+            // server neither asked the warehouse nor ran the check, so neither is "enforced by BigQuery"
+            Support::Enforced => ENFORCEMENT_AUTHORIZED,
+            Support::Verified => CHECK_AUTHORIZED,
             Support::Contract | Support::Derived => NOT_CHECKED,
         };
         let labels = if c.labels.is_empty() {
@@ -1214,10 +1269,9 @@ fn equivalent(
     answer.list("assumptions", Listing::new(assumptions));
     contract_assumptions(answer, facts);
     let unchecked = rests.iter().any(|item| {
-        matches!(
-            item.get("status").and_then(J::as_str),
-            Some(NOT_CHECKED) | Some(CHECKED_BY_USER)
-        )
+        item.get("status")
+            .and_then(J::as_str)
+            .is_some_and(needs_check)
     });
     if !rests.is_empty() {
         answer.list("rests_on", Listing::new(rests).keep(1));
@@ -1325,19 +1379,23 @@ fn conditions(
 
 /// What the standalone contracts that fed the proof still assume, in the bridge's own words
 /// ([`kumosql_contracts::ProverBridge::notes`]): a declared fact nobody verified, the fact a
-/// derived one rests on, a fact taken under the exploratory policy. They are listed whole (the
-/// general `assumptions` list is shortened) so that a proof is never read as more settled than
-/// the contracts behind it.
+/// derived one rests on, a claim the caller authorized. They are listed whole (the general
+/// `assumptions` list is shortened) and never cut silently: when the answer has no room for all
+/// of them it says so (`incomplete`), so that a proof is never read as more settled than the
+/// contracts behind it.
 fn contract_assumptions(answer: &mut Answer, facts: &ProjectFacts) {
     if let Some(notes) = facts
         .contracts
         .as_ref()
         .filter(|n| !n.assumptions.is_empty())
     {
-        // never cut below the full list: a proof must not lose one of the assumptions it rests on
-        let lines: Vec<String> = notes.assumptions.iter().map(|a| clip(a, 400)).collect();
-        let keep = lines.len();
-        answer.list("contract_assumptions", Listing::new(lines).keep(keep));
+        // whole and unclipped: a proof must not lose one of the assumptions it rests on, and when
+        // the answer is too small for them it says so (`incomplete`, see `Listing::must_show`)
+        let lines: Vec<String> = notes.assumptions.clone();
+        answer.list(
+            "contract_assumptions",
+            Listing::new(lines).must_show("the contracts the proof rests on"),
+        );
     }
 }
 

@@ -241,25 +241,34 @@ fn same_columns(a: &[String], b: &[String]) -> bool {
     set(a) == set(b)
 }
 
-/// Why the pipeline's own assertion facts may not be given to the prover next to `contracts`, or
-/// `None` when they may. Without a bridge nobody chose a policy and they are used (as before).
-/// Under the strict and snapshot policies only enforced or freshly verified facts may be
-/// premises, and a Dataform assertion is a claim whose last result is not read here, so using it
-/// would bypass the policy. The contractual and exploratory policies admit declared and asserted
-/// facts (the exploratory one never authorizes, which [`pipeline_contract_notes`] says).
+/// Why the pipeline's own facts (a model's Dataform assertions; for `compare_queries` also the
+/// grains and schema-snapshot columns of the project) may not be given to the prover next to
+/// `contracts`, or `None` when they may. Without a bridge nobody chose a policy and they are used
+/// (as before).
+///
+/// Only the contractual policy admits them, as the declared and asserted facts it is for. The
+/// strict and snapshot policies admit only enforced or freshly verified facts, and a Dataform
+/// assertion or a declared grain is a claim whose last result is not read here, so using it would
+/// bypass the policy. The exploratory policy never authorizes a proof (`ProverBridge::apply`
+/// writes nothing under it), so a legacy fact must not authorize one either: it would turn a
+/// suggestion into an ordinary unique key. This is an allow list: a policy added later is denied
+/// until someone decides what it authorizes.
 pub fn assertions_denied(contracts: Option<&kumosql_contracts::ProverBridge>) -> Option<String> {
     let name = policy_name(contracts?);
-    // an allow list: a policy added later is denied until someone decides what it authorizes
     match name.as_str() {
-        "contractual" | "exploratory" => None,
+        "contractual" => None,
+        "exploratory" => Some(
+            "the exploratory policy never authorizes a proof, so no fact of the project is written to the prover's schema under it"
+                .to_owned(),
+        ),
         other => Some(format!(
-            "the {other} policy admits only enforced or verified facts, and a Dataform assertion is neither (its last result is not read)"
+            "the {other} policy admits only enforced or verified facts, and a Dataform assertion or a declared grain is neither (its last result is not read)"
         )),
     }
 }
 
 /// The bridge's policy kind in lower case (`strict`, `contractual`, `snapshot`, `exploratory`).
-fn policy_name(bridge: &kumosql_contracts::ProverBridge) -> String {
+pub fn policy_name(bridge: &kumosql_contracts::ProverBridge) -> String {
     format!("{:?}", bridge.policy().kind).to_lowercase()
 }
 
@@ -493,12 +502,6 @@ pub fn pipeline_contract_notes(
                 a.description
             ));
         }
-    }
-    if config.used > 0 && policy_name(bridge) == "exploratory" {
-        notes.assumptions.push(
-            "the models' own assertions were used under the exploratory policy: suggestions, not established premises"
-                .to_owned(),
-        );
     }
     notes.exclusions.extend(config.withheld.iter().cloned());
     notes

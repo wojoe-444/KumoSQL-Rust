@@ -270,8 +270,7 @@ fn the_strict_and_snapshot_policies_are_not_bypassed_by_a_models_assertion() {
 }
 
 #[test]
-fn the_contractual_policy_admits_a_real_assertion_and_the_exploratory_one_says_it_is_a_suggestion()
-{
+fn the_contractual_policy_admits_a_real_assertion_and_the_exploratory_one_authorizes_nothing() {
     let p = project();
     let contractual = ask(
         &p,
@@ -288,20 +287,25 @@ fn the_contractual_policy_admits_a_real_assertion_and_the_exploratory_one_says_i
         "{:?}",
         contractual.excluded
     );
+    // the exploratory policy writes nothing into a schema (kumosql-contracts), so a Dataform
+    // assertion must not be what turns a suggestion into a proof
     let exploratory = ask(
         &p,
         "asserted_table",
         Some(bridge(SelectionPolicy::exploratory())),
     );
-    assert!(exploratory.proven);
+    assert!(!exploratory.proven);
     assert!(
         exploratory
-            .assumptions
+            .excluded
             .iter()
-            .any(|a| a.contains("exploratory policy")),
+            .any(|e| e.contains("asserted_table") && e.contains("never authorizes a proof")),
         "{:?}",
-        exploratory.assumptions
+        exploratory.excluded
     );
+    let (schema, _) = prover_schema_with_contracts(&p, &bridge(SelectionPolicy::exploratory()));
+    let table = schema.table("p.d.asserted_table").unwrap();
+    assert!(table.unique_keys.is_empty() && table.not_null.is_empty());
 }
 
 #[test]
@@ -443,7 +447,7 @@ fn both_entry_points_agree_on_every_model_and_policy_and_use_the_same_premises()
                 "{name} under {policy}: {body}"
             );
             let expected = matches!(*name, "asserted_table" | "asserted_incremental")
-                && matches!(policy, "no bridge" | "contractual" | "exploratory");
+                && matches!(policy, "no bridge" | "contractual");
             assert_eq!(pipeline_says, expected, "{name} under {policy}");
         }
         // the premises written into the schema are the same
@@ -516,11 +520,18 @@ fn compare_queries_gives_a_disabled_or_maybe_disabled_model_no_assertion() {
 #[test]
 fn compare_queries_follows_the_policy_for_a_models_assertion() {
     let p = project();
-    for policy in [SelectionPolicy::strict(), SelectionPolicy::snapshot()] {
+    for (policy, said) in [
+        (SelectionPolicy::strict(), "only enforced or verified facts"),
+        (
+            SelectionPolicy::snapshot(),
+            "only enforced or verified facts",
+        ),
+        (SelectionPolicy::exploratory(), "never authorizes a proof"),
+    ] {
         let body = compare(&p, "asserted_table", Some(bridge(policy)));
         assert!(!equivalent(&body), "{policy:?}: {body}");
         assert!(
-            listed(&body, "model_facts_not_used").contains("only enforced or verified facts"),
+            listed(&body, "model_facts_not_used").contains(said),
             "{body}"
         );
     }
@@ -699,5 +710,285 @@ fn a_derived_contract_fact_is_never_presented_as_established() {
     assert!(
         rests.contains("derived by a rule this server does not validate"),
         "{rests}"
+    );
+}
+
+// ---------------------------------- grains and snapshot columns follow the policy too
+
+/// `p.d.agg` groups the events by `id`, so its query derives `id` as its grain; `p.raw.events`
+/// has the grain `id` only when the caller assumes it (`--assume-grain`).
+fn grain_pipeline() -> Pipeline {
+    Pipeline::from_queries(
+        [(
+            "p.d.agg",
+            "SELECT id, COUNT(*) AS n FROM p.raw.events GROUP BY id",
+        )],
+        Some(schema()),
+    )
+}
+
+fn grain_project(contracts: Option<Arc<ProverBridge>>) -> Project {
+    let settings = Settings {
+        assume_grain: vec![("p.raw.events".into(), vec!["id".into()])],
+        ..Settings::default()
+    };
+    let inputs = Inputs {
+        contracts,
+        ..Inputs::default()
+    };
+    Project::new(grain_pipeline(), Arc::new(settings)).with_inputs(Arc::new(inputs))
+}
+
+fn distinct_id(project: &Project, table: &str) -> Value {
+    common::ask(
+        project,
+        "compare_queries",
+        json!({
+            "left": format!("SELECT DISTINCT id FROM {table}"),
+            "right": format!("SELECT id FROM {table}"),
+            "max_bytes": 20000,
+        }),
+    )
+}
+
+#[test]
+fn an_assumed_and_a_derived_grain_prove_without_a_bridge_and_under_the_contractual_policy() {
+    for contracts in [None, Some(bridge(SelectionPolicy::contractual()))] {
+        let project = grain_project(contracts);
+        for table in ["p.raw.events", "p.d.agg"] {
+            let body = distinct_id(&project, table);
+            assert!(equivalent(&body), "{table}: {body}");
+        }
+    }
+}
+
+#[test]
+fn a_legacy_grain_never_authorizes_a_proof_under_the_strict_snapshot_or_exploratory_policy() {
+    for (name, policy) in [
+        ("strict", SelectionPolicy::strict()),
+        ("snapshot", SelectionPolicy::snapshot()),
+        ("exploratory", SelectionPolicy::exploratory()),
+    ] {
+        let project = grain_project(Some(bridge(policy)));
+        // `--assume-grain` and a grain the query derives (the key of an aggregation, which a
+        // declared key upstream could also feed)
+        for table in ["p.raw.events", "p.d.agg"] {
+            let body = distinct_id(&project, table);
+            assert!(!equivalent(&body), "{name} {table}: {body}");
+        }
+        // the schema holds no unique key for either table
+        let schema = kumosql_mcp::tools::compare::prover_schema(&project);
+        for table in ["p.raw.events", "p.d.agg"] {
+            let unique = schema.table(table).map(|t| t.unique_keys.clone());
+            assert!(
+                unique.as_ref().is_none_or(|u| u.is_empty()),
+                "{name} {table}: {unique:?}"
+            );
+        }
+        // and the answer says what it left out, with the origin of each
+        let body = distinct_id(&project, "p.raw.events");
+        let left_out = listed(&body, "model_facts_not_used");
+        assert!(
+            left_out.contains("--assume-grain") && left_out.contains("was not used"),
+            "{name}: {body}"
+        );
+    }
+}
+
+#[test]
+fn a_contract_the_caller_enforces_still_proves_what_a_legacy_grain_cannot_under_a_strict_policy() {
+    // positive control: the same pair is proven by a key the bridge admitted
+    let key = Fact::unique("events").columns(["id"]).build().unwrap();
+    let mut set = ContractSet::named("contracts.json");
+    set.add(Contract::warehouse_enforced(key).label("events_pk"))
+        .unwrap();
+    set.authorize(
+        kumosql_contracts::Authorization::none()
+            .trust_enforcement(kumosql_contracts::Target::label("events_pk")),
+    )
+    .unwrap();
+    let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_000));
+    let b = Arc::new(ProverBridge::from_contracts(
+        &set,
+        SelectionPolicy::strict(),
+        &ctx,
+    ));
+    let project = grain_project(Some(b));
+    let body = distinct_id(&project, "p.raw.events");
+    assert!(equivalent(&body), "{body}");
+    // ... and it is labelled for what it is: the caller's word, not BigQuery's
+    let rests = listed(&body, "rests_on");
+    assert!(
+        rests.contains("enforcement authorized by the caller, not checked here"),
+        "{rests}"
+    );
+    assert!(!rests.contains("enforced by BigQuery"), "{rests}");
+    let assumed = listed(&body, "contract_assumptions");
+    assert!(
+        assumed.contains("authorized by the caller; not checked by KumoSQL"),
+        "{assumed}"
+    );
+}
+
+#[test]
+fn an_authorized_check_result_is_not_called_a_check_made_here() {
+    let key = Fact::unique("events").columns(["id"]).build().unwrap();
+    let observed = Timestamp::from_unix_seconds(1_699_999_000);
+    let mut set = ContractSet::named("contracts.json");
+    set.add(
+        Contract::declared(key.clone()).label("events_pk").observed(
+            kumosql_facts::Observation::passed(key.id(), observed)
+                .with_population(kumosql_facts::Population::NonEmpty),
+        ),
+    )
+    .unwrap();
+    set.authorize(kumosql_contracts::Authorization::none().trust_observations(
+        kumosql_contracts::Target::label("events_pk"),
+        Timestamp::from_unix_seconds(1_700_000_000),
+    ))
+    .unwrap();
+    let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_000));
+    let b = Arc::new(ProverBridge::from_contracts(
+        &set,
+        SelectionPolicy::strict(),
+        &ctx,
+    ));
+    let body = distinct_id(&grain_project(Some(b)), "p.raw.events");
+    assert!(equivalent(&body), "{body}");
+    let rests = listed(&body, "rests_on");
+    assert!(
+        rests.contains("check result authorized by the caller, not run here"),
+        "{rests}"
+    );
+    assert!(
+        !rests.contains("checked by the user") && !rests.contains("enforced by BigQuery"),
+        "{rests}"
+    );
+}
+
+// ------------------------------------------- the default answer size loses no premise silently
+
+/// A proof resting on `premises` declared columns, each with an assumption line of its own.
+fn many_premises(premises: usize) -> (Project, String) {
+    let mut s = SourceSchema::new();
+    let mut m = indexmap::IndexMap::new();
+    for i in 0..premises {
+        m.insert(
+            format!("column_with_a_long_descriptive_name_{i}"),
+            "INT64".to_string(),
+        );
+    }
+    m.insert("id".to_string(), "INT64".to_string());
+    s.insert("p.d.wide".to_string(), m);
+    let pipeline = Pipeline::from_queries([("p.d.unused", "SELECT id FROM p.d.wide")], Some(s));
+    let mut set = ContractSet::named("contracts.json");
+    for i in 0..premises {
+        let f = Fact::not_null("wide", format!("column_with_a_long_descriptive_name_{i}"))
+            .build()
+            .unwrap();
+        set.add(Contract::declared(f)).unwrap();
+    }
+    let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_000));
+    let b = Arc::new(ProverBridge::from_contracts(
+        &set,
+        SelectionPolicy::contractual(),
+        &ctx,
+    ));
+    // `a IS NOT NULL` filters nothing only if every column is NOT NULL
+    let conditions: Vec<String> = (0..premises)
+        .map(|i| format!("column_with_a_long_descriptive_name_{i} IS NOT NULL"))
+        .collect();
+    let right = format!("SELECT id FROM p.d.wide WHERE {}", conditions.join(" AND "));
+    (project_of(&pipeline, Some(b)), right)
+}
+
+fn lines_of(body: &Value, field: &str) -> Vec<String> {
+    body[field]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_default_answer_size_never_drops_a_premise_without_saying_so() {
+    let mut cut = 0;
+    for premises in [1, 3, 8, 24] {
+        let (project, right) = many_premises(premises);
+        let ask = |max_bytes: Option<i64>| {
+            let mut args = json!({"left": "SELECT id FROM p.d.wide", "right": right});
+            if let Some(n) = max_bytes {
+                args["max_bytes"] = json!(n);
+            }
+            common::ask(&project, "compare_queries", args)
+        };
+        // the whole answer, for reference
+        let full = ask(Some(20000));
+        assert!(equivalent(&full), "{premises}: {full}");
+        let all = lines_of(&full, "contract_assumptions");
+        assert_eq!(all.len(), premises, "{full}");
+        assert!(full.get("incomplete").is_none(), "{full}");
+
+        // the default size (about 2 KB): every premise, or an explicit incomplete status
+        let body = ask(None);
+        assert!(
+            common::size(&body) <= 2300,
+            "{premises}: {} bytes",
+            common::size(&body)
+        );
+        let shown = lines_of(&body, "contract_assumptions");
+        if shown == all {
+            assert!(body.get("incomplete").is_none(), "{body}");
+        } else {
+            let incomplete = body["incomplete"].as_str().unwrap_or_else(|| {
+                panic!(
+                    "{premises} premises, {} shown, nothing said: {body}",
+                    shown.len()
+                )
+            });
+            assert!(incomplete.contains("contract_assumptions"), "{incomplete}");
+            // the lines that are shown are whole, and the way to the rest is named
+            assert!(shown.iter().all(|l| all.contains(l)), "{shown:?}");
+            assert!(
+                body["more"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("max_bytes="),
+                "{body}"
+            );
+            // asking for what `more` names gives every premise
+            let n: i64 = body["more"]
+                .as_str()
+                .unwrap()
+                .split("max_bytes=")
+                .nth(1)
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let again = ask(Some(n));
+            assert_eq!(lines_of(&again, "contract_assumptions"), all, "{again}");
+            assert!(again.get("incomplete").is_none(), "{again}");
+            cut += 1;
+        }
+    }
+    // the test is not vacuous: at the default size some of these answers really were cut
+    assert!(cut > 0, "no answer needed more than the default size");
+}
+
+#[test]
+fn the_smallest_answer_size_still_says_the_premises_are_not_all_there() {
+    let (project, right) = many_premises(24);
+    let body = common::ask(
+        &project,
+        "compare_queries",
+        json!({"left": "SELECT id FROM p.d.wide", "right": right, "max_bytes": 1000}),
+    );
+    assert!(
+        body["incomplete"]
+            .as_str()
+            .is_some_and(|s| s.contains("contract_assumptions")),
+        "{body}"
     );
 }
