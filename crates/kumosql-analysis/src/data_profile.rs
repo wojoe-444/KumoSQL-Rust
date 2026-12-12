@@ -5,8 +5,8 @@
 //! counts, min, max, mean, standard deviation, quartiles, string lengths and the most common
 //! values) by writing ordinary GoogleSQL for an [`Executor`] to run:
 //!
-//! * [`LocalExecutor`] runs it on the pure-Rust evaluator over CSV, TSV or JSON files (and
-//!   tables built in memory);
+//! * [`LocalExecutor`] runs it on the pure-Rust evaluator over CSV, TSV or JSON text, local
+//!   files and tables built in memory;
 //! * [`BigQueryExecutor`] runs it in a billing project through `kumosql-bq`'s bounded query
 //!   (dry run first, `maximumBytesBilled` cap, row cap).
 //!
@@ -501,7 +501,20 @@ fn eval_to_json(v: &Value) -> Json {
     }
 }
 
-/// Runs profile SQL on the pure-Rust evaluator over local tables (CSV, TSV, JSON files).
+/// Input syntax for [`LocalExecutor::load_text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Comma-separated fields with a header row.
+    Csv,
+    /// Tab-separated fields with a header row.
+    Tsv,
+    /// One JSON array of objects.
+    Json,
+    /// One JSON object per nonblank line (JSONL or NDJSON).
+    JsonLines,
+}
+
+/// Runs profile SQL on the pure-Rust evaluator over local tables.
 #[derive(Debug, Clone, Default)]
 pub struct LocalExecutor {
     db: Database,
@@ -525,7 +538,46 @@ impl LocalExecutor {
         self.nodes.insert(name.to_lowercase(), nodes);
     }
 
-    /// Load a `.csv`, `.tsv`, `.json` or `.jsonl` file as table `name` (types are inferred).
+    /// Load UTF-8 text as table `name` without file I/O. Types are inferred across all rows.
+    /// A parse error leaves any previously loaded table intact.
+    pub fn load_text(
+        &mut self,
+        name: &str,
+        text: &str,
+        format: Format,
+    ) -> Result<(), ProfileError> {
+        let records = match format {
+            Format::Csv => delimited(text, b',')?,
+            Format::Tsv => delimited(text, b'\t')?,
+            Format::Json => serde_json::from_str::<Vec<Record>>(text).map_err(|e| {
+                // A serde type mismatch can include the offending value.
+                invalid(format!(
+                    "expected a JSON array of objects at line {}, column {}",
+                    e.line(),
+                    e.column()
+                ))
+            })?,
+            Format::JsonLines => text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
+                .map(|(i, line)| {
+                    serde_json::from_str::<Record>(line).map_err(|e| {
+                        invalid(format!(
+                            "expected a JSON object on line {}, column {}",
+                            i + 1,
+                            e.column()
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let (nodes, table) = table_from_records(&records);
+        self.add_table(name, nodes, table);
+        Ok(())
+    }
+
+    /// Load a `.csv`, `.txt`, `.tsv`, `.json`, `.jsonl` or `.ndjson` file as table `name`.
     pub fn load_file(&mut self, name: &str, path: &Path) -> Result<(), ProfileError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| invalid(format!("cannot read {}: {e}", path.display())))?;
@@ -534,20 +586,19 @@ impl LocalExecutor {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        let records: Vec<Record> = match extension.as_str() {
-            "csv" | "tsv" | "txt" => {
-                delimited(&text, if extension == "tsv" { b'\t' } else { b',' })?
-            }
-            "json" | "jsonl" | "ndjson" => json_records(&text)?,
+        let format = match extension.as_str() {
+            "csv" | "txt" => Format::Csv,
+            "tsv" => Format::Tsv,
+            // Files have historically accepted either JSON layout under all three suffixes.
+            "json" | "jsonl" | "ndjson" if text.trim_start().starts_with('[') => Format::Json,
+            "json" | "jsonl" | "ndjson" => Format::JsonLines,
             other => {
                 return Err(invalid(format!(
                     "unknown file type .{other}; use .csv, .tsv, .json or .jsonl"
                 )))
             }
         };
-        let (nodes, table) = table_from_records(&records);
-        self.add_table(name, nodes, table);
-        Ok(())
+        self.load_text(name, &text, format)
     }
 }
 
@@ -638,19 +689,6 @@ fn scalar_from_text(v: &str) -> Json {
         "false" => json!(false),
         _ => json!(v),
     }
-}
-
-fn json_records(text: &str) -> Result<Vec<Record>, ProfileError> {
-    let trimmed = text.trim_start();
-    if trimmed.starts_with('[') {
-        return serde_json::from_str::<Vec<Record>>(text)
-            .map_err(|e| invalid(format!("not a JSON array of objects: {e}")));
-    }
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str::<Record>)
-        .collect::<Result<_, _>>()
-        .map_err(|e| invalid(format!("not newline-delimited JSON objects: {e}")))
 }
 
 fn is_date(s: &str) -> bool {

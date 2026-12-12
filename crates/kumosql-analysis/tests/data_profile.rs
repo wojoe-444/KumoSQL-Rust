@@ -61,6 +61,82 @@ fn profiles_a_csv_file() {
 }
 
 #[test]
+fn inline_text_matches_files_including_inference_and_nulls() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = "id,qty,active,note\n1,2,true,\"a,b\"\n2,,false,\n";
+    let array =
+        r#"[{"id":1,"qty":2,"active":true,"note":"a,b"},{"id":2,"qty":null,"active":false}]"#;
+    let lines = r#"{"id":1,"qty":2,"active":true,"note":"a,b"}
+
+{"id":2,"active":false}"#;
+    for (extension, format, text) in [
+        ("csv", Format::Csv, csv),
+        ("txt", Format::Csv, csv),
+        (
+            "tsv",
+            Format::Tsv,
+            "id\tqty\tactive\tnote\n1\t2\ttrue\ta,b\n2\t\tfalse\t\n",
+        ),
+        ("json", Format::Json, array),
+        ("jsonl", Format::JsonLines, lines),
+        ("ndjson", Format::JsonLines, lines),
+        ("JSON", Format::JsonLines, lines),
+        ("JSONL", Format::Json, array),
+    ] {
+        let mut inline = LocalExecutor::new();
+        inline.load_text("items", text, format).unwrap();
+        let profile = profile_table("items", &mut inline, &options()).unwrap();
+        assert_eq!(profile.row_count, 2);
+        assert_eq!(column(&profile, "id").distinct, Some(2));
+        assert_eq!(column(&profile, "qty").r#type, "INT64");
+        assert_eq!(column(&profile, "qty").null_count, 1);
+        assert_eq!(column(&profile, "active").r#type, "BOOL");
+        assert_eq!(column(&profile, "note").top_values[0].value, "a,b");
+        assert_eq!(column(&profile, "note").null_count, 1);
+
+        let path = dir.path().join(format!("items.{extension}"));
+        std::fs::write(&path, text).unwrap();
+        let mut file = LocalExecutor::new();
+        file.load_file("items", &path).unwrap();
+        assert_eq!(
+            profile,
+            profile_table("items", &mut file, &options()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn malformed_text_matches_file_errors_without_exposing_or_replacing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = LocalExecutor::new();
+    executor
+        .load_text("items", "id,qty\n1,2\n2,3\n", Format::Csv)
+        .unwrap();
+    for (extension, format, text) in [
+        ("json", Format::Json, r#"[{"id":1},"private-marker"]"#),
+        ("jsonl", Format::JsonLines, "{}\n\n\"private-marker\""),
+        ("ndjson", Format::JsonLines, "{\"id\":\"private-marker\""),
+    ] {
+        let path = dir.path().join(format!("items.{extension}"));
+        std::fs::write(&path, text).unwrap();
+        let error = executor.load_text("items", text, format).unwrap_err();
+        assert_eq!(error, executor.load_file("items", &path).unwrap_err());
+        assert!(!error.to_string().contains("private-marker"));
+        assert!(error.to_string().contains("line"));
+    }
+    assert!(executor.load_text("items", "{}", Format::Json).is_err());
+    assert!(executor
+        .load_text("items", "[{}]", Format::JsonLines)
+        .is_err());
+    assert_eq!(
+        profile_table("items", &mut executor, &options())
+            .unwrap()
+            .row_count,
+        2
+    );
+}
+
+#[test]
 fn profiles_tsv_and_nested_json() {
     let dir = tempfile::tempdir().unwrap();
     let tsv = dir.path().join("t.tsv");

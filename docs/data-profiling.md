@@ -1,6 +1,17 @@
 # Data profiling and reconciliation
 
-Use `kumosql::analysis::data_profile::LocalExecutor::load_file` to load CSV, TSV, JSON, or JSONL data. Pass the executor and `ProfileOptions` to `data_profile::profile_table` for column statistics. If you want to save the result, call `data_profile::save_profile` with a local directory.
+Use `LocalExecutor::load_text` to profile a UTF-8 string in memory. The executor infers types from the rows and runs the profile locally. Saving a result requires a separate call to `data_profile::save_profile`.
+
+```rust
+use kumosql::analysis::data_profile::{self, Format, LocalExecutor, ProfileOptions};
+
+let mut executor = LocalExecutor::new();
+executor.load_text("items", "id,qty\n1,2\n2,3\n", Format::Csv)?;
+let profile = data_profile::profile_table("items", &mut executor, &ProfileOptions::default())?;
+assert_eq!(profile.row_count, 2);
+```
+
+`Format::Csv` and `Format::Tsv` read a header row and treat empty fields as NULL. `Format::Json` reads an array of objects. `Format::JsonLines` reads one object per nonblank line. Missing fields count as NULL. For files, `load_file` uses the same parsers and accepts either JSON layout for `.json`, `.jsonl` and `.ndjson`. Both loaders read the whole input into memory.
 
 Use `analysis::key_check::key_check` to check uniqueness, NULLs, and join fan-out. Use `analysis::reconcile::reconcile` to match inputs on keys and compare values using the rules, tolerances, and crosswalks you provide.
 

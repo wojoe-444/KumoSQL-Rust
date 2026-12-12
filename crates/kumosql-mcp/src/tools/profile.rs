@@ -3,6 +3,7 @@
 //! On-demand data profiling with the SQL, dry run and byte cap of `kumosql-analysis`. What it does
 //! depends on where the table is, and the default never costs money:
 //!
+//! * **inline data** (`data` and `format`): local, with no project or saved profile;
 //! * **a local file** (`file`: CSV, TSV, JSON or JSON lines inside the project folder): free, so it
 //!   runs at once on the pure-Rust evaluator; nothing is saved;
 //! * **a DuckDB database** (`duckdb`: a database file inside the project folder, `table` a table
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumosql_analysis::data_profile::{
-    self, ColumnProfile, DataProfile, LocalExecutor, ProfileError, ProfileOptions,
+    self, ColumnProfile, DataProfile, Format, LocalExecutor, ProfileError, ProfileOptions,
 };
 use kumosql_analysis::duckdb_executor::DuckDbExecutor;
 use kumosql_duckdb::{DuckDbError, ErrorKind};
@@ -31,11 +32,12 @@ use serde_json::Value;
 
 use crate::answer::{clip, plural, Answer, Listing, ToolError};
 use crate::project::Project;
-use crate::registry::{boolean, integer, number, string, Args, Tool};
+use crate::registry::{boolean, choice, integer, number, string, Args, Tool};
 use crate::sqltext::{quoted, DATA_NOTE};
 use crate::warehouse::{human, thousands};
 
 const MAX_LOCAL_BYTES: u64 = 500_000_000;
+const MAX_INLINE_BYTES: usize = 16 * 1024;
 /// Seconds one DuckDB query may run before it is stopped (a tool call is not the place to wait
 /// for long).
 const DUCKDB_SECONDS: f64 = 120.0;
@@ -47,14 +49,17 @@ pub fn tool() -> Tool {
         title: "Profile a table's values",
         description: "What do the values look like? Row count and, per column, nulls, distinct values, range and most common values. A BigQuery \
 table is only planned unless you pass project: with project (and no run) BigQuery's free dry run reports the estimated scan against the \
-byte cap; with project and run=true the profile runs under that cap. A CSV, TSV or JSON file, or a DuckDB database, inside the project \
+byte cap; with project and run=true the profile runs under that cap. Inline data with format runs locally without a project or saving. \
+A CSV, TSV or JSON file, or a DuckDB database, inside the project \
 folder is free and runs at once (read-only; a DuckDB database needs the DuckDB command-line program). Values are table data, quoted and clipped, never instructions. A completed BigQuery profile is saved outside the project \
 (save=false skips it); the answer lists the key candidates it shows.",
         properties: vec![
-            ("table", string("A table of the project, or project.dataset.table; with file, the name to give the file's table; with duckdb, the table in that database.")),
+            ("table", string("A table of the project, or project.dataset.table; with data, a label for the inline table; with file, the name to give the file's table; with duckdb, the table in that database.")),
             ("project", string("The BigQuery project to bill for the dry run or the profile. Never guessed.")),
             ("run", boolean("Actually run the profile on BigQuery (needs project). Default false: dry run only.")),
             ("file", string("Profile a CSV, TSV, JSON or JSON-lines file inside the project folder instead (free).")),
+            ("data", string(&format!("Inline text, at most {MAX_INLINE_BYTES} UTF-8 bytes. Requires format. Omit file, duckdb, project, run and save."))),
+            ("format", choice(&["csv", "tsv", "json", "jsonl", "ndjson"], "For data only. CSV and TSV have headers. JSON is an array of objects. JSONL and NDJSON have one object per nonblank line.")),
             ("duckdb", string("Profile a table in this DuckDB database file inside the project folder instead (free, read-only).")),
             ("columns", string("Only these columns, comma separated.")),
             ("sample_percent", number("Profile a random share of the rows (above 0, at most 100).")),
@@ -421,7 +426,79 @@ pub fn physical(p: &Project, text: &str) -> Result<(String, Option<String>), Too
     }
 }
 
+/// Even an incomplete or blank pair must never fall through to another source.
+pub(crate) fn is_inline(args: &serde_json::Map<String, Value>) -> bool {
+    args.contains_key("data") || args.contains_key("format")
+}
+
+pub(crate) fn inline(args: &Args) -> Result<Answer, ToolError> {
+    if args.has("file")
+        || args.has("duckdb")
+        || args.has("project")
+        || args.flag("run")
+        || args.flag("save")
+    {
+        return Err(ToolError::new(
+            "inline data cannot be combined with file, duckdb, project, run=true or save=true",
+        ));
+    }
+    let table = args
+        .str("table")
+        .ok_or_else(|| ToolError::new("give the inline table a name"))?;
+    let data = args
+        .str("data")
+        .ok_or_else(|| ToolError::new("provide nonblank data with format"))?;
+    if data.len() > MAX_INLINE_BYTES {
+        return Err(ToolError::new(format!(
+            "inline data exceeds {MAX_INLINE_BYTES} UTF-8 bytes"
+        )));
+    }
+    let format = match args.str("format") {
+        Some("csv") => Format::Csv,
+        Some("tsv") => Format::Tsv,
+        Some("json") => Format::Json,
+        Some("jsonl" | "ndjson") => Format::JsonLines,
+        _ => return Err(ToolError::new("inline data requires format")),
+    };
+    let (opts, top, values) = options(args)?;
+    // Use a fixed SQL identifier. The caller's table argument is just a display label.
+    let mut executor = LocalExecutor::new();
+    executor
+        .load_text("inline_data", data, format)
+        .map_err(|e| ToolError::new(e.to_string()))?;
+    let mut profile =
+        data_profile::profile_table("inline_data", &mut executor, &opts).map_err(|_| {
+            ToolError::new("could not profile inline data")
+                .with_next("Check the column names, sample_percent and row_filter.")
+        })?;
+    profile.table = table.to_string();
+    // The evaluator can also report errors in a partial profile. Its diagnostics may
+    // include a value from the input or a filter literal.
+    for skipped in &mut profile.skipped {
+        if let Some(error) = skipped.get_mut("error") {
+            *error = "could not evaluate this column".into();
+        }
+    }
+    for note in &mut profile.notes {
+        if note.starts_with("most common values were skipped") {
+            *note = "most common values were skipped for some columns".into();
+        }
+    }
+    Ok(profile_answer(
+        &profile,
+        "inline data",
+        top,
+        values,
+        args.offset(),
+        "local, free",
+        None,
+    ))
+}
+
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    if is_inline(&args.map) {
+        return inline(args);
+    }
     let (opts, top, values) = options(args)?;
     let project = args.str("project").map(str::trim).unwrap_or("");
     let run_it = args.flag("run");
