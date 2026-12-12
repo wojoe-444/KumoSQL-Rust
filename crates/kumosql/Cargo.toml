@@ -30,3 +30,9 @@ kumosql-refactor.workspace = true
 kumosql-rewrite.workspace = true
 kumosql-sql.workspace = true
 kumosql-types.workspace = true
+
+[dev-dependencies]
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true

@@ -25,6 +25,34 @@ use kumosql_prover::{
 
 // ------------------------------------------------------------------------------ the corpus rule
 
+#[test]
+fn input_refusals_remain_terminal_with_dependencies() {
+    use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions};
+    let table = TableSchema::new(["a", "b", "amount"])
+        .with_types([("amount", "FLOAT64")])
+        .with_functional_dependency(FunctionalDependency::new(["a"], ["b"]));
+    let opts = ProveOptions {
+        schema: Some(ProverSchema::new().with_table("t", table)),
+        oracle: Some(std::sync::Arc::new(
+            |_: &str, _: &kumosql_prover::SyntheticDataset| {
+                panic!("invalid input reached the oracle")
+            },
+        )),
+        ..Default::default()
+    };
+    for (sql, reason) in [
+        ("SELECT t.missing FROM t GROUP BY a, b, t.missing", "absent"),
+        (
+            "SELECT SUM(amount) FROM t GROUP BY a, b",
+            "aggregation order",
+        ),
+    ] {
+        let result = prove_equivalent(sql, sql, &opts);
+        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+        assert!(result.reason.contains(reason), "{result:?}");
+    }
+}
+
 /// The dependencies of a corpus case, by premise id, in the prover's vocabulary.
 fn declared(case_id: &str) -> Vec<(&'static str, &'static str, FunctionalDependency)> {
     match case_id {

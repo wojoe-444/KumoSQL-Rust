@@ -1,0 +1,22 @@
+{
+  "id": "smoke_project_model_inlined",
+  "family": "project",
+  "left_sql": "SELECT order_id FROM paid_orders WHERE amount > 10",
+  "right_sql": "SELECT order_id FROM orders WHERE status = 'paid' AND amount > 10",
+  "expected": "equivalent",
+  "weakest_mode": "project",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "x_project_models": {
+    "paid_orders": "SELECT order_id, amount FROM orders WHERE status = 'paid'"
+  },
+  "notes": "paid_orders is a project model; with its definition inlined both queries read orders the same way. Synthetic; reasoned by hand, not by the prover."
+}

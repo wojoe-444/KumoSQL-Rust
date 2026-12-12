@@ -1,0 +1,104 @@
+{
+  "smoke_alias_changes_output_name": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_date_off_by_one_day": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_distinct_without_key": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_empty_input_global_aggregate": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_filter_boundary_off_by_one": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_filter_reorder": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_group_by_equals_distinct": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_identity_pair": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_inner_join_commutes": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_left_join_to_inner_join": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_not_equals_is_negated_equals": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_null_unsafe_negation": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_project_model_inlined": {
+    "project": "proved"
+  },
+  "smoke_project_model_wrong_filter": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_promotion_fanout_sum": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_semi_join_vs_join_fanout": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_star_vs_listed_columns": {
+    "project": "proved",
+    "schema": "proved"
+  },
+  "smoke_sum_of_all_null_column": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_union_all_commutes": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
+  "smoke_union_all_vs_union_distinct": {
+    "project": "refuted",
+    "schema": "refuted",
+    "sql": "refuted"
+  },
+  "smoke_window_sum_filter_reorder": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  }
+}

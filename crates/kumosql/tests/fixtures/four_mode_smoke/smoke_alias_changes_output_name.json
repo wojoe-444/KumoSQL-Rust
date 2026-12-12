@@ -1,0 +1,19 @@
+{
+  "id": "smoke_alias_changes_output_name",
+  "family": "projection",
+  "left_sql": "SELECT order_id AS id FROM orders",
+  "right_sql": "SELECT order_id AS order_id FROM orders",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "Output column names are part of the result; the rows are equal but the names differ. Synthetic; reasoned by hand, not by the prover."
+}

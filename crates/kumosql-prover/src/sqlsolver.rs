@@ -40,7 +40,7 @@ use kumosql_sql::printer::query_to_sql_compact;
 use kumosql_sql::token::{tokenize, Punct, TokenKind};
 
 use crate::schema::{ProverSchema, TableSchema};
-use crate::smt::{prove_equivalent_smt, SmtEquivalenceResult, SmtOptions, SmtStatus};
+use crate::smt::{SmtEquivalenceResult, SmtOptions, SmtStatus};
 
 /// The file the runtime folder must hold.
 pub const JAR_NAME: &str = "sqlsolver.jar";
@@ -277,12 +277,18 @@ impl SqlSolverSchema {
         }
     }
 
-    /// The same tables as declared facts for the constraint prover (names only: SQLSolver's
-    /// schema declares no keys or NOT NULL columns).
+    /// Preserve declared column names and types. SQLSolver declares no keys or NOT NULL columns.
     pub fn to_prover_schema(&self) -> ProverSchema {
         let mut schema = ProverSchema::new();
         for (table, columns) in &self.tables {
-            schema.add_table(table, TableSchema::new(columns.iter().map(|(n, _)| n)));
+            schema.add_table(
+                table,
+                TableSchema::new(columns.iter().map(|(n, _)| n)).with_types(
+                    columns
+                        .iter()
+                        .filter_map(|(n, t)| t.as_ref().map(|ty| (n, ty))),
+                ),
+            );
         }
         schema
     }
@@ -870,6 +876,25 @@ pub fn prove_equivalent_sqlsolver(
     timeout: Duration,
     runner: &dyn SqlSolverRunner,
 ) -> SmtEquivalenceResult {
+    prove_equivalent_with_backend(
+        left_sql,
+        right_sql,
+        Some(schema),
+        Backend::Sqlsolver,
+        timeout,
+        runner,
+        runtime,
+    )
+}
+
+fn run_sqlsolver(
+    left_sql: &str,
+    right_sql: &str,
+    schema: &SqlSolverSchema,
+    runtime: Option<&SqlSolverRuntime>,
+    timeout: Duration,
+    runner: &dyn SqlSolverRunner,
+) -> SmtEquivalenceResult {
     let located;
     let runtime = match runtime {
         Some(runtime) => runtime,
@@ -987,26 +1012,34 @@ pub fn prove_equivalent_with_backend(
             None,
         );
     }
-    let mut first: Option<SmtEquivalenceResult> = None;
-    if backend != Backend::Sqlsolver {
-        let prover_schema = schema.map(SqlSolverSchema::to_prover_schema);
-        let options = SmtOptions {
-            schema: prover_schema.as_ref(),
-            conditional: false,
-            ..SmtOptions::default()
-        };
-        let result = prove_equivalent_smt(left_sql, right_sql, &options);
-        if backend != Backend::Auto || result.proven() || result.status == SmtStatus::NotEquivalent
-        {
+    let parse = |sql: &str, side: &str| {
+        kumosql_sql::parse_query(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
+    };
+    let (l, r) = match (parse(left_sql, "left"), parse(right_sql, "right")) {
+        (Ok(l), Ok(r)) => (l, r),
+        (Err(e), _) | (_, Err(e)) => return SmtEquivalenceResult::unknown(e),
+    };
+    let prover_schema = schema.map(SqlSolverSchema::to_prover_schema);
+    let options = SmtOptions {
+        schema: prover_schema.as_ref(),
+        conditional: false,
+        ..SmtOptions::default()
+    };
+    let first = if backend == Backend::Sqlsolver {
+        if let Some(result) = crate::smt::external_input_refusal(&l, &r, options.schema) {
             return result;
         }
-        first = Some(result);
-    }
+        None
+    } else {
+        let (result, allow_fallback) = crate::smt::prove_queries_for_fallback(&l, &r, &options);
+        if backend != Backend::Auto || !allow_fallback {
+            return result;
+        }
+        Some(result)
+    };
     let second = match schema {
         None => SmtEquivalenceResult::unknown("SQLSolver needs a schema"),
-        Some(schema) => {
-            prove_equivalent_sqlsolver(left_sql, right_sql, schema, runtime, timeout, runner)
-        }
+        Some(schema) => run_sqlsolver(left_sql, right_sql, schema, runtime, timeout, runner),
     };
     match first {
         Some(mut first) if !second.proven() => {
@@ -1259,6 +1292,36 @@ mod tests {
             "{}",
             result.reason
         );
+    }
+
+    #[test]
+    fn input_guards_precede_sqlsolver_even_with_passing_controls() {
+        let schema = SqlSolverSchema::from_json(r#"{"t": [["a", "FLOAT64"]]}"#).unwrap();
+        let stub = Stub::new(&["EQ", "NEQ", "NEQ"]);
+        let timeout = Duration::from_secs(5);
+        let left = "SELECT a AS x FROM t";
+        for right in [
+            "SELECT t.missing AS x FROM t",
+            "SELECT SUM(a) AS x FROM t",
+            "SELECT a AS x FROM t UNION SELECT a AS x FROM t",
+            "SELECT a AS x FROM t LIMIT 1",
+        ] {
+            let direct =
+                prove_equivalent_sqlsolver(left, right, &schema, Some(&runtime()), timeout, &stub);
+            let auto = prove_equivalent_with_backend(
+                left,
+                right,
+                Some(&schema),
+                Backend::Auto,
+                timeout,
+                &stub,
+                Some(&runtime()),
+            );
+            assert_eq!(direct.status, SmtStatus::Unknown, "{right}");
+            assert_eq!(auto.status, SmtStatus::Unknown, "{right}");
+            assert_eq!(auto.reason, direct.reason);
+            assert!(stub.seen.borrow().is_empty(), "{right}");
+        }
     }
 
     #[test]
