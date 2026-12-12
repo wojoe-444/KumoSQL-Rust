@@ -20,7 +20,6 @@
 //! supplies) and synthetic-data evidence ([`crate::synthetic_check::attach_synthetic_check`]) are
 //! strictly opt in; ordinary rewriting never leaves the process.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -346,32 +345,6 @@ fn other_type(t: &DataType) -> Option<String> {
     }
 }
 
-/// Calls of functions a script creates, with their exact spelling (routine names are case
-/// sensitive), or `None` when the text does not parse.
-fn created_function_calls(sql: &str) -> Option<Vec<String>> {
-    let statements = kumosql_sql::parse_statements(sql).ok()?;
-    let mut created: BTreeSet<String> = BTreeSet::new();
-    for s in &statements {
-        if let Statement::CreateFunction(f) = s {
-            created.insert(f.name.dotted().to_ascii_uppercase());
-        }
-    }
-    let mut calls = Vec::new();
-    if created.is_empty() {
-        return Some(calls);
-    }
-    for s in &statements {
-        s.walk_exprs(|e| {
-            if let Expr::Function(f) = e {
-                if created.contains(&f.name.dotted().to_ascii_uppercase()) {
-                    calls.push(f.name.dotted());
-                }
-            }
-        });
-    }
-    Some(calls)
-}
-
 fn script_statements(sql: &str) -> Result<(Vec<Statement>, bool), String> {
     match kumosql_sql::scripts::block_statements(sql) {
         Some(Ok(statements)) => Ok((statements, true)),
@@ -423,19 +396,6 @@ fn verify_sql(
                 .to_string(),
         ]);
     }
-    match (
-        created_function_calls(before),
-        created_function_calls(after),
-    ) {
-        (Some(a), Some(b)) if a == b => {}
-        (None, _) | (_, None) => {}
-        _ => {
-            return Err(vec![
-            "a call to a function the script creates changed (function names are case sensitive)"
-                .to_string(),
-        ])
-        }
-    }
     let (left, left_script) =
         script_statements(before).map_err(|e| vec![format!("strict parse failed: {e}")])?;
     let (right, right_script) =
@@ -446,6 +406,12 @@ fn verify_sql(
             left.len(),
             right.len()
         )]);
+    }
+    if !kumosql_prover::equivalence::script_routine_calls_match(&left, &right) {
+        return Err(vec![
+            "a call to a function the script creates changed (function names are case sensitive)"
+                .to_string(),
+        ]);
     }
     if (left_script || right_script)
         && kumosql_sql::scripts::script_skeleton(before)
