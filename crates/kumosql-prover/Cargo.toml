@@ -20,3 +20,7 @@ hex.workspace = true
 rand.workspace = true
 rust_decimal.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+kumosql-eval.workspace = true
+chrono.workspace = true

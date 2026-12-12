@@ -3,7 +3,7 @@ name: Release
 # Builds the `kumosql` binary (crate kumosql-cli) for each platform, packages it with the README,
 # the CLI guide and LICENSE (when present) plus a .sha256 file, and smoke-tests every binary the
 # runner can execute. A `v*` tag publishes the archives on the GitHub Release for that tag; a
-# manual run, or a pull request that touches the crates, only builds them and uploads them as
+# manual run only builds them and uploads them as
 # workflow artifacts. wheels.yml builds the Python wheels and attaches them to the same release.
 #
 # Linux builds target musl: the binary is statically linked, so one archive runs on any
@@ -12,12 +12,8 @@ name: Release
 
 on:
   pull_request:
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/release.yml"
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -26,7 +22,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,6 +30,8 @@ env:
 
 jobs:
   build:
+    # No packaging builds on pull requests.
+    if: github.event_name != 'pull_request'
     name: build (${{ matrix.target }})
     strategy:
       fail-fast: false

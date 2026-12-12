@@ -8,6 +8,7 @@
 //! * [`validation`]: the read-only query check and strict table path quoting.
 //! * [`sqlx`]: Dataform SQLX sections, config blocks, interpolation masking and restoring.
 //! * [`scripts`]: BigQuery script splitting and data-flow analysis (temp tables, variables, MERGE, procedures).
+//! * [`source_map`]: opt-in sidecar from AST expressions back to their exact source byte spans.
 //! * [`js`]: plain data read out of Dataform JavaScript without running it.
 
 pub mod ast;
@@ -17,6 +18,7 @@ pub mod js;
 pub mod parser;
 pub mod printer;
 pub mod scripts;
+pub mod source_map;
 pub mod sqlx;
 pub mod token;
 pub mod validation;
@@ -30,9 +32,14 @@ pub use parser::{
 };
 pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};
+pub use source_map::{
+    parse_expr_with_spans, parse_query_with_spans, parse_statement_with_spans, BoundSourceMap,
+    ExprKey, ItemSpans, SourceMap, SpanUnavailable, Spanned,
+};
 pub use sqlx::{
     decode_sqlx_bytes, looks_like_sqlx, mask_sqlx, parse_sqlx_config, restore_sqlx,
-    split_sqlx_sections, MaskedSqlx, RefCall, SqlxConfig, SqlxSection,
+    split_sqlx_sections, MaskedSqlx, RefCall, SqlxAssertionItem, SqlxAssertionKind, SqlxConfig,
+    SqlxSection,
 };
 pub use token::{tokenize, tokenize_with_trivia, Span, Token, TokenKind};
 pub use validation::{quote_table_path, validate_readonly_query, validate_readonly_query_with_max};

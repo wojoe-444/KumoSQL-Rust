@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "id": "filter-demorgan-not-or",
+  "family": "filter",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE NOT (status = 'cancelled' OR amount < 10)",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE status <> 'cancelled' AND amount >= 10",
+  "schema": {"shop.orders":{"order_id":"INT64","status":"STRING","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "NULL statuses with large and small amounts",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"status":"paid","amount":50},
+          {"order_id":2,"status":"cancelled","amount":50},
+          {"order_id":3,"status":null,"amount":50},
+          {"order_id":4,"status":"paid","amount":5},
+          {"order_id":5,"status":null,"amount":5}
+        ]
+      },
+      "bag": [[1]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "De Morgan under three-valued logic"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Kleene logic keeps NOT (a OR b) = NOT a AND NOT b. Row 3 is NULL on both sides and is filtered; row 5 is false on both."
+}

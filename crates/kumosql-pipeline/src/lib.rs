@@ -43,12 +43,14 @@
 
 pub mod actions;
 pub(crate) mod analysis;
+mod assertion_scope;
 pub mod boundary;
 pub mod column_docs;
 pub mod coverage;
 pub mod definition_conflicts;
 pub mod docs_keys;
 pub mod error;
+pub mod fact_propagation;
 pub mod git_repo;
 pub mod graph;
 pub mod impact;

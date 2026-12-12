@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "invalid-ungrouped-select-column",
+  "family": "grouping",
+  "split": "held_out",
+  "expected": "invalid",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"invalid","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT customer_id, amount FROM shop.orders GROUP BY customer_id",
+  "right_sql": "SELECT customer_id, SUM(amount) AS amount FROM shop.orders GROUP BY customer_id",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","amount":"INT64"}},
+  "invalid_side": "left",
+  "invalid_kind": "analysis",
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "column neither grouped nor aggregated"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "amount is neither a grouping key nor inside an aggregate, so the left query fails analysis. SQL alone is enough: if shop.orders has an amount column it is ungrouped, and if it does not the name is unresolved, so the query is rejected either way and no column type or table definition is needed."
+}

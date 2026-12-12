@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "fanout-collated-comparison-defeats-binary-grouped-key",
+  "family": "fanout",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "WITH d AS (SELECT email, MIN(region) AS region FROM shop.customers GROUP BY email) SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN d ON COLLATE(o.email, 'und:ci') = COLLATE(d.email, 'und:ci')",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","email":"STRING","amount":"INT64"},
+    "shop.customers": {"email":"STRING","region":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1,"email":"ann@x.com","amount":100}],
+      "shop.customers": [
+        {"email":"Ann@x.com","region":"EU"},
+        {"email":"ann@x.com","region":"US"}
+      ]
+    },
+    "left_bag": [[200]],
+    "right_bag": [[100]]
+  },
+  "reference_check": {"status":"unsupported","reason_contains":"COLLATE"},
+  "tags": ["orders_fanout","collation"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "collation: binary-distinct groups collapse under a case-insensitive comparison"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "hand only (reference engine declines; see reference_check)",
+    "independent_reviewer": null
+  },
+  "notes": "Must be refused as a proof. GROUP BY email groups by binary equality, so Ann@x.com and ann@x.com are different groups and the CTE looks unique on email. The join compares under the case-insensitive collation und:ci, under which both groups equal the order e-mail: the order is matched twice. Uniqueness under one equality says nothing about another. The reference engine declines COLLATE, so the bags are derived by hand from the documented behaviour of COLLATE(value, spec) and GoogleSQL collated comparison."
+}

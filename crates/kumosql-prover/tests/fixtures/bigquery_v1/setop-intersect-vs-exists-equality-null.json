@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "id": "setop-intersect-vs-exists-equality-null",
+  "family": "set_op",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT customer_id FROM shop.customers INTERSECT DISTINCT SELECT customer_id FROM shop.orders",
+  "right_sql": "SELECT DISTINCT c.customer_id FROM shop.customers AS c WHERE EXISTS (SELECT 1 FROM shop.orders AS o WHERE o.customer_id = c.customer_id)",
+  "schema": {"shop.orders":{"customer_id":"INT64"},"shop.customers":{"customer_id":"INT64"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [{"customer_id":10},{"customer_id":null}],
+      "shop.customers": [{"customer_id":10},{"customer_id":null}]
+    },
+    "left_bag": [[10],[null]],
+    "right_bag": [[10]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "INTERSECT versus an equality semi join"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Plain equality never matches NULL, so the NULL customer is lost."
+}

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "join-semi-join-vs-inner-join-duplicates",
+  "family": "join",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT c.customer_id FROM shop.customers AS c WHERE EXISTS (SELECT 1 FROM shop.orders AS o WHERE o.customer_id = c.customer_id)",
+  "right_sql": "SELECT c.customer_id FROM shop.customers AS c JOIN shop.orders AS o ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":10},
+        {"order_id":2,"customer_id":10}
+      ],
+      "shop.customers": [{"customer_id":10}]
+    },
+    "left_bag": [[10]],
+    "right_bag": [[10],[10]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "semi join versus join"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "EXISTS tests membership; the join returns one row per matching order. Customer 10 has two orders."
+}

@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "array-length-vs-count-unnest-duplicate-order-id",
+  "family": "array",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id, ARRAY_LENGTH(tags) AS n FROM shop.orders",
+  "right_sql": "SELECT o.order_id, COUNT(t) AS n FROM shop.orders AS o LEFT JOIN UNNEST(o.tags) AS t GROUP BY o.order_id",
+  "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
+  "witness": {
+    "tables": {"shop.orders":[{"order_id":1,"tags":["a"]},{"order_id":1,"tags":["b"]}]},
+    "left_bag": [[1,1],[1,1]],
+    "right_bag": [[1,2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "GROUP BY merges rows that share a non-unique id"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The left side returns one row per order row; the right side groups by order_id. Nothing declares order_id unique, so two rows may share an id: the left side then returns two rows with length 1 and the right side one row with count 2. A NULL array column cannot be the witness: BigQuery converts a NULL array written to a table into an empty array, so a stored array is never NULL (and has no NULL elements). With unique ids the two sides agree on every stored database, including an empty array (ARRAY_LENGTH is 0 and COUNT(t) over the single NULL row of the LEFT JOIN is 0)."
+}

@@ -1037,9 +1037,11 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-checks",
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
+ "kumosql-facts",
  "kumosql-mcp",
  "kumosql-pipeline",
  "kumosql-prover",
@@ -1062,6 +1064,7 @@ dependencies = [
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-sql",
@@ -1123,6 +1126,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-checks"
+version = "0.2.1"
+dependencies = [
+ "kumosql-facts",
+ "kumosql-prover",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-cli"
 version = "0.2.1"
 dependencies = [
@@ -1180,6 +1194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-facts"
+version = "0.2.1"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-mcp"
 version = "0.2.1"
 dependencies = [
@@ -1215,6 +1240,8 @@ dependencies = [
  "indexmap",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-facts",
+ "kumosql-prover",
  "kumosql-sql",
  "kumosql-types",
  "regex",
@@ -1233,9 +1260,11 @@ dependencies = [
 name = "kumosql-prover"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "hex",
  "indexmap",
  "kumosql-core",
+ "kumosql-eval",
  "kumosql-sql",
  "rand 0.8.8",
  "regex",

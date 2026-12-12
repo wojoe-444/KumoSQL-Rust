@@ -1389,8 +1389,14 @@ mod tests {
     #[test]
     fn conditional_foreign_key() {
         let schema = ProverSchema::new()
-            .with_table("orders", TableSchema::new(["id", "customer_id"]))
-            .with_table("customers", TableSchema::new(["id", "name"]));
+            .with_table(
+                "orders",
+                TableSchema::new(["id", "customer_id"]).with_types([("customer_id", "INT64")]),
+            )
+            .with_table(
+                "customers",
+                TableSchema::new(["id", "name"]).with_types([("id", "INT64")]),
+            );
         let r = prove_equivalent_smt(
             "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id",
             "SELECT o.id FROM orders o JOIN customers c ON o.customer_id = c.id",

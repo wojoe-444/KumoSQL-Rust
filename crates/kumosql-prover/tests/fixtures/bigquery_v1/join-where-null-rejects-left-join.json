@@ -1,0 +1,45 @@
+{
+  "format_version": 1,
+  "id": "join-where-null-rejects-left-join",
+  "family": "join",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT o.order_id, c.region FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id WHERE c.region IS NOT NULL",
+  "right_sql": "SELECT o.order_id, c.region FROM shop.orders AS o INNER JOIN shop.customers AS c ON o.customer_id = c.customer_id WHERE c.region IS NOT NULL",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "unmatched order and matched customer with NULL region",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10},
+          {"order_id":2,"customer_id":11},
+          {"order_id":3,"customer_id":12}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":11,"region":null}
+        ]
+      },
+      "bag": [[1,"EU"]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "outer-join null rejection"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A WHERE test on the null-supplying side rejects the NULL-extended rows, so the LEFT JOIN behaves as an INNER JOIN. Order 2 matches a customer whose region is NULL and order 3 matches nobody; both disappear on both sides."
+}

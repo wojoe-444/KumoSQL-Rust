@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "window-desc-nulls-first-differs",
+  "family": "window",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC, order_id) = 1",
+  "right_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount IS NOT NULL, amount DESC, order_id) = 1",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"amount":null},
+        {"order_id":2,"amount":50},
+        {"order_id":3,"amount":70}
+      ]
+    },
+    "left_bag": [[3]],
+    "right_bag": [[1]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "NULL placement in a window ORDER BY"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The leading key amount IS NOT NULL sorts FALSE (the NULL amount) before TRUE, so the NULL amount of order 1 leads, whereas under the default DESC order it trails. The window ORDER BY grammar in the BigQuery documentation has no NULLS FIRST modifier, so the explicit form uses IS NOT NULL."
+}

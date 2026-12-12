@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "id": "join-on-vs-where-left-join-filter",
+  "family": "join",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT o.order_id, c.region FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id AND c.region = 'EU'",
+  "right_sql": "SELECT o.order_id, c.region FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id WHERE c.region = 'EU'",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":10},
+        {"order_id":2,"customer_id":11}
+      ],
+      "shop.customers": [
+        {"customer_id":10,"region":"EU"},
+        {"customer_id":11,"region":"US"}
+      ]
+    },
+    "left_bag": [[1,"EU"],[2,null]],
+    "right_bag": [[1,"EU"]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "filter placement around an outer join"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A predicate in ON only limits which customers match; a predicate in WHERE also removes the orders left without a match. Order 2 survives in the left query with a NULL region."
+}

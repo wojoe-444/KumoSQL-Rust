@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "grouping-countif-vs-filtered-count",
+  "family": "grouping",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT customer_id, COUNTIF(status = 'paid') AS paid FROM shop.orders GROUP BY customer_id",
+  "right_sql": "SELECT customer_id, COUNT(*) AS paid FROM shop.orders WHERE status = 'paid' GROUP BY customer_id",
+  "schema": {"shop.orders":{"customer_id":"INT64","status":"STRING"}},
+  "witness": {
+    "tables": {"shop.orders":[{"customer_id":10,"status":"open"},{"customer_id":11,"status":"paid"}]},
+    "left_bag": [[10,0],[11,1]],
+    "right_bag": [[11,1]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "conditional aggregate versus filtered rows"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Customer 10 has no paid order: the conditional count reports 0, the filtered query drops the customer."
+}

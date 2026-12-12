@@ -1,0 +1,15 @@
+[package]
+name = "kumosql-facts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared fact model for KumoSQL-Rust: scoped row predicates, uniqueness, non-nullness, inclusion and functional dependencies with explicit SQL semantics, stable fact identity and an auditable derivation graph"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "calendar-leap-day-last-day-boundary",
+  "family": "calendar",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE order_date <= DATE '2024-02-28'",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date <= LAST_DAY(DATE '2024-02-01')",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"order_date":"2024-02-28"},
+        {"order_id":2,"order_date":"2024-02-29"},
+        {"order_id":3,"order_date":"2024-03-01"}
+      ]
+    },
+    "left_bag": [[1]],
+    "right_bag": [[1],[2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "leap day"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "LAST_DAY of February 2024 is the 29th, not the 28th."
+}

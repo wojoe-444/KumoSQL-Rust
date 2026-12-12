@@ -17,9 +17,11 @@ mcp = ["dep:kumosql-mcp"]
 kumosql-analysis.workspace = true
 kumosql-assets.workspace = true
 kumosql-bq.workspace = true
+kumosql-checks.workspace = true
 kumosql-core.workspace = true
 kumosql-duckdb.workspace = true
 kumosql-eval.workspace = true
+kumosql-facts.workspace = true
 kumosql-mcp = { workspace = true, optional = true }
 kumosql-pipeline.workspace = true
 kumosql-prover.workspace = true
