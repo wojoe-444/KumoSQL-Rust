@@ -2594,11 +2594,14 @@ impl<'d> Compiler<'d> {
                 if parts.is_empty() {
                     return Err(unsup("table expression"));
                 }
+                // A single quoted table name (including a bound SQLX target) is
+                // never an implicit UNNEST of a column on the left of a join.
+                let array_path = name.0.len() >= 2 && self.names_value(&parts[0], left);
                 if let Some(sample) = sample {
                     // only a stored table is sampled: an array path or a WITH query is not
                     let is_cte = parts.len() == 1
                         && self.ctes.borrow().contains_key(&parts[0].to_lowercase());
-                    if is_cte || (parts.len() >= 2 && self.names_value(&parts[0], left)) {
+                    if is_cte || array_path {
                         return Err(unsup("TABLESAMPLE of something other than a table"));
                     }
                     let bare = TableFactor::Table {
@@ -2610,7 +2613,7 @@ impl<'d> Compiler<'d> {
                     let item = self.compile_from_item(&bare, scope, left)?;
                     return self.sampled_item(item, sample);
                 }
-                if parts.len() >= 2 && self.names_value(&parts[0], left) {
+                if array_path {
                     return self.unnest_path(&parts, alias_name, scope, left);
                 }
                 if parts.len() == 1 {

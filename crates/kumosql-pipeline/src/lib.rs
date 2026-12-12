@@ -60,6 +60,7 @@ pub mod js_project;
 pub mod js_tokens;
 pub mod lineage;
 pub mod lineage_filters;
+mod lineage_input;
 pub mod lineage_logic;
 pub mod loader;
 pub mod malloy;

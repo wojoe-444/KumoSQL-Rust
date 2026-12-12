@@ -888,8 +888,8 @@ fn config_column_reads(config: &SqlxConfig) -> (Vec<String>, Vec<String>) {
 }
 
 #[derive(Default)]
-struct SectionTexts {
-    body: String,
+pub(crate) struct SectionTexts {
+    pub(crate) body: String,
     pre: Vec<String>,
     post: Vec<String>,
     /// Byte offset of the config block in the file, when the file is `.sqlx` source.
@@ -913,7 +913,7 @@ fn regex_config(text: &str) -> SqlxConfig {
     config
 }
 
-fn read_sqlx(
+pub(crate) fn read_sqlx(
     text: &str,
 ) -> std::result::Result<(SqlxConfig, SectionTexts, Option<String>), String> {
     let sections = split_sqlx_sections(text).map_err(|e| e.to_string())?;

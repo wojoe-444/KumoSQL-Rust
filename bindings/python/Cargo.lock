@@ -672,6 +672,10 @@ dependencies = [
  "clap",
  "kumosql-analysis",
  "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
  "serde",
  "serde_json",
 ]
@@ -780,6 +784,22 @@ version = "0.3.0"
 dependencies = [
  "kumosql-cli",
  "pyo3",
+]
+
+[[package]]
+name = "kumosql-rewrite"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "indexmap",
+ "kumosql-bq",
+ "kumosql-eval",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
+ "similar",
 ]
 
 [[package]]
