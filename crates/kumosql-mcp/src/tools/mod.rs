@@ -1,4 +1,4 @@
-//! The 24 questions, in the order `tools/list` gives them.
+//! The questions, in the order `tools/list` gives them.
 //!
 //! Each tool is one function that takes the loaded [`Project`] and the checked [`Args`] and
 //! returns an [`Answer`]; the registry bounds its size. A tool never writes into the project and
@@ -50,6 +50,8 @@ pub fn all() -> Vec<Tool> {
         profile::tool(),
         list::tool(),
         clean::tool(),
+        clean::rewrite_tool(),
+        clean::format_tool(),
         project_checks::tool(),
         join_profile::tool(),
         rows::tool(),
