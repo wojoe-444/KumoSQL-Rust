@@ -10,6 +10,10 @@
 //!
 //! Tags are metadata of this tool only; they are never written back to BigQuery. Matching ignores
 //! case. A tag rule cannot use `tag` (its own output) nor `catalog` (a catalog rule can use tags).
+//!
+//! For inline analysis, pass [objects_sql] or [collect_objects] results to [ObjectRules::new].
+//! Populate only the rules, manual tags, scopes or source tables you need. The same inputs
+//! work with [crate::catalogs::evaluate_in] and [crate::catalogs::preview_in].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +21,7 @@ use kumosql_pipeline::Pipeline;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+use crate::data_sources::{JoinIndex, JoinedSources};
 use crate::scopes::{self, Rule, ScopeLookup, ValueSource, OBJECT_FIELDS};
 use crate::util::{fold, quoted};
 use crate::workspace::Workspace;
@@ -185,6 +190,13 @@ fn add(
     }
 }
 
+/// Collect model objects directly from inline (name, SQL) pairs.
+pub fn objects_sql(
+    queries: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+) -> Objects {
+    collect_objects(Some(&Pipeline::from_queries(queries, None)), &[])
+}
+
 /// Every object tags can apply to: the models and declarations of `pipeline` and the saved catalog
 /// listing. An object named without its project (a Dataform model) is folded into the one BigQuery
 /// object it must be, only when exactly one matches.
@@ -315,7 +327,14 @@ fn merge_partial_names(mut objects: Objects) -> Objects {
 
 /// Rule records of `objects`, joined to the rows of data sources with a `full_name` column.
 pub fn rule_records(ws: &Workspace, objects: &Objects) -> BTreeMap<String, Map<String, Value>> {
-    let index = crate::data_sources::join_index(ws);
+    rule_records_from(objects, &crate::data_sources::join_index(ws))
+}
+
+/// Join the supplied source rows to object records.
+pub fn rule_records_from(
+    objects: &Objects,
+    index: &JoinIndex,
+) -> BTreeMap<String, Map<String, Value>> {
     objects
         .iter()
         .map(|(key, object)| {
@@ -326,7 +345,7 @@ pub fn rule_records(ws: &Workspace, objects: &Objects) -> BTreeMap<String, Map<S
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| key.clone());
-                let extra = crate::data_sources::extra_fields(&index, &full, &record);
+                let extra = crate::data_sources::extra_fields(index, &full, &record);
                 record.extend(extra);
             }
             (key.clone(), record)
@@ -366,6 +385,15 @@ pub fn parse_tag_rule(data: &Value) -> Result<TagRule, String> {
 
 /// The rule with scopes inlined, after checking it can run on objects.
 pub fn check_rule(ws: &Workspace, rule: &Rule, lookup: &ScopeLookup) -> Result<Rule, String> {
+    check_rule_with(rule, lookup, &crate::data_sources::tag_fields(ws))
+}
+
+/// Expand references and validate a tag rule against built-in and joined fields.
+pub fn check_rule_with(
+    rule: &Rule,
+    lookup: &ScopeLookup,
+    extra_fields: &[String],
+) -> Result<Rule, String> {
     let expanded = scopes::expand_rule(rule, lookup, &[]).map_err(|e| e.to_string())?;
     let used = expanded.fields();
     let head = |name: &str| fold(name.split('.').next().unwrap_or(name));
@@ -384,7 +412,7 @@ pub fn check_rule(ws: &Workspace, rule: &Rule, lookup: &ScopeLookup) -> Result<R
     let fields: Vec<String> = OBJECT_FIELDS
         .iter()
         .map(|s| s.to_string())
-        .chain(crate::data_sources::tag_fields(ws))
+        .chain(extra_fields.iter().cloned())
         .collect();
     let known: BTreeSet<String> = fields.iter().map(|f| fold(f)).collect();
     if let Some(missing) = used.iter().find(|n| !known.contains(&fold(n))) {
@@ -449,7 +477,24 @@ pub fn evaluate_rule(
     lookup: &ScopeLookup,
     values: &dyn ValueSource,
 ) -> Result<Vec<String>, String> {
-    let expanded = check_rule(ws, &rule.rule, lookup)?;
+    evaluate_rule_with(
+        rule,
+        records,
+        lookup,
+        values,
+        &crate::data_sources::tag_fields(ws),
+    )
+}
+
+/// Evaluate a tag rule against caller-supplied records and joined field names.
+pub fn evaluate_rule_with(
+    rule: &TagRule,
+    records: &BTreeMap<String, Map<String, Value>>,
+    lookup: &ScopeLookup,
+    values: &dyn ValueSource,
+    extra_fields: &[String],
+) -> Result<Vec<String>, String> {
+    let expanded = check_rule_with(&rule.rule, lookup, extra_fields)?;
     let mut out = Vec::new();
     for (key, record) in records {
         if scopes::evaluate_rule(&expanded, record, values).map_err(|e| e.to_string())? {
@@ -461,7 +506,10 @@ pub fn evaluate_rule(
 
 // ---------------------------------------------------------------------------------- manual
 
-fn manual(ws: &Workspace) -> BTreeMap<String, Vec<String>> {
+/// Manual tag names by normalized object key.
+pub type ManualTags = BTreeMap<String, Vec<String>>;
+
+fn manual(ws: &Workspace) -> ManualTags {
     let stored = ws.section(MANUAL_SECTION, json!({}));
     let mut out = BTreeMap::new();
     for (key, names) in stored.as_object().into_iter().flatten() {
@@ -480,14 +528,15 @@ fn manual(ws: &Workspace) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Casing already in use for each tag (rules first, then manual), so `retired` reuses `Retired`.
-fn canonical(ws: &Workspace, names: &[String]) -> BTreeMap<String, String> {
+fn canonical(rules: &[TagRule], manual: &ManualTags, names: &[String]) -> BTreeMap<String, String> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    for item in list_rules(ws) {
-        seen.entry(fold(&item.tag)).or_insert(item.tag);
+    for item in rules {
+        seen.entry(fold(&item.tag))
+            .or_insert_with(|| item.tag.clone());
     }
-    for tags in manual(ws).into_values() {
+    for tags in manual.values() {
         for name in tags {
-            seen.entry(fold(&name)).or_insert(name);
+            seen.entry(fold(name)).or_insert_with(|| name.clone());
         }
     }
     for name in names {
@@ -535,6 +584,26 @@ pub fn change_manual(
     remove_tags: &[Value],
     objects: &Objects,
 ) -> Result<(), String> {
+    let saved = changed_manual(
+        manual(ws),
+        &list_rules(ws),
+        keys,
+        add_tags,
+        remove_tags,
+        objects,
+    )?;
+    ws.set_section(MANUAL_SECTION, json!(saved))
+}
+
+/// Apply edits to an in-memory set of manual tags, resolving aliases and preserving tag casing.
+pub fn changed_manual(
+    mut saved: ManualTags,
+    rules: &[TagRule],
+    keys: &[Value],
+    add_tags: &[Value],
+    remove_tags: &[Value],
+    objects: &Objects,
+) -> Result<ManualTags, String> {
     let added = add_tags
         .iter()
         .map(parse_tag)
@@ -547,8 +616,7 @@ pub fn change_manual(
         return Err("name a tag to add or remove".into());
     }
     let targets = resolve_keys(keys, objects)?;
-    let mut saved = manual(ws);
-    let names = canonical(ws, &added);
+    let names = canonical(rules, &saved, &added);
     for key in targets {
         let mut current: Vec<String> = saved
             .get(&key)
@@ -577,7 +645,7 @@ pub fn change_manual(
             saved.insert(key, current);
         }
     }
-    ws.set_section(MANUAL_SECTION, json!(saved))
+    Ok(saved)
 }
 
 // ---------------------------------------------------------------------------------- results
@@ -595,75 +663,53 @@ impl Assigned {
     }
 }
 
+/// Inputs for tag and catalog rules. Start with [ObjectRules::new] and supply only
+/// what your rules use. No query runs unless you explicitly set a value source.
+pub struct ObjectRules<'a> {
+    pub objects: &'a Objects,
+    pub rules: Vec<TagRule>,
+    pub manual: ManualTags,
+    pub lookup: ScopeLookup,
+    pub sources: JoinedSources,
+    pub values: &'a dyn ValueSource,
+}
+
+impl<'a> ObjectRules<'a> {
+    pub fn new(objects: &'a Objects) -> Self {
+        Self {
+            objects,
+            rules: Vec::new(),
+            manual: ManualTags::new(),
+            lookup: ScopeLookup::new(),
+            sources: JoinedSources::default(),
+            values: &scopes::NoQueries,
+        }
+    }
+
+    pub(crate) fn saved(ws: &Workspace, objects: &'a Objects, values: &'a dyn ValueSource) -> Self {
+        Self {
+            objects,
+            rules: list_rules(ws),
+            manual: manual(ws),
+            lookup: scopes::saved_lookup(ws),
+            sources: JoinedSources::saved(ws),
+            values,
+        }
+    }
+}
+
 /// Tags per object and one status row per saved rule.
 pub fn assign(
     ws: &Workspace,
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> (BTreeMap<String, Assigned>, Vec<Value>) {
-    let rules = list_rules(ws);
-    let lookup = scopes::saved_lookup(ws);
-    let names = canonical(ws, &[]);
-    let mut assigned: BTreeMap<String, Assigned> = BTreeMap::new();
-    for (key, tags) in manual(ws) {
-        assigned.insert(
-            key,
-            Assigned {
-                manual: tags
-                    .iter()
-                    .map(|t| names.get(&fold(t)).cloned().unwrap_or_else(|| t.clone()))
-                    .collect(),
-                rules: Vec::new(),
-            },
-        );
-    }
-    let records = rule_records(ws, objects);
-    let mut status = Vec::new();
-    for (index, item) in rules.iter().enumerate() {
-        let (matches, error) = match evaluate_rule(ws, item, &records, &lookup, values) {
-            Ok(m) => (m, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        for key in &matches {
-            let slot = assigned.entry(key.clone()).or_default();
-            crate::util::push_unique(&mut slot.rules, item.tag.clone());
-        }
-        status.push(json!({
-            "index": index, "tag": item.tag, "description": item.describe(),
-            "matched": matches.len(), "error": error,
-        }));
-    }
-    (assigned, status)
+    ObjectRules::saved(ws, objects, values).assign()
 }
 
 /// Everything the pages need: tags per object, the tags in use, and how each rule did.
 pub fn snapshot(ws: &Workspace, objects: &Objects, values: &dyn ValueSource) -> Value {
-    let (assigned, status) = assign(ws, objects, values);
-    let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for slot in assigned.values() {
-        for name in slot.all() {
-            counts.entry(fold(&name)).or_insert((name, 0)).1 += 1;
-        }
-    }
-    for item in list_rules(ws) {
-        counts.entry(fold(&item.tag)).or_insert((item.tag, 0));
-    }
-    let mut tags: Vec<(String, usize)> = counts.into_values().collect();
-    tags.sort_by_key(|(t, _)| fold(t));
-    let aliases: BTreeMap<&String, &String> = objects
-        .iter()
-        .flat_map(|(key, o)| o.aliases.iter().map(move |a| (a, key)))
-        .collect();
-    json!({
-        "objects": assigned.iter()
-            .filter(|(_, s)| !s.manual.is_empty() || !s.rules.is_empty())
-            .map(|(k, s)| (k.clone(), json!({"manual": s.manual, "rules": s.rules})))
-            .collect::<Map<String, Value>>(),
-        "aliases": aliases,
-        "tags": tags.into_iter().map(|(t, c)| json!({"tag": t, "count": c})).collect::<Vec<_>>(),
-        "rules": status,
-        "known_objects": objects.len(),
-    })
+    ObjectRules::saved(ws, objects, values).snapshot()
 }
 
 /// Every tag (manual and from rules) by normalized object name and alias, for the scope field `tag`.
@@ -672,21 +718,7 @@ pub fn tag_lookup(
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> BTreeMap<String, Vec<String>> {
-    let (assigned, _) = assign(ws, objects, values);
-    let mut result = BTreeMap::new();
-    for (key, slot) in assigned {
-        let tags = slot.all();
-        if tags.is_empty() {
-            continue;
-        }
-        if let Some(object) = objects.get(&key) {
-            for alias in &object.aliases {
-                result.insert(alias.clone(), tags.clone());
-            }
-        }
-        result.insert(key, tags);
-    }
-    result
+    ObjectRules::saved(ws, objects, values).tag_lookup()
 }
 
 /// Every tag of each object in `objects`, by normalized object name.
@@ -695,11 +727,7 @@ pub fn tags_by_object(
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> BTreeMap<String, Vec<String>> {
-    assign(ws, objects, values)
-        .0
-        .into_iter()
-        .map(|(k, s)| (k, s.all()))
-        .collect()
+    ObjectRules::saved(ws, objects, values).tags_by_object()
 }
 
 /// How many objects a rule would tag right now, with a few examples; nothing is saved.
@@ -711,11 +739,129 @@ pub fn preview_rule(
     limit: usize,
 ) -> Result<Value, String> {
     let item = parse_tag_rule(data)?;
-    let records = rule_records(ws, objects);
-    let mut matches = evaluate_rule(ws, &item, &records, &scopes::saved_lookup(ws), values)?;
-    matches.sort();
-    Ok(json!({
-        "matched": matches.len(), "of": objects.len(),
-        "examples": matches.iter().take(limit).map(|k| objects[k].key.clone()).collect::<Vec<_>>(),
-    }))
+    ObjectRules::saved(ws, objects, values).preview_rule(&item, limit)
+}
+
+impl ObjectRules<'_> {
+    /// Manual and computed tags per object and one status row per rule.
+    pub fn assign(&self) -> (BTreeMap<String, Assigned>, Vec<Value>) {
+        self.assign_to(&rule_records_from(self.objects, &self.sources.index))
+    }
+
+    pub(crate) fn assign_to(
+        &self,
+        records: &BTreeMap<String, Map<String, Value>>,
+    ) -> (BTreeMap<String, Assigned>, Vec<Value>) {
+        let names = canonical(&self.rules, &self.manual, &[]);
+        let mut assigned: BTreeMap<String, Assigned> = BTreeMap::new();
+        for (key, tags) in &self.manual {
+            assigned.insert(
+                key.clone(),
+                Assigned {
+                    manual: tags
+                        .iter()
+                        .map(|t| names.get(&fold(t)).cloned().unwrap_or_else(|| t.clone()))
+                        .collect(),
+                    rules: Vec::new(),
+                },
+            );
+        }
+        let fields = self.sources.tag_fields();
+        let mut status = Vec::new();
+        for (index, item) in self.rules.iter().enumerate() {
+            let (matches, error) =
+                match evaluate_rule_with(item, records, &self.lookup, self.values, &fields) {
+                    Ok(m) => (m, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                };
+            for key in &matches {
+                let slot = assigned.entry(key.clone()).or_default();
+                crate::util::push_unique(&mut slot.rules, item.tag.clone());
+            }
+            status.push(json!({
+                "index": index, "tag": item.tag, "description": item.describe(),
+                "matched": matches.len(), "error": error,
+            }));
+        }
+        (assigned, status)
+    }
+
+    /// Per-object tags, counts, aliases, and rule results.
+    pub fn snapshot(&self) -> Value {
+        let objects = self.objects;
+        let (assigned, status) = self.assign();
+        let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for slot in assigned.values() {
+            for name in slot.all() {
+                counts.entry(fold(&name)).or_insert((name, 0)).1 += 1;
+            }
+        }
+        for item in &self.rules {
+            counts
+                .entry(fold(&item.tag))
+                .or_insert_with(|| (item.tag.clone(), 0));
+        }
+        let mut tags: Vec<(String, usize)> = counts.into_values().collect();
+        tags.sort_by_key(|(t, _)| fold(t));
+        let aliases: BTreeMap<&String, &String> = objects
+            .iter()
+            .flat_map(|(key, o)| o.aliases.iter().map(move |a| (a, key)))
+            .collect();
+        json!({
+            "objects": assigned.iter()
+                .filter(|(_, s)| !s.manual.is_empty() || !s.rules.is_empty())
+                .map(|(k, s)| (k.clone(), json!({"manual": s.manual, "rules": s.rules})))
+                .collect::<Map<String, Value>>(),
+            "aliases": aliases,
+            "tags": tags.into_iter().map(|(t, c)| json!({"tag": t, "count": c})).collect::<Vec<_>>(),
+            "rules": status,
+            "known_objects": objects.len(),
+        })
+    }
+
+    /// Tags by normalized object name and alias, for use in a scope record.
+    pub fn tag_lookup(&self) -> BTreeMap<String, Vec<String>> {
+        let objects = self.objects;
+        let (assigned, _) = self.assign();
+        let mut result = BTreeMap::new();
+        for (key, slot) in assigned {
+            let tags = slot.all();
+            if tags.is_empty() {
+                continue;
+            }
+            if let Some(object) = objects.get(&key) {
+                for alias in &object.aliases {
+                    result.insert(alias.clone(), tags.clone());
+                }
+            }
+            result.insert(key, tags);
+        }
+        result
+    }
+
+    /// Tags by normalized object name, without aliases.
+    pub fn tags_by_object(&self) -> BTreeMap<String, Vec<String>> {
+        self.assign()
+            .0
+            .into_iter()
+            .map(|(k, s)| (k, s.all()))
+            .collect()
+    }
+
+    /// Preview a tag rule without adding it to the set.
+    pub fn preview_rule(&self, item: &TagRule, limit: usize) -> Result<Value, String> {
+        let objects = self.objects;
+        let records = rule_records_from(objects, &self.sources.index);
+        let matches = evaluate_rule_with(
+            item,
+            &records,
+            &self.lookup,
+            self.values,
+            &self.sources.tag_fields(),
+        )?;
+        Ok(json!({
+            "matched": matches.len(), "of": objects.len(),
+            "examples": matches.iter().take(limit).map(|k| objects[k].key.clone()).collect::<Vec<_>>(),
+        }))
+    }
 }
