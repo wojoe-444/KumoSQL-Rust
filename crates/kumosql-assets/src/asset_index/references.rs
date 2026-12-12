@@ -1352,6 +1352,12 @@ pub struct Walk {
 /// The files under `root` (or `root` itself), with their paths relative to it: each folder's files
 /// in name order, then its subfolders in name order; tool folders are skipped.
 pub fn files_under(root: &Path) -> Vec<(PathBuf, String)> {
+    walk_files(root, true)
+}
+
+/// Workbook and notebook folder scans must not follow file links outside the
+/// selected tree. The general reference walker also supports linked files.
+pub(super) fn walk_files(root: &Path, follow_file_links: bool) -> Vec<(PathBuf, String)> {
     if root.is_file() {
         let name = root
             .file_name()
@@ -1376,7 +1382,7 @@ pub fn files_under(root: &Path) -> Vec<(PathBuf, String)> {
                 if !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with(".git") {
                     dirs.push(name);
                 }
-            } else if kind.is_file() || entry.path().is_file() {
+            } else if kind.is_file() || (follow_file_links && entry.path().is_file()) {
                 files.push(name);
             }
         }
@@ -1398,7 +1404,7 @@ pub fn decode_text(data: &[u8]) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
 }
 
-fn normalize_in_memory_path(raw: &str) -> String {
+pub(super) fn normalize_in_memory_path(raw: &str) -> String {
     let slash = raw.replace('\\', "/");
     let mut trimmed = slash.as_str();
     loop {
@@ -1413,7 +1419,7 @@ fn normalize_in_memory_path(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn in_skipped_dir(path: &str) -> bool {
+pub(super) fn in_skipped_dir(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let Some((_, folders)) = parts.split_last() else {
         return false;

@@ -1544,21 +1544,27 @@ pub fn prove_equivalent_z3(
         );
         r
     };
+    let (l, r) = match crate::sqlx::Input::pair(left_sql, right_sql) {
+        Ok(pair) => pair,
+        Err(reason) => return SmtEquivalenceResult::unknown(reason),
+    };
+    if l.dynamic {
+        return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
+    }
     let chosen = exe.map_or_else(locate_z3, z3_absolute);
     let exe = match chosen {
         Ok(path) => path,
         Err(why) => return SmtEquivalenceResult::unknown(format!("Z3 unavailable: {why}")),
     };
     let schema = schema.filter(|s| !s.is_empty());
-    if kumosql_sql::looks_like_sqlx(left_sql) || kumosql_sql::looks_like_sqlx(right_sql) {
-        return SmtEquivalenceResult::unknown(
-            "cannot encode for Z3: SQLX files are not encoded (give plain queries)",
-        );
-    }
+    let bound = schema
+        .and_then(|s| l.bindings(&s.tables))
+        .map(|tables| SqlSolverSchema { tables });
+    let schema = bound.as_ref().or(schema);
     let parse = |sql: &str, side: &str| {
         kumosql_sql::parse_query(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
     };
-    let (left, right) = match (parse(left_sql, "left"), parse(right_sql, "right")) {
+    let (left, right) = match (parse(&l.sql, "left"), parse(&r.sql, "right")) {
         (Ok(l), Ok(r)) => (l, r),
         (Err(e), _) | (_, Err(e)) => return SmtEquivalenceResult::unknown(e),
     };

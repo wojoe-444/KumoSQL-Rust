@@ -200,13 +200,48 @@ pub struct TableProfileFacts {
     pub grain: Option<String>,
 }
 
-/// Where meanings come from: the table profiles (kept above this crate, in the analysis crate).
+/// Where meanings come from, normally the pipeline's table profiles.
 pub trait Profiles {
     /// The profile of a model.
     fn model(&self, key: &str) -> Option<TableProfileFacts>;
     /// Profiles of several queries at once, by the caller's key.
     fn queries(&self, _queries: &BTreeMap<String, String>) -> BTreeMap<String, TableProfileFacts> {
         BTreeMap::new()
+    }
+}
+
+impl Profiles for BTreeMap<String, crate::table_profile::TableProfile> {
+    fn model(&self, key: &str) -> Option<TableProfileFacts> {
+        let profile = self.get(key)?;
+        Some(TableProfileFacts {
+            attributes: profile
+                .attributes
+                .iter()
+                .map(|a| AttributeProfile {
+                    column: a.column.clone(),
+                    meaning: a.meaning.clone().filter(|_| a.status == "known"),
+                    reason: a.reason.clone(),
+                    transform: a.transform.clone().unwrap_or_default(),
+                })
+                .collect(),
+            filters: profile.row_scope.filters.clone(),
+            grain: profile.grain.known().then(|| {
+                if profile.grain.keys.is_empty() {
+                    "single row".to_string()
+                } else {
+                    profile.grain.keys.join(", ")
+                }
+            }),
+        })
+    }
+}
+
+impl Pipeline {
+    /// Compare output definitions using the pipeline's own column meanings and row filters.
+    /// For custom profiles, Malloy sources or saved equivalences use [`check_project`].
+    pub fn definition_conflicts(&self) -> Report {
+        let profiles = crate::table_profile::profile_pipeline(self, &Default::default());
+        check_project(self, &profiles, &[], &Options::default())
     }
 }
 

@@ -7,7 +7,13 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod lineage;
+mod proofs;
+
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+#[path = "commands/local.rs"]
+mod local;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -542,7 +548,14 @@ fn containment_reads_profiles() {
 
 #[test]
 fn every_schema_prints_with_its_id() {
-    for command in kumosql_cli::Command::ALL.map(kumosql_cli::Command::name) {
+    // Exercise the shipped files independently of the command registry. This also keeps
+    // the binary test harness from linking the entire CLI alongside the schema validator.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name();
+        let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
+            continue;
+        };
         let schema = schema_of(command);
         assert_eq!(
             schema["$id"],

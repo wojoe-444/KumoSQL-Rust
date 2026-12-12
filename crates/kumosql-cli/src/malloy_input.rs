@@ -1,0 +1,184 @@
+//! Named, in-memory Malloy documents shared by the CLI and language bindings.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use kumosql_analysis::malloy_serving::{
+    check_serving, ServingInput, ServingOptions, MAX_FILES as MAX_SERVING_FILES,
+};
+use kumosql_pipeline::malloy_model::{read_malloy_files, MAX_FILES};
+
+use super::{
+    load_schema, resolve_model, CliError, Command, Envelope, ErrorKind, Output, ServeOutput,
+};
+
+pub use kumosql_pipeline::malloy_model::MAX_FILE;
+
+/// The main document and any other explicitly provided (relative name, text) pairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MalloyText {
+    pub name: String,
+    pub text: String,
+    pub buffers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    Read,
+    Resolve {
+        source: String,
+        paths: Vec<String>,
+    },
+    Serve {
+        target: String,
+        target_sql: Option<String>,
+        equivalence: bool,
+        synthetic: bool,
+    },
+}
+
+pub(super) fn validate_target(target: &str, sql: Option<&str>) -> Result<(), CliError> {
+    if target.trim().is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--target names no table",
+        ));
+    }
+    if sql.is_some_and(|s| s.len() as u64 > MAX_FILE) {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            "target SQL exceeds the input size limit",
+        ));
+    }
+    Ok(())
+}
+
+// Use portable, canonical names as keys. Only import references may use . and ..
+fn valid_name(name: &str) -> bool {
+    !name.contains([':', '\\', '\0'])
+        && name.split('/').all(|p| !matches!(p, "" | "." | ".."))
+        && Path::new(name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("malloy"))
+}
+
+fn imported_name(importer: &str, spec: &str) -> Option<String> {
+    if spec.starts_with(['/', '\\']) || spec.contains(':') {
+        return None;
+    }
+    let mut parts: Vec<_> = importer.split('/').collect();
+    parts.pop();
+    for part in spec.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+impl MalloyText {
+    fn files(&self, limit: usize) -> Result<BTreeMap<&str, &str>, CliError> {
+        if self.buffers.len() >= limit {
+            return Err(CliError::new(
+                ErrorKind::BadInput,
+                format!("at most {limit} Malloy buffers are allowed"),
+            ));
+        }
+        let mut files = BTreeMap::new();
+        for (name, text) in std::iter::once((&self.name, &self.text))
+            .chain(self.buffers.iter().map(|(name, text)| (name, text)))
+        {
+            if text.len() as u64 > MAX_FILE {
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    format!("Malloy input exceeds {MAX_FILE} bytes"),
+                ));
+            }
+            if !valid_name(name)
+                || files
+                    .insert(name.as_str(), text.trim_start_matches('\u{feff}'))
+                    .is_some()
+            {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    "give each buffer a unique relative .malloy name using / separators",
+                ));
+            }
+        }
+        Ok(files)
+    }
+
+    pub(super) fn run(&self, operation: &Operation, schema: Option<&Path>, pretty: bool) -> Output {
+        let schema = match load_schema(schema) {
+            Ok(schema) => schema,
+            Err(e) => return Output::error(&e, pretty),
+        };
+        let limit = if matches!(operation, Operation::Serve { .. }) {
+            MAX_SERVING_FILES
+        } else {
+            MAX_FILES
+        };
+        let files = match self.files(limit) {
+            Ok(files) => files,
+            Err(e) => return Output::error(&e, pretty),
+        };
+        let model = || {
+            let pairs: Vec<_> = files
+                .iter()
+                .map(|(&name, &text)| (name.to_owned(), text.to_owned()))
+                .collect();
+            read_malloy_files(&pairs)
+        };
+        match operation {
+            Operation::Read => {
+                Output::document(Ok(Envelope::new(Command::Malloy, model())), pretty)
+            }
+            Operation::Resolve { source, paths } => Output::document(
+                resolve_model(model(), source, paths, schema.as_ref()),
+                pretty,
+            ),
+            Operation::Serve {
+                target,
+                target_sql,
+                equivalence,
+                synthetic,
+            } => {
+                if let Err(e) = validate_target(target, target_sql.as_deref()) {
+                    return Output::error(&e, pretty);
+                }
+                // Supplying every buffer as a preloaded source would make unimported
+                // definitions visible. Only follow imports reachable from the run.
+                let loader = |from: &str, spec: &str| {
+                    let name = imported_name(from, spec)?;
+                    let text = files.get(name.as_str())?;
+                    Some((name, (*text).to_owned()))
+                };
+                let mut input = ServingInput::new(&self.name, files[self.name.as_str()], target);
+                input.load_import = Some(&loader);
+                input.schema = schema.as_ref();
+                input.options = ServingOptions {
+                    equivalence: *equivalence,
+                    synthetic: *synthetic,
+                    ..ServingOptions::default()
+                };
+                if let Some(sql) = target_sql {
+                    input = input.with_target_sql(sql);
+                }
+                Output::document(
+                    Ok(Envelope::new(
+                        Command::Serve,
+                        ServeOutput {
+                            report: check_serving(&input),
+                            unread: Vec::new(),
+                        },
+                    )),
+                    pretty,
+                )
+            }
+        }
+    }
+}

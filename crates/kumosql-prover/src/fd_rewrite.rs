@@ -142,6 +142,8 @@ pub struct Declined {
 /// The result of [`simplify_query`].
 #[derive(Debug, Clone)]
 pub struct Simplification {
+    // Preserve the SQLX envelope outside the SQL-only AST.
+    sqlx: Option<String>,
     /// The rewritten query (equal to the input when nothing applied).
     pub query: Query,
     /// Every rewrite, in the order made.
@@ -158,9 +160,11 @@ impl Simplification {
         !self.applied.is_empty()
     }
 
-    /// The rewritten query as one line of SQL.
+    /// The rewritten query with any SQLX blocks and interpolations restored.
     pub fn sql(&self) -> String {
-        query_to_sql_compact(&self.query)
+        self.sqlx
+            .clone()
+            .unwrap_or_else(|| query_to_sql_compact(&self.query))
     }
 
     /// Every premise of every rewrite, once.
@@ -175,8 +179,30 @@ pub fn simplify_sql(
     schema: &ProverSchema,
     opts: &SimplifyOptions,
 ) -> Result<Simplification, String> {
-    let q = kumosql_sql::parse_query(sql).map_err(|e| format!("parse error: {e}"))?;
-    Ok(simplify_query(&q, schema, opts))
+    let input = crate::sqlx::Input::new(sql)?;
+    let q = kumosql_sql::parse_query(&input.sql).map_err(|e| format!("parse error: {e}"))?;
+    if input.dynamic {
+        return Ok(Simplification {
+            query: q,
+            sqlx: Some(sql.to_owned()),
+            applied: vec![],
+            declined: vec![Declined {
+                location: "query".into(),
+                reason: crate::sqlx::DYNAMIC.into(),
+            }],
+            assumptions: vec![],
+        });
+    }
+    let bound = input.schema(schema);
+    let mut result = simplify_query(&q, bound.as_ref().unwrap_or(schema), opts);
+    if input.is_sqlx() {
+        result.sqlx = Some(if result.changed() {
+            input.document(result.sql())
+        } else {
+            sql.to_owned()
+        });
+    }
+    Ok(result)
 }
 
 /// Simplify `q` under the facts of `schema`. See the [module](self).
@@ -192,6 +218,7 @@ pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) 
     let mut out = q.clone();
     ctx.query(&mut out, "query");
     Simplification {
+        sqlx: None,
         query: out,
         applied: ctx.applied,
         declined: ctx.declined,

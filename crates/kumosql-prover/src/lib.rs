@@ -34,6 +34,20 @@
 //! * [`synthetic`]: seeded synthetic datasets and a pluggable [`QueryRunner`] so an executing
 //!   evaluator (`kumosql-eval`) can confirm or refute results;
 //! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.
+//!
+//! ## Dataform SQLX
+//!
+//! Pass a complete SQLX model to the SQL entrypoints. KumoSQL reads the SQL body without
+//! executing JavaScript or pre/post operations. Pairwise proofs require matching blocks.
+//! A literal `${ref("source")}` can use the caller's exact `source` schema or in-memory table.
+//! Symbolic analyses keep distinct references separate and treat `${self()}` as opaque.
+//! They assume each reference resolves consistently in the same Dataform environment.
+//!
+//! Dynamic fragments such as `${when(...)}` can introduce arbitrary SQL. Only identical
+//! templates passing input checks qualify for an identity proof, with an explicit assumption.
+//! Execution and external solvers require concrete SQL. For other templates compile the model
+//! before requesting those operations. SQL-producing rewrites preserve the original blocks,
+//! while returned SQL ASTs use content-derived names for uncompiled references.
 
 pub mod canonical;
 mod closed;
@@ -56,6 +70,7 @@ pub mod schema;
 pub mod search;
 pub mod smt;
 pub mod sqlsolver;
+mod sqlx;
 pub mod synthetic;
 pub mod tie_determinism;
 pub mod util;

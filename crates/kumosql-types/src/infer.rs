@@ -398,7 +398,9 @@ impl TypeCatalog {
     /// the declared parameter types (`ANY TYPE` parameters give none). Returns false when the
     /// statement is not one this reads (nothing is registered).
     pub fn add_function_sql(&mut self, sql: &str) -> bool {
-        let Ok(statement) = kumosql_sql::parse_statement(sql) else {
+        let Ok(statement) =
+            crate::sqlx::prepare(sql).and_then(|input| kumosql_sql::parse_statement(&input.sql))
+        else {
             return false;
         };
         match statement {
@@ -481,7 +483,7 @@ impl TypeCatalog {
 /// Type one query (SQL text) against `catalog`. Per-node types ([`TypeInferenceResult::type_of`])
 /// are only kept by [`infer_ast`], whose caller owns the tree.
 pub fn infer_query(sql: &str, catalog: &TypeCatalog) -> TypeInferenceResult {
-    match kumosql_sql::parse_statement(sql) {
+    match crate::sqlx::prepare(sql).and_then(|input| kumosql_sql::parse_statement(&input.sql)) {
         Ok(statement) => {
             let mut result = infer_statement(&statement, catalog);
             result.types.clear();
@@ -1744,7 +1746,7 @@ impl<'c> Typer<'c> {
                 Range::new(Some(&range_name), Some(cols), RangeKind::Table)
             }
             None => {
-                if self.catalog.complete {
+                if self.catalog.complete && !crate::sqlx::dynamic(&dotted) {
                     self.finding(
                         FindingCode::UnknownTable,
                         format!("table {dotted} is not in the catalog"),
@@ -2104,7 +2106,8 @@ impl<'c> Typer<'c> {
                 let name = alias
                     .as_ref()
                     .map(|a| a.value.clone())
-                    .or_else(|| expr.implicit_name());
+                    .or_else(|| expr.implicit_name())
+                    .filter(|n| !crate::sqlx::dynamic(n));
                 let required = required(expr, &t);
                 Some(vec![Col { name, t, required }])
             }
@@ -2160,7 +2163,7 @@ impl<'c> Typer<'c> {
     /// Resolve a dotted path: a range when it names a whole range variable, else a value.
     fn path(&mut self, parts: &[String], scope: Option<&Scope<'_>>, _ctes: &Ctes) -> PathValue {
         let unknown = PathValue::Value(ExprType::unknown());
-        if parts.is_empty() {
+        if parts.is_empty() || parts.iter().any(|p| crate::sqlx::dynamic(p)) {
             return unknown;
         }
         let first = &parts[0];

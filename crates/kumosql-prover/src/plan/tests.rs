@@ -1,6 +1,8 @@
 use super::*;
 use kumosql_sql::parse_query;
 
+mod reshape;
+
 fn source(table: &str) -> Source {
     Source {
         environment: "prod".into(),
@@ -296,11 +298,91 @@ fn barriers_are_not_transparent() {
         ("SELECT * EXCEPT(K) FROM orders", Barrier::StarModifier),
         ("SELECT K FROM dim GROUP BY ROLLUP(K)", Barrier::Grouping),
         ("SELECT ROW_NUMBER() OVER() FROM dim", Barrier::Window),
-        ("SELECT * FROM UNNEST([1]) x", Barrier::Factor),
+        (
+            "SELECT * FROM UNNEST([1]) x WITH OFFSET x",
+            Barrier::Duplicate,
+        ),
         ("SELECT @param", Barrier::Expression),
     ] {
         refuses(sql, b);
     }
+}
+
+#[test]
+fn unnest_binds_the_input_before_the_element_and_extends_both_outputs() {
+    let mut catalog = catalog();
+    catalog
+        .tables
+        .get_mut(&source("orders"))
+        .unwrap()
+        .push(("items".into(), Some(Domain::Array(Box::new(Domain::Int64)))));
+    let q =
+        parse_query("SELECT x, i FROM orders o LEFT JOIN UNNEST(o.items) x WITH OFFSET i ON i > 0")
+            .unwrap();
+    let (p, root) = Plan::lower(&q, &catalog).unwrap();
+    let Op::Project(expansion) = p.nodes[root.0].op else {
+        panic!()
+    };
+    let Op::Unnest {
+        input,
+        array,
+        element,
+        offset: Some(offset),
+        binding,
+        on: Some(on),
+        kind: JoinKind::Left,
+    } = p.nodes[expansion.0].op
+    else {
+        panic!()
+    };
+    assert!(p.nodes[input.0].slots.contains(&p.direct(array).unwrap()));
+    assert!(matches!(p.slots[element.0].origin, Lineage::Element(b) if b == binding));
+    assert!(matches!(p.slots[offset.0].origin, Lineage::Offset(b) if b == binding));
+    assert_eq!(p.slots[offset.0].nulls, Nullability::NonNull);
+    assert!(
+        matches!(p.expressions[on.0].kind, Scalar::Binary(i, ..) if p.direct(i) == Some(offset))
+    );
+    for (&out, before) in p.nodes[root.0].slots.iter().zip([element, offset]) {
+        let slot = &p.slots[p.projected(out).unwrap().0];
+        assert_eq!(slot.nulls, Nullability::Extended);
+        assert!(matches!(slot.origin, Lineage::Copy(id) if id == before));
+    }
+}
+
+#[test]
+fn literal_and_correlated_arrays_preserve_positions_and_membership() {
+    check(
+        "SELECT x, offset FROM UNNEST([2,1,2]) x WITH OFFSET",
+        |p, root| {
+            let Op::Project(input) = p.nodes[root.0].op else {
+                panic!()
+            };
+            let Op::Unnest {
+                array,
+                offset: Some(_),
+                ..
+            } = p.nodes[input.0].op
+            else {
+                panic!()
+            };
+            assert!(
+                matches!(&p.expressions[array.0].kind, Scalar::Array(items) if items.len() == 3)
+            );
+        },
+    );
+    check(
+        "SELECT x NOT IN UNNEST([o.K, 1]) FROM orders o, UNNEST([o.K]) x",
+        |p, root| {
+            let Lineage::Output(id) = p.slots[p.nodes[root.0].slots[0].0].origin else {
+                panic!()
+            };
+            assert!(matches!(
+                p.expressions[id.0].kind,
+                Scalar::InUnnest { negated: true, .. }
+            ));
+            assert_eq!(p.expressions[id.0].nulls, Nullability::MaybeNull);
+        },
+    );
 }
 
 #[test]

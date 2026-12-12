@@ -2,11 +2,46 @@
 //! table references (inline a model as a derived table, redirect a read to another table) with
 //! name-capture checks, and run-to-run nondeterminism.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use kumosql_sql::ast::*;
 use regex::Regex;
+
+/// Give inline models stable patch paths and load their original text through the SQLX reader.
+/// Refuse ambiguous inputs before a proposal can silently omit or replace a definition.
+pub(crate) fn named_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+) -> Result<(BTreeMap<String, String>, kumosql_pipeline::Pipeline), String> {
+    let mut files = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for (name, text) in models {
+        let name = name.as_ref();
+        if name.trim().is_empty()
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return Err("expected a non-empty model name without path separators".into());
+        }
+        if !names.insert(name.to_lowercase()) {
+            return Err("duplicate inline model name".into());
+        }
+        files.insert(format!("definitions/{name}.sqlx"), text.into());
+    }
+    let pipeline = kumosql_pipeline::load_from_files(&files, None).map_err(|e| e.to_string())?;
+    let targets: BTreeSet<_> = pipeline
+        .models
+        .keys()
+        .chain(pipeline.sources.keys())
+        .map(|key| key.to_lowercase())
+        .collect();
+    if targets.len() != files.len() {
+        return Err(
+            "each inline SQLX definition must load as a distinct model or declaration".into(),
+        );
+    }
+    Ok((files, pipeline))
+}
 
 /// Exactly one statement, or why not.
 pub fn parse_single(sql: &str) -> Result<Statement, String> {

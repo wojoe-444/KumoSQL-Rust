@@ -1148,8 +1148,14 @@ dependencies = [
  "clap",
  "jsonschema",
  "kumosql-analysis",
+ "kumosql-assets",
+ "kumosql-checks",
+ "kumosql-contracts",
+ "kumosql-facts",
+ "kumosql-mcp",
  "kumosql-pipeline",
  "kumosql-prover",
+ "kumosql-refactor",
  "kumosql-rewrite",
  "kumosql-sql",
  "kumosql-types",
@@ -1234,6 +1240,7 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-checks",
  "kumosql-contracts",
  "kumosql-core",
  "kumosql-duckdb",
@@ -1337,7 +1344,6 @@ dependencies = [
  "kumosql-sql",
  "serde",
  "serde_json",
- "similar",
  "tempfile",
 ]
 
@@ -1354,6 +1360,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "similar",
  "thiserror 2.0.21",
 ]
 

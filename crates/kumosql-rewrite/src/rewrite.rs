@@ -20,7 +20,6 @@
 //! supplies) and synthetic-data evidence ([`crate::synthetic_check::attach_synthetic_check`]) are
 //! strictly opt in; ordinary rewriting never leaves the process.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -346,32 +345,6 @@ fn other_type(t: &DataType) -> Option<String> {
     }
 }
 
-/// Calls of functions a script creates, with their exact spelling (routine names are case
-/// sensitive), or `None` when the text does not parse.
-fn created_function_calls(sql: &str) -> Option<Vec<String>> {
-    let statements = kumosql_sql::parse_statements(sql).ok()?;
-    let mut created: BTreeSet<String> = BTreeSet::new();
-    for s in &statements {
-        if let Statement::CreateFunction(f) = s {
-            created.insert(f.name.dotted().to_ascii_uppercase());
-        }
-    }
-    let mut calls = Vec::new();
-    if created.is_empty() {
-        return Some(calls);
-    }
-    for s in &statements {
-        s.walk_exprs(|e| {
-            if let Expr::Function(f) = e {
-                if created.contains(&f.name.dotted().to_ascii_uppercase()) {
-                    calls.push(f.name.dotted());
-                }
-            }
-        });
-    }
-    Some(calls)
-}
-
 fn script_statements(sql: &str) -> Result<(Vec<Statement>, bool), String> {
     match kumosql_sql::scripts::block_statements(sql) {
         Some(Ok(statements)) => Ok((statements, true)),
@@ -399,19 +372,6 @@ fn verify_sql(
         notes.methods.push("layout".to_string());
         return Ok(());
     }
-    match (
-        created_function_calls(before),
-        created_function_calls(after),
-    ) {
-        (Some(a), Some(b)) if a == b => {}
-        (None, _) | (_, None) => {}
-        _ => {
-            return Err(vec![
-            "a call to a function the script creates changed (function names are case sensitive)"
-                .to_string(),
-        ])
-        }
-    }
     let (left, left_script) =
         script_statements(before).map_err(|e| vec![format!("strict parse failed: {e}")])?;
     let (right, right_script) =
@@ -422,6 +382,12 @@ fn verify_sql(
             left.len(),
             right.len()
         )]);
+    }
+    if !kumosql_prover::equivalence::script_routine_calls_match(&left, &right) {
+        return Err(vec![
+            "a call to a function the script creates changed (function names are case sensitive)"
+                .to_string(),
+        ]);
     }
     if (left_script || right_script)
         && kumosql_sql::scripts::script_skeleton(before)
@@ -813,6 +779,8 @@ pub fn apply_rule_in(
 }
 
 /// Apply built-in rules in order, verifying every step and the end-to-end result.
+/// The full [`canonical_rule_order`] repeats until no step changes the text. Other
+/// sequences run once, including explicitly requested pairs of inverse rules.
 pub fn apply_rules<S: AsRef<str>>(names: &[S], sql: &str) -> Result<PipelineResult, RegistryError> {
     apply_rules_in(default_registry(), names, sql)
 }
@@ -829,10 +797,44 @@ pub fn apply_rules_in<S: AsRef<str>>(
         .collect::<Result<_, _>>()?;
     let mut steps = Vec::new();
     let mut current = sql.to_string();
-    for rule in &rules {
-        let step = apply_rule_instance(rule.as_ref(), &current);
-        current = step.sql.clone();
-        steps.push(step);
+    let canonical =
+        registry.has_builtins && names.iter().map(AsRef::as_ref).eq(canonical_rule_order());
+    // Later rules can expose earlier ones (e.g. removing DISTINCT makes two CTEs
+    // identical). Keep the evidence for every productive pass, including its order.
+    // Bound unexpected oscillation and fail closed instead of returning a partial edit.
+    const MAX_PASSES: usize = 16;
+    for pass in 0..MAX_PASSES {
+        let start = steps.len();
+        for rule in &rules {
+            let step = apply_rule_instance(rule.as_ref(), &current);
+            current.clone_from(&step.sql);
+            steps.push(step);
+        }
+        if !canonical || steps[start..].iter().any(|s| !s.rule_success) {
+            break;
+        }
+        if steps[start..]
+            .iter()
+            .all(|s| s.changes == 0 && s.input_sql == s.sql)
+        {
+            if pass > 0 {
+                steps.truncate(start);
+            }
+            break;
+        }
+        if pass + 1 == MAX_PASSES {
+            let diagnostic = RuleDiagnostic::new(
+                -1,
+                "transform_error",
+                "the canonical rewrite did not reach a fixed point",
+            );
+            steps.push(result_from_output(
+                "canonical_rule_order",
+                &current,
+                RuleOutput::unchanged(sql, 0, 0, vec![diagnostic]),
+                &ProveOptions::default(),
+            ));
+        }
     }
     Ok(combine_steps(sql, steps))
 }

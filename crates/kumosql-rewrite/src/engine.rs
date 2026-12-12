@@ -25,8 +25,7 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use kumosql_sql::ast::Statement;
-use kumosql_sql::parser::TokenRole;
-use kumosql_sql::token::{Token, TokenKind};
+use kumosql_sql::splice::splice_statement;
 use serde::Serialize;
 
 use crate::ast_util::{cte_dependency_errors, uses_pipe_syntax};
@@ -181,6 +180,7 @@ pub trait RewriteRule: Send + Sync {
 #[derive(Clone, Default)]
 pub struct RuleRegistry {
     rules: IndexMap<String, Arc<dyn RewriteRule>>,
+    pub(crate) has_builtins: bool,
 }
 
 impl std::fmt::Debug for RuleRegistry {
@@ -215,6 +215,7 @@ impl RuleRegistry {
                 .register(rule)
                 .expect("built-in rule names are unique");
         }
+        registry.has_builtins = true;
         registry
     }
 
@@ -581,6 +582,38 @@ fn apply_script<R: RewriteRule + ?Sized>(rule: &R, sql: &str, opaque: &[String])
     }
 }
 
+/// Equal relation calls must compare equal in the AST (e.g. when merging
+/// duplicate CTEs). Keep the public mask positional and share names only
+/// for complete, bare identifiers in the SQL given to the rule.
+fn share_relation_names(masked: &mut kumosql_sql::MaskedSqlx) {
+    if masked.restorations.len() < 2 {
+        return;
+    }
+    let relations: IndexMap<_, _> = masked
+        .restorations
+        .iter()
+        .filter(|item| kumosql_sql::sqlx::is_table_reference(&item.original))
+        .map(|item| (item.token.as_str(), item.original.as_str()))
+        .collect();
+    if relations.len() < 2 {
+        return;
+    }
+    let Ok(tokens) = kumosql_sql::tokenize(&masked.masked) else {
+        return;
+    };
+    let mut names = IndexMap::new();
+    for token in tokens.iter().rev().filter(|t| t.is_word()) {
+        if let Some(original) = relations.get(token.text.as_str()) {
+            let name = names.entry(*original).or_insert(token.text.as_str());
+            if *name != token.text {
+                masked
+                    .masked
+                    .replace_range(token.span.start..token.span.end, name);
+            }
+        }
+    }
+}
+
 fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
     let sections = match kumosql_sql::split_sqlx_sections(sql) {
         Ok(s) => s,
@@ -601,7 +634,7 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
             rendered.push_str(&section.text);
             continue;
         }
-        let masked = match kumosql_sql::mask_sqlx(&section.text) {
+        let mut masked = match kumosql_sql::mask_sqlx(&section.text) {
             Ok(m) => m,
             Err(e) => {
                 rendered.push_str(&section.text);
@@ -609,20 +642,22 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
                 continue;
             }
         };
+        share_relation_names(&mut masked);
         let opaque = if rule.keep_sqlx_expressions() {
             masked.opaque_tokens()
         } else {
             Vec::new()
         };
-        let result = apply_sql(rule, &masked.masked, &opaque, false);
+        let input = masked.rewrite_mask();
+        let result = apply_sql(rule, &input, &opaque, false);
         statements += result.statements;
         diagnostics.extend(result.diagnostics.iter().cloned());
         remaining += result.remaining;
-        if result.changes == 0 || result.sql == masked.masked {
+        if result.changes == 0 || result.sql == input {
             rendered.push_str(&section.text);
             continue;
         }
-        match kumosql_sql::restore_sqlx(&masked, &result.sql) {
+        match kumosql_sql::sqlx::restore_sqlx_after_rewrite(&masked, &result.sql) {
             Ok(restored) => {
                 rendered.push_str(&kumosql_sql::sqlx::with_preserved_whitespace(
                     &section.text,
@@ -651,218 +686,4 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
         remaining,
         diagnostics,
     }
-}
-
-// ------------------------------------------------------------------ source splicing
-
-/// A token's comparison key: keywords, function and type names and `TRUE`/`FALSE`/`NULL`
-/// compare case-insensitively, everything else by its exact text.
-fn token_keys(text: &str) -> Result<Vec<(Token, String)>, String> {
-    match kumosql_sql::parse_script(text) {
-        Ok(parsed) => Ok(parsed
-            .tokens
-            .into_iter()
-            .zip(
-                parsed
-                    .roles
-                    .into_iter()
-                    .map(Some)
-                    .chain(std::iter::repeat(None)),
-            )
-            .map(|(token, role)| {
-                let key = key_of(&token, role);
-                (token, key)
-            })
-            .collect()),
-        Err(_) => {
-            let tokens = kumosql_sql::tokenize(text).map_err(|e| e.to_string())?;
-            Ok(tokens
-                .into_iter()
-                .map(|token| {
-                    let key = key_of(&token, None);
-                    (token, key)
-                })
-                .collect())
-        }
-    }
-}
-
-fn key_of(token: &Token, role: Option<TokenRole>) -> String {
-    let kind = match &token.kind {
-        TokenKind::Word => "w",
-        TokenKind::QuotedIdentifier(_) => "q",
-        TokenKind::String { .. } => "s",
-        TokenKind::Bytes { .. } => "b",
-        TokenKind::Integer => "i",
-        TokenKind::Float => "f",
-        TokenKind::Parameter(_) => "p",
-        TokenKind::SystemVariable(_) => "v",
-        TokenKind::Punct(_) => "o",
-        TokenKind::Comment(_) => "c",
-        TokenKind::Whitespace => "_",
-    };
-    let fold = token.is_word()
-        && match role {
-            Some(TokenRole::Identifier) => false,
-            Some(_) => true,
-            None => kumosql_sql::token::is_reserved_keyword(&token.text),
-        };
-    if fold {
-        format!("{kind}:{}", token.text.to_ascii_uppercase())
-    } else {
-        format!("{kind}:{}", token.text)
-    }
-}
-
-/// Comment spans of a text (start, end, text).
-fn comment_spans(text: &str) -> Vec<(usize, usize, String)> {
-    kumosql_sql::token::comments(text)
-        .map(|tokens| {
-            tokens
-                .into_iter()
-                .map(|t| (t.span.start, t.span.end, t.text))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn format_preserved_comments(comments: &[String], line_start: bool) -> String {
-    let mut rendered = String::new();
-    for comment in comments {
-        if comment.starts_with("--") || comment.starts_with('#') {
-            if !(line_start && rendered.is_empty()) {
-                rendered.push('\n');
-            }
-            rendered.push_str(comment.trim_end_matches(['\r', '\n']));
-            rendered.push('\n');
-        } else {
-            rendered.push_str(comment);
-            rendered.push(' ');
-        }
-    }
-    rendered
-}
-
-/// Replace only the token spans that differ between `source` and `rendered`, keeping every
-/// other byte of `source` and every comment.
-pub(crate) fn splice_statement(source: &str, rendered: &str) -> Result<String, String> {
-    let src = token_keys(source)?;
-    let tgt = token_keys(rendered)?;
-    if src.is_empty() || tgt.is_empty() {
-        return Err("a changed statement could not be aligned to SQL tokens".into());
-    }
-    let src_keys: Vec<&str> = src.iter().map(|(_, k)| k.as_str()).collect();
-    let tgt_keys: Vec<&str> = tgt.iter().map(|(_, k)| k.as_str()).collect();
-    let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &src_keys, &tgt_keys);
-    let comments = comment_spans(source);
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for op in ops {
-        let (tag, old, new) = op.as_tag_tuple();
-        if tag == similar::DiffTag::Equal {
-            continue;
-        }
-        let (i1, i2, j1, j2) = (old.start, old.end, new.start, new.end);
-        let has_left = i1 > 0;
-        let has_right = i2 < src.len();
-        let source_start = if has_left {
-            src[i1 - 1].0.span.end
-        } else if i1 < src.len() {
-            src[i1].0.span.start
-        } else {
-            source.len()
-        };
-        let source_end = if has_right {
-            src[i2].0.span.start
-        } else if i2 > i1 {
-            src[i2 - 1].0.span.end
-        } else {
-            source_start
-        };
-        let target_start = if j1 > 0 {
-            tgt[j1 - 1].0.span.end
-        } else if j1 < tgt.len() {
-            tgt[j1].0.span.start
-        } else {
-            rendered.len()
-        };
-        let target_end = if j2 < tgt.len() {
-            tgt[j2].0.span.start
-        } else if j2 > j1 {
-            tgt[j2 - 1].0.span.end
-        } else {
-            target_start
-        };
-        let mut replacement = rendered
-            .get(target_start..target_end.max(target_start))
-            .unwrap_or("")
-            .to_string();
-        let left_anchor = if has_left {
-            src[i1 - 1].0.span.end
-        } else {
-            source_start
-        };
-        let right_anchor = if has_right {
-            src[i2].0.span.start
-        } else {
-            source_end
-        };
-        let mut left_comments = Vec::new();
-        let mut right_comments = Vec::new();
-        for (start, end, text) in &comments {
-            if !(source_start <= *start && *end <= source_end) {
-                continue;
-            }
-            if !has_right || (has_left && start - left_anchor <= right_anchor - end) {
-                left_comments.push(text.clone());
-            } else {
-                right_comments.push(text.clone());
-            }
-        }
-        if !left_comments.is_empty() {
-            let trimmed = replacement.trim_start();
-            let mut leading = replacement[..replacement.len() - trimmed.len()].to_string();
-            let remainder = trimmed.to_string();
-            if has_left && leading.is_empty() {
-                leading = " ".to_string();
-            }
-            replacement = format!(
-                "{leading}{}{remainder}",
-                format_preserved_comments(&left_comments, !has_left)
-            );
-        }
-        if !right_comments.is_empty() {
-            let body_len = replacement.trim_end().len();
-            let trailing = replacement[body_len..].to_string();
-            let mut body = replacement[..body_len].to_string();
-            if !body.is_empty() && !body.ends_with([' ', '\t', '\r', '\n']) {
-                body.push(' ');
-            }
-            replacement = format!(
-                "{body}{}{trailing}",
-                format_preserved_comments(&right_comments, false)
-            );
-        }
-        edits.push((source_start, source_end, replacement));
-    }
-    let mut result = source.to_string();
-    for (start, end, replacement) in edits.into_iter().rev() {
-        result.replace_range(start..end, &replacement);
-    }
-    let mut before: Vec<String> = comments.into_iter().map(|(_, _, t)| t).collect();
-    let mut after: Vec<String> = comment_spans(&result)
-        .into_iter()
-        .map(|(_, _, t)| t)
-        .collect();
-    let norm = |v: &mut Vec<String>| {
-        for c in v.iter_mut() {
-            *c = c.trim_end_matches(['\r', '\n']).to_string();
-        }
-        v.sort();
-    };
-    norm(&mut before);
-    norm(&mut after);
-    if before != after {
-        return Err("a source comment could not be retained while editing".into());
-    }
-    Ok(result)
 }

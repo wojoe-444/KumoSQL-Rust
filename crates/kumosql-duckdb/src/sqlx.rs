@@ -104,7 +104,12 @@ impl SqlxBindings {
             }
         }
         let masked = mask_sqlx(body).map_err(|_| DYNAMIC)?;
-        let mut statement = checked(&masked.masked)?;
+        // Generated relation markers are internal to binding. Apply strict
+        // read-only validation to the concrete query after replacing them.
+        if masked.masked.chars().count() > MAX_READONLY_QUERY_CHARS {
+            return Err(INVALID.into());
+        }
+        let mut statement = parse_statement(&masked.masked).map_err(|_| INVALID)?;
         let mut paths = HashMap::new();
         let mut expanded = masked.masked.chars().count();
         for call in &masked.refs {
@@ -143,6 +148,7 @@ impl SqlxBindings {
         if !paths.is_empty() {
             return Err(DYNAMIC.into());
         }
+        validate_readonly_query(&kumosql_sql::to_sql_compact(&statement)).map_err(|_| INVALID)?;
         Ok(statement)
     }
 }
@@ -174,14 +180,18 @@ fn local_path(path: &str) -> Result<ObjectName, Unsupported> {
 fn query_body(sql: &str) -> Result<&str, Unsupported> {
     let mut start = 0;
     let mut configured = false;
-    for section in split_sqlx_sections(sql).map_err(|_| BLOCK)? {
+    let mut sections = split_sqlx_sections(sql).map_err(|_| BLOCK)?.into_iter();
+    while let Some(section) = sections.next() {
         match section.kind {
             SqlxSectionKind::Sql => {
-                // The splitter recognizes lines, including block-like lines in
-                // SQL literals. Never splice out anything after the query starts.
                 if !matches!(tokenize(&section.text), Ok(tokens) if tokens.is_empty())
                     || defuse_comment_templates(&section.text).contains("${")
                 {
+                    // The analysis parser skips SQLX blocks. Translation must
+                    // reject them explicitly once the query has started.
+                    if sections.any(|s| s.is_block()) {
+                        return Err(BLOCK.into());
+                    }
                     break;
                 }
                 continue;

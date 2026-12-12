@@ -27,7 +27,7 @@ One call to `prove_equivalent` (`equivalence.rs:prove_equivalent`) goes through 
 
 | Stage | Where | What happens | Ends the proof when |
 | --- | --- | --- | --- |
-| 1 SQLX masking | `equivalence.rs:masked_pair` | `${...}` and `__sqlx_` text is masked by content. `dynamic_sentinels` mark expressions that can expand to any SQL. | Mask fails. With a dynamic sentinel only textually identical queries are proven (`prove_parsed`, `dynamic` branch). |
+| 1 SQLX masking | `sqlx.rs:Input::pair` | Compare SQLX blocks and references, mask interpolations by content and require identical original sources for dynamic fragments. | Invalid masks, mismatched blocks or references and changed dynamic sources return `Unknown`. |
 | 2 Parse | `equivalence.rs:single_query` | Each side must be exactly one query. `extended_syntax` opts into Spark/Calcite forms. | Not one query, or parse error. |
 | 3 Nondeterminism gate | `smt.rs:nondeterminism`, `volatile.rs:scan_query` | Per-row volatile calls, approximate aggregates and `TABLESAMPLE` block. Order-dependent aggregates, positional windows and inner `LIMIT` block unless a declared or derived key decides them, or `same_tie_breaking` turns them into a listed assumption. Root `LIMIT` without `ORDER BY` blocks. | Any blocking site on either side. |
 | 4 Output shape | `smt.rs:prove_queries_within` | Column count must match (else `NotEquivalent`). With `compare_names` the known, non-empty names must match (else `NotEquivalent`). | Count or name difference. |
@@ -57,9 +57,10 @@ Columns: **ID**; **Rule**; **File and symbol**; **Prerequisites** (what must be 
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-GATE-01 | SQLX masked queries prove only when identical | `equivalence.rs:prove_parsed` (`dynamic`) | Masked sentinels present | "a masked Dataform expression compiles to the same SQL on both sides" | Different queries are `Unknown`. | `equivalence.rs` tests `statements_and_sqlx`; `soundness.rs::sqlx_block_changes_inside_quoted_literals_are_never_proven` | Identical masked queries skip the nondeterminism gate result only when `blocking` is empty (it is run). |
+| R-GATE-01 | Dynamic SQLX requires source identity | `sqlx.rs:Input::pair`, `smt.rs:dynamic_identity` | Identical original sources and parsed queries that pass input checks | The masked expression compiles to the same deterministic SQL on both sides | Different dynamic sources are `Unknown`. | `soundness.rs::dynamic_sqlx_can_comment_out_a_filter`, `sqlx_inputs.rs::different_interpretations_cannot_share_a_proof` | Dynamic fragments cannot supply SQLX output keys or reach fallback evaluators. |
 | R-GATE-02 | One query per side | `equivalence.rs:single_query` | Parses to one `Statement::Query` | none | `Unknown` with the reason. | `equivalence.rs` tests | none |
-| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, `UNNEST`, table functions, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
+| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, table functions, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
+| R-ARRAY-01 | Lateral expansion and membership | `canonical/unnest.rs`, `smt.rs:nondeterminism` | Preserve input order, multiplicity and offset identity. Replace an equality-based existence test only in positive WHERE conjuncts. | Existing tie checks for observed array order | Unsupported layouts or ambiguous bindings refuse normalization. | `tests/unnest.rs` | No general struct layout inference. |
 | R-GATE-04 | Per-row volatility, approximation and sampling block | `volatile.rs:scan_query`, `smt.rs:nondeterminism` | none | none | `Unknown` with the blocking sites. | `smt.rs` test `volatile_calls_block`; `soundness.rs::row_selection_and_volatility` | none |
 | R-GATE-05 | Stable-per-query calls (`CURRENT_DATE`, ...) | `smt.rs:nondeterminism` | none | "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)" | none; proves under the assumption. | indirect | `[untested]` assumption text not asserted. |
 | R-GATE-06 | User-defined routines assumed deterministic | `smt.rs:nondeterminism`, `canonical.rs:ROUTINE_ASSUMPTION` | none | `user-defined functions are deterministic` | none; proves under the assumption. | `volatile.rs` test checks the scan (`routines`) only | `[untested]` no proof-level assertion that the assumption is listed. |
@@ -89,6 +90,15 @@ A NULL bucket uses `IS NULL`. The input stays unfiltered, preserving duplicate
 rows and unmatched groups. With no keys the aggregate is global, even over
 empty input. Unknown layouts, mixed literal domains, ambiguous output names
 and unsupported aggregate shapes prevent this expansion. See `tests/reshape.rs`.
+
+The private shadow plan in `plan/lower/reshape.rs` requires a closed, typed
+input with unique names. It records a separate result binding and preserves
+the input slot order for implicit keys and carried columns. Its PIVOT subset
+uses direct reads, INT64, BOOL or binary STRING selectors, and INT64 results
+from counts or integer SUM, MIN and MAX. It rejects more than 1,024 output
+cells from the bucket and aggregate lists. UNPIVOT requires equal types at
+each tuple position and uniform STRING or INT64 labels. EXCLUDE NULLS drops
+only an all-NULL tuple. No verdict or certificate rule relies on these nodes.
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -163,7 +173,7 @@ and unsupported aggregate shapes prevent this expansion. See `tests/reshape.rs`.
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-TIE-01 | Window site deterministic when `PARTITION BY` and `ORDER BY` cover a unique key of the input | `tie_determinism.rs:check_query_ties`, `window_keys_input` | declared table key, or `GROUP BY`/`DISTINCT` derived key; cap of 16 keys | key basis text in `judged_assuming` | finding with a fix | `features.rs::tie_detection`; `tie_determinism.rs` unit tests | `[collation]` U-05. |
+| R-TIE-01 | Window site deterministic when `PARTITION BY` and `ORDER BY` cover a unique key of the input | `tie_determinism.rs:check_query_ties_with_keys`, `Analyzer::select`, `row_number_key`, `SqlxKey::window_key` | Declared key, grouping columns, complete distinct row, global aggregate or a prior `QUALIFY ROW_NUMBER() = 1` partition. A SQLX output key requires an unchanged projection of the key and no subsequent row removal. Joined input keys are capped at 16. | Key basis in `judged_assuming`, including the null-safe premise for a SQLX assertion or unchecked merge key | finding with a fix | `features.rs::tie_detection` and `tie_determinism.rs` unit tests | `[collation]` U-05. |
 | R-TIE-02 | `LIMIT` site deterministic when `ORDER BY` covers a key | `tie_determinism.rs` (`q.limit`) | same | key basis | finding | `rules.rs::an_inner_limit_is_stable_when_it_orders_by_a_declared_key` | `[ties]` the prover's gate (R-GATE-08) applies it to inner `LIMIT` only. |
 | R-TIE-03 | `ARRAY_AGG`/`STRING_AGG` decided by an `ORDER BY` containing the aggregated value | `volatile.rs:order_decides` | aggregated expression appears in `ORDER BY` | none | otherwise order-dependent | `volatile.rs` unit tests | `[collation]` ties under collation or `-0.0` against `0.0` can order alike yet print differently. |
 | R-TIE-04 | `same_tie_breaking` opt-in | `smt.rs:nondeterminism` | `ProveOptions::same_tie_breaking` | `SAME_TIE_BREAKING_ASSUMPTION` plus the site | never reaches volatile calls | `coverage.rs::tie_dependent_constructs_prove_under_the_tie_assumption`, `the_tie_assumption_never_proves_a_difference`, `the_tie_assumption_does_not_reach_volatile_calls` | none |

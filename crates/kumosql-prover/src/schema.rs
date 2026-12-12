@@ -351,7 +351,14 @@ impl ProverSchema {
                     "BOOLEAN" => "BOOL".to_string(),
                     other => other.to_string(),
                 };
-                table.types.insert(column.clone(), t);
+                let repeated = field
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.eq_ignore_ascii_case("REPEATED"));
+                table.types.insert(
+                    column.clone(),
+                    if repeated { format!("ARRAY<{t}>") } else { t },
+                );
             }
             if field
                 .get("mode")

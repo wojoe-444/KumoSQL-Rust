@@ -45,6 +45,31 @@ fn masked_identity_discloses_aggregation_order() {
 }
 
 #[test]
+fn sqlx_output_keys_keep_float_guards_and_block_unconstrained_witnesses() {
+    let sql = r#"config { assertions: { uniqueKey: ["k"] } }
+SELECT k, LAG(a) OVER(ORDER BY k) AS prev, SUM(a) OVER() AS total FROM ${ref("t")}"#;
+    for prove in [prove_equivalent, prove_statements] {
+        for ty in ["FLOAT64", "INT64"] {
+            let opts = options(ty);
+            let same = prove(sql, sql, &opts);
+            assert!(same.proven(), "{same:?}");
+            assert!(
+                same.assumptions
+                    .iter()
+                    .any(|a| a.contains("assertions.uniqueKey")),
+                "{same:?}"
+            );
+            if ty == "FLOAT64" {
+                assert_float_proof(&same);
+            }
+            let changed = prove(sql, &sql.replace("LAG", "LEAD"), &opts);
+            assert_eq!(changed.status, EquivalenceStatus::Unknown, "{changed:?}");
+            assert!(changed.counterexample.is_none());
+        }
+    }
+}
+
+#[test]
 fn cte_reads_do_not_inherit_physical_columns_or_types() {
     let opts = options("FLOAT64");
     for sql in [

@@ -122,6 +122,22 @@ fn refuse_ambiguous_blocks_and_unsafe_or_oversized_bodies() {
 }
 
 #[test]
+fn bound_queries_reject_blocks_after_the_body_starts() {
+    let bindings = bindings();
+    for block in [
+        "post_operations { DELETE FROM t }",
+        "js { const private_value = 1; }",
+        "config { type: 'table' }",
+        "input 'x' { SELECT 1 }",
+    ] {
+        let sql = format!("js {{}}\r\nSELECT id FROM ${{ref('events')}}\r\n{block}");
+        for result in [bindings.translate(&sql), bindings.translate_generated(&sql)] {
+            assert!(!result.expect_err(block).contains("private_value"));
+        }
+    }
+}
+
+#[test]
 fn bindings_cannot_supply_sql_or_be_captured_by_a_cte() {
     let mut bindings = bindings();
     let sqlx = "WITH t AS (SELECT 1) SELECT * FROM ${self()}";
