@@ -39,6 +39,8 @@ pub enum DifferenceKind {
     DuplicateKeys,
     /// Rows without a parent row make the difference.
     MissingParentRows,
+    /// FLOAT64 NaN values make the difference.
+    NanValues,
 }
 
 /// A verified difference predicate.
@@ -607,6 +609,7 @@ fn condition_surface(l: &Query, r: &Query, opts: &SmtOptions) -> Option<Differen
         ConditionKind::NotNull => DifferenceKind::NullValues,
         ConditionKind::Unique => DifferenceKind::DuplicateKeys,
         ConditionKind::ForeignKey => DifferenceKind::MissingParentRows,
+        ConditionKind::NotNan => DifferenceKind::NanValues,
     };
     let tables = crate::util::dedup(conditions.iter().map(|c| c.table.clone()));
     let check_sql = if conditions.len() == 1 {

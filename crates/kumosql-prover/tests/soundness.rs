@@ -739,6 +739,8 @@ fn proofs_survive_independent_search() {
             }
         }
     }
-    assert!(proven >= 15, "only {proven} proofs");
+    // Untyped columns may hold FLOAT64 NaN, so negated orderings such as
+    // `NOT (a BETWEEN 1 AND 2)` against `a < 1 OR a > 2` stay unproven.
+    assert!(proven >= 13, "only {proven} proofs");
     assert!(refuted >= 100, "only {refuted} refutations");
 }

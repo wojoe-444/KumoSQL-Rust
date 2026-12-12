@@ -54,7 +54,8 @@ use crate::util::{
     is_false_lit, is_non_null_literal, is_null_lit, is_true_lit, split_conjuncts,
 };
 
-/// Assumption recorded when `NOT (a < b)` becomes `a >= b`.
+/// Disclosure that a step relies on a total order of FLOAT64 values. The canonicalizer itself
+/// turns `NOT (a < b)` into `a >= b` only when neither operand can be NaN.
 pub const NAN_ASSUMPTION: &str = "FLOAT64 values are never NaN";
 /// Matching reductions can still round differently on separate executions.
 pub const FLOAT_AGGREGATION_ASSUMPTION: &str = "matching FLOAT64 SUM/AVG over the same multiset per group use the same floating-point aggregation order and rounding on both sides (BigQuery does not guarantee this across executions)";
@@ -3549,6 +3550,18 @@ impl<'a> Canon<'a> {
                 };
                 self.norm_logic(dual, negated)
             }
+            // NaN makes every ordered comparison FALSE, so `NOT (a < b)` is TRUE where `a >= b`
+            // is FALSE. Flip an ordered comparison only when neither operand can be NaN.
+            Expr::BinaryOp { left, op, right }
+                if is_comparison(op)
+                    && !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq)
+                    && (self.nan_free(&left).is_none() || self.nan_free(&right).is_none()) =>
+            {
+                Expr::UnaryOp {
+                    op: UnaryOperator::Not,
+                    expr: Box::new(Expr::BinaryOp { left, op, right }),
+                }
+            }
             Expr::BinaryOp { left, op, right } if is_comparison(op) => {
                 let flipped = match op {
                     BinaryOperator::Eq => BinaryOperator::NotEq,
@@ -3559,7 +3572,10 @@ impl<'a> Canon<'a> {
                     _ => BinaryOperator::Lt,
                 };
                 if !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq) {
-                    self.assume(NAN_ASSUMPTION);
+                    let facts = [self.nan_free(&left), self.nan_free(&right)];
+                    for fact in facts.into_iter().flatten().flatten() {
+                        self.assume(fact);
+                    }
                 }
                 self.step("NOT of a comparison to the opposite comparison");
                 self.norm_binary(*left, flipped, *right)
@@ -3700,6 +3716,30 @@ impl<'a> Canon<'a> {
             return Expr::binary(r, op, l);
         }
         Expr::binary(l, op, r)
+    }
+
+    /// Why `e` can never evaluate to a FLOAT64 NaN: `Some(None)` for a literal (GoogleSQL has no
+    /// NaN literal) or a base-table column whose declared type has no NaN, `Some(Some(fact))`
+    /// for a column declared free of NaN (recorded when a step uses it), `None` when `e` may be
+    /// NaN.
+    fn nan_free(&self, e: &Expr) -> Option<Option<String>> {
+        match e.unnested() {
+            Expr::Literal(_) => Some(None),
+            Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
+                let (key, table) = self.table_of(&parts[0].value)?;
+                let column = parts[1].value.to_lowercase();
+                if table
+                    .base_type_of(&column)
+                    .is_some_and(|t| crate::schema::type_excludes_nan(&t))
+                {
+                    return Some(None);
+                }
+                table
+                    .is_not_nan(&column)
+                    .then(|| Some(crate::schema::not_nan_fact(&key, &column)))
+            }
+            _ => None,
+        }
     }
 
     /// How a column reference reads under `--exact-arithmetic`: a declared INT64, NUMERIC or

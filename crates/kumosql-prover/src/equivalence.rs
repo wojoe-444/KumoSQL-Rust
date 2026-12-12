@@ -201,6 +201,17 @@ impl ProveOptions {
         self.with_schema(schema.with_not_null(table, columns))
     }
 
+    /// Add unchecked [no-NaN assumptions](ProverSchema::with_not_nan) for FLOAT64 columns to the
+    /// current schema. A proof that uses one lists it in [`EquivalenceResult::assumptions`].
+    pub fn with_not_nan<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_not_nan(table, columns))
+    }
+
     fn smt(&self) -> SmtOptions<'_> {
         SmtOptions {
             schema: self.schema.as_ref(),
