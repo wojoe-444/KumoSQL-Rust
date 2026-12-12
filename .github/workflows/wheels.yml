@@ -5,8 +5,8 @@ name: Python wheels
 # installed and tested against the `kumosql` binary built from the same commit, on the oldest and
 # a current Python.
 #
-# Check bindings on every PR. Build all distributions for packaging changes, main,
-# manual runs and tags. Only version tags publish, with PyPI gated by PYPI_PUBLISH.
+# On PRs, check bindings only for bindings, manifest or workflow changes and build no
+# wheels; main, manual runs and tags check and build everything. Only version tags publish, with PyPI gated by PYPI_PUBLISH.
 
 on:
   pull_request:
@@ -30,7 +30,7 @@ jobs:
   packaging:
     runs-on: ubuntu-latest
     outputs:
-      full: ${{ steps.scope.outputs.full }}
+      check: ${{ steps.scope.outputs.check }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
@@ -40,18 +40,22 @@ jobs:
       - id: scope
         shell: bash
         run: |
-          # Compare the merge tree with the base. Build on diff errors too.
+          # Compare the merge tree with the base. Run everything on diff errors too.
+          check=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
-             git diff --quiet HEAD^1 HEAD -- bindings .github/workflows/wheels.yml Cargo.toml ':(glob)crates/*/Cargo.toml'; then
-            echo "full=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "full=true" >> "$GITHUB_OUTPUT"
+             git diff --quiet HEAD^1 HEAD -- bindings Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml'; then
+            check=false
+            # A workflow-only change still gets the cheap Ubuntu bindings check.
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/wheels.yml || check=true
           fi
+          echo "check=$check" >> "$GITHUB_OUTPUT"
 
   # The bindings crate is its own Cargo workspace (it needs Python to link its tests), so the
   # main CI does not cover it.
   check:
     name: bindings (versions, fmt, clippy, test)
+    needs: packaging
+    if: needs.packaging.outputs.check == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -96,8 +100,8 @@ jobs:
         run: LD_LIBRARY_PATH="$pythonLocation/lib" cargo test --locked
 
   build:
-    needs: packaging
-    if: needs.packaging.outputs.full == 'true'
+    # No packaging builds on pull requests.
+    if: github.event_name != 'pull_request'
     name: wheel (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -171,8 +175,7 @@ jobs:
           if-no-files-found: error
 
   sdist:
-    needs: packaging
-    if: needs.packaging.outputs.full == 'true'
+    if: github.event_name != 'pull_request'
     name: sdist
     runs-on: ubuntu-latest
     steps:
