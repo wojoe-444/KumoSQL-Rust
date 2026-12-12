@@ -1,0 +1,1195 @@
+//! `GROUP BY`, `PARTITION BY` and `DISTINCT` simplification under functional dependencies.
+//!
+//! Given the dependencies a [`ProverSchema`] declares (and the ones SQL itself implies: keys, equi-joins
+//! to unique keys, constant and equality filters; see [`crate::fd`]), [`simplify_query`] rewrites a
+//! query into an equivalent one and lists, for every rewrite, the premises it rests on:
+//!
+//! | Rewrite | Condition | Result |
+//! | --- | --- | --- |
+//! | `GROUP BY k, dep` | `dep` is in the closure of the other grouping columns | `GROUP BY k`, every use of `dep` outside an aggregate becomes `MAX(dep)` (or `ANY_VALUE(dep)`), output names kept |
+//! | `PARTITION BY k, dep` | same | `PARTITION BY k` |
+//! | `SELECT DISTINCT k, dep` | same, and the select reads plain columns only | `SELECT k, MAX(dep) AS dep ... GROUP BY k` |
+//! | `SELECT DISTINCT cols` | the closure of `cols` determines **every column of every source through a unique key** | `SELECT cols`, the rows are already distinct |
+//!
+//! # What is never done
+//!
+//! * **A functional dependency never removes `DISTINCT`.** It holds on duplicate identical rows, so
+//!   `SELECT DISTINCT a, b` still collapses them. Only a declared unique key (null-safe) does, and
+//!   when a dependency is all there is, [`Simplification::declined`] says so.
+//! * **`GROUP BY` never loses its last column.** A constant filter makes `GROUP BY region` redundant
+//!   column by column, but `GROUP BY` with no column is a global aggregate that returns a row for an
+//!   empty input, while the grouped query returns none.
+//! * `ROLLUP`, `CUBE` and `GROUPING SETS`, `QUALIFY`, window functions next to a `GROUP BY` and
+//!   subqueries in the projection are left alone.
+//! * A dependent of type `FLOAT64` is left alone: values that group together (`0.0`, `-0.0`) can
+//!   still be told apart. When a column's type is unknown the proof assumes they cannot, and says so.
+//!
+//! # Premises
+//!
+//! Every [`AppliedRewrite`] lists its premises (the dependencies, keys, join conditions and filters of
+//! the closure path), each in words. A dependency is conditional: it holds only where the data keeps
+//! the promise. Nothing here reads data.
+//!
+//! The dependent's replacement is sound because rows that agree on the determinant agree on the
+//! dependent under `IS NOT DISTINCT FROM`: the groups of `GROUP BY k, dep` and `GROUP BY k` are the
+//! same sets of rows, and `MAX`/`ANY_VALUE` of values that are all equal (or all `NULL`) is that
+//! value (or `NULL`).
+
+use std::collections::BTreeSet;
+
+use kumosql_sql::ast::*;
+use kumosql_sql::printer::query_to_sql_compact;
+
+use crate::fd::{self, FdSet, SourceFacts};
+use crate::schema::{ProverSchema, TableSchema};
+use crate::util::{contains_aggregate, contains_subquery, contains_window};
+use crate::volatile::is_aggregate_call;
+
+/// Which aggregate stands for a dependent column that left the `GROUP BY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Representative {
+    /// `MAX` when the column's type is known to be orderable, otherwise `ANY_VALUE`.
+    #[default]
+    Auto,
+    /// `MAX`. A column of unknown type adds an assumption (`MAX` must be defined for it); a column
+    /// whose type is known not to be orderable is left alone.
+    Max,
+    /// `ANY_VALUE`.
+    AnyValue,
+}
+
+/// What to simplify.
+#[derive(Debug, Clone)]
+pub struct SimplifyOptions {
+    /// The aggregate for dependents that leave a `GROUP BY`.
+    pub representative: Representative,
+    /// Rewrite `SELECT DISTINCT k, dep` as a `GROUP BY` and drop `DISTINCT` under a unique key.
+    pub distinct: bool,
+    /// Drop dependent columns from window `PARTITION BY` lists.
+    pub partition_by: bool,
+    /// Rewrite `ANY_VALUE(x)`, `MIN(x)` and `MAX(x)` of a column the grouping determines as `MAX(x)`,
+    /// a single form for proofs to compare. Not an executable simplification: `MAX` may be undefined
+    /// for the column's type.
+    pub canonical_aggregates: bool,
+    /// The rewritten query is only compared, never run: skip the assumption that `MAX` is defined
+    /// for columns of unknown type.
+    pub comparison_only: bool,
+}
+
+impl Default for SimplifyOptions {
+    fn default() -> Self {
+        SimplifyOptions {
+            representative: Representative::Auto,
+            distinct: true,
+            partition_by: true,
+            canonical_aggregates: false,
+            comparison_only: false,
+        }
+    }
+}
+
+impl SimplifyOptions {
+    /// The options [`crate::smt`] uses to bring both sides of a comparison to one form.
+    pub fn for_comparison() -> Self {
+        SimplifyOptions {
+            representative: Representative::Max,
+            canonical_aggregates: true,
+            comparison_only: true,
+            ..SimplifyOptions::default()
+        }
+    }
+}
+
+/// The kind of a rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewriteKind {
+    /// Dependent columns left a `GROUP BY`.
+    GroupByDependentsRemoved,
+    /// Dependent columns left a window's `PARTITION BY`.
+    PartitionByDependentsRemoved,
+    /// `SELECT DISTINCT k, dep` became `SELECT k, MAX(dep) ... GROUP BY k`.
+    DistinctToGroupBy,
+    /// `DISTINCT` removed: a unique key makes every output row distinct.
+    DistinctRemovedByKey,
+    /// `ANY_VALUE`/`MIN`/`MAX` of a determined column written as `MAX`.
+    AggregateOverDetermined,
+}
+
+/// One rewrite and what it rests on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedRewrite {
+    /// What was done.
+    pub kind: RewriteKind,
+    /// `query`, `WITH name` or `subquery name`.
+    pub location: String,
+    /// The columns involved, in words.
+    pub detail: String,
+    /// The premises (dependencies, keys, joins, filters), each in words.
+    pub premises: Vec<String>,
+}
+
+/// A candidate that was **not** rewritten, with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declined {
+    /// Where.
+    pub location: String,
+    /// Why nothing was done.
+    pub reason: String,
+}
+
+/// The result of [`simplify_query`].
+#[derive(Debug, Clone)]
+pub struct Simplification {
+    /// The rewritten query (equal to the input when nothing applied).
+    pub query: Query,
+    /// Every rewrite, in the order made.
+    pub applied: Vec<AppliedRewrite>,
+    /// Candidates left alone, with the reason.
+    pub declined: Vec<Declined>,
+    /// Further assumptions a proof using the rewritten query carries.
+    pub assumptions: Vec<String>,
+}
+
+impl Simplification {
+    /// Whether any rewrite was made.
+    pub fn changed(&self) -> bool {
+        !self.applied.is_empty()
+    }
+
+    /// The rewritten query as one line of SQL.
+    pub fn sql(&self) -> String {
+        query_to_sql_compact(&self.query)
+    }
+
+    /// Every premise of every rewrite, once.
+    pub fn premises(&self) -> Vec<String> {
+        crate::util::dedup(self.applied.iter().flat_map(|a| a.premises.iter().cloned()))
+    }
+}
+
+/// Parse `sql` and [`simplify_query`] it.
+pub fn simplify_sql(
+    sql: &str,
+    schema: &ProverSchema,
+    opts: &SimplifyOptions,
+) -> Result<Simplification, String> {
+    let q = kumosql_sql::parse_query(sql).map_err(|e| format!("parse error: {e}"))?;
+    Ok(simplify_query(&q, schema, opts))
+}
+
+/// Simplify `q` under the facts of `schema`. See the [module](self).
+pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {
+    let mut ctx = Ctx {
+        schema,
+        opts,
+        applied: Vec::new(),
+        declined: Vec::new(),
+        assumptions: Vec::new(),
+        ctes: Vec::new(),
+    };
+    let mut out = q.clone();
+    ctx.query(&mut out, "query");
+    Simplification {
+        query: out,
+        applied: ctx.applied,
+        declined: ctx.declined,
+        assumptions: crate::util::dedup(ctx.assumptions),
+    }
+}
+
+struct Ctx<'a> {
+    schema: &'a ProverSchema,
+    opts: &'a SimplifyOptions,
+    applied: Vec<AppliedRewrite>,
+    declined: Vec<Declined>,
+    assumptions: Vec<String>,
+    /// Visible CTE names (lower-case): they shadow schema tables.
+    ctes: Vec<String>,
+}
+
+/// One select's sources and dependencies.
+struct Env {
+    aliases: Vec<String>,
+    tables: Vec<Option<TableSchema>>,
+    fds: FdSet,
+}
+
+impl Env {
+    fn element(&self, e: &Expr) -> Option<String> {
+        fd::column_element(e, &self.aliases)
+    }
+
+    fn type_of(&self, element: &str) -> Option<String> {
+        let (alias, column) = element.split_once('.')?;
+        let idx = self.aliases.iter().position(|a| a == alias)?;
+        self.tables[idx].as_ref()?.base_type_of(column)
+    }
+}
+
+const ORDERABLE: &[&str] = &[
+    "INT64",
+    "NUMERIC",
+    "BIGNUMERIC",
+    "STRING",
+    "BOOL",
+    "DATE",
+    "TIMESTAMP",
+    "DATETIME",
+    "TIME",
+    "BYTES",
+];
+
+impl Ctx<'_> {
+    fn query(&mut self, q: &mut Query, label: &str) {
+        let before = self.ctes.len();
+        if let Some(with) = &mut q.with {
+            for cte in &mut with.ctes {
+                let name = cte.name.value.to_lowercase();
+                self.query(&mut cte.query, &format!("WITH {}", cte.name.value));
+                self.ctes.push(name);
+            }
+        }
+        let order = q.order_by.clone();
+        self.set_expr(&mut q.body, &order, label);
+        self.ctes.truncate(before);
+    }
+
+    fn set_expr(&mut self, body: &mut SetExpr, order: &[OrderByExpr], label: &str) {
+        match body {
+            SetExpr::Select(s) => self.select(s, order, label),
+            SetExpr::Query(q) => self.query(q, label),
+            SetExpr::SetOperation { left, right, .. } => {
+                self.set_expr(left, &[], label);
+                self.set_expr(right, &[], label);
+            }
+            SetExpr::From(_) => {}
+        }
+    }
+
+    fn factor(&mut self, f: &mut TableFactor) {
+        match f {
+            TableFactor::Derived {
+                subquery, alias, ..
+            } => {
+                let label = match alias {
+                    Some(a) => format!("subquery {}", a.value),
+                    None => "subquery".to_string(),
+                };
+                self.query(subquery, &label);
+            }
+            TableFactor::NestedJoin { table, .. } => {
+                self.factor(&mut table.relation);
+                for j in &mut table.joins {
+                    self.factor(&mut j.relation);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn decline(&mut self, location: &str, reason: impl Into<String>) {
+        self.declined.push(Declined {
+            location: location.to_string(),
+            reason: reason.into(),
+        });
+    }
+
+    fn sources(&self, f: &TableFactor, out: &mut Vec<(SourceFacts, Option<TableSchema>)>) {
+        match f {
+            TableFactor::Table { name, alias, .. } => {
+                let alias = alias
+                    .as_ref()
+                    .map(|a| a.value.to_lowercase())
+                    .unwrap_or_else(|| name.base_name().to_lowercase());
+                let parts = name.parts();
+                let shadowed = parts.len() == 1 && self.ctes.contains(&parts[0].to_lowercase());
+                let table = if shadowed {
+                    None
+                } else {
+                    self.schema.table(&name.dotted()).cloned()
+                };
+                let mut facts = SourceFacts {
+                    alias,
+                    label: name.dotted(),
+                    ..SourceFacts::default()
+                };
+                if let Some(t) = &table {
+                    facts.keys = t
+                        .unique_keys
+                        .iter()
+                        .map(|k| {
+                            (
+                                k.clone(),
+                                format!(
+                                    "({}) is unique in {} (declared key)",
+                                    k.join(", "),
+                                    name.dotted()
+                                ),
+                            )
+                        })
+                        .collect();
+                    facts.declared = t.functional_dependencies.clone();
+                    facts.not_null = t.not_null.iter().cloned().collect();
+                }
+                out.push((facts, table));
+            }
+            TableFactor::Derived { alias, .. } => out.push((
+                SourceFacts {
+                    alias: alias
+                        .as_ref()
+                        .map(|a| a.value.to_lowercase())
+                        .unwrap_or_default(),
+                    label: "subquery".into(),
+                    ..SourceFacts::default()
+                },
+                None,
+            )),
+            TableFactor::NestedJoin { table, .. } => {
+                self.sources(&table.relation, out);
+                for j in &table.joins {
+                    self.sources(&j.relation, out);
+                }
+            }
+            other => {
+                let alias = match other {
+                    TableFactor::Unnest { alias, .. }
+                    | TableFactor::TableFunction { alias, .. }
+                    | TableFactor::Pivot { alias, .. }
+                    | TableFactor::Unpivot { alias, .. }
+                    | TableFactor::MatchRecognize { alias, .. }
+                    | TableFactor::Align { alias, .. } => alias
+                        .as_ref()
+                        .map(|a| a.value.to_lowercase())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                out.push((
+                    SourceFacts {
+                        alias,
+                        opaque: true,
+                        ..SourceFacts::default()
+                    },
+                    None,
+                ));
+            }
+        }
+    }
+
+    fn env(&self, s: &Select) -> Env {
+        let mut flat: Vec<(SourceFacts, Option<TableSchema>)> = Vec::new();
+        for t in &s.from {
+            self.sources(&t.relation, &mut flat);
+            for j in &t.joins {
+                self.sources(&j.relation, &mut flat);
+            }
+        }
+        let layout = fd::from_layout(s);
+        let usable = layout.len() == flat.len();
+        let mut facts = Vec::new();
+        let mut aliases = Vec::new();
+        let mut tables = Vec::new();
+        for (i, (mut f, t)) in flat.into_iter().enumerate() {
+            if usable {
+                let (kind, on, null_supplied, opaque) = layout[i].clone();
+                f.join_kind = kind;
+                f.on = on;
+                f.null_supplied = null_supplied;
+                f.opaque = f.opaque || opaque;
+            } else {
+                f.opaque = true;
+            }
+            aliases.push(f.alias.clone());
+            tables.push(t);
+            facts.push(f);
+        }
+        // a repeated alias makes every column reference ambiguous
+        let distinct: BTreeSet<&String> = aliases.iter().collect();
+        let fds = if distinct.len() == aliases.len() {
+            fd::select_rules(s, &facts)
+        } else {
+            FdSet::new()
+        };
+        Env {
+            aliases,
+            tables,
+            fds,
+        }
+    }
+
+    fn select(&mut self, s: &mut Select, order: &[OrderByExpr], label: &str) {
+        for t in &mut s.from {
+            self.factor(&mut t.relation);
+            for j in &mut t.joins {
+                self.factor(&mut j.relation);
+            }
+        }
+        let env = self.env(s);
+        if env.fds.is_empty() {
+            return;
+        }
+        self.group_by(s, order, &env, label);
+        if self.opts.distinct {
+            self.distinct(s, order, &env, label);
+        }
+        if self.opts.partition_by {
+            self.partition_by(s, &env, label);
+        }
+        if self.opts.canonical_aggregates {
+            self.canonical_aggregates(s, &env, label);
+        }
+    }
+
+    /// Why a select cannot have a grouping column replaced by an aggregate, if it cannot.
+    fn grouping_blocker(s: &Select) -> Option<&'static str> {
+        if s.qualify.is_some() || !s.window.is_empty() {
+            return Some("the select has QUALIFY or named windows");
+        }
+        let exprs = s
+            .projection
+            .iter()
+            .filter_map(|i| match i {
+                SelectItem::Expr { expr, .. } => Some(expr),
+                _ => None,
+            })
+            .chain(s.having.iter());
+        for e in exprs {
+            if contains_window(e) {
+                return Some("a window function is computed over the grouped rows");
+            }
+            if contains_subquery(e) {
+                return Some("a subquery in the projection or HAVING may read the grouping column");
+            }
+        }
+        None
+    }
+
+    /// The type and representative aggregate of a column that leaves the grouping.
+    fn representative(&mut self, env: &Env, element: &str) -> Result<&'static str, String> {
+        let ty = env.type_of(element);
+        if ty.as_deref() == Some("FLOAT64") {
+            return Err(format!(
+                "{element} is FLOAT64: values that group together (0.0 and -0.0) can still be told apart"
+            ));
+        }
+        if ty.is_none() {
+            self.assumptions.push(
+                "dependent columns of unknown type hold values that cannot be told apart when they compare equal (no FLOAT64 0.0/-0.0)"
+                    .to_string(),
+            );
+        }
+        let orderable = ty.as_deref().is_some_and(|t| ORDERABLE.contains(&t));
+        match (self.opts.representative, ty.as_deref()) {
+            (Representative::AnyValue, _) => Ok("ANY_VALUE"),
+            (Representative::Auto, _) if orderable => Ok("MAX"),
+            (Representative::Auto, _) => Ok("ANY_VALUE"),
+            (Representative::Max, _) if orderable => Ok("MAX"),
+            (Representative::Max, Some(t)) => {
+                Err(format!("MAX is not defined for the type {t} of {element}"))
+            }
+            (Representative::Max, None) => {
+                if !self.opts.comparison_only {
+                    self.assumptions
+                        .push(format!("MAX is defined for the type of {element}"));
+                }
+                Ok("MAX")
+            }
+        }
+    }
+
+    fn group_by(&mut self, s: &mut Select, order: &[OrderByExpr], env: &Env, label: &str) {
+        let Some(GroupBy::Items(items)) = &s.group_by else {
+            return;
+        };
+        let mut exprs: Vec<Expr> = Vec::new();
+        for item in items {
+            match item {
+                GroupByItem::Expr(e) => exprs.push(resolve_ordinal(e, s)),
+                _ => {
+                    self.decline(label, "GROUP BY uses ROLLUP, CUBE or GROUPING SETS");
+                    return;
+                }
+            }
+        }
+        if exprs.len() < 2 {
+            return;
+        }
+        let elems: Vec<Option<String>> = exprs.iter().map(|e| env.element(e)).collect();
+        let mut kept: Vec<usize> = (0..exprs.len()).collect();
+        let mut dropped: Vec<(usize, Vec<String>)> = Vec::new();
+        for i in (0..exprs.len()).rev() {
+            let Some(el) = &elems[i] else { continue };
+            if kept.len() == 1 {
+                // never a GROUP BY with no column: that is a global aggregate
+                break;
+            }
+            let rest: Vec<String> = kept
+                .iter()
+                .filter(|&&j| j != i)
+                .filter_map(|&j| elems[j].clone())
+                .collect();
+            let closure = env.fds.closure(rest);
+            if closure.contains(el) {
+                dropped.push((i, closure.explain(std::slice::from_ref(el))));
+                kept.retain(|&j| j != i);
+            }
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        if let Some(why) = Self::grouping_blocker(s) {
+            self.decline(label, format!("GROUP BY left alone: {why}"));
+            return;
+        }
+        // a dropped column that another kept item names too needs no stand-in
+        let kept_elements: BTreeSet<&String> =
+            kept.iter().filter_map(|&j| elems[j].as_ref()).collect();
+        let mut targets: Vec<(String, Expr, &'static str)> = Vec::new();
+        for (i, _) in &dropped {
+            let el = elems[*i].clone().unwrap_or_default();
+            if kept_elements.contains(&el) || targets.iter().any(|(t, _, _)| *t == el) {
+                continue;
+            }
+            match self.representative(env, &el) {
+                Ok(agg) => targets.push((el, exprs[*i].clone(), agg)),
+                Err(why) => {
+                    self.decline(label, format!("GROUP BY left alone: {why}"));
+                    return;
+                }
+            }
+        }
+        if let Err(why) = order_by_allows(order, s, &targets, env) {
+            self.decline(label, format!("GROUP BY left alone: {why}"));
+            return;
+        }
+        apply_targets(s, &targets, env);
+        s.group_by = Some(GroupBy::Items(
+            kept.iter()
+                .map(|&j| GroupByItem::Expr(exprs[j].clone()))
+                .collect(),
+        ));
+        let names: Vec<String> = dropped
+            .iter()
+            .filter_map(|(i, _)| elems[*i].clone())
+            .collect();
+        let premises = crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p));
+        self.applied.push(AppliedRewrite {
+            kind: RewriteKind::GroupByDependentsRemoved,
+            location: label.to_string(),
+            detail: format!(
+                "GROUP BY lost {} (determined by the other grouping columns)",
+                names.join(", ")
+            ),
+            premises,
+        });
+    }
+
+    fn distinct(&mut self, s: &mut Select, order: &[OrderByExpr], env: &Env, label: &str) {
+        if !s.distinct || s.group_by.is_some() || s.having.is_some() || s.qualify.is_some() {
+            return;
+        }
+        let mut exprs: Vec<Expr> = Vec::new();
+        for item in &s.projection {
+            match item {
+                SelectItem::Expr { expr, .. }
+                    if env.element(expr).is_some() && !contains_aggregate(expr) =>
+                {
+                    exprs.push(expr.clone());
+                }
+                _ => return,
+            }
+        }
+        let elems: Vec<String> = exprs.iter().filter_map(|e| env.element(e)).collect();
+        if elems.is_empty() || elems.iter().collect::<BTreeSet<_>>().len() != elems.len() {
+            return;
+        }
+        // a key: the projected columns determine every source through a unique key
+        let closure = env.fds.closure(elems.clone());
+        let sources_determined = !env.aliases.is_empty()
+            && env
+                .aliases
+                .iter()
+                .all(|a| !a.is_empty() && closure.determines_source(a));
+        if sources_determined {
+            let goals: Vec<String> = env.aliases.iter().map(|a| format!("{a}.*")).collect();
+            s.distinct = false;
+            self.applied.push(AppliedRewrite {
+                kind: RewriteKind::DistinctRemovedByKey,
+                location: label.to_string(),
+                detail: "DISTINCT removed: the selected columns determine a unique key of every source, so no two rows are equal".into(),
+                premises: closure.explain(&goals),
+            });
+            return;
+        }
+        // dependent columns: DISTINCT k, dep == GROUP BY k with a representative of dep
+        let mut kept: Vec<usize> = (0..elems.len()).collect();
+        let mut dropped: Vec<(usize, Vec<String>)> = Vec::new();
+        for i in (0..elems.len()).rev() {
+            if kept.len() == 1 {
+                break;
+            }
+            let rest: Vec<String> = kept
+                .iter()
+                .filter(|&&j| j != i)
+                .map(|&j| elems[j].clone())
+                .collect();
+            let c = env.fds.closure(rest);
+            if c.contains(&elems[i]) {
+                dropped.push((i, c.explain(std::slice::from_ref(&elems[i]))));
+                kept.retain(|&j| j != i);
+            }
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        if let Some(why) = Self::grouping_blocker(s) {
+            self.decline(label, format!("DISTINCT left alone: {why}"));
+            return;
+        }
+        let mut targets: Vec<(String, Expr, &'static str)> = Vec::new();
+        for (i, _) in &dropped {
+            match self.representative(env, &elems[*i]) {
+                Ok(agg) => targets.push((elems[*i].clone(), exprs[*i].clone(), agg)),
+                Err(why) => {
+                    self.decline(label, format!("DISTINCT left alone: {why}"));
+                    return;
+                }
+            }
+        }
+        if let Err(why) = order_by_allows(order, s, &targets, env) {
+            self.decline(label, format!("DISTINCT left alone: {why}"));
+            return;
+        }
+        apply_targets(s, &targets, env);
+        s.distinct = false;
+        s.group_by = Some(GroupBy::Items(
+            kept.iter()
+                .map(|&j| GroupByItem::Expr(exprs[j].clone()))
+                .collect(),
+        ));
+        let names: Vec<String> = dropped.iter().map(|(i, _)| elems[*i].clone()).collect();
+        let premises = crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p));
+        self.applied.push(AppliedRewrite {
+            kind: RewriteKind::DistinctToGroupBy,
+            location: label.to_string(),
+            detail: format!(
+                "DISTINCT over a determinant and {} became a GROUP BY of the determinant (a dependency is not a key: duplicate rows collapse exactly as before)",
+                names.join(", ")
+            ),
+            premises,
+        });
+    }
+
+    fn partition_by(&mut self, s: &mut Select, env: &Env, label: &str) {
+        // windows see the grouped rows when the select aggregates: leave those alone
+        if s.group_by.is_some()
+            || s.projection
+                .iter()
+                .any(|i| matches!(i, SelectItem::Expr { expr, .. } if contains_aggregate(expr)))
+            || !s.window.is_empty()
+        {
+            return;
+        }
+        let mut notes: Vec<(String, Vec<String>)> = Vec::new();
+        let mut visit = |e: &mut Expr| {
+            let Expr::Function(func) = e else { return };
+            let Some(WindowType::Spec(spec)) = &mut func.over else {
+                return;
+            };
+            if spec.partition_by.len() < 2
+                && !spec.partition_by.iter().any(|p| env.element(p).is_some())
+            {
+                return;
+            }
+            let elems: Vec<Option<String>> =
+                spec.partition_by.iter().map(|p| env.element(p)).collect();
+            let mut kept: Vec<usize> = (0..elems.len()).collect();
+            let mut removed: Vec<(usize, Vec<String>)> = Vec::new();
+            for i in (0..elems.len()).rev() {
+                let Some(el) = &elems[i] else { continue };
+                let rest: Vec<String> = kept
+                    .iter()
+                    .filter(|&&j| j != i)
+                    .filter_map(|&j| elems[j].clone())
+                    .collect();
+                let closure = env.fds.closure(rest);
+                if closure.contains(el) {
+                    removed.push((i, closure.explain(std::slice::from_ref(el))));
+                    kept.retain(|&j| j != i);
+                }
+            }
+            if removed.is_empty() {
+                return;
+            }
+            let new: Vec<Expr> = kept.iter().map(|&j| spec.partition_by[j].clone()).collect();
+            spec.partition_by = new;
+            for (i, p) in removed {
+                notes.push((elems[i].clone().unwrap_or_default(), p));
+            }
+        };
+        for item in &mut s.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                walk_expr_mut(expr, false, &mut visit);
+            }
+        }
+        if let Some(q) = &mut s.qualify {
+            walk_expr_mut(q, false, &mut visit);
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let names: Vec<String> = notes.iter().map(|(n, _)| n.clone()).collect();
+        let premises = crate::util::dedup(notes.into_iter().flat_map(|(_, p)| p));
+        self.applied.push(AppliedRewrite {
+            kind: RewriteKind::PartitionByDependentsRemoved,
+            location: label.to_string(),
+            detail: format!(
+                "PARTITION BY lost {} (rows with equal remaining columns are in the same partition either way)",
+                names.join(", ")
+            ),
+            premises,
+        });
+    }
+
+    fn canonical_aggregates(&mut self, s: &mut Select, env: &Env, label: &str) {
+        let group: Vec<String> = match &s.group_by {
+            None => Vec::new(),
+            Some(GroupBy::Items(items)) => {
+                let mut out = Vec::new();
+                for item in items {
+                    match item {
+                        GroupByItem::Expr(e) => {
+                            let e = resolve_ordinal(e, s);
+                            if let Some(el) = env.element(&e) {
+                                out.push(el);
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                out
+            }
+            Some(GroupBy::All) => return,
+        };
+        if s.qualify.is_some() {
+            return;
+        }
+        let closure = env.fds.closure(group);
+        let mut notes: Vec<(String, Vec<String>)> = Vec::new();
+        let mut visit = |e: &mut Expr| {
+            let Expr::Function(func) = e else { return };
+            if !is_aggregate_call(func) {
+                return;
+            }
+            let name = func.upper_name();
+            if !matches!(name.as_str(), "ANY_VALUE" | "MIN" | "MAX")
+                || func.distinct
+                || func.null_treatment.is_some()
+                || func.having.is_some()
+                || !func.order_by.is_empty()
+                || func.limit.is_some()
+                || func.args.len() != 1
+            {
+                return;
+            }
+            let Some(FunctionArg::Expr(arg)) = func.args.first() else {
+                return;
+            };
+            let Some(el) = env.element(arg) else { return };
+            if !closure.contains(&el) {
+                return;
+            }
+            if name != "MAX" {
+                notes.push((el.clone(), closure.explain(std::slice::from_ref(&el))));
+                func.name = ObjectName::new(["MAX"]);
+            }
+        };
+        for item in &mut s.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                walk_expr_mut(expr, false, &mut visit);
+            }
+        }
+        if let Some(h) = &mut s.having {
+            walk_expr_mut(h, false, &mut visit);
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let names: Vec<String> = notes.iter().map(|(n, _)| n.clone()).collect();
+        let premises = crate::util::dedup(notes.into_iter().flat_map(|(_, p)| p));
+        self.applied.push(AppliedRewrite {
+            kind: RewriteKind::AggregateOverDetermined,
+            location: label.to_string(),
+            detail: format!(
+                "ANY_VALUE/MIN/MAX of {} is the one value of the group, written as MAX",
+                names.join(", ")
+            ),
+            premises,
+        });
+    }
+}
+
+fn resolve_ordinal(e: &Expr, s: &Select) -> Expr {
+    if let Expr::Literal(Literal::Int(t)) = e.unnested() {
+        if let Ok(n) = t.parse::<usize>() {
+            if let Some(SelectItem::Expr { expr, .. }) = s.projection.get(n.wrapping_sub(1)) {
+                return expr.clone();
+            }
+        }
+    }
+    e.clone()
+}
+
+/// The text of a column reference's last part, in the spelling the query used.
+fn column_name(e: &Expr) -> Option<Ident> {
+    match e.unnested() {
+        Expr::Identifier(i) => Some(i.clone()),
+        Expr::CompoundIdentifier(p) => p.last().cloned(),
+        _ => None,
+    }
+}
+
+/// Whether the query's `ORDER BY` still means the same once `targets` become aggregates: an item that
+/// names a target is fine only as the bare output name of the projection item that is that column.
+fn order_by_allows(
+    order: &[OrderByExpr],
+    s: &Select,
+    targets: &[(String, Expr, &'static str)],
+    env: &Env,
+) -> Result<(), String> {
+    let names: BTreeSet<&String> = targets.iter().map(|(el, _, _)| el).collect();
+    for o in order {
+        let mut mentioned = false;
+        crate::util::visit_shallow(&o.expr, &mut |x| {
+            if let Some(el) = env.element(x) {
+                if names.contains(&el) {
+                    mentioned = true;
+                }
+            }
+        });
+        if !mentioned {
+            continue;
+        }
+        let Expr::Identifier(id) = o.expr.unnested() else {
+            return Err(
+                "ORDER BY reads a dependent column in an expression that cannot be rewritten"
+                    .into(),
+            );
+        };
+        let is_output_name = s.projection.iter().any(|i| match i {
+            SelectItem::Expr { expr, alias } => {
+                env.element(expr).is_some_and(|el| names.contains(&el))
+                    && alias
+                        .as_ref()
+                        .map(|a| a.value.clone())
+                        .or_else(|| column_name(expr).map(|c| c.value))
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&id.value))
+            }
+            _ => false,
+        });
+        if !is_output_name {
+            return Err("ORDER BY reads a dependent column that the projection does not expose under that name".into());
+        }
+    }
+    Ok(())
+}
+
+/// Replace the target columns outside aggregate calls by `AGG(col)` in the projection and `HAVING`,
+/// keeping output names.
+fn apply_targets(s: &mut Select, targets: &[(String, Expr, &'static str)], env: &Env) {
+    let agg_of = |el: &str, col: &Expr| -> Option<Expr> {
+        targets
+            .iter()
+            .find(|(t, _, _)| t == el)
+            .map(|(_, _, agg)| Expr::Function(Box::new(Function::new(agg, vec![col.clone()]))))
+    };
+    for item in &mut s.projection {
+        let SelectItem::Expr { expr, alias } = item else {
+            continue;
+        };
+        // a bare dependent column keeps its output name
+        if let Some(el) = env.element(expr) {
+            if let Some(replacement) = agg_of(&el, expr) {
+                if alias.is_none() {
+                    *alias = column_name(expr);
+                }
+                *expr = replacement;
+                continue;
+            }
+        }
+        rewrite_outside_aggregates(expr, env, &agg_of);
+    }
+    if let Some(h) = &mut s.having {
+        rewrite_outside_aggregates(h, env, &agg_of);
+    }
+}
+
+fn rewrite_outside_aggregates(
+    e: &mut Expr,
+    env: &Env,
+    agg_of: &dyn Fn(&str, &Expr) -> Option<Expr>,
+) {
+    // shield aggregate calls (their arguments are already aggregated), rewrite, then restore
+    let mut shelf: Vec<Expr> = Vec::new();
+    walk_expr_mut(e, false, &mut |x| {
+        if matches!(x, Expr::Function(f) if is_aggregate_call(f)) {
+            let id = format!("__kumosql_aggregate_{}", shelf.len());
+            shelf.push(std::mem::replace(x, Expr::Identifier(Ident::new(id))));
+        }
+    });
+    walk_expr_mut(e, false, &mut |x| {
+        if let Some(el) = env.element(x) {
+            if let Some(replacement) = agg_of(&el, x) {
+                *x = replacement;
+            }
+        }
+    });
+    walk_expr_mut(e, false, &mut |x| {
+        if let Expr::Identifier(i) = x {
+            if let Some(n) = i
+                .value
+                .strip_prefix("__kumosql_aggregate_")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                *x = shelf[n].clone();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fd::FunctionalDependency;
+
+    fn schema() -> ProverSchema {
+        ProverSchema::new()
+            .with_table(
+                "t",
+                TableSchema::new(["a", "b", "c"])
+                    .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
+            )
+            .with_table(
+                "u",
+                TableSchema::new(["id", "x", "y"])
+                    .with_unique_key(["id"])
+                    .with_not_null(["id"]),
+            )
+    }
+
+    fn simplify(sql: &str) -> Simplification {
+        simplify_sql(sql, &schema(), &SimplifyOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn group_by_dependent_becomes_an_aggregate_with_the_same_name() {
+        let r = simplify("SELECT a, b, COUNT(*) AS n FROM t GROUP BY a, b");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, ANY_VALUE(b) AS b, COUNT(*) AS n FROM t GROUP BY a",
+            "{:?}",
+            r.declined
+        );
+        assert_eq!(r.applied[0].kind, RewriteKind::GroupByDependentsRemoved);
+        assert!(r.applied[0].premises[0].contains("(a) -> (b) in t"));
+    }
+
+    #[test]
+    fn typed_columns_use_max_and_float_is_refused() {
+        let mut s = schema();
+        s.table_mut("t")
+            .unwrap()
+            .types
+            .insert("b".into(), "STRING".into());
+        let r = simplify_sql(
+            "SELECT a, b FROM t GROUP BY a, b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(r.sql(), "SELECT a, MAX(b) AS b FROM t GROUP BY a");
+        s.table_mut("t")
+            .unwrap()
+            .types
+            .insert("b".into(), "FLOAT64".into());
+        let r = simplify_sql(
+            "SELECT a, b FROM t GROUP BY a, b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert!(!r.changed());
+        assert!(r.declined[0].reason.contains("FLOAT64"));
+    }
+
+    #[test]
+    fn the_dependency_must_run_from_the_remaining_columns() {
+        // b -> a is not declared
+        assert!(
+            !simplify("SELECT b, a FROM t GROUP BY b, a")
+                .applied
+                .is_empty(),
+            "a -> b still drops b"
+        );
+        let r = simplify("SELECT b, c FROM t GROUP BY b, c");
+        assert!(!r.changed());
+        // a partial determinant never fires
+        let s = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["a", "k", "b"])
+                .with_functional_dependency(FunctionalDependency::new(["a", "k"], ["b"])),
+        );
+        let r = simplify_sql(
+            "SELECT a, b FROM t GROUP BY a, b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert!(!r.changed());
+        let r = simplify_sql(
+            "SELECT a, k, b FROM t GROUP BY a, k, b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert!(r.changed());
+    }
+
+    #[test]
+    fn aggregate_arguments_and_having_are_handled() {
+        let r = simplify("SELECT a, b FROM t GROUP BY a, b HAVING b > 1");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, ANY_VALUE(b) AS b FROM t GROUP BY a HAVING ANY_VALUE(b) > 1"
+        );
+        let r = simplify("SELECT a, SUM(b) AS s, b + 1 AS b1 FROM t GROUP BY a, b");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, SUM(b) AS s, ANY_VALUE(b) + 1 AS b1 FROM t GROUP BY a"
+        );
+    }
+
+    #[test]
+    fn order_by_on_a_dependent_is_kept_only_under_its_output_name() {
+        let r = simplify("SELECT a, b FROM t GROUP BY a, b ORDER BY b");
+        assert!(r.changed(), "{:?}", r.declined);
+        let r = simplify("SELECT a, b FROM t GROUP BY a, b ORDER BY t.b");
+        assert!(!r.changed());
+        assert!(r.declined[0].reason.contains("ORDER BY"));
+    }
+
+    #[test]
+    fn group_by_never_loses_its_last_column() {
+        let s = ProverSchema::new().with_table("t", TableSchema::new(["a", "b"]));
+        let r = simplify_sql(
+            "SELECT a, COUNT(*) AS n FROM t WHERE a = 1 GROUP BY a",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert!(!r.changed(), "a lone grouping column stays: {}", r.sql());
+        let r = simplify_sql(
+            "SELECT a, b, COUNT(*) AS n FROM t WHERE a = 1 AND b = 2 GROUP BY a, b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.sql(),
+            "SELECT a, ANY_VALUE(b) AS b, COUNT(*) AS n FROM t WHERE a = 1 AND b = 2 GROUP BY a"
+        );
+    }
+
+    #[test]
+    fn distinct_with_a_dependency_becomes_a_group_by_but_is_never_removed() {
+        let r = simplify("SELECT DISTINCT a, b FROM t");
+        assert_eq!(r.sql(), "SELECT a, ANY_VALUE(b) AS b FROM t GROUP BY a");
+        assert_eq!(r.applied[0].kind, RewriteKind::DistinctToGroupBy);
+        // a column the dependency does not determine stays a grouping column
+        let r = simplify("SELECT DISTINCT a, b, c FROM t");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, ANY_VALUE(b) AS b, c FROM t GROUP BY a, c"
+        );
+        // nothing determined: DISTINCT stays, and no rewrite removes it
+        let r = simplify("SELECT DISTINCT b, c FROM t");
+        assert!(!r.changed());
+        assert!(r.sql().contains("DISTINCT"), "{}", r.sql());
+    }
+
+    #[test]
+    fn distinct_goes_with_a_unique_key_only() {
+        let r = simplify("SELECT DISTINCT id, x FROM u");
+        assert_eq!(r.sql(), "SELECT id, x FROM u");
+        assert_eq!(r.applied[0].kind, RewriteKind::DistinctRemovedByKey);
+        assert!(r.applied[0].premises[0].contains("(id) is unique in u"));
+        // without the key columns the rows may repeat
+        let r = simplify("SELECT DISTINCT x, y FROM u");
+        assert!(r.sql().contains("DISTINCT"));
+    }
+
+    #[test]
+    fn partition_by_loses_dependents() {
+        let r =
+            simplify("SELECT a, b, ROW_NUMBER() OVER (PARTITION BY a, b ORDER BY c) AS rn FROM t");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, b, ROW_NUMBER() OVER (PARTITION BY a ORDER BY c) AS rn FROM t"
+        );
+        assert_eq!(r.applied[0].kind, RewriteKind::PartitionByDependentsRemoved);
+    }
+
+    #[test]
+    fn scoped_dependencies_need_the_same_filter() {
+        let s = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["a", "b", "status"]).with_functional_dependency(
+                FunctionalDependency::new(["a"], ["b"]).scoped("status = 'open'"),
+            ),
+        );
+        let go = |sql: &str| simplify_sql(sql, &s, &SimplifyOptions::default()).unwrap();
+        assert!(!go("SELECT a, b FROM t GROUP BY a, b").changed());
+        assert!(!go("SELECT a, b FROM t WHERE status = 'closed' GROUP BY a, b").changed());
+        assert!(!go("SELECT a, b FROM t WHERE status = 'open' OR a > 1 GROUP BY a, b").changed());
+        assert!(go("SELECT a, b FROM t WHERE status = 'open' AND a > 1 GROUP BY a, b").changed());
+    }
+
+    #[test]
+    fn an_equi_join_to_a_unique_key_makes_attributes_dependents() {
+        let r = simplify("SELECT t.a, u.x FROM t JOIN u ON t.a = u.id GROUP BY t.a, u.x");
+        assert!(r.changed(), "{:?}", r.declined);
+        assert!(r.sql().contains("GROUP BY t.a"), "{}", r.sql());
+        assert!(r.applied[0]
+            .premises
+            .iter()
+            .any(|p| p.contains("unique key")));
+    }
+
+    #[test]
+    fn rollup_and_windows_next_to_group_by_are_left_alone() {
+        assert!(!simplify("SELECT a, b FROM t GROUP BY ROLLUP (a, b)").changed());
+        let r = simplify("SELECT a, b, SUM(SUM(c)) OVER () AS w FROM t GROUP BY a, b");
+        assert!(!r.changed());
+    }
+
+    #[test]
+    fn canonical_aggregates_are_for_comparison() {
+        let r = simplify_sql(
+            "SELECT a, ANY_VALUE(b) AS b, MIN(b) AS lo FROM t GROUP BY a",
+            &schema(),
+            &SimplifyOptions::for_comparison(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.sql(),
+            "SELECT a, MAX(b) AS b, MAX(b) AS lo FROM t GROUP BY a"
+        );
+        // c is not determined: untouched
+        let r = simplify_sql(
+            "SELECT a, ANY_VALUE(c) AS c FROM t GROUP BY a",
+            &schema(),
+            &SimplifyOptions::for_comparison(),
+        )
+        .unwrap();
+        assert!(!r.changed());
+    }
+}

@@ -37,6 +37,8 @@ pub mod difference_surface;
 pub mod equivalence;
 pub mod eval;
 pub mod exact;
+pub mod fd;
+pub mod fd_rewrite;
 pub mod lift_subqueries;
 pub mod logic;
 pub mod schema;
@@ -64,6 +66,7 @@ pub use equivalence::{
 };
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
+pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, Witness};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
@@ -79,6 +82,7 @@ pub use synthetic::{
     SyntheticSchema, SyntheticTable,
 };
 pub use tie_determinism::{
-    check_query_ties, check_tie_determinism, TieFinding, TieKind, TieReport,
+    check_query_ties, check_query_ties_with, check_tie_determinism, check_tie_determinism_with,
+    TieFacts, TieFinding, TieKind, TieReport,
 };
 pub use value::Value;

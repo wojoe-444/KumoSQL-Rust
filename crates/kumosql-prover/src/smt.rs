@@ -503,8 +503,8 @@ pub(crate) fn nondeterminism(
     }
     if scan.inner_limits > 0 {
         // a LIMIT inside a subquery is stable when its ORDER BY covers a declared unique key
-        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
         let tied = report
             .findings
             .iter()
@@ -517,8 +517,8 @@ pub(crate) fn nondeterminism(
         }
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
-        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
         for f in report
             .findings
             .iter()
