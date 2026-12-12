@@ -15,6 +15,7 @@ use rand::{Rng, SeedableRng};
 use rust_decimal::Decimal;
 
 use crate::eval::{bag, evaluate_query, row_key, Database, EvalError, Relation, Table};
+use crate::fd::{DeterminantMatching, FunctionalDependency};
 use crate::schema::{ForeignKey, ProverSchema};
 use crate::value::{days_from_civil, parse_date, Value};
 
@@ -65,6 +66,8 @@ pub struct TableSpec {
     pub not_null: Vec<String>,
     pub unique_keys: Vec<Vec<String>>,
     pub foreign_keys: Vec<ForeignKey>,
+    /// Declared functional dependencies: a generated database never violates one.
+    pub functional_dependencies: Vec<FunctionalDependency>,
 }
 
 /// How hard to search.
@@ -643,6 +646,7 @@ pub fn infer_specs(
                     not_null: t.not_null.clone(),
                     unique_keys: t.unique_keys.clone(),
                     foreign_keys: t.foreign_keys.clone(),
+                    functional_dependencies: t.functional_dependencies.clone(),
                 }
             }
             other => {
@@ -667,6 +671,9 @@ pub fn infer_specs(
                     not_null: other.map(|t| t.not_null.clone()).unwrap_or_default(),
                     unique_keys: other.map(|t| t.unique_keys.clone()).unwrap_or_default(),
                     foreign_keys: other.map(|t| t.foreign_keys.clone()).unwrap_or_default(),
+                    functional_dependencies: other
+                        .map(|t| t.functional_dependencies.clone())
+                        .unwrap_or_default(),
                 }
             }
         };
@@ -814,6 +821,38 @@ pub(crate) fn generate(
                 }
                 row
             };
+            // unscoped functional dependencies: copy the dependents of an earlier row that agrees
+            // on the determinant (scoped ones are enforced by `satisfies` on the whole database)
+            let mut row = row;
+            for fd in spec
+                .functional_dependencies
+                .iter()
+                .filter(|f| f.scope.is_empty())
+            {
+                let det: Option<Vec<usize>> = fd
+                    .determinant
+                    .iter()
+                    .map(|c| spec.columns.iter().position(|(n, _)| n == c))
+                    .collect();
+                let dep: Option<Vec<usize>> = fd
+                    .dependent
+                    .iter()
+                    .map(|c| spec.columns.iter().position(|(n, _)| n == c))
+                    .collect();
+                let (Some(det), Some(dep)) = (det, dep) else {
+                    continue;
+                };
+                if fd.determinant_matching == DeterminantMatching::Sql
+                    && det.iter().any(|i| row[*i].is_null())
+                {
+                    continue;
+                }
+                if let Some(earlier) = rows.iter().find(|r| key_of(r, &det) == key_of(&row, &det)) {
+                    for i in &dep {
+                        row[*i] = earlier[*i].clone();
+                    }
+                }
+            }
             // NOT NULL and foreign keys again (a copied row or an empty parent)
             let not_null_ok = spec
                 .columns
@@ -907,6 +946,7 @@ pub fn search(
     let lits = Literals::of(&[left, right]);
     let domains = Domains::new(&lits);
     let mut rng = StdRng::seed_from_u64(cfg.seed);
+    let has_dependencies = specs.iter().any(|s| !s.functional_dependencies.is_empty());
     for trial in 0..cfg.trials.max(1) {
         if crate::deadline::expired() {
             return None;
@@ -928,6 +968,10 @@ pub fn search(
             cfg.null_rate,
             trial == 1,
         );
+        // a refutation must satisfy every declared premise, functional dependencies included
+        if has_dependencies && !satisfies(&db, specs) {
+            continue;
+        }
         match compare_on(left, right, &db, cmp) {
             Outcome::Differ(l, r) => {
                 let (database, l, r) = shrink(left, right, db, l, r, cmp, specs);
@@ -998,7 +1042,8 @@ pub fn find_counterexample(
     search(left, right, &specs, inferred, cfg, cmp)
 }
 
-/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, foreign keys).
+/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, foreign keys,
+/// functional dependencies).
 pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
     for spec in specs {
         let Some(t) = db.tables.get(&spec.name) else {
@@ -1020,6 +1065,14 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
             let mut seen = HashSet::new();
             if !t.rows.iter().all(|r| seen.insert(key_of(r, &idx))) {
                 return false;
+            }
+        }
+        for fd in &spec.functional_dependencies {
+            // the dependency's own violation query is its executable meaning; a query the
+            // evaluator cannot run is treated as a violation (never as satisfied)
+            match crate::eval::evaluate_sql(&fd.violation_sql(&spec.name), db) {
+                Ok(violations) if violations.rows.is_empty() => {}
+                _ => return false,
             }
         }
         for fk in &spec.foreign_keys {

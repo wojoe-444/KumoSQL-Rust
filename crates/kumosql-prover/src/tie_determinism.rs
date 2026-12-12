@@ -806,9 +806,16 @@ impl Analyzer {
                     .collect();
                 covered.extend(spec.order_by.iter().map(|o| element(&o.expr, sources)));
                 let closure = fds.closure(covered.iter().cloned());
+                // Tied rows are interchangeable when every column the query reads is determined by
+                // the PARTITION BY / ORDER BY columns. A query that reads nothing beyond those
+                // columns themselves is still reported, as before: this relaxation is for
+                // dependencies, so it applies only when at least one read column needs a rule.
                 let tied_rows_identical = reads.is_some_and(|cols| {
                     cols.iter()
                         .all(|c| column_of(c).is_some_and(|el| closure.contains(&el)))
+                        && cols
+                            .iter()
+                            .any(|c| column_of(c).is_some_and(|el| !covered.contains(&el)))
                 });
                 match window_keys
                     .iter()
@@ -1344,10 +1351,10 @@ mod tests {
 
     #[test]
     fn a_dependency_is_not_a_key_and_columns_it_does_not_determine_still_tie() {
-        // duplicate identical rows tie harmlessly...
+        // rows tied on `a` agree on `b`, so numbering them in any order changes nothing...
         let facts = fd_facts("t", vec![FunctionalDependency::new(["a"], ["b"])]);
         let r = check_tie_determinism_with(
-            "SELECT a, b, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) AS rn FROM t",
+            "SELECT a, b, ROW_NUMBER() OVER (PARTITION BY a ORDER BY a) AS rn FROM t",
             &facts,
         );
         assert!(r.deterministic(), "{r:?}");

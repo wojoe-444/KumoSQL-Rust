@@ -596,9 +596,33 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
     result
 }
 
+/// Both queries in the form functional dependencies of the schema allow (see
+/// [`crate::fd_rewrite`]), with the premises of every rewrite, or `None` when nothing applies.
+fn fd_forms(l: &Query, r: &Query, opts: &SmtOptions) -> Option<(Query, Query, Vec<String>)> {
+    let schema = opts.schema.filter(|s| s.has_functional_dependencies())?;
+    let options = crate::fd_rewrite::SimplifyOptions::for_comparison();
+    let a = crate::fd_rewrite::simplify_query(l, schema, &options);
+    let b = crate::fd_rewrite::simplify_query(r, schema, &options);
+    if !a.changed() && !b.changed() {
+        return None;
+    }
+    let premises = crate::util::dedup(
+        a.premises()
+            .into_iter()
+            .chain(b.premises())
+            .chain(a.assumptions.iter().cloned())
+            .chain(b.assumptions.iter().cloned()),
+    );
+    Some((a.query, b.query, premises))
+}
+
 fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
-    let (lb, la) = nondeterminism(l, opts.schema);
-    let (rb, ra) = nondeterminism(r, opts.schema);
+    // the pair as functional dependencies let it be written, for the nondeterminism check and the
+    // static proof; counterexample search and conditional proofs keep the queries as given
+    let fd = fd_forms(l, r, opts);
+    let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
+    let (lb, la) = nondeterminism(pl, opts.schema);
+    let (rb, ra) = nondeterminism(pr, opts.schema);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
         let mut out = SmtEquivalenceResult::unknown(
@@ -658,9 +682,12 @@ fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalen
             };
         }
     }
-    let proof = static_proof(l, r, opts.schema, opts);
+    let proof = static_proof(pl, pr, opts.schema, opts);
     if proof.proven {
         assumptions.extend(proof.assumptions);
+        if let Some((_, _, premises)) = &fd {
+            assumptions.extend(premises.iter().cloned());
+        }
         assumptions.push(ERRORS_ASSUMPTION.to_string());
         if let Some(schema) = opts.schema {
             if assumptions.iter().any(|a| a.contains("(declared")) {

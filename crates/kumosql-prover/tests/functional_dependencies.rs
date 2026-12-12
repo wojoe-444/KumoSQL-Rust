@@ -1,0 +1,958 @@
+//! Functional dependencies in grouping rewrites, proofs and tie determinism (issue #65).
+//!
+//! Three layers of evidence, none of which sends data anywhere:
+//!
+//! * the **#55 `check_rule` harness**: the prover (with declared dependencies) is run as a rule on the
+//!   whole conditional-proof corpus and no admission may be refuted by an executed instance;
+//! * **exhaustive small databases**: every database of up to three rows over a tiny domain (NULLs
+//!   included) is generated, filtered by the dependency's own violation query, and the original and
+//!   rewritten queries must return the same bag on every database that keeps the promise;
+//! * the **ROW_NUMBER corpus case** the evaluator cannot run (`fd-row-number-latest-row-per-key`):
+//!   verified by the tie analysis plus an exhaustive model of every tie-break the engine may choose.
+
+#[path = "conditional_fixtures/mod.rs"]
+mod conditional_fixtures;
+
+use std::collections::BTreeMap;
+
+use conditional_fixtures::*;
+use kumosql_prover::eval::{bag, evaluate_sql, Database, Table};
+use kumosql_prover::fd_rewrite::{simplify_sql, Representative, RewriteKind, SimplifyOptions};
+use kumosql_prover::{
+    check_tie_determinism_with, prove_equivalent_smt, FunctionalDependency, ProverSchema,
+    SmtOptions, SmtStatus, TableSchema, TieFacts, Value,
+};
+
+// ------------------------------------------------------------------------------ the corpus rule
+
+/// The dependencies of a corpus case, by premise id, in the prover's vocabulary.
+fn declared(case_id: &str) -> Vec<(&'static str, &'static str, FunctionalDependency)> {
+    match case_id {
+        "fd-duplicate-rows-group-by-collapse" | "fd-is-not-a-key-distinct-removal" => {
+            vec![("fd_a_b", "t", FunctionalDependency::new(["a"], ["b"]))]
+        }
+        "fd-row-number-latest-row-per-key" => vec![(
+            "fd_order_customer",
+            "events",
+            FunctionalDependency::new(["order_id"], ["customer_id"]),
+        )],
+        _ => Vec::new(),
+    }
+}
+
+fn schema_of(case: &Case) -> ProverSchema {
+    let mut schema = case.prover_schema().unwrap_or_default();
+    for (name, decl) in &case.tables {
+        schema.add_table(name, TableSchema::new(&decl.columns));
+    }
+    for (_, table, fd) in declared(&case.id) {
+        schema.add_table(table, TableSchema::default().with_functional_dependency(fd));
+    }
+    schema
+}
+
+/// The prover as a corpus rule: admit when it proves the pair equal, assuming the dependency
+/// premises its proof lists.
+fn prover_rule(case: &Case) -> RuleVerdict {
+    let facts = declared(&case.id);
+    if facts.is_empty() {
+        return RuleVerdict::Abstains;
+    }
+    let schema = schema_of(case);
+    let opts = SmtOptions {
+        schema: Some(&schema),
+        counterexamples: false,
+        conditional: false,
+        ..SmtOptions::default()
+    };
+    let r = prove_equivalent_smt(&case.rewrite.original, &case.rewrite.proposed, &opts);
+    if !r.proven() {
+        return RuleVerdict::Abstains;
+    }
+    let assumes = facts
+        .iter()
+        .filter(|(_, table, fd)| r.assumptions.iter().any(|a| *a == fd.text(table)))
+        .map(|(id, _, _)| (*id).to_string())
+        .collect();
+    RuleVerdict::Admits { assumes }
+}
+
+#[test]
+fn the_prover_with_dependencies_is_sound_on_the_corpus() {
+    let corpus = load_corpus();
+    let (findings, skipped) = check_rule(&corpus, prover_rule);
+    assert_eq!(
+        findings,
+        vec![],
+        "an admission was refuted by an executed instance"
+    );
+    // the one case the evaluator cannot run is skipped, never endorsed
+    assert!(
+        skipped
+            .iter()
+            .all(|s| s == "fd-row-number-latest-row-per-key"),
+        "{skipped:?}"
+    );
+}
+
+#[test]
+fn the_prover_admits_the_valid_group_by_collapse_and_nothing_invalid() {
+    let corpus = load_corpus();
+    let case = corpus.case("fd-duplicate-rows-group-by-collapse").unwrap();
+    match prover_rule(case) {
+        RuleVerdict::Admits { assumes } => assert_eq!(assumes, ["fd_a_b"]),
+        RuleVerdict::Abstains => panic!("the collapse is provable under a -> b"),
+    }
+    // an FD is not a key: DISTINCT cannot go
+    let invalid = corpus.case("fd-is-not-a-key-distinct-removal").unwrap();
+    assert!(matches!(prover_rule(invalid), RuleVerdict::Abstains));
+    // every other case has no dependency to use
+    for case in corpus.cases.iter().filter(|c| declared(&c.id).is_empty()) {
+        assert!(
+            matches!(prover_rule(case), RuleVerdict::Abstains),
+            "{}",
+            case.id
+        );
+    }
+}
+
+#[test]
+fn the_proof_lists_the_exact_premise_and_is_lost_without_it() {
+    let corpus = load_corpus();
+    let case = corpus.case("fd-duplicate-rows-group-by-collapse").unwrap();
+    let schema = schema_of(case);
+    let r = prove_equivalent_smt(
+        &case.rewrite.original,
+        &case.rewrite.proposed,
+        &SmtOptions {
+            schema: Some(&schema),
+            ..SmtOptions::default()
+        },
+    );
+    assert!(r.proven(), "{r:?}");
+    assert!(
+        r.assumptions
+            .iter()
+            .any(|a| a == "(a) -> (b) in t (declared functional dependency)"),
+        "{:?}",
+        r.assumptions
+    );
+    // without the dependency the pair is refuted by a database the dependency would exclude
+    let mut bare = ProverSchema::new();
+    bare.add_table("t", TableSchema::new(["a", "b"]));
+    let r = prove_equivalent_smt(
+        &case.rewrite.original,
+        &case.rewrite.proposed,
+        &SmtOptions {
+            schema: Some(&bare),
+            ..SmtOptions::default()
+        },
+    );
+    assert_eq!(r.status, SmtStatus::NotEquivalent, "{r:?}");
+}
+
+#[test]
+fn a_counterexample_never_violates_a_declared_dependency() {
+    // not equivalent even under a -> b: DISTINCT collapses duplicate rows
+    let mut schema = ProverSchema::new();
+    schema.add_table(
+        "t",
+        TableSchema::new(["a", "b"])
+            .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
+    );
+    let r = prove_equivalent_smt(
+        "SELECT DISTINCT a, b FROM t",
+        "SELECT a, b FROM t",
+        &SmtOptions {
+            schema: Some(&schema),
+            ..SmtOptions::default()
+        },
+    );
+    assert_eq!(r.status, SmtStatus::NotEquivalent, "{r:?}");
+    let cx = r.counterexample.expect("a counterexample");
+    let mut db = Database::new();
+    for (name, rows) in &cx.tables {
+        let columns = cx.columns[name].clone();
+        let rows = rows
+            .iter()
+            .map(|r| columns.iter().map(|c| r[c].clone()).collect())
+            .collect();
+        db.insert(name, Table { columns, rows });
+    }
+    let violation = FunctionalDependency::new(["a"], ["b"]).violation_sql("t");
+    assert!(
+        evaluate_sql(&violation, &db).unwrap().rows.is_empty(),
+        "{cx:?}"
+    );
+}
+
+// ------------------------------------------------------------- exhaustive small databases
+
+fn int_or_null(v: i64) -> Value {
+    if v < 0 {
+        Value::Null
+    } else {
+        Value::Int(v)
+    }
+}
+
+/// Every database of at most three rows over `columns` (`-1` is NULL).
+fn small_databases(table: &str, columns: &[&str], domains: &[&[i64]]) -> Vec<Database> {
+    let mut rows: Vec<Vec<Value>> = vec![Vec::new()];
+    for d in domains {
+        rows = rows
+            .into_iter()
+            .flat_map(|r| {
+                d.iter().map(move |v| {
+                    let mut r = r.clone();
+                    r.push(int_or_null(*v));
+                    r
+                })
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    let n = rows.len();
+    let make = |picked: &[usize]| {
+        let mut db = Database::new();
+        db.insert(
+            table,
+            Table {
+                columns: columns.iter().map(|c| c.to_string()).collect(),
+                rows: picked.iter().map(|i| rows[*i].clone()).collect(),
+            },
+        );
+        db
+    };
+    out.push(make(&[]));
+    for a in 0..n {
+        out.push(make(&[a]));
+        for b in a..n {
+            out.push(make(&[a, b]));
+            for c in b..n {
+                out.push(make(&[a, b, c]));
+            }
+        }
+    }
+    out
+}
+
+struct Exhaustive {
+    kept_promise: usize,
+    broke_promise: usize,
+    /// Databases that break the promise and make the pair differ.
+    differing_without_promise: usize,
+}
+
+/// Run `original` and `rewritten` on every small database. On databases that keep the dependency
+/// (checked with its own violation query) they must agree; databases that break it are counted.
+fn compare_exhaustively(
+    original: &str,
+    rewritten: &str,
+    fd: &FunctionalDependency,
+    table: &str,
+    columns: &[&str],
+    domains: &[&[i64]],
+) -> Exhaustive {
+    let violation = fd.violation_sql(table);
+    let mut out = Exhaustive {
+        kept_promise: 0,
+        broke_promise: 0,
+        differing_without_promise: 0,
+    };
+    for db in small_databases(table, columns, domains) {
+        let holds = evaluate_sql(&violation, &db)
+            .expect("violation query runs")
+            .rows
+            .is_empty();
+        let a = evaluate_sql(original, &db).expect("original runs");
+        let b = evaluate_sql(rewritten, &db).expect("rewritten runs");
+        let same = bag(&a.rows) == bag(&b.rows);
+        if holds {
+            out.kept_promise += 1;
+            assert!(
+                same,
+                "differ on a database that keeps the dependency: {:?}\n  {original}\n  {rewritten}\n  {:?} vs {:?}",
+                db.tables, a.rows, b.rows
+            );
+        } else {
+            out.broke_promise += 1;
+            if !same {
+                out.differing_without_promise += 1;
+            }
+        }
+    }
+    out
+}
+
+fn schema_t(fd: FunctionalDependency) -> ProverSchema {
+    ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["a", "b", "c"]).with_functional_dependency(fd),
+    )
+}
+
+const DOMAIN_AB: &[i64] = &[-1, 1, 2];
+const DOMAIN_C: &[i64] = &[1, 2];
+
+#[test]
+fn group_by_simplification_agrees_on_every_database_that_keeps_the_dependency() {
+    let fd = FunctionalDependency::new(["a"], ["b"]);
+    let schema = schema_t(fd.clone());
+    for original in [
+        "SELECT a, b FROM t GROUP BY a, b",
+        "SELECT a, b, COUNT(*) AS n, SUM(c) AS s FROM t GROUP BY a, b",
+        "SELECT a, b, c FROM t GROUP BY a, b, c",
+        "SELECT a, b + 1 AS b1, COUNT(*) AS n FROM t GROUP BY a, b HAVING b IS NOT NULL",
+        "SELECT a, COUNT(*) AS n FROM t GROUP BY a, b",
+        "SELECT DISTINCT a, b FROM t",
+        "SELECT DISTINCT a, b, c FROM t",
+        "SELECT t.a, t.b FROM t GROUP BY t.a, t.b",
+    ] {
+        let s = simplify_sql(original, &schema, &executable()).unwrap();
+        assert!(s.changed(), "{original}: {:?}", s.declined);
+        let r = compare_exhaustively(
+            original,
+            &s.sql(),
+            &fd,
+            "t",
+            &["a", "b", "c"],
+            &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+        );
+        assert!(r.kept_promise > 200 && r.broke_promise > 50, "{original}");
+        assert!(
+            s.applied
+                .iter()
+                .all(|a| a.premises.iter().any(|p| p.contains("(a) -> (b) in t"))),
+            "{original}: {:?}",
+            s.applied
+        );
+    }
+}
+
+#[test]
+fn the_dependency_is_necessary_for_the_group_by_simplification() {
+    let fd = FunctionalDependency::new(["a"], ["b"]);
+    let schema = schema_t(fd.clone());
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &schema, &executable()).unwrap();
+    let r = compare_exhaustively(
+        "SELECT a, b FROM t GROUP BY a, b",
+        &s.sql(),
+        &fd,
+        "t",
+        &["a", "b", "c"],
+        &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+    );
+    assert!(
+        r.differing_without_promise > 0,
+        "databases that break a -> b must be able to tell the queries apart"
+    );
+}
+
+#[test]
+fn a_null_and_a_value_under_one_key_break_the_dependency() {
+    // (1, NULL) and (1, 5): COUNT(DISTINCT b) is 1, yet b is not determined by a
+    let fd = FunctionalDependency::new(["a"], ["b"]);
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![
+                vec![Value::Int(1), Value::Null],
+                vec![Value::Int(1), Value::Int(5)],
+            ],
+        },
+    );
+    let v = evaluate_sql(&fd.violation_sql("t"), &db).unwrap();
+    assert_eq!(v.rows.len(), 1, "the mix is a violation");
+    // and the simplification really would change the answer on it
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["a", "b"]).with_functional_dependency(fd.clone()),
+    );
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &schema, &executable()).unwrap();
+    let before = evaluate_sql("SELECT a, b FROM t GROUP BY a, b", &db).unwrap();
+    let after = evaluate_sql(&s.sql(), &db).unwrap();
+    assert_ne!(bag(&before.rows), bag(&after.rows));
+    // all-NULL dependents under one key keep the dependency
+    db.tables["t"].rows = vec![
+        vec![Value::Int(1), Value::Null],
+        vec![Value::Int(1), Value::Null],
+    ];
+    assert!(evaluate_sql(&fd.violation_sql("t"), &db)
+        .unwrap()
+        .rows
+        .is_empty());
+}
+
+#[test]
+fn duplicate_identical_rows_keep_the_dependency_and_distinct_stays() {
+    let fd = FunctionalDependency::new(["a"], ["b"]);
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![
+                vec![Value::Int(1), Value::Int(10)],
+                vec![Value::Int(1), Value::Int(10)],
+            ],
+        },
+    );
+    assert!(evaluate_sql(&fd.violation_sql("t"), &db)
+        .unwrap()
+        .rows
+        .is_empty());
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["a", "b"]).with_functional_dependency(fd),
+    );
+    // grouping may use it...
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &schema, &executable()).unwrap();
+    assert!(s.changed());
+    assert_eq!(
+        bag(&evaluate_sql(&s.sql(), &db).unwrap().rows),
+        bag(&evaluate_sql("SELECT a, b FROM t GROUP BY a, b", &db)
+            .unwrap()
+            .rows)
+    );
+    // ...but DISTINCT is never dropped because of it
+    let s = simplify_sql("SELECT DISTINCT a, b FROM t", &schema, &executable()).unwrap();
+    assert!(s
+        .applied
+        .iter()
+        .all(|a| a.kind != RewriteKind::DistinctRemovedByKey));
+    assert!(
+        !s.sql().contains("FROM t\n") && !s.sql().ends_with("SELECT a, b FROM t"),
+        "{}",
+        s.sql()
+    );
+    let after = evaluate_sql(&s.sql(), &db).unwrap();
+    assert_eq!(
+        after.rows.len(),
+        1,
+        "duplicates still collapse: {}",
+        s.sql()
+    );
+}
+
+#[test]
+fn a_scoped_dependency_is_used_only_on_its_row_set() {
+    let fd = FunctionalDependency::new(["a"], ["b"]).scoped("c = 1");
+    let schema = schema_t(fd.clone());
+    let go = |sql: &str| simplify_sql(sql, &schema, &executable()).unwrap();
+    // another row set, or none: the dependency says nothing about these rows
+    assert!(!go("SELECT a, b FROM t GROUP BY a, b").changed());
+    assert!(!go("SELECT a, b FROM t WHERE c = 2 GROUP BY a, b").changed());
+    assert!(!go("SELECT a, b FROM t WHERE c = 1 OR c = 2 GROUP BY a, b").changed());
+    // its own row set
+    let sql = "SELECT a, b FROM t WHERE c = 1 GROUP BY a, b";
+    let s = go(sql);
+    assert!(s.changed());
+    assert!(
+        s.premises().iter().any(|p| p.contains("where c = 1")),
+        "{:?}",
+        s.premises()
+    );
+    // on every database where the scoped dependency holds, even if it fails elsewhere
+    let r = compare_exhaustively(
+        sql,
+        &s.sql(),
+        &fd,
+        "t",
+        &["a", "b", "c"],
+        &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+    );
+    assert!(r.kept_promise > 100);
+    // and the unfiltered rewrite would be wrong on databases that keep the scoped dependency
+    let wrong = "SELECT a, MAX(b) AS b FROM t GROUP BY a";
+    let r =
+        compare_exhaustively_allowing_differences("SELECT a, b FROM t GROUP BY a, b", wrong, &fd);
+    assert!(
+        r > 0,
+        "a scoped dependency must not justify the rewrite on all rows"
+    );
+}
+
+fn compare_exhaustively_allowing_differences(
+    original: &str,
+    rewritten: &str,
+    fd: &FunctionalDependency,
+) -> usize {
+    let violation = fd.violation_sql("t");
+    let mut differing = 0;
+    for db in small_databases("t", &["a", "b", "c"], &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C]) {
+        if !evaluate_sql(&violation, &db).unwrap().rows.is_empty() {
+            continue;
+        }
+        let a = evaluate_sql(original, &db).unwrap();
+        let b = evaluate_sql(rewritten, &db).unwrap();
+        if bag(&a.rows) != bag(&b.rows) {
+            differing += 1;
+        }
+    }
+    differing
+}
+
+#[test]
+fn a_partial_determinant_does_not_license_the_rewrite() {
+    let fd = FunctionalDependency::new(["a", "c"], ["b"]);
+    let schema = schema_t(fd.clone());
+    // (a, c) -> b: grouping by a alone does not remove b
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &schema, &executable()).unwrap();
+    assert!(!s.changed());
+    let differing = compare_exhaustively_allowing_differences_with(
+        "SELECT a, b FROM t GROUP BY a, b",
+        "SELECT a, MAX(b) AS b FROM t GROUP BY a",
+        &fd,
+    );
+    assert!(
+        differing > 0,
+        "the shortcut is wrong on databases that keep (a, c) -> b"
+    );
+    // both determinant columns grouped: allowed, and exhaustively checked
+    let sql = "SELECT a, c, b, COUNT(*) AS n FROM t GROUP BY a, c, b";
+    let s = simplify_sql(sql, &schema, &executable()).unwrap();
+    assert!(s.changed());
+    compare_exhaustively(
+        sql,
+        &s.sql(),
+        &fd,
+        "t",
+        &["a", "b", "c"],
+        &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+    );
+}
+
+fn compare_exhaustively_allowing_differences_with(
+    original: &str,
+    rewritten: &str,
+    fd: &FunctionalDependency,
+) -> usize {
+    compare_exhaustively_allowing_differences(original, rewritten, fd)
+}
+
+#[test]
+fn a_sql_matching_determinant_is_used_only_when_it_is_known_non_null() {
+    let fd = FunctionalDependency::new(["a"], ["b"]).sql_matching();
+    let schema = schema_t(fd.clone());
+    let go = |sql: &str| simplify_sql(sql, &schema, &executable()).unwrap();
+    // NULL determinants are exempt from the dependency: rows (NULL, 1) and (NULL, 2) are legal
+    assert!(!go("SELECT a, b FROM t GROUP BY a, b").changed());
+    let sql = "SELECT a, b FROM t WHERE a IS NOT NULL GROUP BY a, b";
+    let s = go(sql);
+    assert!(s.changed());
+    let r = compare_exhaustively(
+        sql,
+        &s.sql(),
+        &fd,
+        "t",
+        &["a", "b", "c"],
+        &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+    );
+    assert!(r.kept_promise > 100);
+    // a NOT NULL column works too
+    let mut s2 = schema.clone();
+    s2.table_mut("t").unwrap().not_null.push("a".into());
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &s2, &executable()).unwrap();
+    assert!(s.changed());
+}
+
+#[test]
+fn constants_and_equi_joins_are_dependencies_and_a_global_aggregate_is_never_made() {
+    let schema = ProverSchema::new()
+        .with_table("t", TableSchema::new(["a", "b", "c"]))
+        .with_table(
+            "u",
+            TableSchema::new(["id", "x"])
+                .with_unique_key(["id"])
+                .with_not_null(["id"]),
+        );
+    let go = |sql: &str| simplify_sql(sql, &schema, &executable()).unwrap();
+    let sql = "SELECT a, b, COUNT(*) AS n FROM t WHERE a = 1 GROUP BY a, b";
+    let s = go(sql);
+    assert!(s.changed(), "{:?}", s.declined);
+    // exhaustive: the constant filter, no declared dependency at all
+    let fd_none = FunctionalDependency::new(Vec::<String>::new(), ["a"]).scoped("a = 1");
+    compare_exhaustively(
+        sql,
+        &s.sql(),
+        &fd_none,
+        "t",
+        &["a", "b", "c"],
+        &[DOMAIN_AB, DOMAIN_AB, DOMAIN_C],
+    );
+    // a lone grouping column stays: no GROUP BY would be a global aggregate (one row for an empty input)
+    let s = go("SELECT a, COUNT(*) AS n FROM t WHERE a = 1 GROUP BY a");
+    assert!(!s.changed());
+    let all_constant = go("SELECT a, b, COUNT(*) AS n FROM t WHERE a = 1 AND b = 2 GROUP BY a, b");
+    assert!(
+        all_constant.sql().contains("GROUP BY"),
+        "{}",
+        all_constant.sql()
+    );
+    let empty = Database::new();
+    let mut db = empty.clone();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into(), "c".into()],
+            rows: vec![],
+        },
+    );
+    assert!(evaluate_sql(&all_constant.sql(), &db)
+        .unwrap()
+        .rows
+        .is_empty());
+    // the join to a unique key
+    let sql = "SELECT t.a, u.x, COUNT(*) AS n FROM t JOIN u ON t.a = u.id GROUP BY t.a, u.x";
+    let s = go(sql);
+    assert!(s.changed());
+    assert!(
+        s.premises()
+            .iter()
+            .any(|p| p.contains("(id) is unique in u")),
+        "{:?}",
+        s.premises()
+    );
+    // without the key the join may match several rows: nothing is determined
+    let no_key = ProverSchema::new()
+        .with_table("t", TableSchema::new(["a", "b", "c"]))
+        .with_table("u", TableSchema::new(["id", "x"]));
+    assert!(!simplify_sql(sql, &no_key, &executable()).unwrap().changed());
+}
+
+#[test]
+fn rewrites_are_equal_to_the_original_on_a_join_to_a_unique_key() {
+    // executed: orders (customer_id) joined to customers (id unique); grouping by the customer's name
+    let schema = ProverSchema::new()
+        .with_table("o", TableSchema::new(["cid", "amount"]))
+        .with_table(
+            "c",
+            TableSchema::new(["id", "name"])
+                .with_unique_key(["id"])
+                .with_not_null(["id"]),
+        );
+    let original = "SELECT o.cid, c.name, SUM(o.amount) AS total FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name";
+    let s = simplify_sql(original, &schema, &executable()).unwrap();
+    assert!(s.changed(), "{:?}", s.declined);
+    let mut checked = 0;
+    for cid_rows in small_orders() {
+        for names in [
+            vec![(1, "x"), (2, "y")],
+            vec![(1, "x"), (2, "x")],
+            vec![(1, "x")],
+        ] {
+            let mut db = Database::new();
+            db.insert(
+                "o",
+                Table {
+                    columns: vec!["cid".into(), "amount".into()],
+                    rows: cid_rows
+                        .iter()
+                        .map(|(c, a)| vec![int_or_null(*c), Value::Int(*a)])
+                        .collect(),
+                },
+            );
+            db.insert(
+                "c",
+                Table {
+                    columns: vec!["id".into(), "name".into()],
+                    rows: names
+                        .iter()
+                        .map(|(i, n)| vec![Value::Int(*i), Value::Str((*n).into())])
+                        .collect(),
+                },
+            );
+            let a = evaluate_sql(original, &db).unwrap();
+            let b = evaluate_sql(&s.sql(), &db).unwrap();
+            assert_eq!(bag(&a.rows), bag(&b.rows), "{:?}", db.tables);
+            checked += 1;
+        }
+    }
+    assert!(checked > 50);
+}
+
+fn small_orders() -> Vec<Vec<(i64, i64)>> {
+    let one = [(1, 5), (2, 7), (-1, 3), (3, 1)];
+    let mut out = vec![vec![]];
+    for a in 0..one.len() {
+        out.push(vec![one[a]]);
+        for b in a..one.len() {
+            out.push(vec![one[a], one[b]]);
+            for c in b..one.len() {
+                out.push(vec![one[a], one[b], one[c]]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn proofs_use_scoped_dependencies_only_with_the_same_filter() {
+    let mut schema = ProverSchema::new();
+    schema.add_table(
+        "t",
+        TableSchema::new(["a", "b", "c"])
+            .with_functional_dependency(FunctionalDependency::new(["a"], ["b"]).scoped("c = 1")),
+    );
+    let prove = |l: &str, r: &str| {
+        prove_equivalent_smt(
+            l,
+            r,
+            &SmtOptions {
+                schema: Some(&schema),
+                ..SmtOptions::default()
+            },
+        )
+    };
+    let scoped = prove(
+        "SELECT a, b FROM t WHERE c = 1 GROUP BY a, b",
+        "SELECT a, MAX(b) AS b FROM t WHERE c = 1 GROUP BY a",
+    );
+    assert!(scoped.proven(), "{scoped:?}");
+    assert!(
+        scoped.assumptions.iter().any(|a| a.contains("where c = 1")),
+        "{:?}",
+        scoped.assumptions
+    );
+    for (l, r) in [
+        (
+            "SELECT a, b FROM t GROUP BY a, b",
+            "SELECT a, MAX(b) AS b FROM t GROUP BY a",
+        ),
+        (
+            "SELECT a, b FROM t WHERE c = 2 GROUP BY a, b",
+            "SELECT a, MAX(b) AS b FROM t WHERE c = 2 GROUP BY a",
+        ),
+    ] {
+        let r = prove(l, r);
+        assert!(!r.proven(), "{r:?}");
+    }
+}
+
+#[test]
+fn any_value_min_and_max_of_a_determined_column_compare_equal() {
+    let mut schema = ProverSchema::new();
+    schema.add_table(
+        "t",
+        TableSchema::new(["a", "b", "c"])
+            .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
+    );
+    let prove = |l: &str, r: &str| {
+        prove_equivalent_smt(
+            l,
+            r,
+            &SmtOptions {
+                schema: Some(&schema),
+                ..SmtOptions::default()
+            },
+        )
+    };
+    let r = prove(
+        "SELECT a, ANY_VALUE(b) AS b FROM t GROUP BY a",
+        "SELECT a, MIN(b) AS b FROM t GROUP BY a",
+    );
+    assert!(r.proven(), "{r:?}");
+    // an undetermined column is not interchangeable
+    let r = prove(
+        "SELECT a, MAX(c) AS b FROM t GROUP BY a",
+        "SELECT a, MIN(c) AS b FROM t GROUP BY a",
+    );
+    assert!(!r.proven(), "{r:?}");
+    // and without the dependency ANY_VALUE blocks the proof
+    let bare = ProverSchema::new().with_table("t", TableSchema::new(["a", "b", "c"]));
+    let r = prove_equivalent_smt(
+        "SELECT a, ANY_VALUE(b) AS b FROM t GROUP BY a",
+        "SELECT a, MIN(b) AS b FROM t GROUP BY a",
+        &SmtOptions {
+            schema: Some(&bare),
+            ..SmtOptions::default()
+        },
+    );
+    assert!(!r.proven());
+}
+
+#[test]
+fn float_dependents_are_left_alone() {
+    let mut schema = ProverSchema::new();
+    schema.add_table(
+        "t",
+        TableSchema::new(["a", "b"])
+            .with_types([("b", "FLOAT64")])
+            .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
+    );
+    let s = simplify_sql("SELECT a, b FROM t GROUP BY a, b", &schema, &executable()).unwrap();
+    assert!(!s.changed());
+    assert!(s.declined[0].reason.contains("FLOAT64"));
+    let _ = Representative::Auto;
+}
+
+// ----------------------------------------------------------------- ROW_NUMBER latest row per key
+
+/// Every way an engine may break ties: for each order, the latest row (by `updated_at`) is any of
+/// the rows tied on it. Returns the set of possible result bags of the original query.
+fn possible_latest_rows(
+    events: &[(i64, Option<&str>, i64)],
+) -> Vec<BTreeMap<(i64, Option<String>), usize>> {
+    let mut orders: BTreeMap<i64, Vec<&(i64, Option<&str>, i64)>> = BTreeMap::new();
+    for e in events {
+        orders.entry(e.0).or_default().push(e);
+    }
+    let mut results: Vec<BTreeMap<(i64, Option<String>), usize>> = vec![BTreeMap::new()];
+    for (order, rows) in orders {
+        let latest = rows.iter().map(|r| r.2).max().unwrap();
+        let candidates: Vec<&&(i64, Option<&str>, i64)> =
+            rows.iter().filter(|r| r.2 == latest).collect();
+        let mut next = Vec::new();
+        for partial in &results {
+            for c in &candidates {
+                let mut m = partial.clone();
+                *m.entry((order, c.1.map(str::to_string))).or_default() += 1;
+                next.push(m);
+            }
+        }
+        results = next;
+    }
+    results.sort();
+    results.dedup();
+    results
+}
+
+/// `MAX(customer_id) GROUP BY order_id`, as the proposed query computes it.
+fn max_per_order(events: &[(i64, Option<&str>, i64)]) -> BTreeMap<(i64, Option<String>), usize> {
+    let mut by: BTreeMap<i64, Option<&str>> = BTreeMap::new();
+    for e in events {
+        let slot = by.entry(e.0).or_insert(None);
+        if let Some(c) = e.1 {
+            if slot.is_none_or(|s| c > s) {
+                *slot = Some(c);
+            }
+        }
+    }
+    by.into_iter()
+        .map(|(o, c)| ((o, c.map(str::to_string)), 1))
+        .collect()
+}
+
+#[test]
+fn row_number_latest_row_case_is_verified_by_the_tie_analysis_and_every_tie_break() {
+    let corpus = load_corpus();
+    let case = corpus.case("fd-row-number-latest-row-per-key").unwrap();
+    // the evaluator cannot run it: reported as unsupported, never as verified
+    assert!(matches!(
+        run_case(case).outcome,
+        Outcome::Unsupported { .. }
+    ));
+
+    // 1. the analysis: nondeterministic without the premise, deterministic under it
+    let original = &case.rewrite.original;
+    assert!(!check_tie_determinism_with(original, &TieFacts::default()).deterministic());
+    let facts = TieFacts {
+        functional_dependencies: [(
+            "events".to_string(),
+            vec![FunctionalDependency::new(["order_id"], ["customer_id"])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TieFacts::default()
+    };
+    let report = check_tie_determinism_with(original, &facts);
+    assert!(report.deterministic(), "{report:?}");
+    assert!(report
+        .judged_assuming
+        .iter()
+        .any(|j| j.contains("(order_id) -> (customer_id) in events")));
+
+    // 2. the model: on every corpus instance, and on every small database
+    let violation =
+        FunctionalDependency::new(["order_id"], ["customer_id"]).violation_sql("events");
+    let mut checked = 0;
+    let customers: [Option<&str>; 3] = [Some("c1"), Some("c2"), None];
+    let mut pool: Vec<(i64, Option<&str>, i64)> = Vec::new();
+    for order in [1, 2] {
+        for c in customers {
+            for ts in [1, 2] {
+                pool.push((order, c, ts));
+            }
+        }
+    }
+    let n = pool.len();
+    let mut databases: Vec<Vec<(i64, Option<&str>, i64)>> = vec![vec![]];
+    for a in 0..n {
+        databases.push(vec![pool[a]]);
+        for b in a..n {
+            databases.push(vec![pool[a], pool[b]]);
+            for c in b..n {
+                databases.push(vec![pool[a], pool[b], pool[c]]);
+            }
+        }
+    }
+    let mut violated_and_differs = 0;
+    for events in databases {
+        let mut db = Database::new();
+        db.insert(
+            "events",
+            Table {
+                columns: vec!["order_id".into(), "customer_id".into(), "updated_at".into()],
+                rows: events
+                    .iter()
+                    .map(|(o, c, t)| {
+                        vec![
+                            Value::Int(*o),
+                            c.map_or(Value::Null, |s| Value::Str(s.to_string())),
+                            Value::Int(*t),
+                        ]
+                    })
+                    .collect(),
+            },
+        );
+        let holds = evaluate_sql(&violation, &db).unwrap().rows.is_empty();
+        let possible = possible_latest_rows(&events);
+        let proposed = max_per_order(&events);
+        if holds {
+            // one possible answer whatever the tie-break, and it is the proposed one
+            assert_eq!(possible, vec![proposed], "{events:?}");
+            checked += 1;
+        } else if possible != vec![proposed] {
+            violated_and_differs += 1;
+        }
+    }
+    assert!(checked > 100);
+    assert!(
+        violated_and_differs > 0,
+        "the dependency is necessary: some violating database tells them apart"
+    );
+
+    // 3. the case's own instances agree with the model
+    for instance in &case.instances {
+        let events: Vec<(i64, Option<&str>, i64)> = instance
+            .tables
+            .get("events")
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| {
+                        (
+                            r[0].as_i64().unwrap(),
+                            r[1].as_str(),
+                            r[2].as_i64().unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let possible = possible_latest_rows(&events);
+        let same = possible == vec![max_per_order(&events)];
+        assert_eq!(same, instance.violates.is_empty(), "{}", instance.id);
+    }
+}
+
+/// Simplify with MAX as the representative: the evaluator cannot run `ANY_VALUE`, and MAX is
+/// equal to it exactly when the dependency holds.
+fn executable() -> SimplifyOptions {
+    SimplifyOptions {
+        representative: Representative::Max,
+        ..SimplifyOptions::default()
+    }
+}
