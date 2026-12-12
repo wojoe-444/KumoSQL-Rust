@@ -88,7 +88,7 @@ pub enum Witness {
     /// text of the queries (arity, or names beyond case).
     Structural(String),
     /// The queries agree on the counterexample, or it is no valid database for its mode: a
-    /// missing cell, incompatible types, folded table names, a broken contract.
+    /// missing cell, incompatible types, duplicate table keys, a broken contract.
     Failed(String),
     /// The bounded evaluator does not model the queries.
     Unevaluable(String),
@@ -262,8 +262,8 @@ fn fits(value: &Value, declared: &str) -> Option<bool> {
 }
 
 /// The counterexample as a database, or the witness that says why it is none. It never fills
-/// anything in: a missing cell is not NULL, a table that shares its folded name with another is
-/// not either of them, and a value that does not fit its declared type is not that column's.
+/// anything in: a missing cell is not NULL, duplicate tables are invalid,
+/// and a value that does not fit its declared type is not that column's.
 fn counterexample_database(
     input: &ModeInput,
     cex: &Counterexample,
@@ -275,7 +275,11 @@ fn counterexample_database(
     }
     let mut tables = Vec::new();
     for (name, columns) in &cex.columns {
-        let declared = input.schema.as_ref().and_then(|s| s.table(name));
+        let key = match &input.schema {
+            Some(schema) => crate::shape::table_key(name, schema.tables.keys()).map_err(failed)?,
+            None => name.clone(),
+        };
+        let declared = input.schema.as_ref().and_then(|s| s.tables.get(&key));
         let mut rows = Vec::new();
         let listed = cex.tables.get(name).map(Vec::as_slice).unwrap_or_default();
         for (i, row) in listed.iter().enumerate() {
@@ -311,9 +315,20 @@ fn counterexample_database(
             }
             rows.push(cells);
         }
-        tables.push((name.as_str(), columns.clone(), rows));
+        tables.push((key, columns.clone(), rows));
     }
-    build_database(tables).map_err(failed)
+    let mut db = build_database(tables).map_err(failed)?;
+    if let Some(schema) = &input.schema {
+        for (key, table) in &schema.tables {
+            db.tables
+                .entry(key.clone())
+                .or_insert_with(|| kumosql::prover::eval::Table {
+                    columns: table.columns.clone(),
+                    rows: Vec::new(),
+                });
+        }
+    }
+    Ok(db)
 }
 
 /// Run both queries on the prover's counterexample ourselves and compare. Never trust the

@@ -6,7 +6,7 @@
 //! answer makes it so: this module has to find the difference itself, or the refutation is
 //! reported as unsupported, never as checked.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use kumosql::prover::schema::normalize_table_key;
 use kumosql::prover::{evaluate_sql, Database};
@@ -140,60 +140,45 @@ pub fn structural(left_sql: &str, right_sql: &str) -> Witness {
     )
 }
 
-/// Table names the prover and the evaluator cannot tell apart, though BigQuery can: two
-/// spellings of one table that differ only by case, or a name that fits two declared tables.
-/// A case with such a gap is unsupported in every mode, because a verdict about it would answer
-/// a different question than the SQL asks.
-pub fn table_name_gaps(sqls: &[&str], known: &[String]) -> Vec<String> {
-    let mut spellings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+/// Resolve against all declarations, including tables absent from a sparse witness.
+/// Exact keys win. Only a shorter reference can name a longer key.
+pub fn table_key<'a>(
+    name: &str,
+    keys: impl IntoIterator<Item = &'a String>,
+) -> Result<String, String> {
+    let wanted = normalize_table_key(name);
+    let suffix = format!(".{wanted}");
+    let mut found = None;
+    let mut ambiguous = false;
+    for key in keys {
+        if key == &wanted {
+            return Ok(wanted);
+        }
+        if key.ends_with(&suffix) {
+            ambiguous |= found.is_some();
+            found = Some(key);
+        }
+    }
+    if ambiguous {
+        return Err(format!("ambiguous table name {wanted}"));
+    }
+    Ok(found.cloned().unwrap_or(wanted))
+}
+
+pub fn physical_names(sqls: &[&str]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     for sql in sqls {
-        // text that does not parse names no table; the run reports it as unreadable
         let Ok(mut q) = parse_query(sql) else {
             continue;
         };
-        // every reference as written: `referenced_tables` keeps one name per folded key, which
-        // would hide `Orders` next to `orders` in a single query
+        // referenced_tables deduplicates by folded key, hiding case-distinct sources.
         q.visit_tables_mut(&mut |factor, is_cte| {
             if let TableFactor::Table { name, .. } = factor {
-                let table = name.table_name();
                 if !is_cte {
-                    spellings
-                        .entry(table.key())
-                        .or_default()
-                        .insert(table.to_string());
+                    names.insert(name.table_name().dotted());
                 }
             }
         });
     }
-    let mut gaps = Vec::new();
-    for (key, written) in &spellings {
-        if written.len() > 1 {
-            gaps.push(format!(
-                "case-conflated table names: {} are one table once names are case-folded, which BigQuery does not do",
-                written
-                    .iter()
-                    .map(|w| format!("{w:?}"))
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            ));
-        }
-        let fits: BTreeSet<&String> = known
-            .iter()
-            .filter(|k| {
-                let k = normalize_table_key(k);
-                k == *key || k.ends_with(&format!(".{key}")) || key.ends_with(&format!(".{k}"))
-            })
-            .collect();
-        let exact = known.iter().any(|k| normalize_table_key(k) == *key);
-        if !exact && fits.len() > 1 {
-            gaps.push(format!(
-                "ambiguous table name {key}: it fits {}",
-                fits.iter()
-                    .map(|k| k.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            ));
-        }
-    }
-    gaps
+    names
 }

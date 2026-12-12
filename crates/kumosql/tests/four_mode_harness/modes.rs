@@ -106,6 +106,34 @@ fn models_read(pipeline: &Pipeline, start: &[&str]) -> BTreeSet<String> {
 /// leave the declared table in place), must be readable, and must return the columns the schema
 /// declares for its table.
 fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<String>), String> {
+    if case.project_models.is_empty() {
+        return Ok((
+            case.left_sql.clone(),
+            case.right_sql.clone(),
+            names_and_types(case),
+            Vec::new(),
+        ));
+    }
+    // The pipeline resolves project names case-insensitively. Refuse an
+    // inlining that could replace a distinct physical source with a model.
+    let mut sqls = vec![case.left_sql.as_str(), case.right_sql.as_str()];
+    sqls.extend(case.project_models.values().map(String::as_str));
+    let names = crate::shape::physical_names(&sqls);
+    let mut seen = std::collections::BTreeMap::new();
+    for name in case
+        .schema
+        .keys()
+        .chain(case.project_models.keys())
+        .chain(&names)
+    {
+        let folded = name.to_lowercase();
+        if folded == LEFT_MODEL
+            || folded == RIGHT_MODEL
+            || seen.insert(folded, name).is_some_and(|old| old != name)
+        {
+            return Err(format!("project names collide after case folding: {name}"));
+        }
+    }
     let source_schema = case
         .schema
         .iter()
@@ -119,6 +147,25 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<Strin
     queries.push((LEFT_MODEL.into(), case.left_sql.clone()));
     queries.push((RIGHT_MODEL.into(), case.right_sql.clone()));
     let pipeline = Pipeline::from_queries(queries, Some(source_schema));
+    // Pipeline resolution may also drop a leading qualifier. Do not let
+    // "other.dim" read a model declared only as "dim".
+    let known: BTreeSet<_> = case
+        .schema
+        .keys()
+        .chain(case.project_models.keys())
+        .cloned()
+        .collect();
+    for name in names {
+        let physical = crate::shape::table_key(&name, &known)?;
+        let project = pipeline.resolve(&name);
+        if project.as_ref().is_some_and(|key| key != &physical)
+            || (project.is_none() && known.contains(&physical))
+        {
+            return Err(format!(
+                "project resolution disagrees with the schema for {name}"
+            ));
+        }
+    }
     let schema = prover_schema(&pipeline);
     // the in-memory project has no assertions, so nothing in it may state a key or NOT NULL
     assert!(
@@ -130,14 +177,6 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<Strin
         "the project of {} must be assertion-free",
         case.id
     );
-    if case.project_models.is_empty() {
-        return Ok((
-            case.left_sql.clone(),
-            case.right_sql.clone(),
-            schema,
-            Vec::new(),
-        ));
-    }
     let mut stated = BTreeSet::new();
     for name in case.project_models.keys() {
         let key = resolve_model(&pipeline, name)?;
@@ -207,8 +246,6 @@ fn with_contracts(case: &Case, mut schema: ProverSchema) -> ProverSchema {
 
 /// The input of a case in a mode, or why the mode cannot take the case.
 pub fn input(case: &Case, mode: Mode) -> Result<ModeInput, String> {
-    // the prover folds table names to lower case and resolves a name by suffix, BigQuery does
-    // neither, so a verdict about such a case would answer a different question
     if !case.name_gaps.is_empty() {
         return Err(format!(
             "table names the prover cannot tell apart: {}",

@@ -2,13 +2,13 @@
 //! run on the witness tables and must return exactly the recorded bags.
 //!
 //! A witness database is built strictly. A row that leaves out a column, a value that does not
-//! fit its declared type, two tables whose names fold to one, and a row that repeats a column
+//! fit its declared type, duplicate table keys, and a row that repeats a column
 //! under another case are fixture defects (`Mismatch`), never filled in or merged: a missing
 //! cell is not NULL, and `7` is not the text `"7"`.
 
 use std::collections::BTreeSet;
 
-use kumosql::prover::schema::{base_type, normalize_table_key};
+use kumosql::prover::schema::base_type;
 use kumosql::prover::value::parse_date;
 use kumosql::prover::{evaluate_sql, Database, Value};
 use rust_decimal::Decimal;
@@ -108,7 +108,7 @@ fn value(json: &Json, ty: Option<&str>) -> Result<Value, Unbuilt> {
 fn database(case: &Case, witness: &FixtureWitness) -> Result<Database, Unbuilt> {
     let mut tables = Vec::new();
     for (name, rows) in &witness.tables {
-        let key = normalize_table_key(name);
+        let key = crate::shape::table_key(name, case.schema.keys())?;
         let schema = case.schema.get(&key);
         let columns: Vec<String> = match schema {
             Some(s) => s.keys().cloned().collect(),
@@ -145,9 +145,18 @@ fn database(case: &Case, witness: &FixtureWitness) -> Result<Database, Unbuilt> 
             }
             out.push(values);
         }
-        tables.push((name.as_str(), columns, out));
+        tables.push((key, columns, out));
     }
-    Ok(build_database(tables)?)
+    let mut db = build_database(tables)?;
+    for (key, columns) in &case.schema {
+        db.tables
+            .entry(key.clone())
+            .or_insert_with(|| kumosql::prover::eval::Table {
+                columns: columns.keys().cloned().collect(),
+                rows: Vec::new(),
+            });
+    }
+    Ok(db)
 }
 
 /// Evaluate both queries on the witness tables and compare with the recorded bags.

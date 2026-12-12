@@ -862,32 +862,40 @@ fn incompatible_types_fail_the_counterexample() {
 }
 
 #[test]
-fn table_names_that_fold_together_are_one_table_not_two() {
-    let c = plus_one();
+fn case_distinct_tables_keep_their_own_rows_in_every_mode() {
+    let c = case(
+        "SELECT a FROM t",
+        "SELECT a FROM T",
+        "different",
+        "sql",
+        json!({
+            "schema": {"t": {"a": "INT64"}, "T": {"a": "STRING"}},
+            "contracts": [{"kind": "not_null", "table": "T", "columns": ["A"]}]
+        }),
+    );
     let cex = counterexample(vec![
-        (
-            "t",
-            vec!["a", "b", "s"],
-            vec![vec![
-                ("a", Value::Int(1)),
-                ("b", Value::Null),
-                ("s", Value::Null),
-            ]],
-        ),
-        (
-            "T",
-            vec!["a", "b", "s"],
-            vec![vec![
-                ("a", Value::Int(9)),
-                ("b", Value::Null),
-                ("s", Value::Null),
-            ]],
-        ),
+        ("t", vec!["a"], vec![vec![("a", Value::Null)]]),
+        ("T", vec!["a"], vec![vec![("a", Value::Str("x".into()))]]),
     ]);
-    let Witness::Failed(why) = recheck(&c, &schema_input(&c), &cex) else {
-        panic!("two tables that fold to one must fail");
-    };
-    assert!(why.contains("fold"), "{why}");
+    for mode in Mode::ALL {
+        let input = modes::input(&c, mode).unwrap();
+        assert_eq!(recheck(&c, &input, &cex), Witness::Confirmed, "{mode:?}");
+        if let Some(schema) = input.schema {
+            assert_eq!(schema.table("T").unwrap().type_of("a"), Some("STRING"));
+            assert_eq!(schema.table("t").unwrap().type_of("a"), Some("INT64"));
+            assert!(schema.table("t").unwrap().not_null.is_empty());
+            assert_eq!(
+                schema.table("T").unwrap().not_null.len(),
+                usize::from(mode == Mode::Contracts)
+            );
+        }
+    }
+    let mut bad = cex;
+    bad.tables["T"][0]["a"] = Value::Int(1);
+    assert!(matches!(
+        recheck(&c, &schema_input(&c), &bad),
+        Witness::Failed(_)
+    ));
     let columns = counterexample(vec![(
         "t",
         vec!["a", "A"],
@@ -899,10 +907,10 @@ fn table_names_that_fold_together_are_one_table_not_two() {
     ));
     assert!(build_database(vec![
         ("shop.Orders", vec!["a".to_string()], vec![]),
-        ("shop.orders", vec!["a".to_string()], vec![]),
+        ("`shop.Orders`", vec!["a".to_string()], vec![]),
     ])
     .unwrap_err()
-    .contains("fold"));
+    .contains("duplicate"));
     assert!(build_database(vec![(
         "t",
         vec!["a".to_string()],
@@ -966,10 +974,70 @@ fn a_missing_foreign_key_parent_breaks_the_contract_when_a_child_row_needs_one()
 }
 
 #[test]
+fn foreign_keys_use_the_complete_schema_even_for_sparse_witnesses() {
+    let mut c = fk_case();
+    let columns = c.schema["customers"].clone();
+    c.schema.insert("shop.customers".into(), columns.clone());
+    c.schema.insert("Customers".into(), columns.clone());
+    let child = orders(vec![vec![Value::Int(1), Value::Int(5)]]);
+    let parent = |name| (name, vec!["customer_id".into()], vec![vec![Value::Int(5)]]);
+    for other in ["shop.customers", "Customers"] {
+        let db = build_database(vec![child.clone(), parent(other)]).unwrap();
+        assert!(contract_check(&c, &db).is_broken(), "{other}");
+    }
+    let db = build_database(vec![child.clone(), parent("customers")]).unwrap();
+    c.contracts.foreign_keys["orders"][0].parent = "shop.customers".into();
+    assert!(contract_check(&c, &db).is_broken());
+    c.schema.shift_remove("customers");
+    assert_eq!(contract_check(&c, &db), ContractCheck::Holds);
+    c.schema.insert("other.customers".into(), columns);
+    assert!(matches!(
+        contract_check(&c, &db),
+        ContractCheck::Unresolved(_)
+    ));
+    let db = build_database(vec![child, parent("shop.customers")]).unwrap();
+    assert_eq!(contract_check(&c, &db), ContractCheck::Holds);
+}
+
+#[test]
+fn witness_references_resolve_before_type_checking_or_evaluation() {
+    let c = case(
+        "SELECT a FROM shop.t",
+        "SELECT a FROM other.t",
+        "different",
+        "schema",
+        json!({"schema": {"shop.t":{"a":"INT64"}, "other.t":{"a":"INT64"}}}),
+    );
+    let input = schema_input(&c);
+    let rows = |name| counterexample(vec![(name, vec!["a"], vec![vec![("a", Value::Int(1))]])]);
+    assert!(
+        matches!(recheck(&c, &input, &rows("t")), Witness::Failed(why) if why.contains("ambiguous"))
+    );
+    assert_eq!(recheck(&c, &input, &rows("shop.t")), Witness::Confirmed);
+    let c = case(
+        "SELECT a FROM t",
+        "SELECT a FROM shop.t",
+        "equivalent",
+        "schema",
+        json!({"schema": {"shop.t":{"a":"INT64"}}}),
+    );
+    let input = schema_input(&c);
+    let duplicate = counterexample(vec![
+        ("t", vec!["a"], vec![]),
+        ("shop.t", vec!["a"], vec![]),
+    ]);
+    assert!(
+        matches!(recheck(&c, &input, &duplicate), Witness::Failed(why) if why.contains("duplicate"))
+    );
+    let invalid = one_row(vec!["a"], vec![("a", Value::Str("x".into()))]);
+    assert!(matches!(recheck(&c, &input, &invalid), Witness::Failed(why) if why.contains("INT64")));
+}
+
+#[test]
 fn a_contract_the_database_cannot_resolve_is_unresolved_never_kept() {
     let c = fk_case();
     let child = vec![vec![Value::Int(1), Value::Int(5)]];
-    // the parent name fits two tables
+    // Neither qualified name supplies the exact declared parent.
     let db = build_database(vec![
         orders(child.clone()),
         (
@@ -984,11 +1052,7 @@ fn a_contract_the_database_cannot_resolve_is_unresolved_never_kept() {
         ),
     ])
     .unwrap();
-    assert!(
-        matches!(contract_check(&c, &db), ContractCheck::Unresolved(_)),
-        "{:?}",
-        contract_check(&c, &db)
-    );
+    assert!(contract_check(&c, &db).is_broken());
     // the parent lacks the key column
     let db = build_database(vec![
         orders(child.clone()),
@@ -1052,7 +1116,7 @@ fn a_counterexample_that_breaks_or_cannot_show_a_contract_is_not_credited() {
         panic!("an orphaned child row breaks the foreign key");
     };
     assert!(why.contains("contract"), "{why}");
-    let ambiguous = counterexample(vec![
+    let mut unrelated = counterexample(vec![
         (
             "orders",
             vec!["order_id", "customer_id"],
@@ -1072,7 +1136,17 @@ fn a_counterexample_that_breaks_or_cannot_show_a_contract_is_not_credited() {
             vec![vec![("customer_id", Value::Int(5))]],
         ),
     ]);
-    let r = recheck(&c, &input, &ambiguous);
+    let r = recheck(&c, &input, &unrelated);
+    assert!(
+        matches!(&r, Witness::Failed(why) if why.contains("no parent row")),
+        "{r:?}"
+    );
+    assert!(!r.is_checked());
+    // A present parent without its key column cannot establish the contract.
+    unrelated
+        .columns
+        .insert("customers".into(), vec!["other".into()]);
+    let r = recheck(&c, &input, &unrelated);
     assert!(matches!(r, Witness::Unsupported(_)), "{r:?}");
     assert!(!r.is_checked());
 }
@@ -1123,21 +1197,24 @@ fn a_fixture_witness_is_built_strictly() {
 }
 
 #[test]
-fn a_fixture_witness_with_two_spellings_of_a_table_is_a_defect() {
-    let c = case(
-        "SELECT a FROM t",
-        "SELECT a + 1 AS a FROM t",
-        "different",
-        "sql",
-        json!({
-            "schema": {"t": {"a": "INT64"}},
-            "witness": {
-                "tables": {"t": [{"a": 1}], "T": [{"a": 7}]},
-                "left_bag": [[1]], "right_bag": [[2]],
-            },
-        }),
-    );
-    assert!(mismatch(&c).contains("fold"));
+fn fixture_tables_keep_case_and_reject_duplicate_normalized_keys() {
+    let make = |other: &str| {
+        case(
+            "SELECT a FROM t",
+            "SELECT a FROM T",
+            "different",
+            "sql",
+            json!({
+                "schema": {"t": {"a": "INT64"}, "T": {"a": "INT64"}},
+                "witness": {
+                    "tables": {"t": [{"a": 1}], (other): [{"a": 7}]},
+                    "left_bag": [[1]], "right_bag": [[7]],
+                },
+            }),
+        )
+    };
+    assert!(matches!(witness::check(&make("T")), Check::Confirmed));
+    assert!(mismatch(&make("`t`")).contains("duplicate"));
 }
 
 #[test]
@@ -1172,30 +1249,7 @@ fn nan_and_infinity_are_float_witness_values_and_other_types_are_unrepresentable
 // ------------------------------------------------------------------- names and identity
 
 #[test]
-fn case_conflated_table_names_are_unsupported_in_every_mode() {
-    let c = case(
-        "SELECT a FROM Shop.Orders",
-        "SELECT a FROM shop.orders",
-        "different",
-        "sql",
-        json!({"schema": {"shop.orders": {"a": "INT64"}}}),
-    );
-    assert!(
-        c.name_gaps.iter().any(|g| g.contains("case-conflated")),
-        "{:?}",
-        c.name_gaps
-    );
-    let never = Stub(|_: &ModeInput| -> EquivalenceResult { panic!("the prover must not run") });
-    for r in suite(&c, &never) {
-        assert!(
-            matches!(r.outcome, Outcome::Unsupported(_)),
-            "{}: {:?}",
-            r.mode.name(),
-            r.outcome
-        );
-        assert!(r.evidence_mode.is_none());
-    }
-    // a model that spells a table another way is the same gap
+fn only_inlining_modes_reject_a_case_collision_in_project_sources() {
     let model = case(
         "SELECT a FROM dim",
         "SELECT a FROM dim",
@@ -1206,7 +1260,29 @@ fn case_conflated_table_names_are_unsupported_in_every_mode() {
             "project_models": {"dim": "SELECT a FROM SRC UNION ALL SELECT a FROM src"},
         }),
     );
-    assert!(!model.name_gaps.is_empty());
+    assert!(model.name_gaps.is_empty());
+    assert!(modes::input(&model, Mode::Sql).is_ok());
+    assert!(modes::input(&model, Mode::Schema).is_ok());
+    assert!(modes::input(&model, Mode::Project).is_err());
+}
+
+#[test]
+fn a_qualified_physical_table_cannot_be_inlined_as_a_shorter_model() {
+    let c = case(
+        "SELECT a FROM other.dim",
+        "SELECT a FROM dim",
+        "different",
+        "sql",
+        json!({
+            "schema": {"src":{"a":"INT64"}, "dim":{"a":"INT64"}},
+            "project_models": {"dim":"SELECT a FROM src"},
+            "contracts": [{"kind":"not_null", "table":"src", "columns":["a"]}]
+        }),
+    );
+    assert!(modes::input(&c, Mode::Schema).is_ok());
+    for mode in [Mode::Project, Mode::Contracts] {
+        assert!(matches!(modes::input(&c, mode), Err(why) if why.contains("other.dim")));
+    }
 }
 
 #[test]

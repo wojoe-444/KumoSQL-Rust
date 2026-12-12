@@ -15,7 +15,7 @@ use kumosql::prover::schema::{base_type, normalize_table_key};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::shape::table_name_gaps;
+use crate::shape::{physical_names, table_key};
 
 /// The model names the two sides of a case take inside the project adapter. A case's own models
 /// may not use them.
@@ -217,8 +217,7 @@ pub struct Case {
     /// Prover assumptions the case states as discharged, by exact text. A proof that lists one
     /// rests on an authorized premise and is conditional, never an assertion-free proof.
     pub discharged: Vec<String>,
-    /// Table names the prover cannot tell apart though BigQuery can: case-conflated or
-    /// ambiguous. A case with a gap is unsupported in every mode.
+    /// Ambiguous table references are unsupported in every mode.
     pub name_gaps: Vec<String>,
 }
 
@@ -281,7 +280,7 @@ fn normalize_schema(raw: IndexMap<String, IndexMap<String, String>>) -> Result<S
         }
         if schema.insert(key.clone(), out).is_some() {
             return Err(format!(
-                "schema lists table {key} twice (names compare case-insensitively)"
+                "schema lists table {key} twice after removing quotes"
             ));
         }
     }
@@ -482,7 +481,7 @@ fn normalize_x_contracts(raw: Contracts, schema: &Schema) -> Result<Contracts, S
 fn normalize_models(raw: IndexMap<String, String>) -> Result<IndexMap<String, String>, String> {
     let mut out = IndexMap::new();
     for (name, sql) in raw {
-        let key = normalize_table_key(&name);
+        let key = normalize_table_key(&name).to_lowercase();
         if key.is_empty() || sql.trim().is_empty() {
             return Err(format!("project model {name:?} has no name or no SQL"));
         }
@@ -576,14 +575,17 @@ fn parse_case(text: &str, origin: &'static str) -> Result<Case, String> {
     if discharged.iter().any(|d| d.trim().is_empty()) {
         return Err("x_discharged_assumptions lists an empty assumption".into());
     }
-    let known: Vec<String> = schema
+    let known: BTreeSet<_> = schema
         .keys()
         .chain(project_models.keys())
         .cloned()
         .collect();
     let mut sqls = vec![raw.left_sql.as_str(), raw.right_sql.as_str()];
     sqls.extend(project_models.values().map(String::as_str));
-    let name_gaps = table_name_gaps(&sqls, &known);
+    let name_gaps = physical_names(&sqls)
+        .iter()
+        .filter_map(|name| table_key(name, &known).err())
+        .collect();
     Ok(Case {
         id: raw.id,
         family: raw.family,
@@ -652,7 +654,7 @@ fn check_witness_rows(
     label: &str,
 ) -> Result<(), String> {
     for (table, rows) in &witness.tables {
-        let key = normalize_table_key(table);
+        let key = table_key(table, case.schema.keys())?;
         let Some(columns) = case.schema.get(&key) else {
             if strict {
                 return Err(format!(
