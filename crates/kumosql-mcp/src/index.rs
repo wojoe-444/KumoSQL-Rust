@@ -542,6 +542,12 @@ impl Session {
 
     /// Whether a tool call may run now, waiting up to `warm_wait` for the index.
     pub fn before_call(self: &Arc<Self>) -> Gate {
+        self.before_tool(false)
+    }
+
+    /// Only a deliberately unconfigured session can use an empty SQL context. An
+    /// embedded project is already Ready even though it has no source path.
+    pub(crate) fn before_tool(self: &Arc<Self>, accepts_draft: bool) -> Gate {
         self.refresh();
         let deadline = Instant::now() + self.options.warm_wait;
         let mut inner = self.lock();
@@ -556,6 +562,12 @@ impl Session {
                 Phase::Failed(error) => return Gate::Answer(no_project(Some(error)), true),
                 Phase::Idle => {
                     if self.options.source.is_none() {
+                        if accepts_draft {
+                            return Gate::Ready(Arc::new(Project::draft(
+                                self.settings.clone(),
+                                self.inputs.clone(),
+                            )));
+                        }
                         return Gate::Answer(no_project(None), true);
                     }
                 }

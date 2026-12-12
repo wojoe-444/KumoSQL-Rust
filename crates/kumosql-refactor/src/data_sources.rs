@@ -237,6 +237,26 @@ pub struct Table {
 }
 
 impl Table {
+    /// Make an uncached table from column names and nullable cells. No query or clock is needed.
+    pub fn from_rows(
+        columns: impl IntoIterator<Item = impl Into<String>>,
+        rows: impl IntoIterator<Item = impl IntoIterator<Item = Option<impl Into<String>>>>,
+    ) -> Self {
+        Self {
+            columns: columns.into_iter().map(Into::into).collect(),
+            rows: rows
+                .into_iter()
+                .map(|r| r.into_iter().map(|v| v.map(Into::into)).collect())
+                .collect(),
+            fetched_at: 0.0,
+            expires_at: 0.0,
+            stale: false,
+            error: None,
+            estimated_bytes: None,
+            bytes_billed: None,
+        }
+    }
+
     /// Rows as flat records for rules.
     pub fn records(&self) -> Vec<Map<String, Value>> {
         self.rows
@@ -508,19 +528,47 @@ pub type JoinIndex = Vec<(String, BTreeMap<String, Vec<Map<String, Value>>>)>;
 
 /// Build the join index once and pass it to [`extra_fields`] for many objects.
 pub fn join_index(ws: &Workspace) -> JoinIndex {
-    let mut joins = Vec::new();
-    for source in list_sources(ws) {
-        let Some(table) = peek(ws, &source) else {
-            continue;
-        };
+    JoinedSources::saved(ws).index
+}
+
+/// Object joins and their schema. A column remains valid even if no rows matched.
+#[derive(Debug, Clone, Default)]
+pub struct JoinedSources {
+    pub index: JoinIndex,
+    pub columns: Vec<String>,
+}
+
+impl JoinedSources {
+    /// Index caller-supplied tables in order, ignoring those without a full_name column.
+    pub fn from_tables(tables: &[Table]) -> Self {
+        let mut joined = Self::default();
+        for table in tables {
+            joined.add(table);
+        }
+        joined
+    }
+
+    pub(crate) fn saved(ws: &Workspace) -> Self {
+        let mut joined = Self::default();
+        for source in list_sources(ws) {
+            if let Some(table) = peek(ws, &source) {
+                joined.add(&table);
+            }
+        }
+        joined
+    }
+
+    /// Add a table without rebuilding existing joins.
+    pub fn add(&mut self, table: &Table) {
         let Some(key) = table
             .columns
             .iter()
             .find(|c| fold(c) == JOIN_FIELD)
             .cloned()
         else {
-            continue;
+            return;
         };
+        extend_joined_columns(&mut self.columns, &table.columns);
         let mut by_name: BTreeMap<String, Vec<Map<String, Value>>> = BTreeMap::new();
         for row in table.records() {
             if let Some(Value::String(name)) = row.get(&key) {
@@ -528,13 +576,17 @@ pub fn join_index(ws: &Workspace) -> JoinIndex {
                     by_name
                         .entry(fold(name).replace('`', ""))
                         .or_default()
-                        .push(row.clone());
+                        .push(row);
                 }
             }
         }
-        joins.push((key, by_name));
+        self.index.push((key, by_name));
     }
-    joins
+
+    /// Extra object fields available for tag and catalog validation.
+    pub fn tag_fields(&self) -> Vec<String> {
+        tag_fields_from(&self.columns)
+    }
 }
 
 /// The source columns that join to object `full_name` and that `record` does not already have. A
@@ -576,30 +628,30 @@ pub fn extra_fields(
 pub fn joined_columns(ws: &Workspace) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for source in list_sources(ws) {
-        let columns = columns_of(ws, &source);
-        if columns.iter().any(|c| fold(c) == JOIN_FIELD) {
-            for c in columns {
-                crate::util::push_unique(&mut found, c);
-            }
-        }
+        extend_joined_columns(&mut found, &columns_of(ws, &source));
     }
     found
 }
 
-/// Columns tag and catalog rules can use because their source is joined to objects.
-pub fn tag_fields(ws: &Workspace) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for source in list_sources(ws) {
-        let columns = columns_of(ws, &source);
-        if columns.iter().any(|c| fold(c) == JOIN_FIELD) {
-            for c in columns {
-                if fold(&c) != JOIN_FIELD {
-                    crate::util::push_unique(&mut found, c);
-                }
-            }
+fn extend_joined_columns(found: &mut Vec<String>, columns: &[String]) {
+    if columns.iter().any(|c| fold(c) == JOIN_FIELD) {
+        for c in columns {
+            crate::util::push_unique(found, c.clone());
         }
     }
-    found
+}
+
+fn tag_fields_from(columns: &[String]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| fold(c) != JOIN_FIELD)
+        .cloned()
+        .collect()
+}
+
+/// Columns tag and catalog rules can use because their source is joined to objects.
+pub fn tag_fields(ws: &Workspace) -> Vec<String> {
+    tag_fields_from(&joined_columns(ws))
 }
 
 /// Each source with the state of its saved rows, for Settings.
