@@ -12,12 +12,6 @@ name: Release
 
 on:
   pull_request:
-    paths:
-      - "crates/kumosql-cli/src/main.rs"
-      - "crates/*/Cargo.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/release.yml"
   push:
     branches: [main]
     tags: ["v*"]
@@ -35,7 +29,32 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Pull requests build the Linux x86_64 archive only, and only for packaging changes (not for
+  # workflow-only edits). Skipping is done per job so the build job names still report.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        shell: bash
+        run: |
+          # Compare the merge tree with the base. Build on diff errors too.
+          full=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --quiet HEAD^1 HEAD -- crates/kumosql-cli/src/main.rs Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml'; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: scope
+    if: needs.scope.outputs.full == 'true' && (github.event_name != 'pull_request' || matrix.target == 'x86_64-unknown-linux-musl')
     name: build (${{ matrix.target }})
     strategy:
       fail-fast: false

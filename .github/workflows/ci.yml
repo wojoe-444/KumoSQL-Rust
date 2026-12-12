@@ -44,6 +44,8 @@ jobs:
 
   test:
     name: test (${{ matrix.name }})
+    # Pull requests run Ubuntu only; Windows MSVC runs on main and manual runs.
+    if: github.event_name != 'pull_request' || matrix.name == 'ubuntu'
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +96,7 @@ jobs:
   # the binary stays free of the HTTPS transport.
   cli-macos:
     name: cli (macos)
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
