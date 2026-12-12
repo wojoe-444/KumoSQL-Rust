@@ -9,6 +9,7 @@
 //!
 //! | Policy | A given fact is admitted when | Outstanding assumption |
 //! | --- | --- | --- |
+//! | [`PolicyKind::Analysis`] (default) | as strict, or a matching, non-vacuous pass qualifies except for its age | the stale claim |
 //! | [`PolicyKind::Strict`] | the warehouse enforces it, or a passing check of exactly this fact is fresh and non-vacuous | none |
 //! | [`PolicyKind::Contractual`] | as strict, or it is declared/asserted by a live (not disabled, expired or hypothetical) source | the unverified claim |
 //! | [`PolicyKind::Snapshot`] | a passing check of exactly this fact ran on the context snapshot (enforcement alone does not speak for a past snapshot) | none, but valid for that snapshot only |
@@ -67,10 +68,12 @@ use crate::propagation::PropagationPlan;
 /// is a valid way to hold) and never drops an unconditional alternative.
 pub const MAX_ALTERNATIVES: usize = 16;
 
-/// The four selection policies.
+/// Policies for selecting evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyKind {
+    /// As strict, but allow an otherwise applicable stale pass as an assumption.
+    Analysis,
     /// Only enforced or freshly verified facts.
     Strict,
     /// Also live declarations and assertions, as outstanding assumptions.
@@ -84,6 +87,7 @@ pub enum PolicyKind {
 impl PolicyKind {
     fn name(self) -> &'static str {
         match self {
+            PolicyKind::Analysis => "analysis",
             PolicyKind::Strict => "strict",
             PolicyKind::Contractual => "contractual",
             PolicyKind::Snapshot => "snapshot",
@@ -103,7 +107,19 @@ pub struct SelectionPolicy {
     pub max_observation_age_seconds: Option<i64>,
 }
 
+impl Default for SelectionPolicy {
+    fn default() -> Self {
+        Self::analysis()
+    }
+}
+
 impl SelectionPolicy {
+    /// Default analysis uses a one-day freshness window. Older passes can
+    /// support conditional analysis only. Supply a clock in [`AdmissionContext`].
+    /// For a hard limit use [`Self::strict`] with [`Self::with_max_observation_age`].
+    pub fn analysis() -> Self {
+        Self::of(PolicyKind::Analysis).with_max_observation_age(86_400)
+    }
     /// [`PolicyKind::Strict`] with no age limit.
     pub fn strict() -> Self {
         Self::of(PolicyKind::Strict)
@@ -879,6 +895,21 @@ fn evaluate_record(
                 label,
                 vec![],
                 "a passing check of exactly this fact is applicable and fresh",
+            ),
+        )
+    } else if policy.kind == PolicyKind::Analysis
+        && problems.contains(&AssumptionKind::StaleObservation)
+    {
+        // Only a matching, nonempty pass reaches the age check. Do not
+        // promote the stale pass to verification or infer nonemptiness now.
+        (
+            Basis::Contract,
+            BTreeSet::from([AssumptionKind::Unverified, AssumptionKind::StaleObservation]),
+            reason(
+                ReasonCode::AdmittedContract,
+                label,
+                vec![],
+                "the passing check is stale, so analysis assumes the fact still holds",
             ),
         )
     } else if matches!(

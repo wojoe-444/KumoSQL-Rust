@@ -130,6 +130,19 @@ fn a_change_around_a_dynamic_sqlx_expression_is_unproven() {
 }
 
 #[test]
+fn dynamic_sqlx_cannot_hide_a_filter_behind_a_trailing_comment() {
+    let before = "SELECT 1 AS x FROM ${'(SELECT 1) --'}\n WHERE FALSE";
+    let after = before.replace('\n', "");
+    for suffix in ["", ";", " /* note */"] {
+        let candidate = format!("{after}{suffix}");
+        for (left, right) in [(before, candidate.as_str()), (candidate.as_str(), before)] {
+            let result = verify_rewrite(left, right, None);
+            assert_eq!(result.status, VerificationStatus::Unproven, "{result:?}");
+        }
+    }
+}
+
+#[test]
 fn script_control_flow_must_not_change() {
     let result = verify_rewrite(
         "DECLARE n INT64 DEFAULT 1;\nIF n > 0 THEN\n  SELECT 1 AS x;\nEND IF;",

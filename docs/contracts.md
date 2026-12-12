@@ -17,6 +17,34 @@ manifest or builders ──▶ ContractSet (FactGraph + EvidenceTable)
                                      └─▶ excluded  (not admitted, with the reasons)
 ```
 
+## Trying a proof with inline assumptions
+
+For a local what-if check, supply the facts directly. No manifest, authorization,
+snapshot or clock is needed.
+
+```rust
+use kumosql::prover::{prove_equivalent, ProveOptions};
+
+let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
+let proof = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
+assert!(proof.proven());
+assert!(proof.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+
+let opts = ProveOptions::default().with_not_null("orders", ["id"]);
+let proof = prove_equivalent("SELECT COUNT(id) AS n FROM orders", "SELECT COUNT(*) AS n FROM orders", &opts);
+assert!(proof.assumptions.iter().any(|a| a.contains("orders.id is NOT NULL")));
+```
+
+Both builders also work on `ProverSchema::new()` and can be chained. A key
+such as `["tenant", "id"]` is unique as a tuple, with NULLs compared as equal.
+Declare non-nullness separately. Neither builder supplies a full column list.
+
+**A proof that uses an inline fact is conditional on that fact holding.** Read
+`assumptions` even for `Proven` results. The separate `conditions` field reports
+additional facts the prover proposes. Inline declarations carry no verification
+or authorization. For governed proofs, build a clean schema from the bridge
+below and retain its admission report.
+
 ## The manifest: `kumosql/contracts/v1`
 
 A JSON document, conventionally `kumosql.facts.json` ([example](../crates/kumosql-contracts/examples/kumosql.facts.json)).
@@ -166,7 +194,14 @@ let (schema, report) = bridge.to_schema();      // or bridge.apply(&mut existing
 let notes = bridge.notes(&report);              // residual assumptions and exclusions, as text
 ```
 
-The caller chooses the policy; there is no default. Under every policy a failed check excludes a fact, a disabled or expired source is ignored, and a check of another fact or scope, of another snapshot, a stale one or one over no rows never counts as verification. A **hypothesis is never adopted**: only the exploratory policy admits one, and it never authorizes (`bridge.admission().authorizes(id)` is always false), so `apply` writes nothing under it and `notes().exclusions` lists every fact as not applied. Only admitted facts reach the prover. Everything else is listed:
+`ProverBridge::for_analysis(&set, &ctx)` uses the default one-day observation window.
+Supply the current time in `ctx`. An authorized, matching pass over a nonempty
+population that qualifies except for age leaves a `stale_observation` assumption
+in `bridge.notes(&applied).assumptions`. Keep those notes with the result.
+For strict freshness, pass `SelectionPolicy::strict().with_max_observation_age(86_400)`
+to `from_contracts`. Explicit policies retain their own admission rules.
+
+Under every policy a failed check excludes a fact, a disabled or expired source is ignored, and a check of another fact or scope, of another snapshot, a stale one or one over no rows never counts as verification. A **hypothesis is never adopted**: only the exploratory policy admits one, and it never authorizes (`bridge.admission().authorizes(id)` is always false), so `apply` writes nothing under it and `notes().exclusions` lists every fact as not applied. Only admitted facts reach the prover. Everything else is listed:
 
 | Bucket | Meaning |
 | --- | --- |

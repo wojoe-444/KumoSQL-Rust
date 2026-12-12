@@ -277,6 +277,45 @@ impl SchemaSnapshot {
         self.age(now).map(|a| a.seconds > max_age_seconds)
     }
 
+    /// Advisory check for analysis. Return the warning alongside the result.
+    /// The clock and age limit are supplied by the caller, both in seconds.
+    /// A missing or invalid timestamp cannot establish freshness.
+    #[must_use]
+    pub fn freshness_warning(&self, now: f64, max_age_seconds: f64) -> Option<String> {
+        if !now.is_finite() || !max_age_seconds.is_finite() || max_age_seconds < 0.0 {
+            return Some(
+                "cannot check snapshot freshness with an invalid clock or age limit".into(),
+            );
+        }
+        let Some((at, _)) = self.timestamp() else {
+            return Some("schema snapshot freshness is unknown because it has no timestamp".into());
+        };
+        if !at.is_finite() || at > now {
+            return Some("schema snapshot timestamp is invalid or in the future".into());
+        }
+        self.age(now)
+            .filter(|age| age.seconds > max_age_seconds)
+            .map(|age| {
+                format!(
+                    "stale schema snapshot is {} and exceeds the {max_age_seconds}-second limit",
+                    age.description
+                )
+            })
+    }
+
+    /// Opt into a hard freshness requirement before using this snapshot.
+    /// Reject stale snapshots and those whose freshness cannot be established.
+    pub fn require_freshness(
+        &self,
+        now: f64,
+        max_age_seconds: f64,
+    ) -> Result<(), SchemaSnapshotError> {
+        match self.freshness_warning(now, max_age_seconds) {
+            Some(message) => Err(SchemaSnapshotError(message)),
+            None => Ok(()),
+        }
+    }
+
     /// The snapshot as a type catalog: every table under its full name, types read from the type
     /// text (unknown when this crate does not read it), nullability as the file says.
     pub fn to_type_catalog(&self) -> TypeCatalog {

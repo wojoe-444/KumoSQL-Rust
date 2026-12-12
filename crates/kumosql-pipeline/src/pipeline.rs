@@ -139,18 +139,32 @@ impl Pipeline {
         sources: impl IntoIterator<Item = Target>,
         source_schema: SourceSchema,
     ) -> Self {
-        Pipeline {
-            models: models.into_iter().map(|m| (m.key(), m)).collect(),
-            sources: sources.into_iter().map(|t| (t.key(), t)).collect(),
+        Self::from_parts(
+            models.into_iter().map(|m| (m.key(), m)).collect(),
+            sources.into_iter().map(|t| (t.key(), t)).collect(),
+            source_schema,
+        )
+    }
+
+    fn from_parts(
+        models: BTreeMap<String, Model>,
+        sources: BTreeMap<String, Target>,
+        source_schema: SourceSchema,
+    ) -> Self {
+        let mut pipeline = Pipeline {
+            models,
+            sources,
             source_schema,
             limits: LineageLimits::from_env(),
             ..Pipeline::default()
-        }
+        };
+        crate::lineage_input::prepare_models(&mut pipeline);
+        pipeline
     }
 
     /// Build a pipeline from `(name, sql)` pairs (`Target::from_key` + `ModelKind::Sql`) with no
-    /// filenames or Dataform config required. Any table in `source_schema` that is not a model is
-    /// registered as a declared source.
+    /// filenames or Dataform config required. SQLX bodies use the supplied name for `self()`.
+    /// Any table in `source_schema` that is not a model is registered as a declared source.
     pub fn from_queries(
         queries: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
         source_schema: Option<SourceSchema>,
@@ -172,17 +186,11 @@ impl Pipeline {
                 (target.key(), target)
             })
             .collect();
-        Pipeline {
-            models,
-            sources,
-            source_schema,
-            limits: LineageLimits::from_env(),
-            ..Pipeline::default()
-        }
+        Self::from_parts(models, sources, source_schema)
     }
 
     /// Build a pipeline from a single SQL query or multi-statement script (DDL, CTAS, `CREATE
-    /// VIEW`, `CREATE MATERIALIZED VIEW`, bare `SELECT` / `WITH` / DML).
+    /// VIEW`, `CREATE MATERIALIZED VIEW`, bare `SELECT` / `WITH` / DML), or one SQLX action.
     pub fn from_sql(sql: &str) -> Self {
         Self::from_sql_with_schema(sql, None)
     }
@@ -192,6 +200,9 @@ impl Pipeline {
     pub fn from_sql_with_schema(sql: &str, schema: Option<&SchemaFile>) -> Self {
         use kumosql_sql::ast::Statement;
 
+        if let Some(pipeline) = crate::lineage_input::standalone(sql, schema) {
+            return pipeline;
+        }
         let statements = kumosql_sql::scripts::split_script(sql);
         enum Entry {
             Ddl(Box<kumosql_sql::ast::CreateTable>),
@@ -526,7 +537,7 @@ impl Pipeline {
         resolver.resolve(&parts)
     }
 
-    fn merge_source_schema(&mut self, incoming: SourceSchema) {
+    pub(crate) fn merge_source_schema(&mut self, incoming: SourceSchema) {
         for (table, cols) in incoming {
             let target_key = self
                 .resolve_existing_key(&table)
@@ -981,10 +992,11 @@ impl Pipeline {
 
     // ---------------------------------------------------------------- diagnostics
 
-    /// Trace a draft query (one statement) against the project's known columns: every model's
-    /// outputs and the declared sources. Nothing is stored in the pipeline.
+    /// Trace a draft SQL or SQLX query (one statement) against the project's known columns.
+    /// Incremental actions use the incremental branch. Nothing is stored in the pipeline.
     pub fn trace_sql(&self, sql: &str) -> crate::error::Result<DraftTrace> {
-        let query = Box::new(kumosql_sql::parse_query(sql).map_err(|e| {
+        let input = crate::lineage_input::query_sql(sql, Some(self))?;
+        let query = Box::new(kumosql_sql::parse_query(&input).map_err(|e| {
             crate::error::PipelineError::Invalid(format!("the query does not parse: {e}"))
         })?);
         let schema = crate::analysis::known_schema(self);
