@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/mcp-call.schema.json",
+  "title": "kumosql mcp call",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "tool", "result"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/mcp-call/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "tool": { "type": "string", "minLength": 1 },
+    "result": {
+      "description": "A bounded MCP answer. Each tool supplies its own additional fields.",
+      "type": "object",
+      "required": ["answer"],
+      "properties": {
+        "answer": { "type": "string" },
+        "counts": { "type": "object" },
+        "more": { "type": "string" },
+        "next": { "type": "array", "items": { "type": "string" } },
+        "unknown": { "type": "array" }
+      }
+    }
+  }
+}

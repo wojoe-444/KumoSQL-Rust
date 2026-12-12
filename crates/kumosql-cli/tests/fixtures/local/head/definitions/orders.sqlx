@@ -1,0 +1,2 @@
+config { type: "table", schema: "sales" }
+SELECT 1 AS id, 'unused_private_text' AS label
