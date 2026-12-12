@@ -1,6 +1,7 @@
 """Generate Lean obligations for fixed local synthetic fixtures only."""
 
 import json
+import re
 import subprocess
 import sys
 
@@ -88,35 +89,70 @@ def expected_stages(key):
     return {prefix + name: stage for name, stage in stages.items()}
 
 
-def generate():
-    lines = ['import Replay', 'open JoinTrial.Replay']
-    for key, before, after, schema, count in [
+def rejection_name(name):
+    require(re.fullmatch('[a-zA-Z0-9_-]+', name))
+    return 'reject_' + name.replace('-', '_')
+
+
+def expected_rejections():
+    names = {rejection_name(name) for key in ('grouped_left', 'filter')
+             for name, stage in expected_stages(key).items() if stage.endswith('lean')}
+    require(len(names) == 42)
+    return names
+
+
+def examples():
+    return [
         ('grouped_left', BEFORE, AFTER, SCHEMA, 32),
         ('filter', 'SELECT id FROM orders WHERE k > 10 AND k > 5',
          'SELECT id FROM orders WHERE k > 10', {'orders': SCHEMA['orders']}, 31),
-    ]:
+    ]
+
+
+def controls(key, before, after, schema, proof):
+    fingerprints = {
+        'grouped_left': 'f9916e337e8c8a2981b5dbcdfdcbea4b4add136e6635782754bdb219cd4b98c3',
+        'filter': 'c3df3cf6beda0f8e5bbc7d3e44f2280d95ea45c2660eeab4e5af6570bd02b660',
+    }
+    cases = list(mutations(before, after, schema, proof))
+    digests = list(digest_mutations(before, after, schema, proof))
+    ordered = sorted(cases + digests, key=lambda row: row[0])
+    require(digest(json.dumps(ordered, sort_keys=True, separators=(',', ':'))) == fingerprints[key])
+    return cases, digests
+
+
+def generate():
+    lines = ['import TrialPins', 'open JoinTrial.Replay']
+    for key, before, after, schema, count in examples():
         raw = (FIXTURES / (key + '_certificate.json')).read_bytes()
         inputs, claim = terms(before, after, schema, raw)
         lines.extend([f'def {key}Input : Inputs := {inputs}',
                       f'def {key}Claim : Certificate := {claim}',
                       f'theorem {key}Accepted : check {key}Input {key}Claim = true := by decide',
-                      f'theorem {key}Sound (db : Database) : observe db true {key}Input.before = '
-                      f'observe db true {key}Input.after := check_sound {key}Accepted db',
+                      f'theorem {key}Pinned : {key}Input = {key}Pin := rfl',
+                      f'theorem {key}DriftAccepted : check (changedProjection {key}Input) {key}Claim = true := by decide',
+                      f'theorem {key}DriftUnpinned : changedProjection {key}Input ≠ {key}Pin := changed_ne {key}Pin rfl',
+                      f'#print axioms {key}DriftAccepted',
+                      f'#print axioms {key}DriftUnpinned',
+                      f'theorem {key}Sound (db : Database) : observe db true {key}Pin.before = '
+                      f'observe db true {key}Pin.after := check_sound '
+                      f'(inputs := {key}Pin) (claim := {key}Claim) ({key}Pinned ▸ {key}Accepted) db',
                       f'#print axioms {key}Sound'])
-        def stage(source, target, layout, proof, claimed=None):
+        def stage(name, source, target, layout, proof, claimed=None):
             try:
                 inputs, claim = terms(source, target, layout, proof, claimed)
             except Rejected:
                 return 'adapter'
-            lines.append(f'example : check {inputs} {claim} = false := by decide')
+            theorem = rejection_name(name)
+            lines.extend([f'theorem {theorem} : check {inputs} {claim} = false := by decide',
+                          f'#print axioms {theorem}'])
             return 'lean'
 
         original = decode(raw)
-        cases = list(mutations(before, after, schema, decode(raw)))
+        cases, digest_cases = controls(key, before, after, schema, decode(raw))
         require(len(cases) == len({case[0] for case in cases}) == count)
-        observed = {name: stage(source, target, layout, json.dumps(proof).encode())
+        observed = {name: stage(name, source, target, layout, json.dumps(proof).encode())
                     for name, source, target, layout, proof in cases}
-        digest_cases = list(digest_mutations(before, after, schema, decode(raw)))
         for name, source, target, layout, proof in digest_cases:
             # Independently confirm a digest-only change of valid inputs.
             changed = {field for field in original if proof.get(field) != original[field]}
@@ -134,8 +170,8 @@ def generate():
                 require(kind == 'swap' and replacement in {original[key_name] for key_name in DIGESTS
                                                            if key_name != field})
             claimed = {field: proof[field] for field in DIGESTS}
-            observed[name] = (stage(source, target, layout, json.dumps(proof).encode()) + '+'
-                              + stage(before, after, schema, raw, claimed))
+            observed[name] = (stage(name, source, target, layout, json.dumps(proof).encode()) + '+'
+                              + stage(name, before, after, schema, raw, claimed))
         require(observed == expected_stages(key))
         rejected = sum(value == 'adapter' for value in observed.values())
         print(f'{key}: {rejected} adapter rejections, {count - rejected} Lean negatives generated; '
@@ -144,14 +180,41 @@ def generate():
     return '\n'.join(lines) + '\n'
 
 
+def audit(output):
+    pending = {'grouped_leftSound', 'filterSound'}
+    controls = expected_rejections() | {key + suffix for key in ('grouped_left', 'filter')
+                                        for suffix in ('DriftAccepted', 'DriftUnpinned')}
+    for line in output.splitlines():
+        negative = re.fullmatch(r"'([^']+)' does not depend on any axioms", line)
+        if negative:
+            require(negative[1] in controls)
+            controls.remove(negative[1])
+            continue
+        match = re.fullmatch(r"'([^']+)' depends on axioms: \[([^\]]+)\]", line)
+        require(match is not None and match[1] in pending)
+        dependencies = match[2].split(', ')
+        require(len(dependencies) == len(set(dependencies))
+                and set(dependencies) <= {'propext', 'Classical.choice', 'Quot.sound'})
+        pending.remove(match[1])
+    require(not pending and not controls)
+
+
+def check(source):
+    result = subprocess.run(['lean', '-j1', '-DwarningAsError=true', '--stdin'],
+                            input=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    require(result.returncode == 0)
+    audit(result.stdout.decode('utf-8', errors='replace'))
+    sys.stdout.buffer.write(result.stdout)
+
+
 if __name__ == '__main__':
     try:
         source = generate().encode('utf-8')
         if sys.argv[1:] == ['--check']:
-            result = subprocess.run(['lean', '-DwarningAsError=true', '--stdin'], input=source)
-            sys.exit(result.returncode)
+            check(source)
+            sys.exit(0)
         if sys.argv[1:]:
             sys.exit('Usage: replay_trial.py [--check]')
         sys.stdout.buffer.write(source)
     except Rejected:
-        sys.exit('Synthetic input or corpus validation failed')
+        sys.exit('Synthetic input, corpus, Lean check or axiom audit failed')

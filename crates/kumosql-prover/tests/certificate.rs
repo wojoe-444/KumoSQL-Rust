@@ -25,10 +25,35 @@ fn options() -> ProveOptions {
     }
 }
 
+fn reject_digest_changes(encoded: &str, before: &str, after: &str, opts: &ProveOptions) {
+    let original: Value = serde_json::from_str(encoded).unwrap();
+    for (field, other) in [
+        ("before_sha256", "after_sha256"),
+        ("after_sha256", "schema_sha256"),
+        ("schema_sha256", "before_sha256"),
+    ] {
+        let mut flipped = original[field].as_str().unwrap().to_owned();
+        let last = flipped.pop().unwrap();
+        flipped.push(if last == '0' { '1' } else { '0' });
+        for replacement in [json!(flipped), original[other].clone()] {
+            assert_ne!(replacement, original[field]);
+            let mut changed = original.clone();
+            changed[field] = replacement;
+            let certificate: Certificate = serde_json::from_value(changed).unwrap();
+            assert_eq!(
+                replay(&certificate, before, after, opts),
+                Err(ReplayError::Invalid),
+                "{field}"
+            );
+        }
+    }
+}
+
 #[test]
 fn independent_grouped_left_fixture() {
     let fixture: Certificate = serde_json::from_str(FIXTURE).unwrap();
     replay(&fixture, JOIN, SCAN, &options()).unwrap();
+    reject_digest_changes(FIXTURE, JOIN, SCAN, &options());
     let recorded = record(JOIN, SCAN, &options()).unwrap();
     assert_eq!(
         serde_json::to_value(recorded).unwrap(),
@@ -50,6 +75,7 @@ fn independent_filter_fixture() {
     let encoded = include_str!("fixtures/filter_certificate.json");
     let fixture: Certificate = serde_json::from_str(encoded).unwrap();
     replay(&fixture, FILTER, SIMPLE, &opts).unwrap();
+    reject_digest_changes(encoded, FILTER, SIMPLE, &opts);
     let recorded = record(FILTER, SIMPLE, &opts).unwrap();
     assert_eq!(
         serde_json::to_value(recorded).unwrap(),
