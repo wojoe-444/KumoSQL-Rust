@@ -329,10 +329,19 @@ fn scoped_facts_are_carried_never_widened() {
     }
     // carried facts stay admitted facts, with their conditions, for later rules
     assert!(b.carried().iter().all(|c| !c.conditions.is_empty()));
-    let (schema, _) = b.to_schema();
-    assert!(schema.is_empty(), "nothing was written: {schema:?}");
+    // no table fact was written; the two filtered inclusions are written as scoped inclusions,
+    // keeping their scopes (they are still listed as carried)
+    let (schema, report) = b.to_schema();
+    assert!(
+        schema.tables.values().all(|t| t.foreign_keys.is_empty()
+            && t.unique_keys.is_empty()
+            && t.not_null.is_empty()),
+        "{schema:?}"
+    );
+    assert_eq!(schema.inclusions.len(), 2, "{schema:?}");
+    assert_eq!(report.applied_inclusions.len(), 2);
     let notes = b.notes(&b.apply(&mut ProverSchema::new()));
-    assert_eq!(notes.exclusions.len(), 8);
+    assert_eq!(notes.exclusions.len(), 6);
     assert!(notes
         .exclusions
         .iter()
@@ -374,7 +383,7 @@ fn a_nonunique_parent_is_not_promoted_to_a_key() {
 }
 
 #[test]
-fn a_filtered_inclusion_is_not_promoted_to_a_foreign_key() {
+fn a_filtered_inclusion_keeps_its_scope_and_is_not_a_foreign_key() {
     let active = Predicate::eq(col("active"), lit(true));
     let filtered_parent = Fact::inclusion("orders", ["customer_id"])
         .references("customers", ["id"])
@@ -389,10 +398,49 @@ fn a_filtered_inclusion_is_not_promoted_to_a_foreign_key() {
     let b = bridge(&set, SelectionPolicy::contractual());
     let (schema, _) = b.to_schema();
     assert!(schema.table("orders").unwrap().foreign_keys.is_empty());
-    assert!(!proven(LEFT_JOIN, INNER_JOIN, &schema));
-    assert!(!proven(DROPPED_JOIN, NO_JOIN, &schema));
     assert_eq!(b.carried().len(), 1);
     assert_eq!(b.carried()[0].reason, CarryReason::Scoped);
+    // inclusion into the active customers also puts every order into all customers
+    assert_eq!(schema.inclusions.len(), 1);
+    assert!(proven(LEFT_JOIN, INNER_JOIN, &schema));
+    assert!(proven(DROPPED_JOIN, NO_JOIN, &schema));
+    // ... but a join that only keeps active customers needs exactly that scope
+    const ACTIVE_LEFT: &str = "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id AND c.active = TRUE";
+    const ACTIVE_INNER: &str =
+        "SELECT o.id FROM orders o JOIN customers c ON o.customer_id = c.id AND c.active = TRUE";
+    assert!(proven(ACTIVE_LEFT, ACTIVE_INNER, &schema));
+    // the unscoped inclusion does not say every order has an *active* customer
+    let all = declared([
+        inclusion(),
+        not_null("orders", "customer_id"),
+        unique("customers", &["id"]),
+    ]);
+    let (unscoped, _) = bridge(&all, SelectionPolicy::contractual()).to_schema();
+    assert!(!proven(ACTIVE_LEFT, ACTIVE_INNER, &unscoped));
+    // and a different scope is not the stated one
+    let other = Fact::inclusion("orders", ["customer_id"])
+        .references("customers", ["id"])
+        .parent_filter(Predicate::eq(col("region"), lit("eu")))
+        .build()
+        .unwrap();
+    let set = declared([other, not_null("orders", "customer_id")]);
+    let (schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    assert!(!proven(ACTIVE_LEFT, ACTIVE_INNER, &schema));
+}
+
+#[test]
+fn a_scoped_inclusion_is_not_used_under_a_policy_that_rejects_the_declaration() {
+    let active = Predicate::eq(col("active"), lit(true));
+    let set = declared([
+        Fact::inclusion("orders", ["customer_id"])
+            .references("customers", ["id"])
+            .parent_filter(active)
+            .build()
+            .unwrap(),
+        not_null("orders", "customer_id"),
+    ]);
+    let (schema, report) = bridge(&set, SelectionPolicy::strict()).to_schema();
+    assert!(schema.inclusions.is_empty() && report.applied_inclusions.is_empty());
 }
 
 #[test]

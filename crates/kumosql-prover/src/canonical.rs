@@ -33,6 +33,7 @@
 //!    change the bag;
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
+mod inclusion_rules;
 mod join_rules;
 mod union_rules;
 
@@ -1835,9 +1836,11 @@ impl<'a> Canon<'a> {
 
         self.left_to_inner_by_rejection(&mut s);
         self.left_to_inner_by_foreign_key(&mut s);
+        self.left_to_inner_by_inclusion(&mut s);
         self.derived_joins_to_exists(&mut s, order_by)?;
         self.eliminate_joins(&mut s, order_by);
         self.flatten_inner_joins(&mut s)?;
+        self.inclusion_rewrites(&mut s, order_by)?;
         if self.unresolved.is_empty() {
             loop {
                 if self.absorb_one(&mut s, order_by)? || self.absorb_join_operand(&mut s, order_by)
@@ -1848,6 +1851,10 @@ impl<'a> Canon<'a> {
                     break;
                 }
             }
+            // what the absorbed derived tables exposed
+            self.left_to_inner_by_inclusion(&mut s);
+            self.flatten_inner_joins(&mut s)?;
+            self.inclusion_rewrites(&mut s, order_by)?;
         }
         self.group_by_and_distinct(&mut s);
         self.count_not_null(&mut s);

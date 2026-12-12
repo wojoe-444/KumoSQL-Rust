@@ -1,0 +1,2679 @@
+{
+  "format_version": 1,
+  "description": "Adversarial cases for inclusion-based join and semi-join rewrites (issue #63): LEFT-to-INNER, EXISTS/IN collapse and spine removal, with scoped parents, residual ON conditions, NULL keys, null-extended children, duplicated parents and set versus bag inclusion.",
+  "cases": [
+    {
+      "id": "inc-left-to-inner-scoped-residual",
+      "title": "LEFT to INNER join into a filtered parent with the same residual ON condition",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "Every order has an active customer with its id, and the ON condition asks for exactly an active customer, so the LEFT JOIN never null-extends.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.active = TRUE"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "active"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_active_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id AND active = TRUE (set inclusion into the filtered parent; match-simple: a NULL cust_id is exempt).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id AND c.active = TRUE)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "active"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ],
+            "parent_filter": "active = TRUE"
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "matching-active-customer",
+          "role": "support",
+          "note": "the premises hold and both queries return the order",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "duplicated-active-parent",
+          "role": "support",
+          "note": "the parent need not be unique: both joins repeat the order",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ],
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ],
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ],
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "a NULL cust_id has no match: LEFT keeps the order, INNER drops it",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ],
+              [
+                2,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [
+            [
+              1
+            ],
+            [
+              2
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "inactive-parent",
+          "role": "witness",
+          "note": "the only customer is inactive: the inclusion into active customers fails",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                false
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_active_customers"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-unscoped-inclusion-does-not-cover-the-active-residual",
+      "title": "Inclusion into all customers does not guarantee an active customer",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "The ON condition also asks for an active customer; the premises only give some customer, possibly inactive.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.active = TRUE"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "active"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_all_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id, active or not (set inclusion into the whole parent).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "active"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "active-customer",
+          "role": "support",
+          "note": "the order has an active customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "only-an-inactive-customer",
+          "role": "counterexample",
+          "note": "every premise holds and the order has no active customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                false
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-extra-on-condition-is-not-covered",
+      "title": "An extra ON condition the inclusion does not mention",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "The join also requires region = eu; the inclusion covers matching ids in any region.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.region = 'eu'",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.region = 'eu'"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "region"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id (any region).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "region"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "customer-in-eu",
+          "role": "support",
+          "note": "the customer is in the EU",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                "eu"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "customer-elsewhere",
+          "role": "counterexample",
+          "note": "every premise holds; the only customer is in another region",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                "us"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-child-scope-covered-by-where",
+      "title": "A child-scoped inclusion with the scope in the WHERE clause",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "Only open orders have a guaranteed customer, and the WHERE clause keeps only open orders, in the original and in the rewrite.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id WHERE o.status = 'open'",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id WHERE o.status = 'open'"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id",
+            "status"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "open_orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every OPEN order with a non-NULL cust_id has a customer with that id (child scope: status = open; closed orders carry no guarantee).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.status = 'open' AND o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id",
+              "status"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "child_filter": "status = 'open'",
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "closed-orphan-is-filtered-out",
+          "role": "support",
+          "note": "a closed order without a customer is removed by the WHERE clause in both queries",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10,
+                "open"
+              ],
+              [
+                2,
+                99,
+                "closed"
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "open-orphan",
+          "role": "witness",
+          "note": "an open order without a customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                99,
+                "open"
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "open_orders_in_customers"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "an open order with a NULL key",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null,
+                "open"
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-child-scope-missing-from-where",
+      "title": "A child-scoped inclusion used without the scope",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "The query keeps closed orders too, which the inclusion says nothing about.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id",
+            "status"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "open_orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every OPEN order with a non-NULL cust_id has a customer with that id (child scope: status = open; closed orders carry no guarantee).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.status = 'open' AND o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id",
+              "status"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "child_filter": "status = 'open'",
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "open-order-with-customer",
+          "role": "support",
+          "note": "premises hold, the order matches",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10,
+                "open"
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "closed-orphan",
+          "role": "counterexample",
+          "note": "every premise holds: the closed order is out of the inclusion scope",
+          "tables": {
+            "orders": [
+              [
+                2,
+                99,
+                "closed"
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              2
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-exists-collapse-ignores-parent-duplicates",
+      "title": "EXISTS over an included parent, with duplicated parent rows",
+      "category": "fanout",
+      "validity": "valid",
+      "why": "A semi-join only asks whether a match exists, so the parent need not be unique; the inclusion and a non-NULL key guarantee that it does.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+        "proposed": "SELECT o.id FROM orders o"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id (set inclusion; the parent need not be unique).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "duplicated-parent",
+          "role": "support",
+          "note": "duplicated parent rows do not multiply an EXISTS/IN",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ],
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "orphan",
+          "role": "witness",
+          "note": "an order without a customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                99
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_customers"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "a NULL key matches nothing",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-in-subquery-collapse",
+      "title": "IN over an included parent, with a NULL among the parent ids",
+      "category": "fanout",
+      "validity": "valid",
+      "why": "A semi-join only asks whether a match exists, so the parent need not be unique; the inclusion and a non-NULL key guarantee that it does.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o WHERE o.cust_id IN (SELECT id FROM customers)",
+        "proposed": "SELECT o.id FROM orders o"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id (set inclusion; the parent need not be unique).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "duplicated-parent",
+          "role": "support",
+          "note": "duplicated parent rows do not multiply an EXISTS/IN",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ],
+              [
+                10
+              ],
+              [
+                null
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "orphan",
+          "role": "witness",
+          "note": "an order without a customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                99
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_customers"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "a NULL key matches nothing",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-exists-collapse-on-a-null-extended-child",
+      "title": "EXISTS over a child that an outer join may null-extend",
+      "category": "outer_join_null_extension",
+      "validity": "invalid",
+      "why": "orders is the null-supplying side of the LEFT JOIN: for a z row without an order, o.cust_id is NULL, EXISTS is FALSE and the row is dropped.",
+      "rule_families": [
+        "inclusion_join",
+        "null_extension"
+      ],
+      "rewrite": {
+        "original": "SELECT z.id FROM z LEFT JOIN orders o ON z.id = o.id WHERE EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+        "proposed": "SELECT z.id FROM z LEFT JOIN orders o ON z.id = o.id"
+      },
+      "tables": {
+        "z": {
+          "columns": [
+            "id"
+          ]
+        },
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id (set inclusion; the parent need not be unique).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "z": {
+            "columns": [
+              "id"
+            ]
+          },
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "order-with-customer",
+          "role": "support",
+          "note": "the z row has a matching order whose customer exists",
+          "tables": {
+            "z": [
+              [
+                1
+              ]
+            ],
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "z-without-order",
+          "role": "counterexample",
+          "note": "every premise holds: the NULL-extended row has no customer",
+          "tables": {
+            "z": [
+              [
+                1
+              ]
+            ],
+            "orders": [],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-bridge-removal-with-unique-spine",
+      "title": "A spine table between two tables is removed",
+      "category": "fanout",
+      "validity": "valid",
+      "why": "a.k is included in spine.k and spine.k is unique, so every (a, b) pair with a.k = b.k meets exactly one spine row.",
+      "rule_families": [
+        "inclusion_join",
+        "uniqueness"
+      ],
+      "rewrite": {
+        "original": "SELECT a.id, b.v FROM a JOIN spine s ON a.k = s.k JOIN b ON s.k = b.k",
+        "proposed": "SELECT a.id, b.v FROM a JOIN b ON a.k = b.k"
+      },
+      "tables": {
+        "a": {
+          "columns": [
+            "id",
+            "k"
+          ]
+        },
+        "spine": {
+          "columns": [
+            "k"
+          ]
+        },
+        "b": {
+          "columns": [
+            "k",
+            "v"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "a_k_in_spine",
+          "kind": "inclusion",
+          "description": "Every a row with a non-NULL k has a spine row with that k (set inclusion).",
+          "violation_sql": "SELECT a.k FROM a WHERE a.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM spine s WHERE s.k = a.k)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "spine_k_unique",
+          "kind": "unique_key",
+          "description": "No two spine rows agree on k (NULL-safe).",
+          "violation_sql": "SELECT k FROM spine GROUP BY k HAVING COUNT(*) > 1",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "a_k_not_null",
+          "kind": "not_null",
+          "description": "a.k is never NULL.",
+          "violation_sql": "SELECT id FROM a WHERE k IS NULL",
+          "necessary": false,
+          "in_prover_schema": true,
+          "unnecessary_reason": "the join a.k = b.k itself rejects a NULL a.k in both queries; the rule requires it anyway and the corpus does not need it"
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "a": {
+            "columns": [
+              "id",
+              "k"
+            ],
+            "not_null": [
+              "k"
+            ]
+          },
+          "spine": {
+            "columns": [
+              "k"
+            ],
+            "unique_keys": [
+              [
+                "k"
+              ]
+            ]
+          },
+          "b": {
+            "columns": [
+              "k",
+              "v"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "a",
+            "child_columns": [
+              "k"
+            ],
+            "parent": "spine",
+            "parent_columns": [
+              "k"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "one-spine-row",
+          "role": "support",
+          "note": "every premise holds",
+          "tables": {
+            "a": [
+              [
+                1,
+                5
+              ]
+            ],
+            "spine": [
+              [
+                5
+              ]
+            ],
+            "b": [
+              [
+                5,
+                "x"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1,
+              "x"
+            ]
+          ],
+          "proposed": [
+            [
+              1,
+              "x"
+            ]
+          ]
+        },
+        {
+          "id": "duplicated-spine",
+          "role": "witness",
+          "note": "a duplicated spine key multiplies the pair",
+          "tables": {
+            "a": [
+              [
+                1,
+                5
+              ]
+            ],
+            "spine": [
+              [
+                5
+              ],
+              [
+                5
+              ]
+            ],
+            "b": [
+              [
+                5,
+                "x"
+              ]
+            ]
+          },
+          "violates": [
+            "spine_k_unique"
+          ],
+          "original": [
+            [
+              1,
+              "x"
+            ],
+            [
+              1,
+              "x"
+            ]
+          ],
+          "proposed": [
+            [
+              1,
+              "x"
+            ]
+          ]
+        },
+        {
+          "id": "missing-spine-row",
+          "role": "witness",
+          "note": "a is not covered by the spine",
+          "tables": {
+            "a": [
+              [
+                1,
+                5
+              ]
+            ],
+            "spine": [],
+            "b": [
+              [
+                5,
+                "x"
+              ]
+            ]
+          },
+          "violates": [
+            "a_k_in_spine"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1,
+              "x"
+            ]
+          ]
+        },
+        {
+          "id": "null-key-is-rejected-by-the-remaining-join",
+          "role": "edge",
+          "note": "the join a.k = b.k rejects NULL in both queries",
+          "tables": {
+            "a": [
+              [
+                1,
+                null
+              ]
+            ],
+            "spine": [
+              [
+                5
+              ]
+            ],
+            "b": [
+              [
+                null,
+                "x"
+              ]
+            ]
+          },
+          "violates": [
+            "a_k_not_null"
+          ],
+          "original": [],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-bridge-removal-with-a-duplicated-spine",
+      "title": "Inclusion without uniqueness cannot remove a spine table",
+      "category": "fanout",
+      "validity": "invalid",
+      "why": "Inclusion says each a row meets the spine at least once; without a unique spine.k a duplicated key multiplies rows.",
+      "rule_families": [
+        "inclusion_join",
+        "uniqueness"
+      ],
+      "rewrite": {
+        "original": "SELECT a.id, b.v FROM a JOIN spine s ON a.k = s.k JOIN b ON s.k = b.k",
+        "proposed": "SELECT a.id, b.v FROM a JOIN b ON a.k = b.k"
+      },
+      "tables": {
+        "a": {
+          "columns": [
+            "id",
+            "k"
+          ]
+        },
+        "spine": {
+          "columns": [
+            "k"
+          ]
+        },
+        "b": {
+          "columns": [
+            "k",
+            "v"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "a_k_in_spine",
+          "kind": "inclusion",
+          "description": "Every a row with a non-NULL k has a spine row with that k (set inclusion).",
+          "violation_sql": "SELECT a.k FROM a WHERE a.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM spine s WHERE s.k = a.k)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "a_k_not_null",
+          "kind": "not_null",
+          "description": "a.k is never NULL.",
+          "violation_sql": "SELECT id FROM a WHERE k IS NULL",
+          "necessary": false,
+          "in_prover_schema": true,
+          "unnecessary_reason": "the join a.k = b.k itself rejects a NULL a.k in both queries; the rule requires it anyway and the corpus does not need it"
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "a": {
+            "columns": [
+              "id",
+              "k"
+            ],
+            "not_null": [
+              "k"
+            ]
+          },
+          "spine": {
+            "columns": [
+              "k"
+            ]
+          },
+          "b": {
+            "columns": [
+              "k",
+              "v"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "a",
+            "child_columns": [
+              "k"
+            ],
+            "parent": "spine",
+            "parent_columns": [
+              "k"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "one-spine-row",
+          "role": "support",
+          "note": "a unique spine key",
+          "tables": {
+            "a": [
+              [
+                1,
+                5
+              ]
+            ],
+            "spine": [
+              [
+                5
+              ]
+            ],
+            "b": [
+              [
+                5,
+                "x"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1,
+              "x"
+            ]
+          ],
+          "proposed": [
+            [
+              1,
+              "x"
+            ]
+          ]
+        },
+        {
+          "id": "duplicated-spine",
+          "role": "counterexample",
+          "note": "every stated premise holds and the spine repeats the key",
+          "tables": {
+            "a": [
+              [
+                1,
+                5
+              ]
+            ],
+            "spine": [
+              [
+                5
+              ],
+              [
+                5
+              ]
+            ],
+            "b": [
+              [
+                5,
+                "x"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1,
+              "x"
+            ],
+            [
+              1,
+              "x"
+            ]
+          ],
+          "proposed": [
+            [
+              1,
+              "x"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-bag-containment-is-not-uniqueness",
+      "title": "Bag containment does not make a duplicated parent safe to drop",
+      "category": "fanout",
+      "validity": "invalid",
+      "why": "Bag containment bounds the child by the parent; it allows both to repeat a key, and the join then multiplies the rows.",
+      "rule_families": [
+        "inclusion_join",
+        "uniqueness"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT o.id FROM orders o"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_bag_in_customers",
+          "kind": "inclusion",
+          "description": "Bag containment: every non-NULL cust_id occurs in orders at most as often as it occurs in customers.id (so each order has a customer); the parent may still repeat a key.",
+          "violation_sql": "SELECT o.cust_id FROM (SELECT cust_id, COUNT(*) AS n FROM orders WHERE cust_id IS NOT NULL GROUP BY cust_id) o WHERE o.n > (SELECT COUNT(*) FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ],
+            "multiplicity": "bag"
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "one-customer-per-order",
+          "role": "support",
+          "note": "unique parents",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "repeated-key-on-both-sides",
+          "role": "counterexample",
+          "note": "two orders and two customers share the key: bag containment holds",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ],
+              [
+                2,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ],
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ],
+            [
+              1
+            ],
+            [
+              2
+            ],
+            [
+              2
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ],
+            [
+              2
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-removal-with-parent-filter-in-where",
+      "title": "An inner join with a WHERE filter on the parent is removed",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "Each order has exactly one customer (inclusion, unique id) and that customer is active (the scope), so the join and the filter keep every order once.",
+      "rule_families": [
+        "inclusion_join",
+        "uniqueness"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id WHERE c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "active"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_active_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id AND active = TRUE (set inclusion into the filtered parent; match-simple: a NULL cust_id is exempt).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id AND c.active = TRUE)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "customers_id_unique",
+          "kind": "unique_key",
+          "description": "No two customers rows agree on id (NULL-safe).",
+          "violation_sql": "SELECT id FROM customers GROUP BY id HAVING COUNT(*) > 1",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "active"
+            ],
+            "unique_keys": [
+              [
+                "id"
+              ]
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ],
+            "parent_filter": "active = TRUE"
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "one-active-customer",
+          "role": "support",
+          "note": "every premise holds",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "inactive-customer",
+          "role": "witness",
+          "note": "the customer is inactive",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                false
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_active_customers"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "duplicated-customer",
+          "role": "witness",
+          "note": "a duplicated id multiplies the order",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ],
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [
+            "customers_id_unique"
+          ],
+          "original": [
+            [
+              1
+            ],
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "a NULL key joins nothing",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-removal-filter-not-implied-by-the-scope",
+      "title": "The parent filter is not part of the inclusion scope",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "The inclusion is into all customers; the query keeps only active ones.",
+      "rule_families": [
+        "inclusion_join",
+        "uniqueness"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id WHERE c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "active"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_all_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id, active or not (set inclusion into the whole parent).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "customers_id_unique",
+          "kind": "unique_key",
+          "description": "No two customers rows agree on id (NULL-safe).",
+          "violation_sql": "SELECT id FROM customers GROUP BY id HAVING COUNT(*) > 1",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "active"
+            ],
+            "unique_keys": [
+              [
+                "id"
+              ]
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "one-active-customer",
+          "role": "support",
+          "note": "the customer is active",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "inactive-customer",
+          "role": "counterexample",
+          "note": "every premise holds; the customer is inactive",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                false
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inc-join-on-another-column-than-the-fact",
+      "title": "The join uses a column the inclusion does not cover",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "The inclusion covers cust_id; the join is on alt_id.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.alt_id = c.id",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.alt_id = c.id"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id",
+            "alt_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id (set inclusion; the parent need not be unique).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "orders_ids_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id and orders.alt_id are never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL OR alt_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id",
+              "alt_id"
+            ],
+            "not_null": [
+              "cust_id",
+              "alt_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "both-match",
+          "role": "support",
+          "note": "both ids have a customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "alt-id-without-customer",
+          "role": "counterexample",
+          "note": "every premise holds; alt_id has no customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10,
+                99
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-scope-stronger-than-the-join-condition",
+      "title": "The inclusion scope implies the ON condition",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "The scope (active and gold) contains the join's residual (active); a parent row in the scope is accepted by the join.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id AND c.active = TRUE",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id AND c.active = TRUE"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id",
+            "active",
+            "tier"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_in_active_gold_customers",
+          "kind": "inclusion",
+          "description": "Every order with a non-NULL cust_id has a customer with that id that is active AND in the gold tier.",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE o.cust_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.cust_id AND c.active = TRUE AND c.tier = 'gold')",
+          "necessary": true,
+          "in_prover_schema": true
+        },
+        {
+          "id": "cust_id_not_null",
+          "kind": "not_null",
+          "description": "orders.cust_id is never NULL.",
+          "violation_sql": "SELECT id FROM orders WHERE cust_id IS NULL",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ],
+            "not_null": [
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id",
+              "active",
+              "tier"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ],
+            "parent_filter": "active = TRUE AND tier = 'gold'"
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "active-gold",
+          "role": "support",
+          "note": "premises hold",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true,
+                "gold"
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "inactive",
+          "role": "witness",
+          "note": "the customer is not active",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                false,
+                "gold"
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_active_gold_customers"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        },
+        {
+          "id": "silver-is-outside-the-scope-but-still-joins",
+          "role": "edge",
+          "note": "the scope is stronger than the join needs",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true,
+                "silver"
+              ]
+            ]
+          },
+          "violates": [
+            "orders_in_active_gold_customers"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-key",
+          "role": "witness",
+          "note": "a NULL key",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                10,
+                true,
+                "gold"
+              ]
+            ]
+          },
+          "violates": [
+            "cust_id_not_null"
+          ],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    },
+    {
+      "id": "inc-null-safe-inclusion-does-not-make-equals-match-null",
+      "title": "NULL-safe inclusion with an = join and a nullable key",
+      "category": "nullable_composite_key",
+      "validity": "invalid",
+      "why": "A NULL-safe inclusion lets a NULL child key match a NULL parent key, but the = join never does.",
+      "rule_families": [
+        "inclusion_join"
+      ],
+      "rewrite": {
+        "original": "SELECT o.id FROM orders o LEFT JOIN customers c ON o.cust_id = c.id",
+        "proposed": "SELECT o.id FROM orders o JOIN customers c ON o.cust_id = c.id"
+      },
+      "tables": {
+        "orders": {
+          "columns": [
+            "id",
+            "cust_id"
+          ]
+        },
+        "customers": {
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "premises": [
+        {
+          "id": "orders_null_safe_in_customers",
+          "kind": "inclusion",
+          "description": "Every order cust_id, NULL included, occurs in customers.id under IS NOT DISTINCT FROM (a NULL child key needs a NULL parent key).",
+          "violation_sql": "SELECT o.cust_id FROM orders o WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.id IS NOT DISTINCT FROM o.cust_id)",
+          "necessary": true,
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": [
+              "id",
+              "cust_id"
+            ]
+          },
+          "customers": {
+            "columns": [
+              "id"
+            ]
+          }
+        },
+        "inclusions": [
+          {
+            "child": "orders",
+            "child_columns": [
+              "cust_id"
+            ],
+            "parent": "customers",
+            "parent_columns": [
+              "id"
+            ],
+            "matching": "null_safe"
+          }
+        ]
+      },
+      "instances": [
+        {
+          "id": "plain-match",
+          "role": "support",
+          "note": "a non-NULL key with a customer",
+          "tables": {
+            "orders": [
+              [
+                1,
+                10
+              ]
+            ],
+            "customers": [
+              [
+                10
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": [
+            [
+              1
+            ]
+          ]
+        },
+        {
+          "id": "null-meets-null",
+          "role": "counterexample",
+          "note": "the NULL key has a NULL parent: the inclusion holds, the = join matches nothing",
+          "tables": {
+            "orders": [
+              [
+                1,
+                null
+              ]
+            ],
+            "customers": [
+              [
+                null
+              ]
+            ]
+          },
+          "violates": [],
+          "original": [
+            [
+              1
+            ]
+          ],
+          "proposed": []
+        }
+      ]
+    }
+  ]
+}

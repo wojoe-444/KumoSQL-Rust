@@ -1,6 +1,6 @@
 //! Standalone contracts through both prover entry points: `compare_queries` and the pipeline
 //! prover must give the prover the same premises, and a fact the policy does not admit, a
-//! nonunique parent and a filtered inclusion must not buy a proof in either.
+//! nonunique parent and a filtered inclusion of another scope must not buy a proof in either.
 
 mod common;
 
@@ -222,29 +222,45 @@ fn a_nonunique_parent_buys_no_join_elimination_in_either_entry_point() {
 }
 
 #[test]
-fn a_filtered_inclusion_is_carried_not_promoted_in_either_entry_point() {
-    let active = Predicate::eq(col("active"), lit(1));
-    let filtered_parent = Fact::inclusion("orders", ["customer_id"])
-        .references("customers", ["id"])
-        .parent_filter(active)
-        .build()
-        .unwrap();
+fn a_filtered_inclusion_keeps_its_scope_in_either_entry_point() {
+    const LEFT_ACTIVE: &str = "SELECT o.id, c.name FROM p.d.orders o LEFT JOIN p.d.customers c ON o.customer_id = c.id AND c.active = 1";
+    const INNER_ACTIVE: &str = "SELECT o.id, c.name FROM p.d.orders o JOIN p.d.customers c ON o.customer_id = c.id AND c.active = 1";
+    let scoped = |column: &str| {
+        Fact::inclusion("orders", ["customer_id"])
+            .references("customers", ["id"])
+            .parent_filter(Predicate::eq(col(column), lit(1)))
+            .build()
+            .unwrap()
+    };
     let b = bridge(
-        [filtered_parent, not_null(), customers_key()],
+        [scoped("active"), not_null(), customers_key()],
         SelectionPolicy::contractual(),
     );
-    let (proven, _, excluded) = through_pipeline(LEFT, INNER, &b);
-    assert!(!proven);
-    assert!(
-        excluded.iter().any(|e| e.contains("limited to some rows")),
-        "{excluded:?}"
+    // it is not a foreign key, but the schema carries it with its scope: inclusion into the
+    // active customers is also inclusion into all customers, and into exactly the ones the
+    // join asks for
+    for (left, right) in [(LEFT, INNER), (LEFT_ACTIVE, INNER_ACTIVE)] {
+        let (proven, assumptions, excluded) = through_pipeline(left, right, &b);
+        assert!(proven, "{left}");
+        assert!(excluded.is_empty(), "{excluded:?}");
+        assert!(
+            assumptions
+                .iter()
+                .any(|a| a.contains("is assumed, not established")),
+            "{assumptions:?}"
+        );
+        let body = through_compare(left, right, &b);
+        assert_eq!(verdict(&body), "equivalent", "{body}");
+    }
+    // a different scope does not cover the join's own condition
+    let other = bridge(
+        [scoped("name"), not_null(), customers_key()],
+        SelectionPolicy::contractual(),
     );
-    let body = through_compare(LEFT, INNER, &b);
+    assert!(!through_pipeline(LEFT_ACTIVE, INNER_ACTIVE, &other).0);
+    let body = through_compare(LEFT_ACTIVE, INNER_ACTIVE, &other);
     assert_ne!(verdict(&body), "equivalent", "{body}");
-    assert!(body["contract_facts_not_used"]
-        .to_string()
-        .contains("limited to some rows"));
-    // the admitted fact is still there for later rules
+    // the admitted fact stays listed as carried for other rules
     assert_eq!(b.carried().len(), 1);
 }
 

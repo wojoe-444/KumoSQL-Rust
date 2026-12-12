@@ -15,6 +15,7 @@ use rand::{Rng, SeedableRng};
 use rust_decimal::Decimal;
 
 use crate::eval::{bag, evaluate_query, row_key, Database, EvalError, Relation, Table};
+use crate::inclusion::InclusionFact;
 use crate::schema::{ForeignKey, ProverSchema};
 use crate::value::{days_from_civil, parse_date, Value};
 
@@ -65,6 +66,9 @@ pub struct TableSpec {
     pub not_null: Vec<String>,
     pub unique_keys: Vec<Vec<String>>,
     pub foreign_keys: Vec<ForeignKey>,
+    /// Inclusions whose child is this table (see [`crate::inclusion`]). A database is valid
+    /// only when each holds; the generator discards the ones that do not.
+    pub inclusions: Vec<InclusionFact>,
 }
 
 /// How hard to search.
@@ -643,6 +647,7 @@ pub fn infer_specs(
                     not_null: t.not_null.clone(),
                     unique_keys: t.unique_keys.clone(),
                     foreign_keys: t.foreign_keys.clone(),
+                    inclusions: Vec::new(),
                 }
             }
             other => {
@@ -667,9 +672,29 @@ pub fn infer_specs(
                     not_null: other.map(|t| t.not_null.clone()).unwrap_or_default(),
                     unique_keys: other.map(|t| t.unique_keys.clone()).unwrap_or_default(),
                     foreign_keys: other.map(|t| t.foreign_keys.clone()).unwrap_or_default(),
+                    inclusions: Vec::new(),
                 }
             }
         };
+        let mut spec = spec;
+        if let Some(schema) = schema {
+            spec.inclusions = crate::inclusion::for_child(schema, &name);
+            // an unscoped inclusion is generated like a foreign key (copying a parent key)
+            for fact in spec.inclusions.iter().filter(|f| {
+                f.child_filter.is_none()
+                    && f.parent_filter.is_none()
+                    && f.matching == crate::inclusion::InclusionMatching::Sql
+            }) {
+                let fk = ForeignKey {
+                    columns: fact.child_columns.clone(),
+                    parent: fact.parent.clone(),
+                    parent_columns: fact.parent_columns.clone(),
+                };
+                if !spec.foreign_keys.contains(&fk) {
+                    spec.foreign_keys.push(fk);
+                }
+            }
+        }
         specs.push(spec);
     }
     Ok((specs, inferred))
@@ -928,6 +953,9 @@ pub fn search(
             cfg.null_rate,
             trial == 1,
         );
+        if !inclusions_hold(&db, specs) {
+            continue;
+        }
         match compare_on(left, right, &db, cmp) {
             Outcome::Differ(l, r) => {
                 let (database, l, r) = shrink(left, right, db, l, r, cmp, specs);
@@ -998,8 +1026,28 @@ pub fn find_counterexample(
     search(left, right, &specs, inferred, cfg, cmp)
 }
 
-/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, foreign keys).
+/// Whether `db` satisfies every inclusion of `specs`. A check the evaluator cannot run counts as
+/// a failure: a database is never used as a counterexample unless every declared fact held.
+fn inclusions_hold(db: &Database, specs: &[TableSpec]) -> bool {
+    specs.iter().all(|spec| {
+        spec.inclusions.iter().all(|fact| {
+            let Some(parent) = resolve_spec(specs, &fact.parent) else {
+                return true;
+            };
+            if !db.tables.contains_key(&spec.name) || !db.tables.contains_key(&parent.name) {
+                return true;
+            }
+            crate::inclusion::holds_in(fact, &spec.name, &parent.name, db) == Some(true)
+        })
+    })
+}
+
+/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, foreign keys,
+/// inclusions).
 pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
+    if !inclusions_hold(db, specs) {
+        return false;
+    }
     for spec in specs {
         let Some(t) = db.tables.get(&spec.name) else {
             continue;
