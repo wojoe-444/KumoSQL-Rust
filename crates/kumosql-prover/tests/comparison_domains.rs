@@ -1,4 +1,4 @@
-use kumosql_prover::logic::{implies, never_true, Decision, PredicateFacts};
+use kumosql_prover::logic::{equivalent_3vl, implies, never_true, Decision, PredicateFacts};
 use kumosql_sql::{ast::Expr, parse_expr};
 
 fn p(sql: &str) -> Expr {
@@ -73,7 +73,10 @@ fn decimal_overflow() {
     // x=-5e28, y=5e28. Both fit NUMERIC, their distance exceeds Decimal::MAX.
     let sql =
         "x=NUMERIC '-50000000000000000000000000000' AND y=NUMERIC '50000000000000000000000000000'";
-    unknown(never_true(&p(sql), &facts));
+    assert_eq!(
+        never_true(&p(sql), &facts),
+        Decision::Unknown("inexact or overflowing difference constraint".into())
+    );
 }
 
 #[test]
@@ -81,6 +84,16 @@ fn public_static_proofs() {
     use kumosql_prover::*;
     let mut failures = Vec::new();
     for (ty, base, extra) in [
+        (
+            "STRING",
+            "y IN (x, COLLATE('z','und:ci')) AND x < y AND y <> COLLATE('z','und:ci')",
+            "FALSE",
+        ),
+        (
+            "STRING",
+            "x BETWEEN y AND COLLATE('z','und:ci') AND x < y",
+            "FALSE",
+        ),
         ("FLOAT64", "y<=f AND f<=x", "y<=x"),
         (
             "STRING",
@@ -205,4 +218,75 @@ fn indeterminate_edge_weights() {
             "{sql}"
         );
     }
+}
+
+#[test]
+fn shared_collation_in() {
+    // Binary x='A', y='a'. The last item gives the entire list und:ci.
+    unknown(never_true(
+        &p("y IN (x, COLLATE('z','und:ci')) AND x < y AND y <> COLLATE('z','und:ci')"),
+        &PredicateFacts::default(),
+    ));
+}
+
+#[test]
+fn shared_collation_between() {
+    // Binary x='A' sorts before y='a', but matches the lower bound under und:ci.
+    unknown(never_true(
+        &p("x BETWEEN y AND COLLATE('z','und:ci') AND x < y"),
+        &PredicateFacts::default(),
+    ));
+}
+
+#[test]
+fn shared_domain_negations_and_integer_controls() {
+    for (shared, split) in [
+        (
+            "y NOT IN (x, COLLATE('z','und:ci'))",
+            "y<>x AND y<>COLLATE('z','und:ci')",
+        ),
+        (
+            "x NOT BETWEEN y AND COLLATE('z','und:ci')",
+            "NOT (x>=y AND x<=COLLATE('z','und:ci'))",
+        ),
+    ] {
+        unknown(equivalent_3vl(
+            &p(shared),
+            &p(split),
+            &PredicateFacts::default(),
+        ));
+    }
+    for (shared, split) in [
+        ("x NOT IN (y, z, NULL)", "NOT (x=y OR x=z OR NULL)"),
+        ("x NOT BETWEEN y AND z", "NOT (x>=y AND x<=z)"),
+    ] {
+        assert!(equivalent_3vl(&p(shared), &p(split), &ints()).holds());
+    }
+}
+
+#[test]
+fn nan_distinct_order() {
+    let facts = PredicateFacts::default();
+    // Both NaN: same for DISTINCT, unequal and unordered otherwise.
+    for same in ["f IS NOT DISTINCT FROM g", "NOT (g IS DISTINCT FROM f)"] {
+        let premise = p(&format!("{same} AND f IS NOT NULL"));
+        for conclusion in ["f<=g", "g>=f", "f=g", "NOT (f<>g)"] {
+            unknown(implies(&premise, &p(conclusion), &facts));
+        }
+        assert!(implies(&premise, &p("g IS NOT NULL"), &facts).holds());
+    }
+    unknown(implies(&p("f<>g"), &p("f IS DISTINCT FROM g"), &facts));
+    assert!(equivalent_3vl(
+        &p("f IS NOT DISTINCT FROM g"),
+        &p("NOT (f IS DISTINCT FROM g)"),
+        &facts
+    )
+    .holds());
+    assert!(never_true(&p("(f IS DISTINCT FROM g) IS NULL"), &facts).holds());
+    assert!(implies(
+        &p("x IS NOT DISTINCT FROM y AND x IS NOT NULL"),
+        &p("x<=y"),
+        &ints()
+    )
+    .holds());
 }

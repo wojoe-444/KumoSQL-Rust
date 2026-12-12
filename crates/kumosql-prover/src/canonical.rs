@@ -3201,6 +3201,16 @@ impl<'a> Canon<'a> {
                 low,
                 high,
             } => {
+                // Preserve shared coercion and collation unless both bounds
+                // give the same comparison domain in isolation.
+                if !self.can_prune_results([low.as_ref(), high.as_ref()].into_iter()) {
+                    return Ok(Expr::Between {
+                        expr: Box::new(self.norm_expr(*expr)?),
+                        negated,
+                        low: Box::new(self.norm_expr(*low)?),
+                        high: Box::new(self.norm_expr(*high)?),
+                    });
+                }
                 let x = *expr;
                 let range = Expr::binary(
                     Expr::binary(x.clone(), BinaryOperator::GtEq, *low),

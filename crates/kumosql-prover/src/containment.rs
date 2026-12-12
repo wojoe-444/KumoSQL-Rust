@@ -366,8 +366,8 @@ fn stronger_filter(
     if !narrowed {
         return None;
     }
-    // the predicate procedure orders FLOAT64 values totally (a < b, a = b or a > b for non-NULL
-    // values), which NaN breaks; the `equal` proof records the same assumption
+    // Disclose the same assumption as the equality path, even when the
+    // predicate solver can prove this narrowing with unordered values.
     assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());
     assumptions.extend(nc.assumptions.iter().cloned());
     assumptions.extend(bc.assumptions.iter().cloned());
@@ -743,6 +743,22 @@ mod tests {
 
     #[test]
     fn stronger_filter_discloses_the_nan_assumption() {
+        let r = check_containment(
+            "SELECT a FROM t WHERE a > 10",
+            "SELECT a FROM t WHERE a > 5",
+            None,
+        );
+        assert!(r.contained(), "{r:?}");
+        assert!(
+            r.assumptions
+                .iter()
+                .any(|a| a == crate::canonical::NAN_ASSUMPTION),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn non_null_does_not_rule_out_nan() {
         // (a < 5 OR a >= 5) is TRUE for every non-NULL value only if FLOAT64 has no NaN
         for broad in [
             "SELECT a FROM t WHERE (a < 5 OR a >= 5) AND b > 5",
@@ -754,13 +770,7 @@ mod tests {
                 broad,
                 None,
             );
-            assert!(r.contained(), "{broad}: {r:?}");
-            assert!(
-                r.assumptions
-                    .iter()
-                    .any(|a| a == crate::canonical::NAN_ASSUMPTION),
-                "{broad}: {r:?}"
-            );
+            assert_eq!(r.status, ContainmentStatus::Unknown, "{broad}: {r:?}");
         }
     }
 }

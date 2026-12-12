@@ -551,6 +551,20 @@ impl<'f> Solver<'f> {
         term.integer || self.facts.exact.contains(&term.key)
     }
 
+    // Only non-NULL, potentially floating terms can supply a NaN. Keep
+    // the branch guard so a NULL or an unselected CASE arm cannot match.
+    fn nan_of(&mut self, v: &Val) -> F {
+        let mut cases = Vec::new();
+        for (guard, value) in v {
+            if let Some(Lin::Var(id, ..)) = value {
+                if !self.exact(*id) {
+                    cases.push(and(vec![guard.clone(), self.atom(Atom::Unordered(*id))]));
+                }
+            }
+        }
+        or(cases)
+    }
+
     fn comparison(&mut self, a: &Lin, op: Op, b: &Lin) -> F {
         // Inferred sorts do not establish a common order. Only share bounds
         // across pairs if the operands survive comparison coercion unchanged.
@@ -726,7 +740,10 @@ impl<'f> Solver<'f> {
                 let b = self.val(right);
                 let (eq, _) = self.compare(&a, BinaryOperator::Eq, &b);
                 let both_null = and(vec![Self::null_of(&a), Self::null_of(&b)]);
-                let same = or(vec![eq, both_null]);
+                // DISTINCT groups NaNs together even though ordinary
+                // equality and ordering are false for two NaNs.
+                let both_nan = and(vec![self.nan_of(&a), self.nan_of(&b)]);
+                let same = or(vec![eq, both_null, both_nan]);
                 if *negated {
                     (same.clone(), not(same))
                 } else {
@@ -739,6 +756,13 @@ impl<'f> Solver<'f> {
                 negated,
             } => {
                 if list.is_empty() {
+                    return self.opaque_pred(e, false);
+                }
+                // All items share one comparison domain. Separate comparisons
+                // can lose a collation or coercion supplied by another item.
+                // Identical non-NULL items or uniform INT64s keep it unchanged.
+                if !self.can_split(list.iter()) {
+                    self.problem = Some("unknown shared IN comparison domain".into());
                     return self.opaque_pred(e, false);
                 }
                 let mut disj = Vec::new();
@@ -766,6 +790,11 @@ impl<'f> Solver<'f> {
                 low,
                 high,
             } => {
+                // As for IN, both bounds participate in domain selection.
+                if !self.can_split([low.as_ref(), high.as_ref()].into_iter()) {
+                    self.problem = Some("unknown shared BETWEEN comparison domain".into());
+                    return self.opaque_pred(e, false);
+                }
                 let range = Expr::binary(
                     Expr::binary((**expr).clone(), BinaryOperator::GtEq, (**low).clone()),
                     BinaryOperator::And,
@@ -1227,6 +1256,7 @@ fn is_predicate_shaped(e: &Expr) -> bool {
                 ..
             }
             | Expr::IsNull { .. }
+            | Expr::IsDistinctFrom { .. }
             | Expr::IsBool { .. }
             | Expr::InList { .. }
             | Expr::InSubquery { .. }
