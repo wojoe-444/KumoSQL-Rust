@@ -8,7 +8,7 @@
 //! The pipeline:
 //!
 //! 1. refuse what is not modeled (pipe syntax, recursive `WITH`, `UNNEST`, table functions,
-//!    `PIVOT`, named windows, lambdas): an unsupported query is never canonicalized;
+//!    named windows, lambdas): an unsupported query is never canonicalized;
 //! 2. inline every non-recursive CTE (bottom-up, scope-correct) and drop unused ones;
 //! 3. resolve names: every table, CTE and subquery alias is renamed to a fresh unique name,
 //!    column references are qualified with the source they read when that is certain, select
@@ -34,6 +34,7 @@
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
 mod join_rules;
+mod reshape;
 mod union_rules;
 
 use join_rules::JoinNeed;
@@ -281,9 +282,6 @@ impl Visitor for Precheck {
         match factor {
             TableFactor::Unnest { .. } => self.problems.push("UNNEST".into()),
             TableFactor::TableFunction { .. } => self.problems.push("table functions".into()),
-            TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => {
-                self.problems.push("PIVOT/UNPIVOT".into())
-            }
             _ => {}
         }
     }
@@ -436,6 +434,9 @@ fn factor_children_mut(
             ..
         } => expr_queries_mut(e, f),
         TableFactor::Unnest { array, .. } => expr_queries_mut(array, f),
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            factor_children_mut(table, f)
+        }
         _ => Ok(()),
     }
 }
@@ -834,6 +835,8 @@ impl<'a> Canon<'a> {
         s: &mut Select,
         order_by: &mut [OrderByExpr],
     ) -> CResult<()> {
+        let single_pivot = matches!(s.from.as_slice(), [t] if t.joins.is_empty()
+            && matches!(t.relation, TableFactor::Pivot { .. }));
         for t in &mut s.from {
             self.resolve_twj(t)?;
         }
@@ -969,6 +972,12 @@ impl<'a> Canon<'a> {
             }
             self.resolve_alias_refs(&mut o.expr, &outputs, &resolved, aggregated, &group_names)?;
             self.resolve_expr(&mut o.expr)?;
+        }
+        if single_pivot && order_by.is_empty() {
+            if let Some(projected) = reshape::project_pivot(s) {
+                *s = projected;
+                self.step("direct PIVOT projection retained all implicit grouping keys");
+            }
         }
         Ok(())
     }
@@ -1209,26 +1218,10 @@ impl<'a> Canon<'a> {
                 self.scopes.push(saved);
                 result?;
                 let columns = output_columns(subquery);
-                let orig = alias.as_ref().map(|a| a.value.to_lowercase());
-                if let Some(o) = &orig {
-                    self.orig_aliases.insert(o.clone());
-                }
-                let new = self.fresh_alias();
-                *alias = Some(Ident::new(new.clone()));
-                self.aliases.insert(
-                    new.clone(),
-                    AliasInfo {
-                        table: None,
-                        derived: true,
-                    },
-                );
-                self.top().sources.push(Source {
-                    orig,
-                    alias: new,
-                    columns,
-                });
+                self.bind_derived(alias, columns);
                 Ok(())
             }
+            TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => self.resolve_reshape(factor),
             TableFactor::NestedJoin { table, alias } => {
                 if alias.is_some() {
                     return unsupported("an aliased parenthesized join");
@@ -1237,6 +1230,27 @@ impl<'a> Canon<'a> {
             }
             _ => unsupported("this FROM item"),
         }
+    }
+
+    fn bind_derived(&mut self, alias: &mut Option<Ident>, columns: Option<Vec<String>>) {
+        let orig = alias.as_ref().map(|a| a.value.to_lowercase());
+        if let Some(o) = &orig {
+            self.orig_aliases.insert(o.clone());
+        }
+        let new = self.fresh_alias();
+        *alias = Some(Ident::new(new.clone()));
+        self.aliases.insert(
+            new.clone(),
+            AliasInfo {
+                table: None,
+                derived: true,
+            },
+        );
+        self.top().sources.push(Source {
+            orig,
+            alias: new,
+            columns,
+        });
     }
 
     fn lookup_status(&self, name: &str) -> Lookup {
@@ -1842,6 +1856,34 @@ impl<'a> Canon<'a> {
                     None => None,
                 },
                 sample,
+            },
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                alias,
+            } => TableFactor::Pivot {
+                table: Box::new(self.norm_factor(*table)?),
+                aggregates,
+                value_column,
+                values,
+                alias,
+            },
+            TableFactor::Unpivot {
+                table,
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
+            } => TableFactor::Unpivot {
+                table: Box::new(self.norm_factor(*table)?),
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
             },
             other => other,
         })
@@ -4640,6 +4682,10 @@ fn collect_select(s: &Select, out: &mut Vec<String>) {
     fn factor(f: &TableFactor, out: &mut Vec<String>) {
         match f {
             TableFactor::Derived { subquery, .. } => collect_query(subquery, out),
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                out.extend(factor_aliases(table));
+                factor(table, out);
+            }
             TableFactor::NestedJoin { table, .. } => {
                 factor(&table.relation, out);
                 for j in &table.joins {
@@ -4732,6 +4778,9 @@ pub(crate) fn rename_aliases(q: &mut Query, map: &HashMap<String, String>) {
             }
         }
         fn factor(f: &mut TableFactor, map: &HashMap<String, String>) {
+            if let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } = f {
+                factor(table, map);
+            }
             if let TableFactor::NestedJoin { table, .. } = f {
                 twj(table, map);
                 return;
