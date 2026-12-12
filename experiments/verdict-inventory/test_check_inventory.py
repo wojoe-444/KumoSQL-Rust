@@ -1,0 +1,582 @@
+"""Controls for check_inventory.py (#179). Standard library only, offline.
+
+Each test copies the files the inventory reads into a fresh temporary directory,
+optionally mutates the copy, and runs the check there. Tracked files are never
+edited. Run from anywhere:
+
+    python -B -I experiments/verdict-inventory/test_check_inventory.py
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+
+_spec = importlib.util.spec_from_file_location("check_inventory", HERE / "check_inventory.py")
+ci = importlib.util.module_from_spec(_spec)
+sys.modules["check_inventory"] = ci
+_spec.loader.exec_module(ci)
+
+INVENTORY = ci.load(HERE / "inventory.json")
+
+
+def needed_files(inventory: dict) -> set[str]:
+    files = {inventory["audit"]["file"]}
+    src = REPO / inventory["scan"]["source_root"]
+    files |= {p.relative_to(REPO).as_posix() for p in src.rglob("*.rs")}
+    lean = REPO / inventory["lean"]["directory"]
+    files |= {p.relative_to(REPO).as_posix() for p in lean.glob("*.lean")}
+
+    def anchors(obj):
+        if isinstance(obj, dict):
+            if "file" in obj and "contains" in obj:
+                yield obj["file"]
+            for v in obj.values():
+                yield from anchors(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                yield from anchors(v)
+
+    files |= set(anchors(inventory))
+    return files
+
+
+class Copy:
+    """A temporary copy of everything the inventory reads."""
+
+    def __init__(self, inventory: dict = INVENTORY):
+        self.dir = tempfile.TemporaryDirectory(prefix="verdict-inventory-")
+        self.root = Path(self.dir.name)
+        for rel in needed_files(inventory):
+            target = self.root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / rel, target)
+        self.inventory = copy.deepcopy(inventory)
+
+    def path(self, rel: str) -> Path:
+        return self.root / rel
+
+    def replace(self, rel: str, old: str, new: str, count: int = 1) -> None:
+        p = self.path(rel)
+        text = p.read_text(encoding="utf-8")
+        if text.count(old) != count:
+            raise AssertionError(f"mutation target found {text.count(old)} times in {rel}: {old!r}")
+        p.write_text(text.replace(old, new), encoding="utf-8")
+
+    def append(self, rel: str, text: str) -> None:
+        p = self.path(rel)
+        p.write_text(p.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def check(self) -> tuple[list[str], dict]:
+        return ci.check(self.root, self.inventory)
+
+    def close(self) -> None:
+        self.dir.cleanup()
+
+
+SRC = "crates/kumosql-prover/src/"
+BEFORE_PROVE = "/// Prove two queries equivalent.\n"  # a top-level doc comment in equivalence.rs
+BEFORE_FILTER = "pub fn filter_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {\n"
+
+
+class Controls(unittest.TestCase):
+    def setUp(self) -> None:
+        self.copy = Copy()
+
+    def tearDown(self) -> None:
+        self.copy.close()
+
+    def problems(self) -> list[str]:
+        problems, _ = self.copy.check()
+        return problems
+
+    def assertDetected(self, fragment: str) -> list[str]:
+        problems = self.problems()
+        self.assertTrue(any(fragment in p for p in problems), f"{fragment!r} not in {problems}")
+        return problems
+
+    def assertOnlyRouteChanged(self, route_id: str) -> None:
+        problems = self.problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"ROUTE CHANGED {route_id} ", problems[0])
+
+    # ---------------------------------------------------------------- positive controls
+
+    def test_unmodified_copy_is_clean_and_not_vacuous(self) -> None:
+        problems, stats = self.copy.check()
+        self.assertEqual(problems, [])
+        sources = self.copy.path(SRC)
+        expected = sum(path.is_file() and path != sources / "plan/tests.rs"
+                       for path in sources.rglob("*.rs"))
+        self.assertGreaterEqual(expected, 32)
+        self.assertEqual(stats["source_files_scanned"], expected)
+        self.assertEqual(stats["test_only_files"], ["plan/tests.rs"])
+        self.assertEqual(stats["token_occurrences"], 49)
+        self.assertEqual(stats["excluded_spellings"], {"XS-DECISION-HOLDS": 6})
+        self.assertEqual(stats["public_success_producers"], 7)
+        self.assertEqual(stats["paths"], 9)
+        self.assertEqual(stats["lean_path_level"], {"absent": 7, "partial": 2})
+        self.assertEqual(stats["route_functions"], 31)
+        self.assertEqual(stats["helpers"], {"pinned": 4, "unpinned": 7})
+
+    def test_test_modules_strings_and_comments_are_ignored(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "#[cfg(test)]\nmod tests {\n",
+            "#[cfg(test)]\nmod tests {\n    fn planted() { let _ = EquivalenceStatus::Proven; }\n",
+        )
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "/// Outcomes of the prover.\n",
+            "/// Outcomes of the prover. out.status = EquivalenceStatus::Proven;\n"
+            "const _PLANTED: &str = \"out.status = EquivalenceStatus::Proven;\";\n",
+        )
+        self.assertEqual(self.problems(), [])
+
+    def test_reflow_of_a_route_line_does_not_trigger(self) -> None:
+        """Reviewer's M10: whitespace across lines is collapsed before hashing."""
+        self.copy.replace(
+            SRC + "smt.rs",
+            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
+            "    let proof =\n        static_proof(pl, pr, opts.schema, opts);\n",
+        )
+        self.assertEqual(self.problems(), [])
+
+    def test_comment_and_layout_changes_in_a_route_do_not_trigger(self) -> None:
+        self.copy.replace(
+            SRC + "smt.rs",
+            "    let plain = static_proof_with(l, r, schema, opts, false);\n",
+            "    // a reviewer's note\n\n    let plain =   static_proof_with(l, r, schema, opts, false);\n",
+        )
+        self.assertEqual(self.problems(), [])
+
+    # ---------------------------------------------------------------- new and changed success lines
+
+    def test_new_unclassified_producer_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "    if allow_fallback {\n",
+            "    if opts.extended_syntax && l == r {\n"
+            "        out.status = EquivalenceStatus::Proven; // shortcut\n"
+            "    }\n"
+            "    if allow_fallback {\n",
+        )
+        problems = self.assertDetected("UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs:")
+        self.assertTrue(any("fn prove_parsed" in p for p in problems), problems)
+
+    def test_second_copy_of_a_classified_producer_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "    if ls.is_empty() {\n        return EquivalenceResult::unknown(\"no statements\");\n    }\n",
+            "    if ls.is_empty() {\n        let mut out = EquivalenceResult::unknown(\"no statements\");\n"
+            "        out.status = EquivalenceStatus::Proven;\n        return out;\n    }\n",
+        )
+        self.assertDetected("OCC-EQ-SCRIPT: expected 1 occurrence(s), found 2")
+
+    def test_conditional_mapped_to_proven_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "SmtStatus::ProvenConditionally | SmtStatus::Unknown => EquivalenceStatus::Unknown,",
+            "SmtStatus::ProvenConditionally => EquivalenceStatus::Proven,\n"
+            "            SmtStatus::Unknown => EquivalenceStatus::Unknown,",
+        )
+        self.assertDetected("UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs:")
+        self.assertDetected("EX-CONDITIONAL: anchor not found")
+
+    def test_new_success_enum_in_a_new_module_is_detected(self) -> None:
+        self.copy.path(SRC + "shortcut.rs").write_text(
+            "pub enum ShortcutVerdict {\n    Equivalent,\n    Unknown,\n}\n\n"
+            "pub fn guess(a: &str, b: &str) -> ShortcutVerdict {\n"
+            "    if a.len() == b.len() {\n        ShortcutVerdict::Equivalent\n"
+            "    } else {\n        ShortcutVerdict::Unknown\n    }\n}\n",
+            encoding="utf-8",
+        )
+        problems = self.problems()
+        unclassified = [p for p in problems if p.startswith("UNCLASSIFIED") and "shortcut.rs" in p]
+        self.assertEqual(len(unclassified), 2, problems)
+
+    def test_success_spellings_are_detected(self) -> None:
+        """Reviewer's M4, M5 and M16, plus `use ... as`, variant imports and bare Holds."""
+        cases = {
+            "Self::Proven (M4)": (
+                SRC + "equivalence.rs", BEFORE_PROVE,
+                "impl EquivalenceStatus {\n    pub fn ok() -> Self {\n        Self::Proven\n    }\n}\n\n" + BEFORE_PROVE,
+                ["UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs"],
+            ),
+            "split over lines (M5)": (
+                SRC + "equivalence.rs", BEFORE_PROVE,
+                "pub fn trust2(_l: &str) -> EquivalenceResult {\n"
+                "    let mut out = EquivalenceResult::unknown(\"t\");\n"
+                "    out.status = EquivalenceStatus::\n        Proven;\n    out\n}\n\n" + BEFORE_PROVE,
+                ["UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs"],
+            ),
+            "type alias (M16)": (
+                SRC + "smt.rs", "/// The prover on parsed queries.\n",
+                "type S = SmtStatus;\npub fn quick(l: &Query) -> SmtEquivalenceResult {\n"
+                "    let mut r = SmtEquivalenceResult::unknown(\"q\");\n"
+                "    if l.limit.is_none() {\n        r.status = S::Proven;\n    }\n    r\n}\n\n"
+                "/// The prover on parsed queries.\n",
+                ["UNCLASSIFIED T-ALIAS occurrence at smt.rs", "UNCLASSIFIED T-SUCCESS occurrence at smt.rs"],
+            ),
+            "use as": (
+                SRC + "equivalence.rs", BEFORE_PROVE,
+                "use crate::smt::SmtStatus as Answer;\n"
+                "pub fn answer() -> Answer {\n    Answer::Proven\n}\n\n" + BEFORE_PROVE,
+                ["UNCLASSIFIED T-ALIAS occurrence at equivalence.rs", "UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs"],
+            ),
+            "variant import, bare variant": (
+                SRC + "equivalence.rs", BEFORE_PROVE,
+                "pub fn bare() -> EquivalenceStatus {\n    use EquivalenceStatus::*;\n    Proven\n}\n\n" + BEFORE_PROVE,
+                ["UNCLASSIFIED T-ALIAS occurrence at equivalence.rs", "UNCLASSIFIED T-SUCCESS occurrence at equivalence.rs"],
+            ),
+            "bare Holds": (
+                SRC + "logic.rs", BEFORE_FILTER,
+                "pub fn always() -> Decision {\n    use Decision::*;\n    Holds\n}\n\n" + BEFORE_FILTER,
+                ["UNCLASSIFIED T-ALIAS occurrence at logic.rs", "UNCLASSIFIED T-SUCCESS occurrence at logic.rs"],
+            ),
+        }
+        for name, (rel, old, new, fragments) in cases.items():
+            with self.subTest(name):
+                c = Copy()
+                try:
+                    c.replace(rel, old, new)
+                    problems, _ = c.check()
+                    for fragment in fragments:
+                        self.assertTrue(any(fragment in p for p in problems), f"{fragment!r} not in {problems}")
+                finally:
+                    c.close()
+
+    def test_new_use_of_an_excluded_spelling_is_detected(self) -> None:
+        """Decision::Holds is removed before matching, so its count is pinned instead."""
+        self.copy.replace(
+            SRC + "logic.rs", BEFORE_FILTER,
+            "pub fn always() -> Decision {\n    Decision::Holds\n}\n\n" + BEFORE_FILTER,
+        )
+        problems = self.problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("EXCLUDED SPELLING XS-DECISION-HOLDS: expected 6 occurrence(s), found 7", problems[0])
+
+    def test_static_proof_success_with_a_new_reason_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "smt.rs",
+            'reason: "the canonical query structures match".into(),',
+            'reason: "the canonical query structures match (fast path)".into(),',
+        )
+        self.assertDetected("UNCLASSIFIED T-STATIC-PROVEN occurrence at smt.rs:")
+        self.assertDetected("STALE OCC-SMT-CANONICAL")
+
+    def test_removed_producer_is_stale(self) -> None:
+        self.copy.replace(
+            SRC + "z3.rs",
+            "            result.status = SmtStatus::Proven;\n",
+            "",
+        )
+        self.assertDetected("STALE OCC-Z3-PROVEN")
+
+    # ---------------------------------------------------------------- anchors and labels
+
+    def test_source_anchor_drift_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "\"a masked Dataform expression compiles to the same SQL on both sides\"",
+            "\"masked expressions match\"",
+        )
+        self.assertDetected("VP-01: anchor not found")
+
+    def test_trust_base_anchor_drift_is_detected(self) -> None:
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sqlx_sections,",
+            "dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sections,",
+        )
+        self.assertDetected("TB-SQLX-MASK: anchor not found")
+
+    def test_lean_result_rename_is_detected(self) -> None:
+        self.copy.replace(
+            "experiments/lean-joins/GuardedFilter.lean",
+            "theorem where_left_eq_inner ",
+            "theorem where_left_eq_inner_v2 ",
+        )
+        self.assertDetected("Lean result GuardedFilter.lean:where_left_eq_inner not found")
+
+    def test_audit_row_removal_is_detected(self) -> None:
+        self.copy.replace("docs/prover-rule-audit.md", "| R-REL-14 |", "| R-REL-14x |")
+        self.assertDetected("audit row R-REL-14 not found")
+
+    def test_one_lemma_never_makes_a_path_exact(self) -> None:
+        paths = {p["id"]: p for p in self.copy.inventory["paths"]}
+        paths["VP-03"]["lean_path_level"] = "exact"
+        self.assertDetected("VP-03: lean_path_level exact disagrees with its obligations (partial)")
+
+    def test_exact_requires_binding(self) -> None:
+        paths = {p["id"]: p for p in self.copy.inventory["paths"]}
+        ob = paths["VP-03"]["obligations"][6]
+        self.assertEqual(ob["id"], "VP-03.O7")
+        ob["lean"]["level"] = "exact"
+        self.assertDetected("VP-03/VP-03.O7: exact correspondence needs a recorded binding")
+
+    def test_inherited_obligations_drive_the_level(self) -> None:
+        paths = {p["id"]: p for p in self.copy.inventory["paths"]}
+        paths["VP-04"]["inherits_obligations_of"] = []
+        for ob in paths["VP-04"]["obligations"]:
+            ob["lean"] = {"level": "absent"}
+        self.assertDetected("VP-04: lean_path_level partial disagrees with its obligations (absent)")
+
+    def test_producer_must_belong_to_a_path(self) -> None:
+        for p in self.copy.inventory["paths"]:
+            if p["id"] == "VP-06":
+                p["terminal_occurrences"] = ["OCC-EQ-SCRIPT"]
+        self.assertDetected("OCC-EQ-IDENTICAL-STATEMENT: producer occurrence belongs to no path")
+
+    # ---------------------------------------------------------------- route functions
+
+    def test_new_route_stage_without_a_new_success_line_is_detected(self) -> None:
+        """Like #127's FD rewrite: the proof input changes, no success line does."""
+        self.copy.replace(
+            SRC + "smt.rs",
+            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
+            "    let (pl, pr) = if opts.exact_arithmetic { (r, l) } else { (pl, pr) };\n"
+            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
+        )
+        problems = self.problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ROUTE CHANGED RF-WITHIN", problems[0])
+        self.assertIn("VP-02, VP-03, VP-04", problems[0])
+
+    def test_swapped_self_input_in_prove_with_parser_is_detected(self) -> None:
+        """Reviewer's M1: prove_equivalent_smt[_extended] would compare the left query with itself."""
+        self.copy.replace(
+            SRC + "smt.rs",
+            "Ok((l, r)) => return prove_queries(&l, &r, opts),",
+            "Ok((l, _r)) => return prove_queries(&l, &l, opts),",
+        )
+        self.assertOnlyRouteChanged("RF-PROVE-WITH-PARSER")
+
+    def test_swapped_self_input_in_prove_queries_is_detected(self) -> None:
+        """Reviewer's M2: the public smt::prove_queries would compare l with l."""
+        self.copy.replace(
+            SRC + "smt.rs",
+            "    prove_queries_for_fallback(l, r, opts).0\n",
+            "    prove_queries_for_fallback(l, l, opts).0\n",
+        )
+        self.assertOnlyRouteChanged("RF-PROVE-QUERIES")
+
+    def test_sqlsolver_entry_bypassing_external_input_refusal_is_detected(self) -> None:
+        """Reviewer's M3: calling run_sqlsolver directly skips the nondeterminism gate."""
+        self.copy.replace(
+            SRC + "sqlsolver.rs",
+            "    prove_equivalent_with_backend(\n        left_sql,\n        right_sql,\n        Some(schema),\n"
+            "        Backend::Sqlsolver,\n        timeout,\n        runner,\n        runtime,\n    )\n",
+            "    run_sqlsolver(left_sql, right_sql, schema, runtime, timeout, runner)\n",
+        )
+        self.assertOnlyRouteChanged("RF-SQLSOLVER-ENTRY")
+
+    def test_literal_change_in_a_route_function_is_detected(self) -> None:
+        """Literal contents are part of the digest; only comments and whitespace are not."""
+        self.copy.replace(SRC + "equivalence.rs", '"the queries are identical"', '"the queries match"')
+        self.assertOnlyRouteChanged("RF-PROVE-PARSED")  # the dynamic (masked) branch of prove_parsed
+
+    def test_disabled_volatile_gate_is_detected(self) -> None:
+        """Reviewer's M6: the whole of volatile.rs is pinned."""
+        self.copy.replace(
+            SRC + "volatile.rs",
+            "    pub fn hard_blocking(&self) -> Vec<String> {\n",
+            "    pub fn hard_blocking(&self) -> Vec<String> {\n        return Vec::new();\n",
+        )
+        self.assertOnlyRouteChanged("RF-VOLATILE-FILE")
+
+    def test_disabled_output_columns_gate_is_detected(self) -> None:
+        """Reviewer's M7 (output_columns lives in canonical.rs)."""
+        p = self.copy.path(SRC + "canonical.rs")
+        t = p.read_text(encoding="utf-8")
+        m = re.search(r"\npub\(crate\) fn output_columns\([^{]*\{\n", t)
+        self.assertIsNotNone(m)
+        p.write_text(t[:m.end()] + "    return None;\n" + t[m.end():], encoding="utf-8")
+        self.assertOnlyRouteChanged("RF-OUTPUT-COLUMNS")
+
+    def test_widened_closed_whitelist_is_detected(self) -> None:
+        """Reviewer's M13: the whole of closed.rs is pinned."""
+        self.copy.replace(
+            SRC + "closed.rs",
+            "fn closed_expr(e: &Expr) -> bool {\n",
+            "fn closed_expr(e: &Expr) -> bool {\n    if true { return true; }\n",
+        )
+        self.assertOnlyRouteChanged("RF-CLOSED-FILE")
+
+    def test_success_through_a_variable_in_a_route_function_is_caught_by_its_digest(self) -> None:
+        """No token sees a value carried by a variable; the pinned route function's digest does.
+
+        The same edit in an unpinned helper would go unnoticed (see the blind-spot control).
+        """
+        self.copy.replace(
+            SRC + "equivalence.rs",
+            "    if allow_fallback {\n",
+            "    let shortcut = smt.status;\n"
+            "    if opts.extended_syntax {\n"
+            "        out.status = if shortcut == SmtStatus::Unknown { out.status } else { out.status };\n"
+            "    }\n"
+            "    if allow_fallback {\n",
+        )
+        self.assertOnlyRouteChanged("RF-PROVE-PARSED")
+
+    # ---------------------------------------------------------------- test scope
+
+    def test_code_after_a_test_module_is_scanned(self) -> None:
+        self.copy.append(SRC + "volatile.rs", "\nfn after() -> u8 { let _ = Proven; 0 }\n")
+        self.assertDetected("UNCLASSIFIED T-SUCCESS occurrence at volatile.rs")
+
+    def test_code_after_a_test_module_brace_on_the_same_line_refuses(self) -> None:
+        self.copy.append(SRC + "volatile.rs", "\n#[cfg(test)]\nmod more {\n    fn x() {}\n} fn after() {}\n")
+        with self.assertRaises(ci.InventoryError):
+            self.copy.check()
+
+    def test_producer_hidden_by_an_early_test_module_close_is_detected(self) -> None:
+        """Reviewer's M8 and mut3: an indented `}` closes the test module early.
+
+        Reopened as a second test module, the hidden producer is reported. Reopened as an
+        indented plain module (mut3), the unbalanced indentation is refused (exit 2).
+        """
+        variants = {
+            "second test module": ("#[cfg(test)]\nmod tests2 {\n", False),
+            "indented plain module (mut3)": ("    mod rest {\n", True),
+        }
+        for name, (reopen, refused) in variants.items():
+            with self.subTest(name):
+                c = Copy()
+                try:
+                    c.replace(
+                        SRC + "equivalence.rs",
+                        "#[cfg(test)]\nmod tests {\n",
+                        "#[cfg(test)]\nmod tests {\n    }\n"
+                        "    pub fn hidden() -> EquivalenceStatus { EquivalenceStatus::Proven }\n" + reopen,
+                    )
+                    if refused:
+                        with self.assertRaises(ci.InventoryError):
+                            c.check()
+                        continue
+                    problems, _ = c.check()
+                    self.assertTrue(
+                        any(p.startswith("UNCLASSIFIED") and "pub fn hidden()" in p for p in problems), problems
+                    )
+                finally:
+                    c.close()
+
+    def test_test_only_file_also_compiled_through_path_is_scanned(self) -> None:
+        """Reviewer's M9: a file reached by any non-test declaration is in scope."""
+        self.copy.path(SRC + "shortcut.rs").write_text(
+            "use crate::equivalence::EquivalenceStatus;\n"
+            "pub fn guess() -> EquivalenceStatus {\n    EquivalenceStatus::Proven\n}\n",
+            encoding="utf-8",
+        )
+        self.copy.append(
+            SRC + "lib.rs", "\n#[cfg(test)]\nmod shortcut;\n#[path = \"shortcut.rs\"]\npub mod shortcut_real;\n"
+        )
+        self.assertDetected("UNCLASSIFIED T-SUCCESS occurrence at shortcut.rs")
+
+    def test_raw_path_reopens_test_file(self) -> None:
+        self.copy.append(SRC + 'plan/tests.rs', '\npub fn guess() -> SmtStatus { SmtStatus::Proven }\n')
+        self.copy.append(SRC + 'lib.rs', '\n#[path = r"plan/tests.rs"]\npub mod other;\n')
+        self.assertDetected('UNCLASSIFIED T-SUCCESS occurrence at plan/tests.rs')
+
+    def test_hash_delimited_path_reopens_test_file(self) -> None:
+        self.copy.append(SRC + 'plan/tests.rs', '\npub fn guess() -> SmtStatus { SmtStatus::Proven }\n')
+        self.copy.append(SRC + 'lib.rs', '\n#[path = r##"plan/tests.rs"##]\npub mod other;\n')
+        self.assertDetected('UNCLASSIFIED T-SUCCESS occurrence at plan/tests.rs')
+
+    def test_mixed_item_breaks_cfg_continuity(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[cfg(test)]\n#[test] fn smoke() {} #[allow(dead_code)]\n'
+                         'pub mod live {\n    pub fn guess() -> SmtStatus { SmtStatus::Proven }\n}\n')
+        self.assertDetected('UNCLASSIFIED T-SUCCESS occurrence at lib.rs')
+
+    def test_refuse_external_module(self) -> None:
+        self.copy.path(SRC + '../other.rs').write_text('fn guess() { SmtStatus::Proven; }', encoding='utf-8')
+        self.copy.append(SRC + 'lib.rs', '\n#[path = "../other.rs"]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'outside scanned files'):
+            self.copy.check()
+
+    def test_refuse_unscanned_extension(self) -> None:
+        self.copy.path(SRC + 'other.inc').write_text('fn guess() { SmtStatus::Proven; }', encoding='utf-8')
+        self.copy.append(SRC + 'lib.rs', '\n#[path = "other.inc"]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'outside scanned files'):
+            self.copy.check()
+
+    def test_refuse_stacked_path(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[allow(dead_code)] #[path = r##"plan/tests.rs"##]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_refuse_escaped_path(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[path = "plan/\\x74ests.rs"]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_refuse_ambiguous_path_target(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[path="plan/tests.rs"]\npub mod\n other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_refuse_conditional_path(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[cfg_attr(all(), path="plan/tests.rs")]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_refuse_mixed_path_target(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[path="plan/tests.rs"]\n#[allow(dead_code)] pub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_refuse_split_path_marker(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[\npath="plan/tests.rs"]\npub mod other;\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'unsupported module path override'):
+            self.copy.check()
+
+    def test_inline_test_item_consumes_cfg(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n#[cfg(test)]\n#[test] fn smoke() {}\npub mod live {\n'
+                         '    pub fn guess() -> SmtStatus { SmtStatus::Proven }\n}\n')
+        self.assertDetected('UNCLASSIFIED T-SUCCESS occurrence at lib.rs')
+
+    def test_new_test_only_file_changes_the_recorded_scope(self) -> None:
+        self.copy.path(SRC + "extra_tests.rs").write_text(
+            "pub fn guess() -> u8 {\n    0\n}\n", encoding="utf-8"
+        )
+        self.copy.append(SRC + "lib.rs", "\n#[cfg(test)]\nmod extra_tests;\n")
+        self.assertDetected("TEST SCOPE changed")
+
+    def test_split_include_macro_refuses(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\ninclude /* generated */\n    !("generated.inc");\n')
+        with self.assertRaisesRegex(ci.InventoryError, 'include! is not followed'):
+            self.copy.check()
+
+    def test_split_include_in_comment_is_ignored(self) -> None:
+        self.copy.append(SRC + 'lib.rs', '\n/* include\n    !("generated.inc"); */\n')
+        self.assertEqual(self.copy.check()[0], [])
+
+    def test_include_macro_refuses(self) -> None:
+        self.copy.append(SRC + "lib.rs", '\ninclude!("generated.rs");\n')
+        with self.assertRaises(ci.InventoryError):
+            self.copy.check()
+
+    # ---------------------------------------------------------------- documented blind spot
+
+    def test_known_blind_spot_canonical_rule_change(self) -> None:
+        """A semantic change inside an unpinned rule helper is NOT detected. This pins the limit."""
+        self.copy.replace(
+            SRC + "canonical.rs",
+            "    fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {\n",
+            "    fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {\n"
+            "        if s.distinct { return; }\n",
+        )
+        self.assertEqual(self.problems(), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

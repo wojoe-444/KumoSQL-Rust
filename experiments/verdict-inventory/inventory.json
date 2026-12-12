@@ -1,0 +1,468 @@
+{
+  "format_version": 1,
+  "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
+  "baseline": {
+    "commit": "15aa16d",
+    "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
+    "note": "Read from origin/main at 15aa16d by inspection. Nothing was built or run. Statements marked 'by inspection' were not confirmed by execution."
+  },
+  "scope": {
+    "in": "Every place in non-test kumosql-prover source that sets a successful equivalence status a public entry point returns: EquivalenceStatus::Proven, or SmtStatus::Proven from smt::prove_equivalent_smt, smt::prove_equivalent_smt_extended, smt::prove_queries, sqlsolver::prove_equivalent_with_backend, sqlsolver::prove_equivalent_sqlsolver or z3::prove_equivalent_z3.",
+    "out": "Downstream crates that consume a verdict (kumosql-mcp, kumosql-analysis, kumosql-refactor), kumosql-eval, kumosql-rewrite, and the conditional, containment, synthetic-execution, difference-surface and certificate surfaces, which are listed as exclusions with reasons.",
+    "site_is_not_rule": "An occurrence is a line of source. A path is one route from a public entry point to a success status. An obligation is a semantic claim the path relies on. One site can end several paths, one path rests on many rules, and a Lean result can match one obligation without covering the path."
+  },
+  "lean_correspondence_levels": {
+    "exact": "A checked Lean statement is the obligation itself, for the same inputs the Rust check accepts, with a recorded binding from the Rust decision to the Lean premises. Requires `binding`.",
+    "partial": "A checked Lean result proves a special case or a model of the obligation. `gap` states what the model leaves out.",
+    "absent": "No Lean result in the experiment states this obligation."
+  },
+  "lean": {
+    "directory": "experiments/lean-joins",
+    "status": "Research only (#164, #169, #171). Not a Cargo, CI, runtime or verdict dependency. Results are about a list model of bags with nullable natural-number keys (Replay.lean: Int64 values), not about GoogleSQL or the Rust code.",
+    "results_without_production_path": [
+      {
+        "module": "Fanout.lean, Count.lean",
+        "refs": [
+          {"file": "Fanout.lean", "name": "count_does_not_determine_bag"},
+          {"file": "Count.lean", "name": "countDistinctRemoveLeft"}
+        ],
+        "reason": "By inspection, no prover verdict path rewrites COUNT or COUNT DISTINCT across a join. The fan-out explanations live in other crates and do not return an equivalence verdict."
+      },
+      {
+        "module": "KeyTransfer.lean",
+        "refs": [{"file": "KeyTransfer.lean", "name": "inclusionTrans"}],
+        "reason": "By inspection, the canonicalizer does not chain foreign keys across two parent relations."
+      },
+      {
+        "module": "BagUnion.lean",
+        "refs": [{"file": "BagUnion.lean", "name": "removeLeft_unionAll"}],
+        "reason": "By inspection, no rule distributes a join over UNION ALL. The UNION ALL rules R-REL-16 and R-REL-17 pull up aggregates and prune columns, which BagUnion does not state."
+      },
+      {
+        "module": "FilterPush.lean",
+        "refs": [{"file": "FilterPush.lean", "name": "childFilterCommutes"}, {"file": "FilterPush.lean", "name": "whereToOnCounterexample"}],
+        "reason": "A candidate model for the inner-join flattening of R-REL-04, but not asserted here. R-REL-04 moves inner ON conjuncts into WHERE over arbitrary predicates. FilterPush assumes total predicates on the child only. The counterexample explains why the predicate solver aligns outer-join ON slots only with ON slots."
+      }
+    ]
+  },
+  "audit": {
+    "file": "docs/prover-rule-audit.md",
+    "note": "Rule IDs (R-, X-, F-, U-, G-) refer to rows of the audit. The audit describes 61069cd with updates through e9cc5cc. Its claims were not re-run here."
+  },
+  "roles": {
+    "producer": {"terminal": true, "must_be_claimed_by": "path", "meaning": "Sets a success status that a public entry point returns."},
+    "mapping": {"terminal": true, "must_be_claimed_by": "path", "meaning": "Turns one success status into another (SmtStatus::Proven to EquivalenceStatus::Proven)."},
+    "composition": {"terminal": true, "must_be_claimed_by": "path", "meaning": "Passes through or combines inner verdicts. The success comes from another path."},
+    "static-proof": {"terminal": false, "must_be_claimed_by": "path", "meaning": "Internal StaticProof success that a producer turns into a status."},
+    "backend-evidence": {"terminal": false, "must_be_claimed_by": "path", "meaning": "An external solver answer that gates a producer."},
+    "gate": {"terminal": false, "must_be_claimed_by": "any", "meaning": "Branches on an internal or public success."},
+    "excluded-producer": {"terminal": false, "must_be_claimed_by": "exclusion", "meaning": "Sets a success-like status that is not an equivalence verdict."},
+    "excluded-mapping": {"terminal": false, "must_be_claimed_by": "exclusion", "meaning": "Maps a success-like status that is not a verdict to a non-success status."},
+    "consumer": {"terminal": false, "must_be_claimed_by": "exclusion", "meaning": "Another analysis in the crate that consumes an equivalence success."},
+    "non-proof-evidence": {"terminal": false, "must_be_claimed_by": "exclusion", "meaning": "Agreement on samples. Reported, never a verdict."},
+    "declaration": {"terminal": false, "must_be_claimed_by": null, "meaning": "An enum variant declaration."},
+    "accessor": {"terminal": false, "must_be_claimed_by": null, "meaning": "A boolean accessor comparing against a success variant."},
+    "downgrade-label": {"terminal": false, "must_be_claimed_by": null, "meaning": "Names a success in a diagnostic while downgrading it."},
+    "unrelated": {"terminal": false, "must_be_claimed_by": null, "meaning": "Matches the vocabulary but is not about query equivalence."}
+  },
+  "scan": {
+    "source_root": "crates/kumosql-prover/src",
+    "excludes": "Inline #[cfg(test)] modules, from the attribute to the brace that matches the module's opening brace; files declared only as #[cfg(test)] modules (a file also reached by a non-test `mod` or a #[path] declaration stays in scope); comments; and string and char literal contents, for token matching only (route digests keep literal contents). include! refuses the scan.",
+    "test_only_files": ["plan/tests.rs"],
+    "tokens": [
+      {"id": "T-SUCCESS", "regex": "\\b(?:Proven|Proved|ProvenConditionally|Equivalent|Contained|Holds|Unsat)\\b", "note": "Any spelling: qualified, Self::, through a type alias or a variant import, bare, or split over lines (the variant word alone is enough)."},
+      {"id": "T-WEAK", "regex": "\\b\\w*(?:Status|Verdict|Level|Outcome)\\s*::\\s*(?:Equal|Same)\\b", "note": "Ambiguous words (std Ordering::Equal is common) only under a verdict-like type."},
+      {"id": "T-WEAK-VARIANT", "regex": "^\\s*(?:Equal|Same)\\s*(?:[,({].*)?$", "item_kind": "enum"},
+      {"id": "T-ALIAS", "regex": "\\btype\\s+\\w+\\s*(?:<[^>]*>)?\\s*=\\s*[^;]*\\b\\w*(?:Status|Verdict|Decision|Outcome)\\b|\\b\\w*(?:Status|Verdict|Decision|Outcome)\\s+as\\s+\\w+|\\b\\w*(?:Status|Verdict|Decision|Outcome)\\s*::\\s*(?:\\*|\\{)", "note": "A type alias, renaming import or variant import of a verdict-like type must be classified."},
+      {"id": "T-STATIC-PROVEN", "regex": "\\bproven\\s*:\\s*true\\b|\\.proven\\s*=\\s*true\\b"},
+      {"id": "T-GATE", "regex": "\\.(?:proven|contained|equivalent)\\b"}
+    ],
+    "excluded_spellings": [
+      {"id": "XS-DECISION-HOLDS", "regex": "\\bDecision\\s*::\\s*Holds\\b", "expected_count": 6, "reason": "logic::Decision::Holds is a predicate-level answer of the three-valued solver, not a verdict. It is discharged inside VP-04 (obligation VP-04.O2) and by containment and difference surfaces. Removed before matching, but its count is pinned so new uses are reviewed. A bare or aliased Holds is still matched by T-SUCCESS."}
+    ]
+  },
+  "trust_base": {
+    "note": "Code every path relies on that lies outside the scanned source root (crates/kumosql-sql) or is used as a black box. Nothing here is scanned or digested. Anchors pin only the call sites in the prover. A change to the parser, the AST's derived PartialEq, the printer or the SQLX masking is invisible to this check.",
+    "items": [
+      {"id": "TB-PARSER", "statement": "kumosql-sql parses each query into an AST that keeps its GoogleSQL meaning: no construct is dropped, merged or reassociated. Every path starts from these ASTs.", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"], "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "parse(sql).map_err(|e| format!(\"the {side} query does not parse: {e}\"))"}, {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "kumosql_sql::parse_statements_extended"}, {"file": "crates/kumosql-prover/src/sqlsolver.rs", "contains": "kumosql_sql::parse_query(sql).map_err(|e| format!(\"the {side} query does not parse: {e}\"))"}]},
+      {"id": "TB-AST-EQ", "statement": "The AST's derived PartialEq is equality of meaning: two ASTs compare equal only when every semantically relevant field (identifiers with their quoting, literals and their types, operators, options) is equal. VP-01 and VP-06 succeed on `l == r` alone; align_impl also requires it.", "paths": ["VP-01", "VP-04", "VP-06"], "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let mut out = if l == r {"}, {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "                if l == r {\n                    let mut out = EquivalenceResult::unknown(\"the statements are identical\");"}, {"file": "crates/kumosql-prover/src/smt.rs", "contains": "query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq"}]},
+      {"id": "TB-PRINTER", "statement": "query_to_sql_compact prints distinct ASTs as distinct text, so equal canonical text never hides a difference. VP-03 compares canonical text and AST; VP-04 compares slot-masked text and AST.", "paths": ["VP-03", "VP-04"], "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "let text = query_to_sql_compact(&q);"}, {"file": "crates/kumosql-prover/src/smt.rs", "contains": "query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq"}]},
+      {"id": "TB-SQLX-MASK", "statement": "SQLX masking (mask_sqlx_by_content, dynamic_sentinels, split_sqlx_sections, masked_template_problem) replaces each JavaScript expression by a sentinel determined by its content and splits config, pre_operations and post_operations sections faithfully. VP-01.O1 states the reflexivity consequence; the masking code itself is trusted.", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07"], "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sqlx_sections,"}]}
+    ]
+  },
+  "helpers": {
+    "note": "Gate and rule helpers that paths rely on. `pinned` names the route_functions entry whose digest covers the helper. Unpinned helpers are scanned for verdict tokens only: a change to their logic that adds no token, removes no anchored line and renames no anchored function is not detected. Pinning them would force a re-read on every rule edit; the gap is accepted and listed here.",
+    "items": [
+      {"id": "H-VOLATILE", "file": "volatile.rs", "role": "nondeterminism gate (per-row volatile functions, approximation, sampling)", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-VOLATILE-FILE"},
+      {"id": "H-INPUT-CHECKS", "file": "input_checks.rs", "role": "input gate used by check_inputs and checked_forms", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-INPUT-CHECKS-FILE"},
+      {"id": "H-OUTPUT-COLUMNS", "file": "canonical.rs", "role": "output arity and names compared before a proof", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-OUTPUT-COLUMNS"},
+      {"id": "H-CLOSED", "file": "closed.rs", "role": "closed-query whitelist (closed_expr, is_closed) and exact evaluation", "paths": ["VP-02"], "pinned": "RF-CLOSED-FILE"},
+      {"id": "H-TIE-DETERMINISM", "file": "tie_determinism.rs", "role": "tie-dependent selection gate called by nondeterminism", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "let report = crate::tie_determinism::check_query_ties_with(q, &facts);"}]},
+      {"id": "H-EVAL", "file": "eval.rs", "role": "bounded evaluator and same_bag behind the closed-query proof", "paths": ["VP-02"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "use crate::eval::{evaluate_query, same_bag, Database, Relation};"}]},
+      {"id": "H-CANONICAL-RULES", "file": "canonical.rs and canonical/*.rs", "role": "canonical rewrite rules (VP-03.O3 to O11)", "paths": ["VP-03", "VP-04"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "q = c.norm_query(q, Pos::Root)?;"}]},
+      {"id": "H-FD-REWRITE", "file": "fd_rewrite.rs and fd.rs", "role": "functional-dependency rewrite before the canonical proof (VP-03.O12)", "paths": ["VP-03", "VP-04"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "let a = crate::fd_rewrite::simplify_query(l, schema, &options);"}]},
+      {"id": "H-ROW-CONDITIONS", "file": "row_conditions.rs", "role": "row-condition axioms and pair proof (VP-04.O5)", "paths": ["VP-04"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "match crate::row_conditions::prove_pair(&a.expr, &b.expr, is_filter, &a.facts) {"}]},
+      {"id": "H-LOGIC", "file": "logic.rs", "role": "three-valued predicate solver; Decision::Holds is an excluded spelling with a pinned count (VP-04.O2)", "paths": ["VP-04"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/logic.rs", "contains": "pub fn filter_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {"}]},
+      {"id": "H-SCHEMA", "file": "schema.rs", "role": "declared facts (keys, NOT NULL, FKs, types, FDs, row conditions) and tie facts (VP-03.O2, VP-03.O13)", "paths": ["VP-03", "VP-04", "VP-08", "VP-09"], "pinned": null, "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn resolve_key(&self, name: &str) -> Option<String> {"}]}
+    ]
+  },
+  "route_functions": [
+    {"id": "RF-MASKED-PAIR", "file": "equivalence.rs", "item": "fn masked_pair", "paths": ["VP-01", "VP-06", "VP-07"], "sha256": "db78110ab724535dc883c6004e9d6a4e8b81a741db7e315515650c641f132dfc"},
+    {"id": "RF-PROVE-EQUIVALENT", "file": "equivalence.rs", "item": "fn prove_equivalent", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "150e12d44d24bef2f2742f44066b28927be08357078e4358c59664b5fe9f5c6e"},
+    {"id": "RF-PROVE-PARSED", "file": "equivalence.rs", "item": "fn prove_parsed", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "d8e727a0021cc3222a05bb5b35479886f78b25e218458b5f6203545e3dcc600d"},
+    {"id": "RF-HEADER", "file": "equivalence.rs", "item": "fn header", "paths": ["VP-05", "VP-06"], "sha256": "3050ffdb0c05ada174271c5dfbd32c6762dcb26c76dbe246a725fa3cb33992b9"},
+    {"id": "RF-STATEMENT-PAIR", "file": "equivalence.rs", "item": "fn statement_pair", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "21de43d1527b1ea5f47b794bfa971f3f156a918860819e38abc6521eba1d7891"},
+    {"id": "RF-PROVE-STATEMENTS", "file": "equivalence.rs", "item": "fn prove_statements", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "1b58ff63c46a26ab4f61d4eb6cbd04c1f43fb91aab56e656e6cbe0b6a97a9253"},
+    {"id": "RF-PROVE-EQ-SMT", "file": "smt.rs", "item": "fn prove_equivalent_smt", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "9fc493c3bb578881cca35181dcb93848bed161023f9875d7180db935c47f9e37"},
+    {"id": "RF-PROVE-EQ-SMT-EXTENDED", "file": "smt.rs", "item": "fn prove_equivalent_smt_extended", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "b92110923abec476f80281955b4745028603b799f525478b92c5bf584929cf2e"},
+    {"id": "RF-PROVE-WITH-PARSER", "file": "smt.rs", "item": "fn prove_with_parser", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "21551a35bf98afe0dbdc6270f949395b754c01d69bd99115434be54e85ac06c3"},
+    {"id": "RF-PROVE-QUERIES", "file": "smt.rs", "item": "fn prove_queries", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "fabb2c072c3733f61769ed50804d4eed85eeaad5a10b251769ba7c3a991e64db"},
+    {"id": "RF-NONDETERMINISM", "file": "smt.rs", "item": "fn nondeterminism", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "3cdb2160d949e146c7465fa913fec4088c28a72b537bf690d1337999c103ca93"},
+    {"id": "RF-FALLBACK", "file": "smt.rs", "item": "fn prove_queries_for_fallback", "paths": ["VP-02", "VP-03", "VP-04", "VP-08"], "sha256": "869dc5530a8b9d851e73592cca6e4758a79a280d4b026764f7d11be89113bfca"},
+    {"id": "RF-SETTLE-DEADLINE", "file": "smt.rs", "item": "fn settle_deadline", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "d18b9a2c29c590fcba703a038f78eadbbc44ca42df4ecfb39f2a07ba5cd724a1"},
+    {"id": "RF-FD-FORMS", "file": "smt.rs", "item": "fn fd_forms", "paths": ["VP-03", "VP-04"], "sha256": "d6e4a8e1fea7250e4135082c5565484aeec25c0ba202bb05580720201d93a8d4"},
+    {"id": "RF-EXTERNAL-REFUSAL", "file": "smt.rs", "item": "fn external_input_refusal", "paths": ["VP-08", "VP-09"], "sha256": "8a010c431feacc035e3a573ea2c8ac629ac978c9a40929816d98ccffee6bd465"},
+    {"id": "RF-CHECK-INPUTS", "file": "smt.rs", "item": "fn check_inputs", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "d03d9f1e6141e2f1cc6c34b381a24deec517d5b445b9b611179b12c6c64d361b"},
+    {"id": "RF-CHECKED-FORMS", "file": "smt.rs", "item": "fn checked_forms", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "c7dbb8b767c46a82e3fa89decc99a6b6fe57a6a58f0a67c622e7be1c5e8a466f"},
+    {"id": "RF-WITHIN", "file": "smt.rs", "item": "fn prove_queries_within", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "142a5ba3599b5ea8e84558f35d2f4453b0bf32e5f453e0b56035649389c9bdda"},
+    {"id": "RF-STATIC", "file": "smt.rs", "item": "fn static_proof", "paths": ["VP-03", "VP-04"], "sha256": "08aa229db20a5998ab52d2f449924657a46c2ea7792697e4ef3f3d3371b92b44"},
+    {"id": "RF-STATIC-WITH", "file": "smt.rs", "item": "fn static_proof_with", "paths": ["VP-03", "VP-04"], "sha256": "395ee5400e523c249b301b217cae06dbabee2c7d8f014246101b0f6afed64edc"},
+    {"id": "RF-ALIGN", "file": "smt.rs", "item": "fn align_impl", "paths": ["VP-04"], "sha256": "d1531771388c711c6af33e5d6da759484b63c4661df6e8e3074eaba7ecbd40bc"},
+    {"id": "RF-SLOTS-SELECT", "file": "smt.rs", "item": "fn slots_select", "paths": ["VP-04"], "sha256": "6bead4a6cfe24ed4e0472f346340e3186a0578bdedea78e008b8cf03036f8cbe"},
+    {"id": "RF-FACTS-FOR", "file": "smt.rs", "item": "fn facts_for", "paths": ["VP-04"], "sha256": "56fb8d8cf091038f01e66fd576804fef70781e1f4653672aee13eaa699df1a72"},
+    {"id": "RF-OUTPUT-COLUMNS", "file": "canonical.rs", "item": "fn output_columns", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "b937e6390ba7ddde76f327412af0c0e9689a3efd8aa4fe8ea5b85d7aa8cdda89"},
+    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "a66c39b93e694ecf2d9ea843a9896743c2d9c2c5fed8c2a59fb31d8a7d08995e"},
+    {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "0336891c4dc0c53ac545412cdc0c393a6b1fd939818d9e8ca724f0433f9161cb"},
+    {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "dbbde1ad11c8b2656615118d1b8d3758ae7baace4db3aaa53427730296ad5d19"},
+    {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
+    {"id": "RF-BACKEND", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "paths": ["VP-08", "VP-09"], "sha256": "a66ae767076b466431db68c60d941f108a85ae77db1a5f78eed18e7909ecf2b4"},
+    {"id": "RF-RUN-SQLSOLVER", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "paths": ["VP-08"], "sha256": "5aed1dce7d8532d78fcff5c75e38f061ba46bfec69e46e031622d780d8324aff"},
+    {"id": "RF-Z3", "file": "z3.rs", "item": "fn prove_equivalent_z3", "paths": ["VP-09"], "sha256": "addd1bcafb479a43e63de2abb088d31ea85529fc409af6209824ae6ae740dece"}
+  ],
+  "occurrences": [
+    {"id": "OCC-EQ-VARIANT", "file": "equivalence.rs", "item": "enum EquivalenceStatus", "token": "T-SUCCESS", "snippet": "Proven,", "role": "declaration"},
+    {"id": "OCC-EQ-ACCESSOR", "file": "equivalence.rs", "item": "impl EquivalenceResult::fn proven", "token": "T-SUCCESS", "snippet": "self.status == EquivalenceStatus::Proven", "role": "accessor"},
+    {"id": "OCC-EQ-MASKED-IDENTICAL", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "out.status = EquivalenceStatus::Proven;", "role": "producer"},
+    {"id": "OCC-EQ-SMT-MAP", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "SmtStatus::Proven => EquivalenceStatus::Proven,", "role": "mapping"},
+    {"id": "OCC-EQ-ORACLE-AGREES", "file": "equivalence.rs", "item": "fn consult_oracle", "token": "T-SUCCESS", "snippet": "ResultEquivalenceStatus::Equivalent => out.diagnostics.push(format!(", "role": "non-proof-evidence"},
+    {"id": "OCC-EQ-HEADER-PASS", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-GATE", "snippet": "if inner.proven() {", "role": "composition"},
+    {"id": "OCC-EQ-IDENTICAL-STATEMENT", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-SUCCESS", "snippet": "out.status = EquivalenceStatus::Proven;", "role": "producer"},
+    {"id": "OCC-EQ-SCRIPT-EACH", "file": "equivalence.rs", "item": "fn prove_statements", "token": "T-GATE", "snippet": "if !r.proven() {", "role": "composition"},
+    {"id": "OCC-EQ-SCRIPT", "file": "equivalence.rs", "item": "fn prove_statements", "token": "T-SUCCESS", "snippet": "out.status = EquivalenceStatus::Proven;", "role": "producer"},
+
+    {"id": "OCC-SMT-VARIANT", "file": "smt.rs", "item": "enum SmtStatus", "token": "T-SUCCESS", "snippet": "Proven,", "role": "declaration"},
+    {"id": "OCC-SMT-VARIANT-CONDITIONAL", "file": "smt.rs", "item": "enum SmtStatus", "token": "T-SUCCESS", "snippet": "ProvenConditionally,", "role": "declaration"},
+    {"id": "OCC-SMT-ACCESSOR", "file": "smt.rs", "item": "impl SmtEquivalenceResult::fn proven", "token": "T-SUCCESS", "snippet": "self.status == SmtStatus::Proven", "role": "accessor"},
+    {"id": "OCC-SMT-DEADLINE-LABEL", "file": "smt.rs", "item": "fn settle_deadline", "token": "T-SUCCESS", "snippet": "SmtStatus::Proven => \"proven\",", "role": "downgrade-label"},
+    {"id": "OCC-SMT-CLOSED", "file": "smt.rs", "item": "fn prove_queries_within", "token": "T-SUCCESS", "snippet": "status: SmtStatus::Proven,", "follows": "reason,", "role": "producer"},
+    {"id": "OCC-SMT-STATIC-GATE", "file": "smt.rs", "item": "fn prove_queries_within", "token": "T-GATE", "snippet": "if proof.proven {", "role": "gate"},
+    {"id": "OCC-SMT-STATIC", "file": "smt.rs", "item": "fn prove_queries_within", "token": "T-SUCCESS", "snippet": "status: SmtStatus::Proven,", "follows": "reason: proof.reason,", "role": "producer"},
+    {"id": "OCC-SMT-PASS1-GATE", "file": "smt.rs", "item": "fn static_proof", "token": "T-GATE", "snippet": "if plain.proven {", "role": "gate"},
+    {"id": "OCC-SMT-PASS2-GATE", "file": "smt.rs", "item": "fn static_proof", "token": "T-GATE", "snippet": "if fixed.proven {", "role": "gate"},
+    {"id": "OCC-SMT-CANONICAL", "file": "smt.rs", "item": "fn static_proof_with", "token": "T-STATIC-PROVEN", "snippet": "proven: true,", "follows": "reason: \"the canonical query structures match\".into(),", "role": "static-proof"},
+    {"id": "OCC-SMT-PREDICATE", "file": "smt.rs", "item": "fn static_proof_with", "token": "T-STATIC-PROVEN", "snippet": "proven: true,", "follows": "reason: reason.into(),", "role": "static-proof"},
+    {"id": "OCC-SMT-CONDITIONAL-GATE", "file": "smt.rs", "item": "fn conditional_proof", "token": "T-GATE", "snippet": "p.proven.then_some(p)", "role": "gate"},
+
+    {"id": "OCC-SQLSOLVER-EQ", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "token": "T-SUCCESS", "snippet": "result.status = SmtStatus::Proven;", "role": "producer"},
+    {"id": "OCC-SQLSOLVER-AUTO-GATE", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "token": "T-GATE", "snippet": "Some(mut first) if !second.proven() => {", "role": "gate"},
+
+    {"id": "OCC-Z3-PARSE-UNSAT", "file": "z3.rs", "item": "fn read_verdicts", "token": "T-SUCCESS", "snippet": "\"unsat\" => Verdict::Unsat,", "role": "backend-evidence"},
+    {"id": "OCC-Z3-CONTROL", "file": "z3.rs", "item": "fn prove_equivalent_z3", "token": "T-SUCCESS", "snippet": "|| verdict_of(Check::Control) != Some(Verdict::Unsat)", "role": "backend-evidence"},
+    {"id": "OCC-Z3-ROWS-UNSAT", "file": "z3.rs", "item": "fn prove_equivalent_z3", "token": "T-SUCCESS", "snippet": "Some(Verdict::Unsat) => {", "role": "backend-evidence"},
+    {"id": "OCC-Z3-PROVEN", "file": "z3.rs", "item": "fn prove_equivalent_z3", "token": "T-SUCCESS", "snippet": "result.status = SmtStatus::Proven;", "role": "producer"},
+
+    {"id": "OCC-CONT-VARIANT", "file": "containment.rs", "item": "enum ContainmentStatus", "token": "T-SUCCESS", "snippet": "Contained,", "role": "declaration"},
+    {"id": "OCC-CONT-ACCESSOR", "file": "containment.rs", "item": "impl ContainmentResult::fn contained", "token": "T-SUCCESS", "snippet": "self.status == ContainmentStatus::Contained", "role": "accessor"},
+    {"id": "OCC-CONT-CONTAINED", "file": "containment.rs", "item": "impl ContainmentResult::fn contained_by", "token": "T-SUCCESS", "snippet": "status: ContainmentStatus::Contained,", "role": "excluded-producer"},
+    {"id": "OCC-CONT-FROM-EQUAL", "file": "containment.rs", "item": "fn prove_contained", "token": "T-SUCCESS", "snippet": "if eq.status == SmtStatus::Proven {", "count": 2, "role": "consumer"},
+    {"id": "OCC-DIFF-NO-SURFACE", "file": "difference_surface.rs", "item": "fn find_difference_surface", "token": "T-GATE", "snippet": "if static_proof(&l, &r, smt.schema, &smt).proven {", "role": "consumer"},
+    {"id": "OCC-DIFF-JOIN-SURFACE", "file": "difference_surface.rs", "item": "fn join_surface", "token": "T-GATE", "snippet": "if !static_proof(&flipped, other, opts.schema, opts).proven {", "role": "consumer"},
+    {"id": "OCC-SYN-VARIANT", "file": "synthetic.rs", "item": "enum ResultEquivalenceStatus", "token": "T-SUCCESS", "snippet": "Equivalent,", "role": "declaration"},
+    {"id": "OCC-SYN-ACCESSOR", "file": "synthetic.rs", "item": "impl ResultEquivalence::fn equivalent", "token": "T-SUCCESS", "snippet": "self.status == ResultEquivalenceStatus::Equivalent", "role": "accessor"},
+    {"id": "OCC-SYN-AGREES", "file": "synthetic.rs", "item": "fn check_result_equivalence_with_runner", "token": "T-SUCCESS", "snippet": "ResultEquivalenceStatus::Equivalent,", "role": "excluded-producer"},
+    {"id": "OCC-SEARCH-COMPARISON", "file": "search.rs", "item": "enum Comparison", "token": "T-WEAK-VARIANT", "snippet": "Equal,", "role": "unrelated"},
+    {"id": "OCC-SEARCH-OUTCOME", "file": "search.rs", "item": "enum Outcome", "token": "T-WEAK-VARIANT", "snippet": "Same,", "role": "unrelated"},
+    {"id": "OCC-SEARCH-SAME", "file": "search.rs", "item": "fn compare_on", "token": "T-WEAK", "snippet": "Outcome::Same", "role": "unrelated"},
+    {"id": "OCC-SEARCH-SKIP", "file": "search.rs", "item": "fn search", "token": "T-WEAK", "snippet": "Outcome::Same | Outcome::Skip => {}", "role": "unrelated"},
+
+    {"id": "OCC-EQ-CONDITIONAL-DOWNGRADE", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "SmtStatus::ProvenConditionally | SmtStatus::Unknown => EquivalenceStatus::Unknown,", "role": "excluded-mapping"},
+    {"id": "OCC-EQ-CONDITIONAL-REASON", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "if smt.status == SmtStatus::ProvenConditionally {", "role": "gate"},
+    {"id": "OCC-SMT-CONDITIONAL-ACCESSOR", "file": "smt.rs", "item": "impl SmtEquivalenceResult::fn conditionally_proven", "token": "T-SUCCESS", "snippet": "self.status == SmtStatus::ProvenConditionally", "role": "accessor"},
+    {"id": "OCC-SMT-FALLBACK-ALLOWED", "file": "smt.rs", "item": "fn prove_queries_for_fallback", "token": "T-SUCCESS", "snippet": "SmtStatus::Unknown | SmtStatus::ProvenConditionally", "role": "gate"},
+    {"id": "OCC-SMT-DEADLINE-LABEL-CONDITIONAL", "file": "smt.rs", "item": "fn settle_deadline", "token": "T-SUCCESS", "snippet": "SmtStatus::ProvenConditionally => \"conditionally proven\",", "role": "downgrade-label"},
+    {"id": "OCC-SMT-CONDITIONAL", "file": "smt.rs", "item": "fn prove_queries_within", "token": "T-SUCCESS", "snippet": "result.status = SmtStatus::ProvenConditionally;", "role": "excluded-producer"},
+    {"id": "OCC-LOGIC-DECISION-VARIANT", "file": "logic.rs", "item": "enum Decision", "token": "T-SUCCESS", "snippet": "Holds,", "role": "declaration"},
+    {"id": "OCC-Z3-VERDICT-VARIANT", "file": "z3.rs", "item": "enum Verdict", "token": "T-SUCCESS", "snippet": "Unsat,", "role": "declaration"}
+  ],
+  "paths": [
+    {
+      "id": "VP-01",
+      "title": "Masked Dataform (SQLX) queries that are identical after masking",
+      "entry_points": ["equivalence::prove_equivalent", "equivalence::prove_statements (query statements, and CREATE/INSERT headers through VP-05)"],
+      "terminal_occurrences": ["OCC-EQ-MASKED-IDENTICAL"],
+      "route": "masked_pair finds a dynamic sentinel, then prove_parsed takes the dynamic branch: the parsed queries must be equal (l == r), then check_inputs must pass (input checks, nondeterminism gate, output shape).",
+      "method": "identical",
+      "recorded_assumptions": "check_inputs assumptions (stable calls, routines, judged ties) plus 'a masked Dataform expression compiles to the same SQL on both sides'. ERRORS_ASSUMPTION is not added.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "match crate::smt::check_inputs(l, r, &opts.smt())"},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"a masked Dataform expression compiles to the same SQL on both sides\""},
+        {"file": "crates/kumosql-sql/src/sqlx.rs", "contains": "pub fn mask_sqlx_by_content(sql: &str) -> Result<String> {"}
+      ],
+      "audit_refs": ["R-GATE-01"],
+      "obligations": [
+        {"id": "VP-01.O1", "statement": "Equal masked ASTs stand for the same compiled SQL. Masking is by content, so equal sentinels mean equal JavaScript expression text, and those expressions are assumed to compile alike in both contexts.", "lean": {"level": "absent"}},
+        {"id": "VP-01.O2", "statement": "A query equals itself only when it is deterministic: the nondeterminism gate must block every volatile, approximate, sampled or tie-dependent construct, as it does for an unmasked pair.", "audit_refs": ["R-GATE-04", "R-GATE-07", "R-GATE-09"], "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "The assumption is about the Dataform compile context (vars, config, includes), which the prover never sees.",
+        "With different JavaScript expression text the path refuses, even when both expressions compile to the same SQL. This is incomplete, not unsound."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Reflexivity only. Says nothing about the SQL that a masked expression produces."
+    },
+    {
+      "id": "VP-02",
+      "title": "Closed queries evaluated exactly",
+      "entry_points": ["equivalence::prove_equivalent and prove_statements (through OCC-EQ-SMT-MAP)", "smt::prove_equivalent_smt", "smt::prove_equivalent_smt_extended", "smt::prove_queries", "sqlsolver::prove_equivalent_with_backend (Backend::Auto or Algebraic; prove_equivalent_sqlsolver fixes Backend::Sqlsolver and reaches only VP-08)"],
+      "terminal_occurrences": ["OCC-SMT-CLOSED", "OCC-EQ-SMT-MAP"],
+      "route": "prove_queries_for_fallback, then check_inputs, then prove_queries_within with ignore_row_order: closed::prove_closed returns a reason only when both queries are closed, evaluate without error, have the same bag (eval::same_bag) and have the same inferred output types (and names when compare_names). settle_deadline downgrades a result reached after the deadline.",
+      "method": "closed query evaluation",
+      "recorded_assumptions": "check_inputs assumptions, 'queries that read no data are evaluated exactly by the bounded evaluator', ERRORS_ASSUMPTION.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {"},
+        {"file": "crates/kumosql-prover/src/closed.rs", "contains": "pub(crate) fn is_closed(q: &Query) -> bool {"},
+        {"file": "crates/kumosql-prover/src/eval.rs", "contains": "pub fn same_bag(a: &Relation, b: &Relation) -> bool {"}
+      ],
+      "audit_refs": ["X-02", "X-07"],
+      "obligations": [
+        {"id": "VP-02.O1", "statement": "The closed-query whitelist (INT64, BOOL, STRING and NULL literals; + - *; comparisons; AND, OR, NOT; IS NULL; derived tables; UNION ALL) is evaluated exactly as BigQuery evaluates it, overflow errors included.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "fn closed_expr(e: &Expr) -> bool {"}], "lean": {"level": "absent"}},
+        {"id": "VP-02.O2", "statement": "The inferred output column types equal BigQuery's, including the rule that an untyped NULL column becomes INT64, and the result bags compare by BigQuery equality.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "/// BigQuery assigns untyped `NULL` output columns the type `INT64`."}], "lean": {"level": "absent"}},
+        {"id": "VP-02.O3", "statement": "No success is reported after the deadline has passed.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "STRING comparisons in closed queries depend on the evaluator's string order matching BigQuery's byte order. No collation is possible in a closed query.",
+        "Evaluator fidelity is trusted: a shared evaluator bug would affect both sides alike and could hide a difference."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Only with ignore_row_order. Ordered closed pairs go on to VP-03 or VP-04."
+    },
+    {
+      "id": "VP-03",
+      "title": "Canonical forms match",
+      "entry_points": ["equivalence::prove_equivalent and prove_statements (through OCC-EQ-SMT-MAP)", "smt::prove_equivalent_smt", "smt::prove_equivalent_smt_extended", "smt::prove_queries", "sqlsolver::prove_equivalent_with_backend (Backend::Auto or Algebraic; prove_equivalent_sqlsolver fixes Backend::Sqlsolver and reaches only VP-08)"],
+      "terminal_occurrences": ["OCC-SMT-STATIC", "OCC-EQ-SMT-MAP"],
+      "route_occurrences": ["OCC-SMT-CANONICAL", "OCC-SMT-PASS1-GATE", "OCC-SMT-PASS2-GATE", "OCC-SMT-STATIC-GATE"],
+      "route": "checked_forms: the input checks run on the original queries. When the schema declares functional dependencies, fd_forms rewrites both queries with fd_rewrite::simplify_query, and the nondeterminism gate and output-shape check then run on the rewritten forms. Then static_proof runs on the (rewritten) forms: pass 1 (propagate_constants=false), and pass 2 (true) only when pass 1 fails. static_proof_with canonicalizes both queries. In ordered mode both need ORDER BY. Success means equal canonical text and equal canonical AST. Then prove_queries_within adds the FD rewrite premises, ERRORS_ASSUMPTION, the schema notes when a declared fact was used, and a LIMIT tie diagnostic. settle_deadline applies. A fallback (oracle, SQLSolver) is allowed only if the original queries also pass check_inputs.",
+      "method": "canonical",
+      "route_variants": ["no functional dependency in the schema, or nothing to rewrite: original queries", "functional-dependency rewrite applied to either side (fd_forms)", "pass 1: propagate_constants=false", "pass 2: propagate_constants=true (R-EXPR-11)", "unordered (default) or ordered (ignore_row_order=false)"],
+      "recorded_assumptions": "check_inputs assumptions (judged on the rewritten forms when an FD rewrite applied), the FD rewrite premises and assumptions, canonicalization assumptions from both sides (declared facts, USING, qualified names, routines, NaN from push_not, exact arithmetic when enabled), ERRORS_ASSUMPTION, and schema notes when a '(declared' fact was used.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "let fixed = static_proof_with(l, r, schema, opts, true);"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn fd_forms(l: &Query, r: &Query, opts: &SmtOptions) -> Option<FdForms> {"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "allow_fallback && (fd.is_none() || check_inputs(l, r, opts).is_ok()),"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "if lc.text == rc.text && lc.query == rc.query {"},
+        {"file": "crates/kumosql-prover/src/canonical.rs", "contains": "pub fn canonicalize_query(query: &Query, opts: &CanonOptions) -> CResult<Canonical> {"}
+      ],
+      "audit_refs": ["R-GATE-03", "R-GATE-10", "R-GATE-11", "X-05", "X-06", "X-08"],
+      "obligations": [
+        {"id": "VP-03.O1", "statement": "Every input gate that runs before the proof is sound: per-row volatility, approximation, sampling and tie-dependent selection are blocked or turned into listed assumptions. Output arity and known names agree.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "let (lb, la) = nondeterminism(pl, opts.schema, opts.same_tie_breaking);"}, {"file": "crates/kumosql-prover/src/tie_determinism.rs", "contains": "pub fn check_query_ties_with(q: &Query, facts: &TieFacts) -> TieReport {"}], "audit_refs": ["R-GATE-04", "R-GATE-05", "R-GATE-06", "R-GATE-07", "R-GATE-08", "R-GATE-09", "R-GATE-10", "U-05"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O2", "statement": "Each declared fact a proof uses (unique key, NOT NULL, foreign key, column type, functional dependency, row condition) holds for the table the query actually reads, under its stated scope.", "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn resolve_key(&self, name: &str) -> Option<String> {"}], "audit_refs": ["R-RES-07", "F-02", "F-03", "F-08"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O3", "statement": "Name resolution, CTE inlining and alias renaming preserve meaning.", "audit_refs": ["R-RES-01", "R-RES-02", "R-RES-03", "R-RES-04", "R-RES-05", "R-RES-06"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O4", "statement": "Expression normalization preserves each expression's value, NULL included, under the recorded assumptions (no NaN, no runtime errors, exact arithmetic when enabled).", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn push_not(&mut self, e: Expr) -> CResult<Expr> {"}], "audit_refs": ["R-EXPR-01", "R-EXPR-02", "R-EXPR-03", "R-EXPR-04", "R-EXPR-05", "R-EXPR-06", "R-EXPR-07", "R-EXPR-08", "R-EXPR-09", "R-EXPR-10", "R-EXPR-12", "R-EXPR-13", "X-03", "X-04"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O5", "statement": "Pass 2 only: columns that a WHERE equality fixes may be read as that constant in the rest of the query.", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn propagate_constants(&mut self, s: &mut Select) {"}], "audit_refs": ["R-EXPR-11"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O6", "statement": "LEFT JOIN to INNER JOIN by a declared foreign key keeps the bag: every non-NULL child key, declared NOT NULL, has a match.", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {"}, {"file": "crates/kumosql-prover/src/canonical/join_rules.rs", "contains": "pub(super) fn join_comparison("}], "audit_refs": ["R-REL-02", "U-02"], "lean": {"level": "partial", "refs": [{"file": "Join.lean", "name": "leftToInner"}, {"file": "Join.lean", "name": "coverageOfInclusion"}, {"file": "PremiseClassifier.lean", "name": "classify_iff"}], "gap": "classify_iff decides, in the model, which subsets of {unique, non-null, inclusion, filtered inclusion} suffice for leftToInner. Rust's premise set (declared FK and NOT NULL child columns) was matched to a classifier input by reading, not mechanically. The model has one nullable natural key per side and no column types. It does not model join_comparison's type guard, composite keys, extra ON conjuncts, table identity or whether the declared fact is true. Coverage is derived from Inclusion plus ChildNotNull. Rust reads both from declarations."}},
+        {"id": "VP-03.O7", "statement": "Removing a join whose columns are unused keeps the bag: LEFT when the ON clause pins a declared unique key, INNER when a foreign key, NOT NULL and a parent key give exactly one match.", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn eliminate_joins(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {"}, {"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn removable_join("}], "audit_refs": ["R-REL-03", "U-01", "U-02", "F-01", "F-07"], "lean": {"level": "partial", "refs": [{"file": "Join.lean", "name": "removeLeft"}, {"file": "Join.lean", "name": "removeInner"}, {"file": "Join.lean", "name": "activeBound"}, {"file": "PremiseClassifier.lean", "name": "classify_iff"}], "gap": "classify_iff decides, in the model, which premise subsets suffice for removeLeft and removeInner. The match to Rust's premise sets was made by reading. The model proves that the child-only projection is unchanged given AtMostOne or ExactlyOne. It does not show that Rust decides 'unused' correctly (every read of the right alias), that the pinned columns form the declared key, or that the declared key holds. Collation is not modeled (F-01)."}},
+        {"id": "VP-03.O8", "statement": "LEFT JOIN to INNER JOIN when WHERE rejects the NULL-extended row.", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn left_to_inner_by_rejection(&mut self, s: &mut Select) {"}], "audit_refs": ["R-REL-01", "G-06"], "lean": {"level": "partial", "refs": [{"file": "GuardedFilter.lean", "name": "where_left_eq_inner"}], "gap": "Lean covers one predicate shape: a nullable integer from the parent compared with '>' to a threshold. Rust accepts any predicate that its strict-function list (nullness) shows can never be TRUE on an all-NULL right row. That list has no per-function check (G-06)."}},
+        {"id": "VP-03.O9", "statement": "A join to a derived table grouped or DISTINCT on the compared columns reads as EXISTS (semi join), and LEFT JOIN ... WHERE d.m IS NULL reads as NOT EXISTS (anti join).", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical/join_rules.rs", "contains": "fn semi_or_anti("}], "audit_refs": ["R-REL-14", "R-REL-15", "U-04"], "lean": {"level": "partial", "refs": [{"file": "SemiJoin.lean", "name": "projectedInner_eq_exists"}, {"file": "SemiJoin.lean", "name": "unmatchedLeft_eq_notExists"}, {"file": "GroupUnique.lean", "name": "group_unique"}], "gap": "Single key only, with no types (Rust requires equal exact declared types), no ROLLUP or GROUPING SETS (#137), and no check that the tested column is the one the model's absent parent stands for."}},
+        {"id": "VP-03.O10", "statement": "The other relational rewrites keep the bag: inner-join flattening, merging derived tables, LIMIT projection, identity projection, EXISTS and empty subqueries, aggregates over no rows, GROUP BY and DISTINCT, set operations, UNION ALL pull-up and pruning.", "audit_refs": ["R-REL-04", "R-REL-05", "R-REL-06", "R-REL-07", "R-REL-08", "R-REL-09", "R-REL-10", "R-REL-11", "R-REL-12", "R-REL-13", "R-REL-16", "R-REL-17", "U-03"], "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn group_by_and_distinct(&mut self, s: &mut Select) {"}], "lean": {"level": "absent"}},
+        {"id": "VP-03.O12", "statement": "Each functional-dependency rewrite keeps the bag: dropping a determined GROUP BY or PARTITION BY column (reading it as MAX or ANY_VALUE), DISTINCT to GROUP BY over a determined column, and dropping DISTINCT when the closure reaches a unique key of every source. Each depends on the listed premises.", "source_anchors": [{"file": "crates/kumosql-prover/src/fd_rewrite.rs", "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"}], "lean": {"level": "absent"}},
+        {"id": "VP-03.O13", "statement": "When an FD rewrite applied, a pass of the nondeterminism and tie gate on the rewritten forms also certifies the original queries. Determinism of ROW_NUMBER, ANY_VALUE or an inner LIMIT judged through dependency closure transfers back to the originals.", "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {"}], "audit_refs": ["U-05", "U-06"], "lean": {"level": "absent"}},
+        {"id": "VP-03.O11", "statement": "Equal canonical text and AST imply the same result bag (the same sequence, up to ties, in ordered mode). This requires the canonical form not to merge semantically different queries, for example by case, quoting or renamed aliases.", "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "Table identity: a fact declared for one table can be applied to another table whose name ends with the same suffix, or differs only in letter case (F-02, open PR #172).",
+        "DISTINCT removal over a declared key has no type or collation guard (F-01: the join class is guarded since #130, the DISTINCT class is not).",
+        "A root ORDER BY ... LIMIT over a non-unique order is proven, with only a diagnostic about ties (F-05, X-05, G-07).",
+        "Output column types, exact case, nullability and collation are not compared (X-06).",
+        "Pipeline and exploratory facts arrive as unconditional premises (F-03, F-08). #89 adds an admission policy in front of the bridge, which this static reading did not re-audit.",
+        "Since #127 the gate that blocks nondeterminism can judge the FD-rewritten forms, not the originals. Only the fallback re-checks the originals (by inspection).",
+        "FD rewrite premises are conditional facts about data that the prover never reads. A dependency declared for the wrong scope or table makes the rewrite unsound (see VP-03.O2)."
+      ],
+      "lean_path_level": "partial",
+      "limits": "Partial means some join-rule obligations have a model lemma, not that the path is checked. Each partial lemma is about a list model, not GoogleSQL, and no Rust decision is bound to a Lean premise on this path."
+    },
+    {
+      "id": "VP-04",
+      "title": "Canonical forms match up to filters proven to keep the same rows",
+      "entry_points": ["equivalence::prove_equivalent and prove_statements (through OCC-EQ-SMT-MAP)", "smt::prove_equivalent_smt", "smt::prove_equivalent_smt_extended", "smt::prove_queries", "sqlsolver::prove_equivalent_with_backend (Backend::Auto or Algebraic; prove_equivalent_sqlsolver fixes Backend::Sqlsolver and reaches only VP-08)"],
+      "terminal_occurrences": ["OCC-SMT-STATIC", "OCC-EQ-SMT-MAP"],
+      "route_occurrences": ["OCC-SMT-PREDICATE", "OCC-SMT-PASS1-GATE", "OCC-SMT-PASS2-GATE", "OCC-SMT-STATIC-GATE"],
+      "inherits_obligations_of": ["VP-03"],
+      "route": "Same as VP-03 up to canonical forms, which differ. align_with_rows replaces every WHERE, HAVING, QUALIFY and outer-join ON slot, and every eligible select-list expression (SlotKind::Projection), with a placeholder, reads the schema's row conditions into each slot's facts, and requires the rest to be equal. Each differing filter pair must hold under filter_equivalent, first with no facts and then with declared NOT NULL and type facts without row axioms. Otherwise, and for every differing select-list pair, row_conditions::prove_pair must succeed using row conditions, the query's own WHERE and exact SAFE_DIVIDE.",
+      "method": "canonical + predicate solver",
+      "recorded_assumptions": "As VP-03, plus the fact texts used, the row-condition premises and notes from prove_pair, and NAN_ASSUMPTION whenever a pair differed.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "if let Some(alignment) = align_with_rows(&lc, &rc, schema) {"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "let plain = a.facts.without_row_axioms();"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "match filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()) {"},
+        {"file": "crates/kumosql-prover/src/smt.rs", "contains": "assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());"}
+      ],
+      "audit_refs": ["R-LOGIC-01", "R-LOGIC-02", "R-LOGIC-03", "R-LOGIC-04", "R-LOGIC-05"],
+      "obligations": [
+        {"id": "VP-04.O1", "statement": "Slot alignment is sound: once every filter slot and eligible select-list expression is a numbered placeholder and the rest is identical, each pair sits in the same position with the same row source, each ON slot pairs with an ON slot of the same join kind, and each projection slot with the same output column.", "audit_refs": ["R-LOGIC-05"], "lean": {"level": "absent"}},
+        {"id": "VP-04.O2", "statement": "filter_equivalent returning Holds means both predicates are TRUE on exactly the same rows under three-valued logic (FALSE and UNKNOWN both drop a row).", "source_anchors": [{"file": "crates/kumosql-prover/src/logic.rs", "contains": "pub fn filter_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {"}], "audit_refs": ["R-LOGIC-01", "R-LOGIC-02", "R-LOGIC-04"], "lean": {"level": "partial", "refs": [{"file": "NullTruth.lean", "name": "where_and"}, {"file": "NullTruth.lean", "name": "deMorgan_and"}, {"file": "NullTruth.lean", "name": "no_excluded_middle_pred"}, {"file": "GuardedFilter.lean", "name": "removeWeakerConjunct"}, {"file": "GuardedFilter.lean", "name": "subsumes_iff"}], "gap": "Lean covers the propositional three-valued connectives, WHERE over a conjunction, and implication between two '>' thresholds on one nullable integer. The solver also decides linear arithmetic, IN lists, cross-domain equality (#145), conditionals (#136), string ranks and dates. None of those is modeled, and the solver's own decision procedure is not checked."}},
+        {"id": "VP-04.O3", "statement": "Facts supplied to the solver (NOT NULL, integer, exact) hold for the slot's rows. In WHERE they come only from aliases that are not NULL-supplied.", "audit_refs": ["R-LOGIC-03"], "lean": {"level": "absent"}},
+        {"id": "VP-04.O5", "statement": "Row conditions (scope => predicate, read as TRUE or, with unknown_permitted, as not FALSE) hold on every row of their table that a proof shows in scope. With them and the query's own WHERE, a differing filter keeps the same rows, a differing select-list expression has the same value in every row that reaches it, and SAFE_DIVIDE equals division only when the divisor is never zero and both operands are INT64.", "source_anchors": [{"file": "crates/kumosql-prover/src/row_conditions.rs", "contains": "pub(crate) fn prove_pair("}, {"file": "crates/kumosql-prover/src/row_conditions.rs", "contains": "pub(crate) fn add_axioms("}], "lean": {"level": "absent"}},
+        {"id": "VP-04.O4", "statement": "No FLOAT64 operand is NaN, because the solver treats comparisons as a total order.", "audit_refs": ["X-03", "F-04"], "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "All VP-03 boundaries apply.",
+        "The NaN assumption is recorded on this path, but no test reads it (G-02).",
+        "Solver facts inherit the table-identity risk of declared facts (F-02).",
+        "Since #89 and #127, row conditions come from declared schema entries (for example admitted contracts). Declaring the TRUE reading for a check that permits UNKNOWN is unsound by the module's own account, and only check_sql can show it.",
+        "Select-list values are now compared slot by slot. A wrong projection alignment would equate different output columns (VP-04.O1)."
+      ],
+      "lean_path_level": "partial",
+      "limits": "Partial for the same reasons as VP-03. GuardedFilter's threshold lemma is also what Replay.lean uses for the certificate rule RemoveWeakerConjunct, which is not this path."
+    },
+    {
+      "id": "VP-05",
+      "title": "CREATE TABLE AS, CREATE VIEW or INSERT ... SELECT with equal headers and an equivalent query",
+      "entry_points": ["equivalence::prove_statements"],
+      "terminal_occurrences": ["OCC-EQ-HEADER-PASS"],
+      "composes": ["VP-01", "VP-02", "VP-03", "VP-04"],
+      "route": "statement_pair: when neither statement is a bare query and header() extracts a query from both, the headers (each statement with its query replaced by SELECT 1) must be equal. The inner query verdict is returned as is, and a success only gets a longer reason.",
+      "method": "inherited from the inner path",
+      "recorded_assumptions": "Those of the inner path. Nothing is added for the header.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "fn header(statement: &Statement) -> Option<(Statement, Query)> {"},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"both statements write the same object with the same options; {}\""}
+      ],
+      "obligations": [
+        {"id": "VP-05.O1", "statement": "Equal headers plus queries with equal result bags give equal effects: the same rows written to the same object with the same options. For CREATE VIEW, the stored definitions stay equivalent on every later database.", "lean": {"level": "absent"}},
+        {"id": "VP-05.O2", "statement": "The written object's schema matches. CREATE TABLE AS and INSERT by position depend on output column types, and on names when compare_names is false, which the inner path does not certify (X-06).", "audit_refs": ["X-06"], "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "Output types are not compared outside VP-02. A CREATE TABLE AS that differs only in a column's type could be proven equivalent (by inspection, not run).",
+        "With compare_names=false (not the default), CREATE TABLE AS pairs with different column names rest on the inner proof alone."
+      ],
+      "lean_path_level": "absent",
+      "limits": "The level describes the composition step only. The inner path's own level applies in addition."
+    },
+    {
+      "id": "VP-06",
+      "title": "Identical statements that are not queries the prover reads",
+      "entry_points": ["equivalence::prove_statements"],
+      "terminal_occurrences": ["OCC-EQ-IDENTICAL-STATEMENT"],
+      "route": "statement_pair: not both queries, and header() returns None for at least one (for example INSERT ... VALUES, UPDATE, DELETE, MERGE, DECLARE, SET, CALL, DDL without a query). If the parsed statements are equal (l == r), the pair is proven.",
+      "method": "identical",
+      "recorded_assumptions": "None.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "InsertSource::Values(_) => return None,"},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let mut out = EquivalenceResult::unknown(\"the statements are identical\");"}
+      ],
+      "obligations": [
+        {"id": "VP-06.O1", "statement": "Identical statements have identical effects on identical states. This requires the statement to be deterministic, but no nondeterminism gate runs on this path (contrast R-GATE-04 on the query paths).", "audit_refs": ["R-GATE-04"], "lean": {"level": "absent"}},
+        {"id": "VP-06.O2", "statement": "When the statements contain masked SQLX expressions, equal sentinels compile to equal SQL. VP-01 records this as an assumption. This path records nothing.", "audit_refs": ["R-GATE-01"], "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "By inspection, not run: two identical volatile statements (for example UPDATE t SET x = RAND()) are proven with no assumption, although two identical volatile queries are refused by the gate.",
+        "By inspection, not run: identical non-query statements in a masked SQLX script are proven without the 'masked Dataform expression' assumption that VP-01 records."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Syntactic equality of the parsed AST only."
+    },
+    {
+      "id": "VP-07",
+      "title": "Scripts proven statement by statement",
+      "entry_points": ["equivalence::prove_statements (two or more statements)"],
+      "terminal_occurrences": ["OCC-EQ-SCRIPT"],
+      "route_occurrences": ["OCC-EQ-SCRIPT-EACH"],
+      "composes": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06"],
+      "route": "For SQLX, the config, js and pre/post blocks must be equal as trimmed text. The scripts must have the same number of statements. Every pair, in order, must be proven by statement_pair. Assumptions and diagnostics are combined and deduplicated. A one-statement script returns statement_pair's result directly and does not use this path.",
+      "method": "statement by statement",
+      "recorded_assumptions": "The deduplicated union of the per-statement assumptions.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"the SQLX files differ outside their SQL (config, js, pre/post operations)\""},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "out.proof_method = Some(\"statement by statement\".into());"}
+      ],
+      "obligations": [
+        {"id": "VP-07.O1", "statement": "Pairwise equivalence in order gives script equivalence: by induction, each pair starts from the same state when every earlier pair had the same effect.", "lean": {"level": "absent"}},
+        {"id": "VP-07.O2", "statement": "The declared facts each statement's proof uses still hold in the state that earlier statements of the same script produced. Every statement is proved against the same ProveOptions schema.", "audit_refs": ["F-03"], "lean": {"level": "absent"}},
+        {"id": "VP-07.O3", "statement": "Equal SQLX non-SQL blocks give equal compiled behavior.", "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "A statement that changes a table can invalidate a unique key or NOT NULL fact that a later statement's proof uses. The composition does not check this.",
+        "Statement results (bare SELECTs in a script) are compared as bags. Which result a caller observes is not modeled."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Composition step only. Each statement's own path level applies in addition."
+    },
+    {
+      "id": "VP-08",
+      "title": "SQLSolver answers EQ (external, opt-in)",
+      "entry_points": ["sqlsolver::prove_equivalent_sqlsolver", "sqlsolver::prove_equivalent_with_backend (Backend::Sqlsolver, or Backend::Auto after the native prover returns Unknown or a conditional result)"],
+      "terminal_occurrences": ["OCC-SQLSOLVER-EQ"],
+      "route_occurrences": ["OCC-SQLSOLVER-AUTO-GATE"],
+      "route": "Backend::Sqlsolver runs external_input_refusal (check_inputs, downgraded to Unknown). Backend::Auto runs the native prover first, with conditional off (including the FD rewrite of VP-03), and continues only when fallback is allowed, which since #127 also requires the original queries to pass check_inputs. Then come translation to Calcite SQL and DDL, three SQLSolver runs (the pair and two always-empty controls), controls that must not be EQ, and EQ on the pair. Returns SmtStatus, never EquivalenceStatus, and no prove_equivalent route reaches it.",
+      "method": "sqlsolver",
+      "recorded_assumptions": "SQLSOLVER_ASSUMPTIONS (bag semantics with the declared schema; untyped columns treated as INT; runtime errors not modeled). The check_inputs assumptions are not carried.",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/sqlsolver.rs", "contains": "pub fn prove_equivalent_with_backend("},
+        {"file": "crates/kumosql-prover/src/sqlsolver.rs", "contains": "if left_control == \"EQ\" || right_control == \"EQ\" {"},
+        {"file": "crates/kumosql-prover/src/sqlsolver.rs", "contains": "pub const SQLSOLVER_ASSUMPTIONS: [&str; 3] = ["}
+      ],
+      "audit_refs": ["R-BACK-01", "R-BACK-02", "F-10", "F-13"],
+      "obligations": [
+        {"id": "VP-08.O1", "statement": "The translation to Calcite SQL keeps BigQuery bag semantics for everything it does not refuse.", "lean": {"level": "absent"}},
+        {"id": "VP-08.O2", "statement": "SQLSolver is sound for bag equivalence on that input, and the empty-wrapper controls detect inputs it cannot read.", "lean": {"level": "absent"}},
+        {"id": "VP-08.O3", "statement": "Untyped columns can be treated as INT without changing the verdict.", "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "Trusts an external Java program and its bundled Z3, installed by the caller.",
+        "NaN, collation, ignore_row_order and compare_names are not inputs (F-10).",
+        "The tie, routine and stable-call assumptions from check_inputs are not carried into the result's assumption list (by inspection)."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Library-only. The CLI command named in the module docs does not exist (F-13)."
+    },
+    {
+      "id": "VP-09",
+      "title": "Z3 proves the narrow single-SELECT fragment (external, opt-in)",
+      "entry_points": ["z3::prove_equivalent_z3", "sqlsolver::prove_equivalent_with_backend (Backend::Z3)"],
+      "terminal_occurrences": ["OCC-Z3-PROVEN"],
+      "route_occurrences": ["OCC-Z3-PARSE-UNSAT", "OCC-Z3-CONTROL", "OCC-Z3-ROWS-UNSAT"],
+      "route": "Locate z3, refuse SQLX, parse, run external_input_refusal, encode into SMT-LIB. The domain check must be sat and the control unsat. No check may answer unknown, the lazy-overflow and error checks must not be sat, and the rows check must be unsat.",
+      "method": "z3",
+      "recorded_assumptions": "The encoding's Z3_ASSUMPTION_* constants (errors, strings, no schema, bag).",
+      "source_anchors": [
+        {"file": "crates/kumosql-prover/src/z3.rs", "contains": "pub fn prove_equivalent_z3("},
+        {"file": "crates/kumosql-prover/src/z3.rs", "contains": "if let Some(result) = crate::smt::external_input_refusal(&left, &right, prover_schema.as_ref())"},
+        {"file": "crates/kumosql-prover/src/z3.rs", "contains": "if verdict_of(Check::Errors) == Some(Verdict::Sat) {"}
+      ],
+      "audit_refs": ["R-BACK-03", "F-10"],
+      "obligations": [
+        {"id": "VP-09.O1", "statement": "The SMT-LIB encoding is faithful for the fragment: three-valued logic as (is-null, value) pairs, INT64 overflow checks, and opaque sorts for untyped columns.", "lean": {"level": "absent"}},
+        {"id": "VP-09.O2", "statement": "Keeping every row combination alike and computing the same output row implies bag equality for the same FROM tables in the same order.", "lean": {"level": "absent"}},
+        {"id": "VP-09.O3", "statement": "Z3's unsat answers are correct, and the sanity controls detect a broken run.", "lean": {"level": "absent"}}
+      ],
+      "high_risk_boundaries": [
+        "Z3_ASSUMPTION_STRINGS asserts that no column carries a COLLATE, which the schema cannot express (F-10).",
+        "Trusts the caller's z3 executable."
+      ],
+      "lean_path_level": "absent",
+      "limits": "Library-only."
+    }
+  ],
+  "exclusions": [
+    {"id": "EX-CONDITIONAL", "surface": "SmtStatus::ProvenConditionally", "occurrences": ["OCC-SMT-CONDITIONAL-GATE", "OCC-SMT-CONDITIONAL", "OCC-EQ-CONDITIONAL-DOWNGRADE", "OCC-EQ-CONDITIONAL-REASON", "OCC-SMT-FALLBACK-ALLOWED"], "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "SmtStatus::ProvenConditionally | SmtStatus::Unknown => EquivalenceStatus::Unknown"}], "reason": "Never counted as proven. prove_parsed maps it to Unknown and clears the assumptions (F-06). The public SMT entries (smt::prove_queries, prove_equivalent_smt, prove_equivalent_smt_extended) return it as is, and SmtEquivalenceResult::proven() is false for it. If the mapping changed to Proven, the changed line would be reported as unclassified (T-SUCCESS)."},
+    {"id": "EX-DECISION-HOLDS", "surface": "logic::Decision::Holds (and logic::filter_equivalent and implies as public APIs)", "occurrences": ["OCC-LOGIC-DECISION-VARIANT"], "source_anchors": [{"file": "crates/kumosql-prover/src/logic.rs", "contains": "pub fn filter_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {"}], "reason": "A predicate-level answer (two filters keep the same rows), not a query verdict. Its spelling Decision::Holds is an excluded spelling with a pinned count (scan.excluded_spellings XS-DECISION-HOLDS). Where it drives a verdict, inside static_proof_with, the route-function digest and obligation VP-04.O2 cover it."},
+    {"id": "EX-ORACLE", "surface": "Oracle agreement in consult_oracle", "occurrences": ["OCC-EQ-ORACLE-AGREES"], "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "(evidence, not proof)"}], "reason": "Agreement only adds a diagnostic. Only disagreement changes the status, to NotEquivalent."},
+    {"id": "EX-SYNTHETIC", "surface": "synthetic::check_result_equivalence(_with_runner) returning ResultEquivalenceStatus::Equivalent", "occurrences": ["OCC-SYN-AGREES"], "source_anchors": [{"file": "crates/kumosql-prover/src/synthetic.rs", "contains": "agreement is evidence, not proof"}], "reason": "Agreement on synthetic datasets. A separate public type that is not an equivalence proof."},
+    {"id": "EX-CONTAINMENT", "surface": "containment::check_containment(_with) returning ContainmentStatus::Contained", "occurrences": ["OCC-CONT-CONTAINED", "OCC-CONT-FROM-EQUAL"], "source_anchors": [{"file": "crates/kumosql-prover/src/containment.rs", "contains": "let eq = prove_queries(&n, &b, opts);"}], "reason": "A different relation (bag or set containment). Its 'equal' method consumes an SmtStatus::Proven from VP-02 to VP-04, so a defect on those paths reaches containment too. That dependency is not inventoried as a path."},
+    {"id": "EX-DIFFERENCE-SURFACE", "surface": "difference_surface::find_difference_surface returning None", "occurrences": ["OCC-DIFF-NO-SURFACE", "OCC-DIFF-JOIN-SURFACE"], "source_anchors": [{"file": "crates/kumosql-prover/src/difference_surface.rs", "contains": "if static_proof(&l, &r, smt.schema, &smt).proven {"}], "reason": "Uses StaticProof success (VP-03 and VP-04 without check_inputs or settle_deadline) to report 'no difference surface'. This is not an equivalence verdict and carries no assumption list (F-04)."},
+    {"id": "EX-CERTIFICATE", "surface": "certificate::record and certificate::replay returning Ok", "source_anchors": [{"file": "crates/kumosql-prover/src/plan/certificate.rs", "contains": "successfully evaluated queries. Not a production substitution verdict."}, {"file": "crates/kumosql-prover/src/plan/certificate.rs", "contains": "pub fn replay("}], "lean_refs": [{"file": "Replay.lean", "name": "check_sound"}], "reason": "The module documents itself as not a production verdict. prove_equivalent never calls it. Replay.lean check_sound partially corresponds to this excluded surface, for the two synthetic #171 fixtures, behind a Python adapter trust boundary. It gives no credit to VP-01 to VP-09. Not token-detected: it returns Result<(), ReplayError>."},
+    {"id": "EX-REWRITE-APIS", "surface": "fd_rewrite::simplify_query and simplify_sql, lift_subqueries::lift_subqueries", "source_anchors": [{"file": "crates/kumosql-prover/src/fd_rewrite.rs", "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"}, {"file": "crates/kumosql-prover/src/lift_subqueries.rs", "contains": "pub fn lift_subqueries(sql: &str) -> LiftResult {"}], "reason": "Public rewrites that return SQL meant to be equivalent, with premises, but no verdict. simplify_query also runs inside VP-03 and VP-04, where its obligation is VP-03.O12. Not token-detected."},
+    {"id": "EX-VERIFIER-SQL", "surface": "equivalence::build_bag_verifier_sql", "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {"}], "reason": "SQL text for the caller to run in their own project. Not evidence and not a verdict."}
+  ]
+}
