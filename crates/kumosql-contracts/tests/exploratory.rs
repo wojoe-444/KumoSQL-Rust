@@ -50,15 +50,20 @@ fn set_of(contract: Contract) -> ContractSet {
     set
 }
 
-/// The set with the caller vouching for every manifest-style claim in it: the warehouse really
-/// enforces what the contracts say it enforces, and every recorded passing check was produced by
-/// the caller's own job no later than `NOW`. A manifest's own words never do this: without it
-/// enforcement and passing checks stay claims, which the negative tests below keep pinned.
-fn vouched(mut set: ContractSet) -> ContractSet {
+/// A manifest's own "enforced" and "passed" are claims. The caller vouches for the enforcement
+/// of exactly the contract labelled `label`, and of nothing else in the set.
+fn vouch_enforcement(mut set: ContractSet, label: &str) -> ContractSet {
+    set.authorize(Authorization::none().trust_enforcement(Target::label(label)))
+        .unwrap();
+    set
+}
+
+/// As [`vouch_enforcement`], for the recorded check of the contract labelled `label`, produced
+/// no later than `NOW`.
+fn vouch_check(mut set: ContractSet, label: &str) -> ContractSet {
     set.authorize(
         Authorization::none()
-            .trust_enforcement(Target::all())
-            .trust_observations(Target::all(), Timestamp::from_unix_seconds(NOW)),
+            .trust_observations(Target::label(label), Timestamp::from_unix_seconds(NOW)),
     )
     .unwrap();
     set
@@ -132,12 +137,13 @@ fn an_existing_schema_is_left_exactly_as_it_was() {
 
 #[test]
 fn an_enforced_fact_is_not_written_under_exploratory_either() {
-    // the exploratory policy authorizes nothing, whatever the evidence behind a fact, even
-    // enforcement the caller vouched for
-    let set = vouched(set_of(
+    // the exploratory policy authorizes nothing, whatever the evidence behind a fact
+    let claimed = set_of(
         Contract::warehouse_enforced(Fact::not_null("orders", "region").build().unwrap())
             .label("enforced"),
-    ));
+    );
+    // the caller vouches for the enforcement: the evidence is as strong as it gets
+    let set = vouch_enforcement(claimed.clone(), "enforced");
     let b = bridge(&set, SelectionPolicy::exploratory());
     assert_eq!(b.converted().len(), 1);
     assert_eq!(b.converted()[0].support, Support::Enforced);
@@ -157,6 +163,10 @@ fn an_enforced_fact_is_not_written_under_exploratory_either() {
         .unwrap()
         .not_null
         .contains(&"region".to_owned()));
+    // the manifest's own claim, without the caller's vouching, is not enough even under strict
+    let (schema, report) = bridge(&claimed, SelectionPolicy::strict()).to_schema();
+    assert!(schema.is_empty(), "{schema:?}");
+    assert!(report.applied.is_empty());
 }
 
 #[test]
@@ -207,30 +217,19 @@ fn carried_facts_are_not_authorized() {
     );
     assert_eq!(declared.carried().len(), 1);
     assert!(!declared.carried()[0].authorized);
-    // an enforced scoped fact under strict is authorized
-    // when the caller vouches for the enforcement
-    let enforced = bridge(
-        &vouched(set_of(
-            Contract::warehouse_enforced(scoped()).label("scoped pk"),
-        )),
-        SelectionPolicy::strict(),
-    );
+    // an enforced scoped fact under strict is authorized once the caller vouches for it ...
+    let claimed = set_of(Contract::warehouse_enforced(scoped()).label("scoped pk"));
+    let vouched = vouch_enforcement(claimed.clone(), "scoped pk");
+    let enforced = bridge(&vouched, SelectionPolicy::strict());
     assert_eq!(enforced.carried().len(), 1);
     assert!(enforced.carried()[0].authorized);
-    // ... but not under exploratory
-    let enforced = bridge(
-        &vouched(set_of(
-            Contract::warehouse_enforced(scoped()).label("scoped pk"),
-        )),
-        SelectionPolicy::exploratory(),
-    );
+    // ... not on the manifest's word alone
+    let unvouched = bridge(&claimed, SelectionPolicy::strict());
+    assert!(unvouched.carried().is_empty());
+    assert_eq!(unvouched.excluded().len(), 1);
+    // ... and not under exploratory, vouched for or not
+    let enforced = bridge(&vouched, SelectionPolicy::exploratory());
     assert!(!enforced.carried()[0].authorized);
-    // ... and not when the manifest's own `enforced` is the only word for it
-    let claimed = bridge(
-        &set_of(Contract::warehouse_enforced(scoped()).label("scoped pk")),
-        SelectionPolicy::strict(),
-    );
-    assert!(claimed.carried().iter().all(|c| !c.authorized));
 }
 
 #[test]
@@ -274,13 +273,17 @@ fn contractual_keeps_its_conditional_assumption_notes() {
 
 #[test]
 fn strict_verified_and_enforced_are_unconditional_positive_controls() {
-    // verified by a fresh, applicable, non-vacuous check
-    let verified = vouched(set_of(
+    // verified by a fresh, applicable, non-vacuous check that the caller vouches for
+    let claimed = set_of(
         Contract::declared(unique_id()).label("checked").observed(
             Observation::passed(unique_id().id(), Timestamp::from_unix_seconds(NOW - 60))
                 .with_population(Population::NonEmpty),
         ),
-    ));
+    );
+    // control: the manifest's own "passed" is a claim, so nothing is unconditional without it
+    let unvouched = bridge(&claimed, SelectionPolicy::strict());
+    assert!(unvouched.converted().is_empty() && !proven(&unvouched.to_schema().0));
+    let verified = vouch_check(claimed, "checked");
     let b = bridge(&verified, SelectionPolicy::strict());
     assert!(b.converted()[0].unconditional());
     assert!(b.converted()[0].authorized);
@@ -289,9 +292,10 @@ fn strict_verified_and_enforced_are_unconditional_positive_controls() {
     assert!(b.notes(&report).assumptions.is_empty());
 
     // enforced by the warehouse, as the caller vouches
-    let enforced = vouched(set_of(
-        Contract::warehouse_enforced(unique_id()).label("pk"),
-    ));
+    let claimed = set_of(Contract::warehouse_enforced(unique_id()).label("pk"));
+    let unvouched = bridge(&claimed, SelectionPolicy::strict());
+    assert!(unvouched.converted().is_empty() && !proven(&unvouched.to_schema().0));
+    let enforced = vouch_enforcement(claimed, "pk");
     let b = bridge(&enforced, SelectionPolicy::strict());
     assert!(b.converted()[0].unconditional());
     let (schema, report) = b.to_schema();
@@ -300,41 +304,17 @@ fn strict_verified_and_enforced_are_unconditional_positive_controls() {
 }
 
 #[test]
-fn strict_never_trusts_a_manifests_own_enforcement_or_passing_check() {
-    // negative control for the positive one above: the same contracts without the caller's
-    // authorization are claims, so strict applies nothing unconditional and the DISTINCT stays
-    let unvouched = [
+fn the_snapshot_policy_still_applies_what_it_verified() {
+    let verified = vouch_check(
         set_of(
             Contract::declared(unique_id()).label("checked").observed(
                 Observation::passed(unique_id().id(), Timestamp::from_unix_seconds(NOW - 60))
+                    .on_snapshot("s1")
                     .with_population(Population::NonEmpty),
             ),
         ),
-        set_of(Contract::warehouse_enforced(unique_id()).label("pk")),
-    ];
-    for set in &unvouched {
-        let b = bridge(set, SelectionPolicy::strict());
-        assert!(
-            b.converted().iter().all(|c| !c.unconditional()),
-            "{:?}",
-            b.converted()
-        );
-        assert!(
-            !proven(&b.to_schema().0),
-            "an unauthorized claim must not prove"
-        );
-    }
-}
-
-#[test]
-fn the_snapshot_policy_still_applies_what_it_verified() {
-    let verified = vouched(set_of(
-        Contract::declared(unique_id()).label("checked").observed(
-            Observation::passed(unique_id().id(), Timestamp::from_unix_seconds(NOW - 60))
-                .on_snapshot("s1")
-                .with_population(Population::NonEmpty),
-        ),
-    ));
+        "checked",
+    );
     let b = ProverBridge::build(
         verified.graph(),
         verified.evidence(),
