@@ -1204,11 +1204,6 @@ fn build(
     finish(project, options)
 }
 
-/// Quoted strings and comments in valid SQL can contain literal `${...}`.
-pub(crate) fn is_inline_sqlx(text: &str) -> bool {
-    kumosql_sql::sqlx::looks_like_sqlx(text) && kumosql_sql::parse_statements(text).is_err()
-}
-
 /// Use table keys directly. There are no file names, settings or project discovery rules.
 pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) -> Pipeline {
     enum Input<'a> {
@@ -1221,7 +1216,7 @@ pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) ->
         let name = name.as_ref();
         let text = text.as_ref();
         let target = Target::from_key(name);
-        if is_inline_sqlx(text) {
+        if crate::lineage_input::is_sqlx(text) {
             if let Some(asset) = project.sqlx_asset(name, target, text) {
                 pending.push(Input::Sqlx(Box::new(asset)));
             }
