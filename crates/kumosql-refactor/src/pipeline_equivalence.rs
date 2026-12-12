@@ -55,7 +55,9 @@ pub struct PipelineResult {
     pub timed_out: bool,
     /// Contract facts ([`ProveModelsOptions::contracts`]) that did not reach the prover as schema
     /// facts, each with the reason: not admitted under the policy, admitted but not expressible
-    /// in a schema, or not applicable to this project. Empty without contracts.
+    /// in a schema, or not applicable to this project. Also the config facts of models that were
+    /// not used (a merge key, the assertions of a disabled model, assertions a strict or snapshot
+    /// policy does not admit; see [`model_proof_facts`]), with or without contracts.
     pub excluded_contracts: Vec<String>,
 }
 
@@ -184,9 +186,248 @@ pub fn resolve_model(pipeline: &Pipeline, name: &str) -> Result<String, String> 
     Err(format!("{wanted} is not a model of the loaded project"))
 }
 
+/// What a model's own config lets a proof rest on, and what it does not.
+///
+/// [`Model::unique_keys`] mixes two different things: the merge `uniqueKey` of an incremental
+/// table (how Dataform matches rows when it merges; nothing checks it) and the keys of the
+/// model's `assertions` (which Dataform runs as checks). Only the second is a claim about the
+/// stored rows, so only it is a premise. A model Dataform does not run (`disabled`), or whose
+/// `disabled` is computed and so unknown, has no live assertions either.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelProofFacts {
+    /// `assertions: {nonNull}` columns a proof may use (lower case).
+    pub non_null: Vec<String>,
+    /// Keys of `assertions: {uniqueKey, uniqueKeys}` (or the assertions Dataform generated for
+    /// them) a proof may use. `NULL` keys count as equal, as the schema's unique key and the
+    /// generated `GROUP BY` check both read them.
+    pub unique_keys: Vec<Vec<String>>,
+    /// Config facts left out, each with the reason. Empty when nothing was withheld.
+    pub withheld: Vec<String>,
+}
+
+/// Whether Dataform runs a model: its own `disabled`, read from the `.sqlx` config when that is
+/// computed (a project variable or a call).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Live,
+    Disabled,
+    /// `disabled` is computed, so whether the model runs is not known.
+    Unknown,
+}
+
+/// The config block of a `.sqlx` model, read again from its file text. `None` when the model did
+/// not come from a `.sqlx` file (a `.js` action or a compiled graph keeps no config text).
+fn sqlx_config(model: &Model) -> Option<kumosql_sql::SqlxConfig> {
+    use kumosql_sql::sqlx::SqlxSectionKind;
+    let sections = kumosql_sql::split_sqlx_sections(&model.raw_text).ok()?;
+    let block = sections
+        .iter()
+        .find(|s| s.kind == SqlxSectionKind::Config)?;
+    kumosql_sql::parse_sqlx_config(&block.text).ok()
+}
+
+fn standing(model: &Model) -> Standing {
+    if model.disabled {
+        Standing::Disabled
+    } else if sqlx_config(model).is_some_and(|c| c.computed.iter().any(|k| k == "disabled")) {
+        Standing::Unknown
+    } else {
+        Standing::Live
+    }
+}
+
+fn same_columns(a: &[String], b: &[String]) -> bool {
+    let set = |k: &[String]| -> BTreeSet<String> { k.iter().map(|c| c.to_lowercase()).collect() };
+    set(a) == set(b)
+}
+
+/// Why the pipeline's own facts (a model's Dataform assertions; for `compare_queries` also the
+/// grains and schema-snapshot columns of the project) may not be given to the prover next to
+/// `contracts`, or `None` when they may. Without a bridge nobody chose a policy and they are used
+/// (as before).
+///
+/// Only the contractual policy admits them, as the declared and asserted facts it is for. The
+/// strict and snapshot policies admit only enforced or freshly verified facts, and a Dataform
+/// assertion or a declared grain is a claim whose last result is not read here, so using it would
+/// bypass the policy. The exploratory policy never authorizes a proof (`ProverBridge::apply`
+/// writes nothing under it), so a legacy fact must not authorize one either: it would turn a
+/// suggestion into an ordinary unique key. This is an allow list: a policy added later is denied
+/// until someone decides what it authorizes.
+pub fn assertions_denied(contracts: Option<&kumosql_contracts::ProverBridge>) -> Option<String> {
+    let name = policy_name(contracts?);
+    match name.as_str() {
+        "contractual" => None,
+        "exploratory" => Some(
+            "the exploratory policy never authorizes a proof, so no fact of the project is written to the prover's schema under it"
+                .to_owned(),
+        ),
+        other => Some(format!(
+            "the {other} policy admits only enforced or verified facts, and a Dataform assertion or a declared grain is neither (its last result is not read)"
+        )),
+    }
+}
+
+/// The bridge's policy kind in lower case (`strict`, `contractual`, `snapshot`, `exploratory`).
+pub fn policy_name(bridge: &kumosql_contracts::ProverBridge) -> String {
+    format!("{:?}", bridge.policy().kind).to_lowercase()
+}
+
+/// The facts of `model`'s config a proof may use. `denied` is [`assertions_denied`]'s answer.
+pub fn model_proof_facts(model: &Model, denied: Option<&str>) -> ModelProofFacts {
+    let mut out = ModelProofFacts::default();
+    if model.non_null.is_empty() && model.unique_keys.is_empty() {
+        return out;
+    }
+    let name = model.key();
+    let holds =
+        |what: String, reason: &str| format!("{what} of model {name} was not used: {reason}");
+    let label = |key: &[String]| format!("uniqueKey ({})", key.join(", "));
+    match standing(model) {
+        Standing::Disabled => {
+            let reason = "the model is disabled, so Dataform runs neither it nor its assertions";
+            for c in &model.non_null {
+                out.withheld.push(holds(format!("nonNull ({c})"), reason));
+            }
+            for k in &model.unique_keys {
+                out.withheld.push(holds(label(k), reason));
+            }
+            return out;
+        }
+        Standing::Unknown => {
+            let reason =
+                "its `disabled` is computed, so whether Dataform runs its assertions is not known";
+            for c in &model.non_null {
+                out.withheld.push(holds(format!("nonNull ({c})"), reason));
+            }
+            for k in &model.unique_keys {
+                out.withheld.push(holds(label(k), reason));
+            }
+            return out;
+        }
+        Standing::Live => {}
+    }
+    // a `.sqlx` model's config is read again: a key beyond its `assertions` is its merge key. A
+    // compiled graph or `.js` action keeps no config text; on a table or view (which has no merge
+    // key) a key beyond its `assertions` is an assertion Dataform generated
+    let config_readable = sqlx_config(model).is_some();
+    let merge_key_possible = matches!(model.kind, ModelKind::Incremental | ModelKind::Unknown);
+    for key in &model.unique_keys {
+        let asserted = model
+            .assertion_unique_keys
+            .iter()
+            .any(|a| same_columns(a, key));
+        let key: Vec<String> = key.iter().map(|c| c.to_lowercase()).collect();
+        let merge_only = if asserted {
+            None
+        } else if config_readable {
+            Some("it is the merge key of an incremental table, which Dataform uses to match rows and never checks")
+        } else if merge_key_possible {
+            Some("it could be the merge key of an incremental table (which Dataform never checks) or a generated assertion, and the loaded project does not say which")
+        } else {
+            None
+        };
+        match (merge_only, denied) {
+            (Some(reason), _) => out.withheld.push(holds(label(&key), reason)),
+            (None, Some(why)) => out.withheld.push(holds(label(&key), why)),
+            (None, None) => {
+                if !out.unique_keys.contains(&key) {
+                    out.unique_keys.push(key);
+                }
+            }
+        }
+    }
+    for column in &model.non_null {
+        match denied {
+            Some(why) => out.withheld.push(holds(format!("nonNull ({column})"), why)),
+            None => {
+                let column = column.to_lowercase();
+                if !out.non_null.contains(&column) {
+                    out.non_null.push(column);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A copy of `pipeline` whose models hold only the config facts a proof may use
+/// ([`model_proof_facts`]), with the reason each other one was left out, or `None` when nothing
+/// changes. A consumer that reads `Model::unique_keys` through an analysis that cannot tell a
+/// merge key from an assertion (grains, for one) is handed this copy for proofs; the loaded
+/// pipeline keeps the merge keys for every other use. Assertion actions that are disabled, whose
+/// `disabled` is computed, or that `denied` rules out are marked disabled in the copy, which is
+/// how the analysis skips them.
+pub fn proof_pipeline(
+    pipeline: &Pipeline,
+    denied: Option<&str>,
+) -> Option<(Pipeline, Vec<String>)> {
+    let mut view = pipeline.clone();
+    let mut withheld: Vec<String> = Vec::new();
+    let mut changed = false;
+    let mut assertion_actions_skipped = false;
+    for (key, model) in view.models.iter_mut() {
+        if model.kind == ModelKind::Assertion {
+            let standing = standing(model);
+            if standing == Standing::Unknown {
+                withheld.push(format!(
+                    "assertion action {key} was not used: its `disabled` is computed, so whether Dataform runs it is not known"
+                ));
+            }
+            if (denied.is_some() || standing != Standing::Live) && !model.disabled {
+                assertion_actions_skipped |= standing == Standing::Live;
+                model.disabled = true;
+                changed = true;
+            }
+            continue;
+        }
+        let facts = model_proof_facts(model, denied);
+        if !facts.withheld.is_empty() {
+            changed = true;
+            withheld.extend(facts.withheld);
+        }
+        model.non_null = facts.non_null;
+        model.assertion_unique_keys = facts.unique_keys.clone();
+        model.unique_keys = facts.unique_keys;
+    }
+    if assertion_actions_skipped {
+        if let Some(why) = denied {
+            withheld.push(format!(
+                "the assertion actions of the project were not used: {why}"
+            ));
+        }
+    }
+    if !changed {
+        return None;
+    }
+    view.invalidate();
+    Some((view, withheld))
+}
+
 /// The prover facts a pipeline declares: source columns and types, model output columns, and the
 /// NOT NULL columns and unique keys of assertions and declarations.
+///
+/// A model's merge `uniqueKey` and the assertions of a disabled model are not facts
+/// ([`model_proof_facts`]).
 pub fn prover_schema(pipeline: &Pipeline) -> ProverSchema {
+    prover_schema_checked(pipeline, None).0
+}
+
+/// What [`prover_schema_checked`] did with the models' config facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigFacts {
+    /// How many NOT NULL columns and unique keys of models' assertions were written.
+    pub used: usize,
+    /// The config facts left out, each with the reason.
+    pub withheld: Vec<String>,
+}
+
+/// [`prover_schema`], with the policy's say on the models' assertion facts (`denied` is
+/// [`assertions_denied`]'s answer), and what was used and left out.
+pub fn prover_schema_checked(
+    pipeline: &Pipeline,
+    denied: Option<&str>,
+) -> (ProverSchema, ConfigFacts) {
+    let mut config = ConfigFacts::default();
     let mut schema = ProverSchema::new();
     for (key, columns) in &pipeline.source_schema {
         let table = TableSchema::new(columns.keys().map(|c| c.to_lowercase())).with_types(
@@ -207,30 +448,63 @@ pub fn prover_schema(pipeline: &Pipeline) -> ProverSchema {
     for (key, model) in &pipeline.models {
         let columns = pipeline.output_columns(key);
         let mut table = TableSchema::new(columns.iter().map(|c| c.to_lowercase()));
-        table = table.with_not_null(model.non_null.iter().map(|c| c.to_lowercase()));
-        for k in &model.unique_keys {
-            table = table.with_unique_key(k.iter().map(|c| c.to_lowercase()));
+        let facts = model_proof_facts(model, denied);
+        config.withheld.extend(facts.withheld);
+        config.used += facts.non_null.len() + facts.unique_keys.len();
+        table = table.with_not_null(facts.non_null);
+        for k in facts.unique_keys {
+            table = table.with_unique_key(k);
         }
         if !table.columns.is_empty() || !table.unique_keys.is_empty() || !table.not_null.is_empty()
         {
             schema.add_table(key, table);
         }
     }
-    schema
+    (schema, config)
 }
 
 /// [`prover_schema`] plus the facts of `contracts` that the bridge's policy admitted and a schema
 /// can state exactly (`not_null`, `unique_keys`, `foreign_keys`), written by
 /// [`kumosql_contracts::ProverBridge::apply`]. The report says what was written and what could
-/// not be; [`kumosql_contracts::ProverBridge::notes`] turns it into proof text. The pipeline's
-/// own facts are unchanged and are not subject to the bridge's policy.
+/// not be; [`pipeline_contract_notes`] turns it into proof text. The models' own assertions
+/// follow the bridge's policy ([`assertions_denied`]): under the strict and snapshot policies
+/// they are not written.
 pub fn prover_schema_with_contracts(
     pipeline: &Pipeline,
     contracts: &kumosql_contracts::ProverBridge,
 ) -> (ProverSchema, kumosql_contracts::ApplyReport) {
-    let mut schema = prover_schema(pipeline);
+    let denied = assertions_denied(Some(contracts));
+    let (mut schema, _) = prover_schema_checked(pipeline, denied.as_deref());
     let report = contracts.apply(&mut schema);
     (schema, report)
+}
+
+/// The text a proof carries about the contract facts it may rest on: the bridge's own notes (the
+/// exact residual assumptions and exclusions), plus one line for each written fact that was
+/// admitted only as the product of a derivation, since nothing here validates the derivation
+/// rule (admission checks a derivation's premises, not its logic). The model config facts
+/// [`prover_schema_checked`] left out are listed with the exclusions.
+pub fn pipeline_contract_notes(
+    bridge: &kumosql_contracts::ProverBridge,
+    applied: &kumosql_contracts::ApplyReport,
+    config: &ConfigFacts,
+) -> kumosql_contracts::ContractNotes {
+    use kumosql_contracts::Support;
+    let mut notes = bridge.notes(applied);
+    for a in &applied.applied {
+        let derived = bridge
+            .converted()
+            .iter()
+            .any(|c| c.fact == a.fact && c.support == Support::Derived);
+        if derived {
+            notes.assumptions.push(format!(
+                "contract fact {} was derived from other facts by a rule this check does not validate; it is no stronger than the derivation is sound",
+                a.description
+            ));
+        }
+    }
+    notes.exclusions.extend(config.withheld.iter().cloned());
+    notes
 }
 
 /// One prover call: columns compared by position, no counterexample search.
@@ -342,19 +616,25 @@ pub fn prove_models(
             }
         }
     }
-    let mut schema = options
-        .schema
-        .clone()
-        .unwrap_or_else(|| prover_schema(pipeline));
+    // The pipeline's own facts, unless the caller gave a schema: a model's merge key and the
+    // assertions of a model Dataform does not run are not facts, and under a strict or snapshot
+    // policy its assertions are not admitted either.
+    let denied = assertions_denied(options.contracts.as_deref());
+    let (mut schema, config) = match &options.schema {
+        Some(schema) => (schema.clone(), ConfigFacts::default()),
+        None => prover_schema_checked(pipeline, denied.as_deref()),
+    };
     // Only facts the bridge's policy admitted, and only those a schema states exactly.
-    let contract_notes = options
-        .contracts
-        .as_ref()
-        .map(|bridge| {
+    let contract_notes = match options.contracts.as_deref() {
+        Some(bridge) => {
             let applied = bridge.apply(&mut schema);
-            bridge.notes(&applied)
-        })
-        .unwrap_or_default();
+            pipeline_contract_notes(bridge, &applied, &config)
+        }
+        None => kumosql_contracts::ContractNotes {
+            exclusions: config.withheld.clone(),
+            ..Default::default()
+        },
+    };
     let mut calls = 0usize;
     // whether some prover call was cut short by `options.timeout`
     let mut timed_out = false;
