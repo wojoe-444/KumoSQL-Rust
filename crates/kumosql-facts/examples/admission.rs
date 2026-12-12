@@ -8,30 +8,33 @@
 //! ```
 
 use kumosql_facts::{
-    admit, AdmissionContext, Evidence, EvidenceTable, Fact, FactGraph, Observation,
-    SelectionPolicy, Timestamp,
+    admit, col, AdmissionContext, Evidence, EvidenceTable, Fact, FactGraph, Observation,
+    Population, Predicate, SelectionPolicy, Timestamp,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut graph = FactGraph::new();
     let mut evidence = EvidenceTable::new();
 
-    let pk = Fact::unique("customers").columns(["customer_id"]).build()?;
-    let coverage = Fact::inclusion("orders", ["customer_id"])
-        .references("customers", ["customer_id"])
-        .build()?;
-    let one_match = Fact::not_null("orders", "customer_id").build()?;
+    let customer = Fact::not_null("orders", "customer_id").build()?;
+    let order = Fact::not_null("orders", "order_id").build()?;
+    let both = Fact::row_predicate(
+        "orders",
+        Predicate::is_not_null(col("customer_id")).and(Predicate::is_not_null(col("order_id"))),
+    )
+    .build()?;
 
     let t = Timestamp::from_unix_seconds;
-    graph.assume(pk.clone())?;
-    graph.assume(coverage.clone())?;
+    graph.assume(customer.clone())?;
+    graph.assume(order.clone())?;
     evidence.attach_to(
-        &pk,
-        Evidence::asserted("assertions/customers_pk")
-            .observed(Observation::passed(pk.id(), t(1_000))),
+        &customer,
+        Evidence::asserted("assertions/customer_id").observed(
+            Observation::passed(customer.id(), t(1_000)).with_population(Population::NonEmpty),
+        ),
     )?;
-    evidence.attach_to(&coverage, Evidence::declared("contracts/orders.yml"))?;
-    let goal = graph.derive(one_match, "join/left_to_inner", [pk.id(), coverage.id()])?;
+    evidence.attach_to(&order, Evidence::declared("contracts/orders.yml"))?;
+    let goal = graph.derive(both, "conjunction", [customer.id(), order.id()])?;
 
     let ctx = AdmissionContext::new().at(t(1_300));
     for policy in [

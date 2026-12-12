@@ -45,7 +45,7 @@ Serialized graphs use the schema `kumosql/facts/v1`, with facts sorted by id.
 
 ## Evidence, admission policies and conflicts
 
-The graph says what follows from what. It does not say whether a given fact deserves to be believed. That is the job of the **side table** `EvidenceTable`, keyed by `FactId` and kept out of fact identity, and of `admit`.
+The graph records claimed dependencies. Structural support alone gives no proof authority. It does not say whether a given fact deserves to be believed. That is the job of the **side table** `EvidenceTable`, keyed by `FactId` and kept out of fact identity, and of `admit`.
 
 ```rust
 use kumosql_facts::*;
@@ -55,7 +55,8 @@ let mut evidence = EvidenceTable::new();
 let pk = Fact::unique("orders").columns(["order_id"]).build()?;
 graph.assume(pk.clone())?;
 evidence.attach_to(&pk, Evidence::asserted("assertions/orders_pk")
-    .observed(Observation::passed(pk.id(), Timestamp::from_unix_seconds(1_700_000_000))))?;
+    .observed(Observation::passed(pk.id(), Timestamp::from_unix_seconds(1_700_000_000))
+        .with_population(Population::NonEmpty)))?;
 
 let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_600));
 let policy = SelectionPolicy::strict().with_max_observation_age(86_400);
@@ -88,11 +89,29 @@ Under every policy a **failed** check of the fact excludes it, a **disabled** so
 
 `AdmissionReport::authorizes(id)` is the only "this is established" answer: admitted, a non-exploratory policy, and an alternative that assumes nothing. Everything else is conditional (`Decision::conditions`) or a suggestion.
 
+A pass needs `Population::NonEmpty`. The default `Unknown` is inconclusive. The caller attests that the check covered the entire claimed scope. A sample cannot verify a broader claim. With a supplied clock, future passes never qualify, even without an age limit or on an immutable snapshot. Without a clock the caller accepts the observation time unless an expiry or applicable age limit requires one. Snapshot selection ignores age limits.
+
+Pinning a snapshot with `AdmissionContext::on_snapshot` makes it the subject of the proof under every policy. Current enforcement cannot verify that snapshot. A given needs a qualifying pass on that exact snapshot for unconditional support. Contractual and exploratory selection may still carry an unverified claim as an assumption. Pinning alone leaves the policy's age and failure rules unchanged.
+
+An exact failure from an enabled source blocks the conclusion before consistency checks and propagation, even for derived-only facts or multiple paths. Only snapshot policy ignores a failure explicitly tied to a different known snapshot. A missing snapshot cannot establish that exception. Expiry and age limits on positive evidence never erase a violation. Positive records can seed only given facts.
+
+Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives.
+
+A failed conjunction does not identify the false conjunct. If qualifying givens together cover all its terms in the exact same scope, admission withholds every given supplying any required term. A `Conflicting` reason lists the failed fact IDs. These evidence conflicts appear in decisions, separately from the row consistency report. Incomplete coverage leaves the individual claims alone.
+
+For example, if a check of `X AND Y` fails, qualifying `X` and `Y AND Z` are withheld together. This also removes support for `Z` extracted from the latter, even through several steps. An independent `Z AND W` can still establish `Z`. Within one report, even combining separately admitted facts cannot reconstruct a failed conjunction under these rules. Recompute admission over all inputs before combining facts from different reports.
+
+Every checked edge copies terms from its premises. Indexing the qualifying givens by scope and term therefore covers all derivation depths without enumerating proof combinations. The additional pass uses ordered map lookups per term plus visits to matching sources for fully covered failures, with storage for the index and distinct source–failure pairs. It may withhold redundant sources, including conditional claims or claims with stronger evidence, because it cannot choose which contributor to trust. All failures use the same pool after individual exclusions and before row consistency removals.
+
 ### Inheritance and alternatives
 
-A derived fact is admitted when some derivation has only admitted premises, and it inherits **every** outstanding assumption of those premises. Alternative derivations stay alternatives: `Decision::conditions` lists the minimal assumption sets, the fact holds if any one holds, and an assumption-free alternative makes it unconditional (supersets are dropped). At most `MAX_ALTERNATIVES` are kept per fact; dropping one never over-claims, and `Decision::truncated` says it happened. Circular justification cannot arise: the graph refuses it, and a fact whose own evidence failed cannot be rescued by something derived from it.
+Treat every graph edge as untrusted provenance, including edges loaded from JSON. Under all policies, admission checks the normalized facts independently of the rule name. It can combine or extract conjuncts of row predicates requiring TRUE, including the equivalence of `NOT NULL(x)` and `x IS NOT NULL`. Relations and scope filters must match exactly. Each premise must supply a requested conjunct. Every requested conjunct must be present. Zero-premise edges, weaker UNKNOWN semantics and unsupported rules get `UncheckedDerivation`.
 
-`AdmissionReport::explain(&graph, id)` shows, for every fact under the target, its status, the reasons it was admitted, excluded or withheld (`ReasonCode`, evidence label, the other facts involved), the assumptions it rests on, and each derivation with whether all its premises were admitted.
+Projection, filter, grouping, union and join propagation need independent validation against the actual operation and bindings. A graph alone cannot establish those transformations. Keep their provenance for inspection and replay the operation with admitted inputs before extending the checker. Evidence, context and enforcement declarations are caller trust inputs. Recompute admission locally from trusted inputs before using a serialized report, which is only a record of a prior decision.
+
+A derived fact is admitted when a checked derivation has only admitted premises and no applicable failure blocks the conclusion, and it inherits **every** outstanding assumption of those premises. Alternative derivations stay alternatives: `Decision::conditions` lists the minimal assumption sets, the fact holds if any one holds, and an assumption-free alternative makes it unconditional (supersets are dropped). At most `MAX_ALTERNATIVES` are kept per fact; dropping one never over-claims, and `Decision::truncated` says it happened. Circular justification cannot arise: the graph refuses it, and a fact whose own evidence failed cannot be rescued by something derived from it.
+
+`AdmissionReport::explain(&graph, id)` shows, for every fact under the target, its status, the reasons it was admitted, excluded or withheld (`ReasonCode`, evidence label, the other facts involved), the assumptions it rests on, and each derivation with whether it provides checked support for the admitted conclusion.
 
 ### Contradictions, vacuity and withheld conclusions
 
@@ -115,7 +134,7 @@ Explanations contain fact descriptions, evidence labels and structural text, nev
 
 1. **A new fact kind without changing this crate.** Use `Fact::custom("vendor/kind")` with `scopes` and JSON `parameters`. Identity, serialization, graph membership and explanations work; `check` returns `UnsupportedKind`. Parameters sort object keys for identity, so document the parameter schema where the kind is defined.
 2. **Promote a kind into this crate.** Add a struct and a `Fact` variant (the enum is `#[non_exhaustive]`), then extend `validate`, `normalized`, `canonical_text`, `scopes`, `Display`, `kind_name` and `check`, with a builder in `builder.rs` and tests for normalization, identity, semantics and round trip. Never reuse an existing canonical prefix.
-3. **A new inference rule.** Pick a stable rule name (`lineage/rename`, `join/left_to_inner`) and call `derive` with the exact premises consumed. Rules live in the crate that implements them; this crate only records the result.
+3. **A new inference rule.** Pick a stable rule name (`lineage/rename`, `join/left_to_inner`) and call `derive` with the exact premises consumed. This records provenance. Proof admission also requires an independent semantic check.
 4. **Evidence and policy.** Origin, enforcement, verification and freshness live in `EvidenceTable`, keyed by `FactId`; policy lives in `SelectionPolicy`. Do not add them to `Fact`. A new evidence dimension is a new `Evidence` field with a documented default and a new `ReasonCode`.
 5. **More value types.** `Value` covers `NULL`, `BOOL`, `INT64` and `STRING`. A type with a total SQL order and unambiguous literals can be added as a variant; floating point, dates and timestamps need an agreed comparison semantics first.
 

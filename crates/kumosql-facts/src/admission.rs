@@ -16,13 +16,22 @@
 //!
 //! Under every policy a **failed check** of the fact excludes it, a **disabled** source is
 //! ignored, and a check that covered a **different fact or scope**, ran on a **different
-//! snapshot**, is **stale**, is **inconclusive** or passed over an **empty population** never
+//! snapshot**, is **stale**, is **inconclusive** or lacks a known **nonempty population** never
 //! counts as verification. None of these can authorize a proof silently: each is reported in
 //! [`Decision::reasons`] and, where a policy still admits the fact, as an [`Assumption`].
 //!
+//! A pinned snapshot requires a matching pass for unconditional given support under
+//! every policy. Only snapshot policy ignores failures on a known different snapshot.
+//! Applicable failures also exclude facts that individually imply the failed fact
+//! within one scope. For conjunctions, TRUE implies non-FALSE. The reverse holds
+//! only for terms known to be two-valued. This failure analysis does not extend
+//! positive derivation beyond strong predicates and NOT NULL. When qualifying
+//! givens jointly imply a failure, admission withholds every contributing given
+//! before recomputing support, even for separately exported conclusions.
+//!
 //! # Derivation
 //!
-//! A derived fact is admitted when some derivation has only admitted premises. It inherits
+//! A derived fact is admitted when a checked derivation has only admitted premises. It inherits
 //! **every** outstanding assumption of that derivation's premises. A fact with several admitted
 //! derivations carries one [`Conditions`] per minimal alternative: it holds if **any** of them
 //! holds, and it is unconditional when one alternative has no assumption.
@@ -46,9 +55,10 @@ use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
 };
-use crate::fact::Scope;
+use crate::fact::{Fact, Scope, UnknownHandling};
 use crate::graph::{FactGraph, GraphError};
 use crate::ident::FactId;
+use crate::predicate::{col, CmpOp, Predicate, Term};
 
 /// Most alternative condition sets kept per fact. Dropping alternatives is sound (each kept one
 /// is a valid way to hold) and never drops an unconditional alternative.
@@ -144,7 +154,8 @@ impl AdmissionContext {
         self.now = Some(now);
         self
     }
-    /// Sets the snapshot.
+    /// Pins the proof to this snapshot. Current enforcement no longer verifies
+    /// a claim, regardless of policy. Age and failure rules still follow the policy.
     #[must_use]
     pub fn on_snapshot(mut self, snapshot: impl Into<SnapshotId>) -> Self {
         self.snapshot = Some(snapshot.into());
@@ -253,7 +264,7 @@ pub enum ReasonCode {
     Expired,
     /// Freshness cannot be judged (no clock supplied, or an observation from the future).
     FreshnessUnknown,
-    /// A check of this fact found a violation.
+    /// A check of this fact or a fact it implies found a violation.
     FailedCheck,
     /// A check covered a different fact or scope.
     MismatchedCheck,
@@ -271,9 +282,11 @@ pub enum ReasonCode {
     NotVerified,
     /// Enforcement was ignored by this policy.
     EnforcementIgnored,
-    /// No derivation has all premises admitted.
+    /// The premise facts do not establish the conclusion under the supported rules.
+    UncheckedDerivation,
+    /// No checked derivation has all premises admitted.
     NoSupportedDerivation,
-    /// Directly contradicts other admitted facts.
+    /// Directly contradicts other facts or contributes to a jointly failed check.
     Conflicting,
     /// Rests only on facts withheld for contradiction.
     Withheld,
@@ -303,6 +316,7 @@ impl ReasonCode {
             ReasonCode::VacuousObservation => "vacuous_observation",
             ReasonCode::NotVerified => "not_verified",
             ReasonCode::EnforcementIgnored => "enforcement_ignored",
+            ReasonCode::UncheckedDerivation => "unchecked_derivation",
             ReasonCode::NoSupportedDerivation => "no_supported_derivation",
             ReasonCode::Conflicting => "conflicting",
             ReasonCode::Withheld => "withheld",
@@ -370,7 +384,7 @@ pub struct AdmissionReport {
     pub now: Option<Timestamp>,
     /// Contradictions and vacuities among the facts that would otherwise be admitted.
     pub consistency: ConsistencyReport,
-    /// Facts with evidence that is not attached to a given fact of the graph and so was not used.
+    /// Evidence keys with neither a given claim nor a considered refutation.
     pub unused_evidence: Vec<FactId>,
     decisions: BTreeMap<FactId, Decision>,
 }
@@ -453,11 +467,13 @@ impl AdmissionReport {
                         .map(|dv| AdmissionDerivation {
                             rule: dv.rule.clone(),
                             premises: dv.premises.clone(),
-                            admitted: dv.premises.iter().all(|p| {
-                                self.decisions
-                                    .get(p)
-                                    .is_some_and(|x| x.status == Status::Admitted)
-                            }),
+                            admitted: d.status == Status::Admitted
+                                && establishes(graph, &s.fact, &dv.premises)
+                                && dv.premises.iter().all(|p| {
+                                    self.decisions
+                                        .get(p)
+                                        .is_some_and(|x| x.status == Status::Admitted)
+                                }),
                         })
                         .collect(),
                 }
@@ -486,7 +502,7 @@ pub struct AdmissionStep {
     pub conditions: Vec<Conditions>,
     /// Why.
     pub reasons: Vec<Reason>,
-    /// Every recorded derivation with whether all premises were admitted.
+    /// Every recorded derivation with whether it supports the admitted conclusion.
     pub derivations: Vec<AdmissionDerivation>,
 }
 
@@ -497,7 +513,7 @@ pub struct AdmissionDerivation {
     pub rule: String,
     /// Exact premises.
     pub premises: Vec<FactId>,
-    /// Every premise was admitted.
+    /// The inference was checked and the conclusion and all premises were admitted.
     pub admitted: bool,
 }
 
@@ -570,7 +586,7 @@ impl AdmissionExplanation {
                 let note = if d.admitted {
                     ""
                 } else {
-                    " (a premise is not admitted)"
+                    " (derivation not admitted)"
                 };
                 let _ = writeln!(
                     out,
@@ -607,7 +623,9 @@ struct RecordEval {
     notes: Vec<Reason>,
 }
 
-struct GivenEval {
+#[derive(Default)]
+struct FactEval {
+    hard_failed: bool,
     qualified: Option<Qualified>,
     reasons: Vec<Reason>,
 }
@@ -624,6 +642,7 @@ fn reason(code: ReasonCode, label: Option<&str>, facts: Vec<FactId>, detail: &st
 fn evaluate_record(
     id: &FactId,
     r: &Evidence,
+    given: bool,
     policy: SelectionPolicy,
     ctx: &AdmissionContext,
 ) -> RecordEval {
@@ -631,6 +650,9 @@ fn evaluate_record(
     let snapshot_policy = policy.kind == PolicyKind::Snapshot;
     let mut ev = RecordEval::default();
     if r.disabled {
+        if !given {
+            return ev;
+        }
         ev.rejections.push(reason(
             ReasonCode::Disabled,
             label,
@@ -643,8 +665,12 @@ fn evaluate_record(
     let mut why_not: Vec<Reason> = Vec::new();
     let mut problems: BTreeSet<AssumptionKind> = BTreeSet::new();
     let mut verified = false;
-    let mut nonempty = false;
     for o in &r.observations {
+        // Derived-only nodes have no source claim to qualify. Only an
+        // exact refutation can affect admission through this record.
+        if !given && (o.result != ObservationResult::Failed || &o.checked != id) {
+            continue;
+        }
         if &o.checked != id {
             problems.insert(AssumptionKind::ObservationMismatch);
             why_not.push(reason(
@@ -682,6 +708,25 @@ fn evaluate_record(
                 "a check did not complete and proves nothing",
             )),
             ObservationResult::Passed => {
+                if ctx.now.is_some_and(|now| o.observed_at > now) {
+                    problems.insert(AssumptionKind::FreshnessUnknown);
+                    why_not.push(reason(
+                        ReasonCode::FreshnessUnknown,
+                        label,
+                        vec![],
+                        "a passing check is dated after the context time",
+                    ));
+                    continue;
+                }
+                if o.population == Population::Unknown {
+                    why_not.push(reason(
+                        ReasonCode::InconclusiveCheck,
+                        label,
+                        vec![],
+                        "the passing check did not establish a nonempty population",
+                    ));
+                    continue;
+                }
                 if o.population == Population::Empty {
                     problems.insert(AssumptionKind::VacuousObservation);
                     why_not.push(reason(
@@ -726,17 +771,10 @@ fn evaluate_record(
                                 ));
                                 continue;
                             }
-                            Some(now) if o.observed_at > now => {
-                                problems.insert(AssumptionKind::FreshnessUnknown);
-                                why_not.push(reason(
-                                    ReasonCode::FreshnessUnknown,
-                                    label,
-                                    vec![],
-                                    "a passing check is dated after the context time",
-                                ));
-                                continue;
-                            }
-                            Some(now) if now.0.saturating_sub(o.observed_at.0) > max => {
+                            Some(now)
+                                if i128::from(now.0) - i128::from(o.observed_at.0)
+                                    > i128::from(max) =>
+                            {
                                 problems.insert(AssumptionKind::StaleObservation);
                                 why_not.push(reason(
                                     ReasonCode::StaleObservation,
@@ -751,9 +789,12 @@ fn evaluate_record(
                     }
                 }
                 verified = true;
-                nonempty |= o.population == Population::NonEmpty;
             }
         }
+    }
+
+    if !given {
+        return ev;
     }
 
     // Trust in the source itself.
@@ -796,8 +837,9 @@ fn evaluate_record(
     }
 
     let trusted = untrusted.is_empty();
-    let enforcement_counts = !snapshot_policy && r.enforcement == Enforcement::Enforced;
-    if snapshot_policy && r.enforcement == Enforcement::Enforced {
+    let needs_snapshot = snapshot_policy || ctx.snapshot.is_some();
+    let enforcement_counts = !needs_snapshot && r.enforcement == Enforcement::Enforced;
+    if needs_snapshot && r.enforcement == Enforcement::Enforced {
         ev.notes.push(reason(
             ReasonCode::EnforcementIgnored,
             label,
@@ -835,7 +877,7 @@ fn evaluate_record(
         kinds.extend(untrusted_kinds);
         kinds.extend(problems);
         let detail = if trusted {
-            "admitted on a live claim that nothing enforces or has verified"
+            "admitted on a live claim without applicable verification"
         } else {
             "admitted for exploration only; the source is not trusted"
         };
@@ -850,7 +892,7 @@ fn evaluate_record(
             ReasonCode::NotVerified,
             label,
             vec![],
-            if snapshot_policy {
+            if needs_snapshot {
                 "no passing check of this fact on the context snapshot"
             } else {
                 "neither enforced nor covered by a fresh passing check of this fact"
@@ -863,20 +905,25 @@ fn evaluate_record(
         basis,
         kinds,
         reason: admitted_reason,
-        nonempty: nonempty && basis == Basis::Verified,
+        nonempty: basis == Basis::Verified,
     });
     ev
 }
 
-fn evaluate_given(
+fn evaluate_fact(
     id: &FactId,
     records: &[Evidence],
+    given: bool,
     policy: SelectionPolicy,
     ctx: &AdmissionContext,
-) -> GivenEval {
+) -> FactEval {
     if records.is_empty() {
+        if !given {
+            return FactEval::default();
+        }
         return if policy.kind == PolicyKind::Exploratory {
-            GivenEval {
+            FactEval {
+                hard_failed: false,
                 qualified: Some(Qualified {
                     basis: Basis::Contract,
                     kinds: BTreeSet::from([AssumptionKind::NoEvidence, AssumptionKind::Unverified]),
@@ -891,7 +938,8 @@ fn evaluate_given(
                 reasons: Vec::new(),
             }
         } else {
-            GivenEval {
+            FactEval {
+                hard_failed: false,
                 qualified: None,
                 reasons: vec![reason(
                     ReasonCode::NoEvidence,
@@ -904,7 +952,7 @@ fn evaluate_given(
     }
     let evals: Vec<RecordEval> = records
         .iter()
-        .map(|r| evaluate_record(id, r, policy, ctx))
+        .map(|r| evaluate_record(id, r, given, policy, ctx))
         .collect();
     let hard_failed = evals.iter().any(|e| !e.hard.is_empty());
     let mut reasons = Vec::new();
@@ -943,7 +991,11 @@ fn evaluate_given(
         let mut evals = evals;
         evals[b].qualified.take()
     });
-    GivenEval { qualified, reasons }
+    FactEval {
+        qualified,
+        reasons,
+        hard_failed,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -969,6 +1021,147 @@ fn minimize(mut alts: Vec<AssumptionSet>) -> (Vec<AssumptionSet>, bool) {
 struct Propagated {
     alternatives: BTreeMap<FactId, Vec<AssumptionSet>>,
     truncated: BTreeSet<FactId>,
+}
+
+// An edge is provenance, including after deserialization. Reconstruct a small
+// proof from the normalized facts alone. No rule label can grant authority.
+fn conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
+    match fact {
+        Fact::NotNull(f) => Some((
+            &f.scope,
+            BTreeSet::from([Predicate::is_not_null(col(f.column.clone()))]),
+        )),
+        Fact::RowPredicate(f) => {
+            let terms = match &f.predicate {
+                Predicate::And { operands } => operands.iter().cloned().collect(),
+                p => BTreeSet::from([p.clone()]),
+            };
+            Some((&f.scope, terms))
+        }
+        _ => None,
+    }
+}
+
+// SQL AND is TRUE iff every term is TRUE, and non-FALSE iff every
+// term is non-FALSE. A counterexample violates at least one such set.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AllowedTruths {
+    True,
+    TrueOrUnknown,
+}
+
+fn two_valued(p: &Predicate) -> bool {
+    let non_null = |term: &Term| matches!(term, Term::Value { value } if !value.is_null());
+    match p {
+        Predicate::True | Predicate::False | Predicate::IsNull { .. } => true,
+        Predicate::Compare { cmp, left, right } => {
+            matches!(cmp, CmpOp::Distinct | CmpOp::NotDistinct)
+                || (non_null(left) && non_null(right))
+        }
+        Predicate::In { term, values } => {
+            values.is_empty() || (non_null(term) && values.iter().all(|v| !v.is_null()))
+        }
+        Predicate::Not { operand } => two_valued(operand),
+        Predicate::And { operands } | Predicate::Or { operands } => operands.iter().all(two_valued),
+    }
+}
+
+type Requirement = (Predicate, AllowedTruths);
+
+fn requirements(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+    let (scope, terms) = conjuncts(fact)?;
+    let weak = matches!(fact, Fact::RowPredicate(f) if f.unknown == UnknownHandling::Permitted);
+    Some((
+        scope,
+        terms
+            .into_iter()
+            .map(|p| {
+                let allowed = if weak && !two_valued(&p) {
+                    AllowedTruths::TrueOrUnknown
+                } else {
+                    AllowedTruths::True
+                };
+                (p, allowed)
+            })
+            .collect(),
+    ))
+}
+
+// Index each guarantee under every truth set it satisfies. This expansion
+// is for detecting conflicts only and cannot authorize a derivation.
+fn guarantees(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+    let (scope, mut terms) = requirements(fact)?;
+    let weaker: Vec<_> = terms
+        .iter()
+        .filter(|(_, allowed)| *allowed == AllowedTruths::True)
+        .map(|(p, _)| (p.clone(), AllowedTruths::TrueOrUnknown))
+        .collect();
+    terms.extend(weaker);
+    Some((scope, terms))
+}
+
+fn strong_conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
+    if matches!(fact, Fact::RowPredicate(f) if f.unknown == UnknownHandling::Permitted) {
+        return None;
+    }
+    conjuncts(fact)
+}
+
+fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
+    let Some((scope, required)) = graph.fact(goal).and_then(strong_conjuncts) else {
+        return false;
+    };
+    let mut known = BTreeSet::new();
+    for id in premises {
+        let Some((source, terms)) = graph.fact(id).and_then(strong_conjuncts) else {
+            return false;
+        };
+        if source != scope || terms.is_disjoint(&required) {
+            return false;
+        }
+        known.extend(terms);
+    }
+    !premises.is_empty() && required.is_subset(&known)
+}
+
+// Checked edges can only copy atoms from same-scope givens. Removing the
+// sources before final propagation therefore covers every depth and every
+// combination of exported facts, even when conditions collapse to the same
+// empty set. Test all failures against the same pool to avoid order bias.
+fn joint_conflicts(
+    graph: &FactGraph,
+    given: &BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)>,
+    failures: &BTreeMap<FactId, (&Scope, BTreeSet<Requirement>)>,
+) -> BTreeMap<FactId, BTreeSet<FactId>> {
+    let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
+    if failures.is_empty() {
+        return conflicts;
+    }
+    let mut sources = BTreeMap::<&Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
+    for id in given.keys() {
+        if let Some((scope, terms)) = graph.fact(id).and_then(guarantees) {
+            let index = sources.entry(scope).or_default();
+            for term in terms {
+                index.entry(term).or_default().push(id);
+            }
+        }
+    }
+    for (failed, (scope, required)) in failures {
+        let Some(index) = sources.get(*scope) else {
+            continue;
+        };
+        if required.iter().all(|term| index.contains_key(term)) {
+            for term in required {
+                for &id in &index[term] {
+                    conflicts
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(failed.clone());
+                }
+            }
+        }
+    }
+    conflicts
 }
 
 fn propagate(
@@ -1003,7 +1196,9 @@ fn propagate(
         }
         let mut cut = false;
         for d in graph.derivations(id) {
-            if !d.premises.iter().all(|p| alternatives.contains_key(p)) {
+            if !establishes(graph, id, &d.premises)
+                || !d.premises.iter().all(|p| alternatives.contains_key(p))
+            {
                 continue;
             }
             let mut acc: Vec<AssumptionSet> = vec![AssumptionSet::new()];
@@ -1043,6 +1238,9 @@ fn ancestors(graph: &FactGraph, id: &FactId) -> BTreeSet<FactId> {
     let mut stack = vec![id.clone()];
     while let Some(cur) = stack.pop() {
         for d in graph.derivations(&cur) {
+            if !establishes(graph, &cur, &d.premises) {
+                continue;
+            }
             for p in &d.premises {
                 if seen.insert(p.clone()) {
                     stack.push(p.clone());
@@ -1064,15 +1262,65 @@ pub fn admit(
 ) -> AdmissionReport {
     let order = graph.topological_order();
 
-    // 1. Judge the evidence of every given fact.
-    let mut given_eval: BTreeMap<FactId, GivenEval> = BTreeMap::new();
-    for id in graph.assumptions() {
-        given_eval.insert(
-            id.clone(),
-            evaluate_given(id, evidence.records(id), policy, ctx),
-        );
+    // 1. Only givens can seed support, but a failure blocks every path
+    // to its conclusion, including paths to derived-only facts.
+    let mut evaluated = BTreeMap::new();
+    let mut blocked = BTreeSet::new();
+    for id in &order {
+        let given = graph.is_given(id);
+        let records = evidence.records(id);
+        if !given && records.is_empty() {
+            continue;
+        }
+        let result = evaluate_fact(id, records, given, policy, ctx);
+        if result.hard_failed {
+            blocked.insert(id.clone());
+        }
+        if given || !result.reasons.is_empty() {
+            evaluated.insert(id.clone(), result);
+        }
     }
-    let given_ok: BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)> = given_eval
+    let unused_evidence = evidence
+        .facts()
+        .filter(|id| !evaluated.contains_key(*id))
+        .cloned()
+        .collect();
+
+    // A counterexample to F refutes any single claim that establishes F.
+    // Exclude these first so they cannot implicate independent givens.
+    let failures: BTreeMap<_, _> = blocked
+        .iter()
+        .filter_map(|id| Some((id.clone(), requirements(graph.fact(id)?)?)))
+        .collect();
+    if !failures.is_empty() {
+        for id in &order {
+            if blocked.contains(id) {
+                continue;
+            }
+            let Some((scope, known)) = graph.fact(id).and_then(guarantees) else {
+                continue;
+            };
+            let implied: Vec<_> = failures
+                .iter()
+                .filter(|(_, (target, required))| *target == scope && required.is_subset(&known))
+                .map(|(failed, _)| failed.clone())
+                .collect();
+            if !implied.is_empty() {
+                blocked.insert(id.clone());
+                let result = evaluated.entry(id.clone()).or_default();
+                if let Some(q) = result.qualified.take() {
+                    result.reasons.retain(|r| r != &q.reason);
+                }
+                result.reasons.push(reason(
+                    ReasonCode::FailedCheck,
+                    None,
+                    implied,
+                    "this fact implies a fact whose check found a violation",
+                ));
+            }
+        }
+    }
+    let given_ok: BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)> = evaluated
         .iter()
         .filter_map(|(id, g)| {
             g.qualified
@@ -1081,7 +1329,7 @@ pub fn admit(
         })
         .collect();
     let mut nonempty = ctx.nonempty.clone();
-    for (id, g) in &given_eval {
+    for (id, g) in &evaluated {
         if g.qualified.as_ref().is_some_and(|q| q.nonempty) {
             if let Some(fact) = graph.fact(id) {
                 if let [only] = fact.scopes().as_slice() {
@@ -1092,9 +1340,8 @@ pub fn admit(
     }
 
     // 2. Everything that holds before looking for contradictions.
-    let no_removed = BTreeSet::new();
     let no_extra = BTreeMap::new();
-    let first = propagate(graph, &order, &given_ok, &no_removed, &no_extra);
+    let first = propagate(graph, &order, &given_ok, &blocked, &no_extra);
 
     // 3. Contradictions and vacuities among those facts.
     let consistency = check_consistency(
@@ -1104,8 +1351,15 @@ pub fn admit(
             .filter_map(|id| graph.fact(id).map(|f| (id, f))),
         &nonempty,
     );
-    let mut removed: BTreeSet<FactId> = BTreeSet::new();
+    let mut removed = blocked;
     let mut partners: BTreeMap<FactId, Vec<(String, Vec<FactId>)>> = BTreeMap::new();
+    for (id, failed) in joint_conflicts(graph, &given_ok, &failures) {
+        removed.insert(id.clone());
+        partners.entry(id).or_default().push((
+            "this claim and other qualifying claims jointly imply a failed check".into(),
+            failed.into_iter().collect(),
+        ));
+    }
     for c in &consistency.conflicts {
         for f in &c.facts {
             removed.insert(f.clone());
@@ -1131,9 +1385,14 @@ pub fn admit(
     let mut decisions = BTreeMap::new();
     for id in &order {
         let fact = graph.fact(id).expect("ordered ids are in the graph");
-        let mut reasons: Vec<Reason> = Vec::new();
-        if let Some(g) = given_eval.get(id) {
+        let mut reasons = Vec::new();
+        if let Some(g) = evaluated.get(id) {
             reasons.extend(g.reasons.iter().cloned());
+        }
+        for d in graph.derivations(id) {
+            if !establishes(graph, id, &d.premises) {
+                reasons.push(reason(ReasonCode::UncheckedDerivation, None, d.premises.clone(), "the premises do not establish this conclusion under the supported inference rules"));
+            }
         }
         let in_first = first.alternatives.contains_key(id);
         let admitted = fin.alternatives.contains_key(id);
@@ -1148,7 +1407,9 @@ pub fn admit(
         match status {
             Status::Admitted => {
                 for d in graph.derivations(id) {
-                    if d.premises.iter().all(|p| fin.alternatives.contains_key(p)) {
+                    if establishes(graph, id, &d.premises)
+                        && d.premises.iter().all(|p| fin.alternatives.contains_key(p))
+                    {
                         reasons.push(Reason {
                             code: ReasonCode::Derived,
                             evidence: None,
@@ -1185,10 +1446,11 @@ pub fn admit(
                 }
             }
             Status::Excluded => {
-                if !graph.derivations(id).is_empty() {
+                if !removed.contains(id) && !graph.derivations(id).is_empty() {
                     let missing: BTreeSet<FactId> = graph
                         .derivations(id)
                         .iter()
+                        .filter(|d| establishes(graph, id, &d.premises))
                         .flat_map(|d| d.premises.iter())
                         .filter(|p| !fin.alternatives.contains_key(*p))
                         .cloned()
@@ -1197,7 +1459,7 @@ pub fn admit(
                         ReasonCode::NoSupportedDerivation,
                         None,
                         missing.into_iter().collect(),
-                        "no derivation has all of its premises admitted",
+                        "no checked derivation has all of its premises admitted",
                     ));
                 }
             }
@@ -1226,11 +1488,6 @@ pub fn admit(
         );
     }
 
-    let unused_evidence = evidence
-        .facts()
-        .filter(|id| !graph.is_given(id))
-        .cloned()
-        .collect();
     AdmissionReport {
         policy,
         snapshot: ctx.snapshot.clone(),

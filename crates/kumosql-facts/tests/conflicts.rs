@@ -180,12 +180,18 @@ fn conclusions_are_withheld_from_conflicting_premises() {
     let lo = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::gt(col("amount"), lit(10))),
+        rp(
+            "orders",
+            Predicate::gt(col("amount"), lit(10)).and(Predicate::is_not_null(col("x"))),
+        ),
     );
     let hi = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::lt(col("amount"), lit(5))),
+        rp(
+            "orders",
+            Predicate::lt(col("amount"), lit(5)).and(Predicate::is_not_null(col("y"))),
+        ),
     );
     let side = enforced(
         &mut g,
@@ -194,21 +200,24 @@ fn conclusions_are_withheld_from_conflicting_premises() {
     );
     let from_both = g
         .derive(
-            Fact::not_null("orders", "x").build().unwrap(),
+            rp(
+                "orders",
+                Predicate::is_not_null(col("x")).and(Predicate::is_not_null(col("y"))),
+            ),
             "uses_both",
             [lo.clone(), hi.clone()],
         )
         .unwrap();
     let from_one = g
         .derive(
-            Fact::not_null("orders", "y").build().unwrap(),
+            Fact::not_null("orders", "x").build().unwrap(),
             "uses_lo",
             [lo.clone()],
         )
         .unwrap();
     let unrelated = g
         .derive(
-            Fact::not_null("orders", "z").build().unwrap(),
+            rp("orders", Predicate::is_not_null(col("order_id"))),
             "uses_side",
             [side.clone()],
         )
@@ -251,9 +260,12 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
     let lo = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::gt(col("amount"), lit(10))),
+        rp(
+            "orders",
+            Predicate::gt(col("amount"), lit(10)).and(Predicate::is_not_null(col("order_id"))),
+        ),
     );
-    let hi = enforced(
+    enforced(
         &mut g,
         &mut e,
         rp("orders", Predicate::lt(col("amount"), lit(5))),
@@ -263,8 +275,8 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
         &mut e,
         Fact::not_null("orders", "order_id").build().unwrap(),
     );
-    let goal = Fact::not_null("orders", "goal").build().unwrap();
-    let id = g.derive(goal.clone(), "tainted", [lo, hi]).unwrap();
+    let goal = rp("orders", Predicate::is_not_null(col("order_id")));
+    let id = g.derive(goal.clone(), "tainted", [lo]).unwrap();
     g.derive(goal, "clean", [safe]).unwrap();
     let ctx = AdmissionContext::new().with_nonempty(orders());
     let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
@@ -272,7 +284,7 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
 }
 
 #[test]
-fn a_derived_conclusion_that_contradicts_a_premise_is_withheld_without_its_premises() {
+fn a_forged_contradiction_cannot_poison_a_valid_premise() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
     let big = enforced(
@@ -289,8 +301,8 @@ fn a_derived_conclusion_that_contradicts_a_premise_is_withheld_without_its_premi
         .unwrap();
     let ctx = AdmissionContext::new().with_nonempty(orders());
     let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
-    assert_eq!(r.decision(&small).unwrap().status, Status::Withheld);
-    assert_eq!(r.decision(&big).unwrap().status, Status::Withheld);
+    assert_eq!(r.decision(&small).unwrap().status, Status::Excluded);
+    assert_eq!(r.decision(&big).unwrap().status, Status::Admitted);
 }
 
 #[test]
@@ -307,7 +319,7 @@ fn vacuity_is_an_inherited_assumption_not_a_withholding() {
     );
     let derived = g
         .derive(
-            Fact::not_null("orders", "x").build().unwrap(),
+            rp("orders", Predicate::gt(col("amount"), lit(5))),
             "rule",
             [impossible.clone()],
         )
