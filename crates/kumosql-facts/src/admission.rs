@@ -386,9 +386,9 @@ pub struct AdmissionReport {
     pub snapshot: Option<SnapshotId>,
     /// The time of the context.
     pub now: Option<Timestamp>,
-    /// Contradictions and vacuities among the facts that would otherwise be admitted.
+    /// Contradictions and vacuities, including veto-only claims during plan replay.
     pub consistency: ConsistencyReport,
-    /// Evidence keys with neither a given claim nor a considered refutation.
+    /// Evidence keys with neither a given claim nor a considered veto.
     pub unused_evidence: Vec<FactId>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     replayed: BTreeSet<DerivationId>,
@@ -1311,12 +1311,6 @@ pub(crate) fn admit_replayed(
             evaluated.insert(id.clone(), result);
         }
     }
-    let unused_evidence = evidence
-        .facts()
-        .filter(|id| !evaluated.contains_key(*id))
-        .cloned()
-        .collect();
-
     // A counterexample to F refutes any single claim that establishes F.
     // Exclude these first so they cannot implicate independent givens.
     let failures: BTreeMap<_, _> = blocked
@@ -1351,19 +1345,24 @@ pub(crate) fn admit_replayed(
             }
         }
     }
-    // A digest alone cannot tell us which scopes a missing fact refutes.
-    // With a failure present, a missing qualifying input could also hide a
-    // contributor to a joint conflict. Never use these records to grant support.
+    // Plan consistency and joint failures both need possible contributors,
+    // even if the graph omitted their given flag. Evaluate eligibility as a
+    // given, but keep these claims out of evaluated and thus out of given_ok.
+    let check_contributors = plan.is_some() || !failures.is_empty();
     let mut unresolved = Vec::new();
     let mut potential = BTreeMap::new();
+    let mut unused_evidence = Vec::new();
     for id in evidence.facts().filter(|id| !graph.is_given(id)) {
         let result = evaluate_fact(id, evidence.records(id), true, policy, ctx);
-        if let Some(fact) = graph.fact(id) {
-            if !failures.is_empty() && result.qualified.is_some() && !blocked.contains(id) {
+        let contributor = check_contributors && result.qualified.is_some();
+        match graph.fact(id) {
+            Some(fact) if contributor && !blocked.contains(id) => {
                 potential.insert(id.clone(), fact.clone());
             }
-        } else if result.hard_failed || (!failures.is_empty() && result.qualified.is_some()) {
-            unresolved.push(id.clone());
+            // A digest alone cannot identify the affected scope.
+            None if result.hard_failed || contributor => unresolved.push(id.clone()),
+            _ if !evaluated.contains_key(id) => unused_evidence.push(id.clone()),
+            _ => {}
         }
     }
     let missing_snapshot = policy.kind == PolicyKind::Snapshot

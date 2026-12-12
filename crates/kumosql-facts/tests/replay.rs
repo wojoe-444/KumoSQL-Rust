@@ -328,6 +328,105 @@ fn composite_keys_require_a_bijection_and_the_same_null_semantics() {
 }
 
 #[test]
+fn derived_only_evidence_can_veto_but_never_support_a_projection() {
+    let plan = PropagationPlan::new()
+        .with_step(ProjectStep::new("t", "u").column("k", "x").column("a", "y"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    enforce(&mut g, &mut e, nn("t", "x"));
+    enforce(&mut g, &mut e, nn("t", "y"));
+    let trace = Propagator::new().run(&plan, &mut g);
+    let k = nn("u", "k").id();
+    let a = nn("u", "a").id();
+    let missing = g.clone();
+    let null = g
+        .derive(
+            Fact::row_predicate("u", Predicate::is_null(col("k")))
+                .build()
+                .unwrap(),
+            "unsupported",
+            [],
+        )
+        .unwrap();
+    e.attach(null.clone(), Evidence::warehouse_enforced("independent"))
+        .unwrap();
+
+    for nonempty in [false, true] {
+        let mut ctx = AdmissionContext::new();
+        if nonempty {
+            ctx = ctx.with_nonempty(Scope::all("u"));
+        }
+        let r = trace.admit_with_plan(&plan, &g, &e, SelectionPolicy::strict(), &ctx);
+        assert!(!r.authorizes(&k), "nonempty={nonempty}");
+        assert!(r.authorizes(&a));
+        assert!(!r.unused_evidence.contains(&null));
+        assert_eq!(r.decision(&null).unwrap().status, Status::Excluded);
+        let d = r.decision(&k).unwrap();
+        if nonempty {
+            assert_eq!(d.status, Status::Withheld);
+            assert!(!r.consistency.conflicts.is_empty());
+        } else {
+            assert_eq!(d.status, Status::Admitted);
+            assert!(d.conditions.iter().any(|c| c
+                .assumptions
+                .iter()
+                .any(|a| a.kinds.contains(&AssumptionKind::VacuousPopulation))));
+        }
+    }
+
+    let unresolved = strict(&trace, &plan, &missing, &e);
+    assert!(unresolved.decision(&null).is_none());
+    assert!(unresolved.admitted().is_empty());
+    assert!(unresolved
+        .decision(&k)
+        .unwrap()
+        .reasons
+        .iter()
+        .any(
+            |r| r.code == ReasonCode::UnresolvedEvidence && r.facts == std::slice::from_ref(&null)
+        ));
+    let ordinary = admit(
+        &missing,
+        &e,
+        SelectionPolicy::strict(),
+        &AdmissionContext::new(),
+    );
+    assert!(ordinary.authorizes(&nn("t", "x").id()));
+    assert!(ordinary.unused_evidence.contains(&null));
+    e.disable_label("independent");
+    e.attach(null, Evidence::declared("unverified")).unwrap();
+    for graph in [&g, &missing] {
+        assert!(strict(&trace, &plan, graph, &e).authorizes(&k));
+    }
+}
+
+#[test]
+fn veto_only_input_reaches_projection_across_missing_intermediate() {
+    let plan = PropagationPlan::new()
+        .with_step(ProjectStep::new("t", "f").column("m", "x"))
+        .with_step(ProjectStep::new("f", "u").column("k", "m"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let x = g.derive(nn("t", "x"), "unsupported", []).unwrap();
+    e.attach(x.clone(), Evidence::warehouse_enforced("input"))
+        .unwrap();
+    let null = enforce(
+        &mut g,
+        &mut e,
+        Fact::row_predicate("u", Predicate::is_null(col("k")))
+            .build()
+            .unwrap(),
+    );
+    let trace = Propagator::new().run(&plan, &mut FactGraph::new());
+    let r = strict(&trace, &plan, &g, &e);
+    assert!(!r.authorizes(&null));
+    assert_eq!(r.decision(&null).unwrap().status, Status::Admitted);
+    assert_eq!(r.decision(&x).unwrap().status, Status::Excluded);
+    assert!(r.decision(&nn("f", "m").id()).is_none());
+    assert!(r.decision(&nn("u", "k").id()).is_none());
+}
+
+#[test]
 fn orphan_failure_cannot_be_hidden_by_omitting_its_node() {
     let plan = PropagationPlan::new().with_step(ProjectStep::new("t", "u").column("k", "x"));
     let mut g = FactGraph::new();

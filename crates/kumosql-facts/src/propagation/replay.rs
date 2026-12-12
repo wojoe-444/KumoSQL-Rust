@@ -79,6 +79,10 @@ impl PropagationReport {
     /// Admit with additional checks against an independently trusted, resolved plan.
     ///
     /// Supply the actual current plan, never one taken on trust from the proof producer.
+    /// Supply trusted evidence for this proof and include the fact for each qualifying
+    /// input or applicable failure in the graph. An unresolved ID excludes all claims
+    /// because its scope is unknown. Evidence on a non-given fact can veto support
+    /// or require a vacuity assumption, but cannot establish the fact.
     /// A missing or stale fingerprint, cycle or ambiguous producer disables replay.
     /// Only exact filters and direct projections of all-row keys and non-null
     /// facts, plus simple filter guarantees, are supported. Other edges still
