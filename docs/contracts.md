@@ -125,7 +125,18 @@ Both call `ProverBridge::apply`, so they give the prover identical premises:
 * **Pipeline prover.** `ProveModelsOptions::contracts = Some(Arc<ProverBridge>)`, or `kumosql_refactor::pipeline_equivalence::prover_schema_with_contracts(&pipeline, &bridge)`. A result's `assumptions` include the residual assumptions of the contract facts; `PipelineResult::excluded_contracts` lists what was left out and why.
 * **`compare_queries` (MCP).** `Inputs::contracts = Some(Arc<ProverBridge>)`. Foreign keys now appear as needed facts of an `equivalent` answer (`rests_on`, with `standalone contract ... (admitted under the <policy> policy)` as origin and, where nothing checks it, the query that counts violations), and `contract_facts_not_used` lists the rest. No server flag reads a manifest yet.
 
-The pipeline's own facts (assertions, declarations, schema snapshot) enter as before and are not subject to the bridge's policy; lifting them into the same representation is separate work. `consolidate` and `shared_models` still use `prover_schema(pipeline)` without contracts.
+### The models' own config facts
+
+A model's `unique_keys` mixes the merge `uniqueKey` of an incremental table, which Dataform uses to match rows and never checks, with the keys of its `assertions`, which Dataform runs. Both entry points read a model's config through `pipeline_equivalence::model_proof_facts` and give the prover only the second kind:
+
+* A merge key alone is not a premise and is never labelled a checked assertion. When a `.sqlx` config can be read again the merge key is told apart exactly; for a compiled graph or `.js` action, a key beyond the model's `assertions` is used only on a table or view (where it can only be an assertion Dataform generated), not on an incremental or computed-type model, where it cannot be told from the merge key.
+* A model with `disabled: true`, or a `.sqlx` model whose `disabled` is computed, has no live assertions: neither its `nonNull` nor its keys are used.
+* Without a bridge the remaining assertions are used as before (`schema.notes()` still says they are declared). With one, they follow its policy: the `contractual` and `exploratory` policies admit them (the latter marks them as suggestions), while `strict` and `snapshot` do not, since a Dataform assertion is neither enforced nor verified here.
+* What was left out is listed with its reason (`excluded_contracts`; `model_facts_not_used` in `compare_queries`). The loaded pipeline keeps every key for its other uses (grain, incremental fit, documentation). `compare_queries` builds its proof facts from a copy of the project that holds only the usable keys, so a grain derived from a merge key does not reach the prover either.
+
+The residual assumptions of the contract facts a proof used are given in the bridge's own words (`assumptions` of the pipeline result; `contract_assumptions` of a `compare_queries` answer, never shortened). A fact admitted only as the product of a derivation also gets a line saying the derivation rule is not validated here; the admission of its premises does not make the rule sound.
+
+Declarations, Malloy and docs keys, `--assume-grain` and the schema snapshot's REQUIRED columns are not part of this: they enter as before and are not subject to the bridge's policy; lifting them into the same representation is separate work. `consolidate` and `shared_models` still use `prover_schema(pipeline)` without contracts.
 
 ## Unsupported
 

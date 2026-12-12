@@ -142,6 +142,10 @@ pub struct ProjectFacts {
     /// What the standalone contracts of [`crate::project::Inputs::contracts`] left out of the
     /// schema, and the assumptions of the ones written to it. `None` without contracts.
     pub contracts: Option<kumosql_contracts::ContractNotes>,
+    /// Config facts of models that were not given to the prover (a merge key that nothing checks,
+    /// the assertions of a model Dataform does not run or may not run, assertions a strict or
+    /// snapshot policy does not admit), each with the reason.
+    pub withheld: Vec<String>,
 }
 
 impl ProjectFacts {
@@ -232,12 +236,37 @@ impl ProjectFacts {
 /// prover, and where each fact comes from: a model's `assertions` (`nonNull`, `uniqueKey`), the
 /// grain claims (declarations, assertion files, Malloy and docs files, `--assume-grain`), the grain
 /// a model's query derives, and the REQUIRED columns of the schema snapshot.
+///
+/// What a model's config states is read through [`kumosql_refactor::pipeline_equivalence`]'s
+/// `model_proof_facts`, the same rule the pipeline prover uses: an incremental table's merge
+/// `uniqueKey` is not an assertion (nothing checks it), a disabled model, or one whose `disabled`
+/// is computed, has no live assertions, and under a strict or snapshot contracts policy no
+/// Dataform assertion is admitted. Grains are derived by an analysis that reads the merge key as
+/// a declared key, so when anything is withheld the facts are built from a copy of the project
+/// whose models hold only the usable keys; the loaded project keeps the merge keys for every
+/// other tool.
 pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
     p.memo("compare_facts", || {
+        use kumosql_refactor::pipeline_equivalence::{assertions_denied, proof_pipeline};
+        let denied = assertions_denied(p.inputs.contracts.as_deref());
+        match proof_pipeline(&p.pipeline, denied.as_deref()) {
+            Some((pipeline, withheld)) => {
+                let view = Project::new(pipeline, p.settings.clone()).with_inputs(p.inputs.clone());
+                build_facts(&view, withheld)
+            }
+            None => build_facts(p, Vec::new()),
+        }
+    })
+}
+
+fn build_facts(p: &Project, withheld: Vec<String>) -> ProjectFacts {
+    {
+        let mut used_config = 0usize;
         let mut facts = ProjectFacts {
             schema: ProverSchema::new(),
             origins: BTreeMap::new(),
             contracts: None,
+            withheld,
         };
         let types = p.column_types();
         for key in p.tables() {
@@ -268,6 +297,7 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
             let mut not_null: Vec<String> = Vec::new();
             if let Some(model) = p.pipeline.models.get(key) {
                 for column in &model.non_null {
+                    used_config += 1;
                     not_null.push(column.clone());
                     facts.record(
                         &name,
@@ -278,6 +308,7 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
                     );
                 }
                 for unique in &model.unique_keys {
+                    used_config += 1;
                     table = table.with_unique_key(unique.iter().map(String::as_str));
                     facts.record(
                         &name,
@@ -339,16 +370,20 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
             facts.schema.add_table(&name, table);
         }
         if let Some(bridge) = &p.inputs.contracts {
-            apply_contracts(&mut facts, bridge);
+            apply_contracts(&mut facts, bridge, used_config);
         }
         facts
-    })
+    }
 }
 
 /// Writes the facts of `bridge` that its policy admitted and a schema states exactly into
 /// `facts.schema` (the same [`kumosql_contracts::ProverBridge::apply`] the pipeline prover
 /// calls), records where each came from, and keeps what was left out.
-fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverBridge) {
+fn apply_contracts(
+    facts: &mut ProjectFacts,
+    bridge: &kumosql_contracts::ProverBridge,
+    used_config: usize,
+) {
     use kumosql_contracts::{ProverFact, Support};
     let applied = bridge.apply(&mut facts.schema);
     let policy = format!("{:?}", bridge.policy().kind).to_lowercase();
@@ -362,7 +397,7 @@ fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverB
             Support::Contract | Support::Derived => NOT_CHECKED,
         };
         let labels = if c.labels.is_empty() {
-            "derived".to_string()
+            "derived by a rule this server does not validate".to_string()
         } else {
             c.labels.join(", ")
         };
@@ -393,7 +428,15 @@ fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverB
             found.push((origin, status));
         }
     }
-    facts.contracts = Some(bridge.notes(&applied));
+    // the bridge's own notes, plus a line for each fact that rests on a derivation nobody here
+    // validates; the models' config facts left out are listed on their own (`withheld`)
+    let config = kumosql_refactor::pipeline_equivalence::ConfigFacts {
+        used: used_config,
+        withheld: Vec::new(),
+    };
+    facts.contracts = Some(
+        kumosql_refactor::pipeline_equivalence::pipeline_contract_notes(bridge, &applied, &config),
+    );
 }
 
 /// The columns, types, NOT NULL columns and unique keys the project declares or derives, for the prover.
@@ -887,6 +930,12 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         );
     }
 
+    if !facts.withheld.is_empty() {
+        answer.list(
+            "model_facts_not_used",
+            Listing::new(facts.withheld.iter().map(|e| clip(e, 280)).collect()).keep(1),
+        );
+    }
     let mut assumptions: Vec<String> = Vec::new();
     for a in &result.assumptions {
         let a = clip(a, 140);
@@ -1158,6 +1207,7 @@ fn equivalent(
     }
     assumptions.truncate(6);
     answer.list("assumptions", Listing::new(assumptions));
+    contract_assumptions(answer, facts);
     let unchecked = rests.iter().any(|item| {
         matches!(
             item.get("status").and_then(J::as_str),
@@ -1264,7 +1314,26 @@ fn conditions(
     }
     assumptions.truncate(6);
     answer.list("assumptions", Listing::new(assumptions));
+    contract_assumptions(answer, facts);
     answer.next("Run each check on the warehouse (0 violations: it holds today). To rely on it, declare it (assertions: uniqueKey or nonNull) and ask again.");
+}
+
+/// What the standalone contracts that fed the proof still assume, in the bridge's own words
+/// ([`kumosql_contracts::ProverBridge::notes`]): a declared fact nobody verified, the fact a
+/// derived one rests on, a fact taken under the exploratory policy. They are listed whole (the
+/// general `assumptions` list is shortened) so that a proof is never read as more settled than
+/// the contracts behind it.
+fn contract_assumptions(answer: &mut Answer, facts: &ProjectFacts) {
+    if let Some(notes) = facts
+        .contracts
+        .as_ref()
+        .filter(|n| !n.assumptions.is_empty())
+    {
+        // never cut below the full list: a proof must not lose one of the assumptions it rests on
+        let lines: Vec<String> = notes.assumptions.iter().map(|a| clip(a, 400)).collect();
+        let keep = lines.len();
+        answer.list("contract_assumptions", Listing::new(lines).keep(keep));
+    }
 }
 
 /// What a conditional proof's reason says beyond the conditions themselves ("the search for fewer

@@ -96,7 +96,12 @@ fn project(left: &str, right: &str, b: &Arc<ProverBridge>) -> Project {
 
 fn through_compare(left: &str, right: &str, b: &Arc<ProverBridge>) -> serde_json::Value {
     let p = project(left, right, b);
-    common::ask(&p, "compare_queries", json!({"left": left, "right": right}))
+    // the answer also lists the contracts' own assumptions whole, so ask for more than the default budget
+    common::ask(
+        &p,
+        "compare_queries",
+        json!({"left": left, "right": right, "max_bytes": 8000}),
+    )
 }
 
 fn verdict(body: &serde_json::Value) -> String {
