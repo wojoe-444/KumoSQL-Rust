@@ -296,13 +296,14 @@ fn refutations_respect_scope_and_unknown_handling() {
     )
     .unwrap();
     let p = Predicate::is_not_null(col("x"));
+    let equivalent = verified(&mut g, &mut e, row_claim(p.clone(), true));
     let independent = [
         Fact::row_predicate("u", p.clone()).build().unwrap(),
         Fact::row_predicate("t", p.clone())
             .filter(Predicate::is_not_null(col("y")))
             .build()
             .unwrap(),
-        Fact::row_predicate("t", p)
+        Fact::row_predicate("t", Predicate::gt(col("x"), lit(0)))
             .unknown_permitted()
             .build()
             .unwrap(),
@@ -310,6 +311,7 @@ fn refutations_respect_scope_and_unknown_handling() {
     .map(|fact| verified(&mut g, &mut e, fact));
     for policy in policies() {
         let r = admit(&g, &e, policy, &AdmissionContext::new().on_snapshot("s"));
+        assert!(!r.admitted().contains(&equivalent));
         assert_eq!(r.admitted(), independent.iter().cloned().collect());
     }
 }
@@ -389,106 +391,122 @@ fn observation_age_can_exceed_i64_max() {
 
 #[test]
 fn joint_failure_blocks_separate_exports_and_combined_proof() {
-    let mut g = FactGraph::new();
-    let mut e = EvidenceTable::new();
-    let x = g.assume(nn("x")).unwrap();
-    e.attach(
-        x.clone(),
-        Evidence::asserted("pass").observed(
-            Observation::passed(x.clone(), Timestamp(1)).with_population(Population::NonEmpty),
-        ),
-    )
-    .unwrap();
-    let yz = g.assume(both("y", "z")).unwrap();
-    e.attach(yz.clone(), Evidence::warehouse_enforced("w"))
+    for weak in [true, false] {
+        let mut g = FactGraph::new();
+        let mut e = EvidenceTable::new();
+        let x = g.assume(nn("x")).unwrap();
+        e.attach(
+            x.clone(),
+            Evidence::asserted("pass").observed(
+                Observation::passed(x.clone(), Timestamp(1)).with_population(Population::NonEmpty),
+            ),
+        )
         .unwrap();
-    let xy = g.assume(both("x", "y")).unwrap();
-    e.attach(
-        xy.clone(),
-        Evidence::asserted("check").observed(Observation::failed(xy.clone(), Timestamp(2))),
-    )
-    .unwrap();
-    let xz = g
-        .derive(both("x", "z"), "combine", [x.clone(), yz.clone()])
+        let yz = g.assume(both("y", "z")).unwrap();
+        e.attach(yz.clone(), Evidence::warehouse_enforced("w"))
+            .unwrap();
+        let xy = g
+            .assume(row_claim(
+                Predicate::is_not_null(col("x")).and(Predicate::is_not_null(col("y"))),
+                weak,
+            ))
+            .unwrap();
+        e.attach(
+            xy.clone(),
+            Evidence::asserted("check").observed(Observation::failed(xy.clone(), Timestamp(2))),
+        )
         .unwrap();
-    for policy in [SelectionPolicy::contractual(), SelectionPolicy::strict()] {
-        let r = admit(
-            &g,
-            &e,
-            policy.with_max_observation_age(10),
-            &AdmissionContext::new().at(Timestamp(2)),
-        );
-        // (NULL, 1, 1) satisfies enforcement and witnesses both failures.
-        assert!(!r.authorizes(&xz), "{policy:?}");
-        for id in [&x, &yz, &xz] {
-            assert_eq!(r.decision(id).unwrap().status, Status::Withheld);
-            assert!(!r.admitted().contains(id));
+        let xz = g
+            .derive(both("x", "z"), "combine", [x.clone(), yz.clone()])
+            .unwrap();
+        let z = g.derive(nn("z"), "extract", [yz.clone()]).unwrap();
+        g.derive(both("x", "z"), "via z", [x.clone(), z]).unwrap();
+        for policy in [SelectionPolicy::contractual(), SelectionPolicy::strict()] {
+            let r = admit(
+                &g,
+                &e,
+                policy.with_max_observation_age(10),
+                &AdmissionContext::new().at(Timestamp(2)),
+            );
+            // (NULL, 1, 1) satisfies enforcement and witnesses both failures.
+            assert!(!r.authorizes(&xz), "{policy:?}");
+            for id in [&x, &yz, &xz] {
+                assert_eq!(r.decision(id).unwrap().status, Status::Withheld);
+                assert!(!r.admitted().contains(id));
+            }
         }
     }
 }
 
 #[test]
 fn joint_failure_survives_extraction_but_spares_independent_paths() {
-    for independent in [false, true] {
-        let mut g = FactGraph::new();
-        let mut e = EvidenceTable::new();
-        let x = verified(&mut g, &mut e, nn("x"));
-        let yz = verified(&mut g, &mut e, both("y", "z"));
-        let other = verified(&mut g, &mut e, Fact::not_null("u", "y").build().unwrap());
-        let zw = verified(&mut g, &mut e, both("z", "w"));
-        let xy = g.assume(both("x", "y")).unwrap();
-        let z = g.derive(nn("z"), "extract", [yz.clone()]).unwrap();
-        if independent {
-            g.derive(nn("z"), "independent", [zw.clone()]).unwrap();
-        }
-        let xz = g
-            .derive(both("x", "z"), "combine", [x.clone(), z.clone()])
-            .unwrap();
-        let nested = g
-            .derive(
-                Fact::row_predicate("t", Predicate::is_not_null(col("z")))
-                    .build()
-                    .unwrap(),
-                "extract again",
-                [xz.clone()],
-            )
-            .unwrap();
-        for snapshot in ["s", "other"] {
-            let mut evidence = e.clone();
-            evidence
-                .attach(
-                    xy.clone(),
-                    Evidence::asserted("check").observed(
-                        Observation::failed(xy.clone(), Timestamp(2)).on_snapshot(snapshot),
-                    ),
+    for weak in [true, false] {
+        for independent in [false, true] {
+            let mut g = FactGraph::new();
+            let mut e = EvidenceTable::new();
+            let x = verified(&mut g, &mut e, nn("x"));
+            let yz = verified(&mut g, &mut e, both("y", "z"));
+            let other = verified(&mut g, &mut e, Fact::not_null("u", "y").build().unwrap());
+            let zw = verified(&mut g, &mut e, both("z", "w"));
+            let xy = g
+                .assume(row_claim(
+                    Predicate::is_not_null(col("x")).and(Predicate::is_not_null(col("y"))),
+                    weak,
+                ))
+                .unwrap();
+            let z = g.derive(nn("z"), "extract", [yz.clone()]).unwrap();
+            if independent {
+                g.derive(nn("z"), "independent", [zw.clone()]).unwrap();
+            }
+            let xz = g
+                .derive(both("x", "z"), "combine", [x.clone(), z.clone()])
+                .unwrap();
+            let nested = g
+                .derive(
+                    Fact::row_predicate("t", Predicate::is_not_null(col("z")))
+                        .build()
+                        .unwrap(),
+                    "extract again",
+                    [xz.clone()],
                 )
                 .unwrap();
-            for policy in policies() {
-                let r = admit(
-                    &g,
-                    &evidence,
-                    policy,
-                    &AdmissionContext::new().on_snapshot("s").at(Timestamp(2)),
-                );
-                let applies = snapshot == "s" || policy.kind != PolicyKind::Snapshot;
-                for id in [&x, &yz, &xz, &nested] {
-                    assert_eq!(r.admitted().contains(id), !applies);
-                }
-                if applies {
-                    assert!(r
-                        .decision(&yz)
-                        .unwrap()
-                        .reasons
-                        .iter()
-                        .any(|reason| reason.code == ReasonCode::Conflicting
-                            && reason.facts == [xy.clone()]));
-                }
-                assert!(r.admitted().contains(&zw));
-                assert!(r.admitted().contains(&other));
-                assert_eq!(r.admitted().contains(&z), independent || !applies);
-                let explanation = r.explain(&g, &z).unwrap();
-                for edge in &explanation.steps.last().unwrap().derivations {
-                    assert_eq!(edge.admitted, edge.rule == "independent" || !applies);
+            for snapshot in ["s", "other"] {
+                let mut evidence = e.clone();
+                evidence
+                    .attach(
+                        xy.clone(),
+                        Evidence::asserted("check").observed(
+                            Observation::failed(xy.clone(), Timestamp(2)).on_snapshot(snapshot),
+                        ),
+                    )
+                    .unwrap();
+                for policy in policies() {
+                    let r = admit(
+                        &g,
+                        &evidence,
+                        policy,
+                        &AdmissionContext::new().on_snapshot("s").at(Timestamp(2)),
+                    );
+                    let applies = snapshot == "s" || policy.kind != PolicyKind::Snapshot;
+                    for id in [&x, &yz, &xz, &nested] {
+                        assert_eq!(r.admitted().contains(id), !applies);
+                    }
+                    if applies {
+                        assert!(r
+                            .decision(&yz)
+                            .unwrap()
+                            .reasons
+                            .iter()
+                            .any(|reason| reason.code == ReasonCode::Conflicting
+                                && reason.facts == [xy.clone()]));
+                    }
+                    assert!(r.admitted().contains(&zw));
+                    assert!(r.admitted().contains(&other));
+                    assert_eq!(r.admitted().contains(&z), independent || !applies);
+                    let explanation = r.explain(&g, &z).unwrap();
+                    for edge in &explanation.steps.last().unwrap().derivations {
+                        assert_eq!(edge.admitted, edge.rule == "independent" || !applies);
+                    }
                 }
             }
         }
@@ -521,5 +539,105 @@ fn incomplete_coverage_never_crosses_scopes_or_uses_excluded_sources() {
             r.admitted(),
             std::collections::BTreeSet::from([x.clone(), y.clone()])
         );
+    }
+}
+
+fn row_claim(p: Predicate, weak: bool) -> Fact {
+    let builder = Fact::row_predicate("t", p);
+    if weak {
+        builder.unknown_permitted()
+    } else {
+        builder
+    }
+    .build()
+    .unwrap()
+}
+
+#[test]
+fn failure_coverage_tracks_allowed_truths_per_atom() {
+    let x = Predicate::is_not_null(col("x"));
+    let y = Predicate::gt(col("y"), lit(0));
+    for (atom, nullable) in [
+        (x.clone(), false),
+        (Predicate::is_null(col("x")), false),
+        (Predicate::compare(CmpOp::Distinct, col("x"), lit(1)), false),
+        (
+            Predicate::compare(CmpOp::NotDistinct, col("x"), lit(1)),
+            false,
+        ),
+        (Predicate::in_list(col("y"), [1, 2]), true),
+        (y.clone(), true),
+        (x.clone().or(y.clone()), true),
+        (x.clone().and(y.clone()), true),
+    ] {
+        for (source_weak, failed_weak) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut g = FactGraph::new();
+            let mut e = EvidenceTable::new();
+            let source = verified(
+                &mut g,
+                &mut e,
+                row_claim(
+                    atom.clone().and(Predicate::is_not_null(col("z"))),
+                    source_weak,
+                ),
+            );
+            let failed = g.assume(row_claim(atom.clone(), failed_weak)).unwrap();
+            e.attach(
+                failed.clone(),
+                Evidence::asserted("check")
+                    .observed(Observation::failed(failed.clone(), Timestamp(2))),
+            )
+            .unwrap();
+            let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+            let survives = nullable && source_weak && !failed_weak;
+            assert_eq!(
+                r.authorizes(&source),
+                survives,
+                "{atom:?} {source_weak} {failed_weak}"
+            );
+            if !survives {
+                assert!(r
+                    .decision(&source)
+                    .unwrap()
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.code == ReasonCode::FailedCheck
+                        && reason.facts == [failed.clone()]));
+            }
+        }
+    }
+}
+
+#[test]
+fn joint_mixed_conjunction_needs_sufficient_support_for_each_term() {
+    for (x_weak, y_weak) in [(false, false), (true, false), (false, true), (true, true)] {
+        for failed_weak in [false, true] {
+            let mut g = FactGraph::new();
+            let mut e = EvidenceTable::new();
+            let x = Predicate::is_not_null(col("x"));
+            let y = Predicate::gt(col("y"), lit(0));
+            let a = verified(
+                &mut g,
+                &mut e,
+                row_claim(x.clone().and(Predicate::gt(col("extra"), lit(0))), x_weak),
+            );
+            let b = verified(&mut g, &mut e, row_claim(y.clone(), y_weak));
+            let failed = g.assume(row_claim(x.and(y), failed_weak)).unwrap();
+            e.attach(
+                failed.clone(),
+                Evidence::asserted("check").observed(Observation::failed(failed, Timestamp(2))),
+            )
+            .unwrap();
+            let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+            for id in [&a, &b] {
+                assert_eq!(
+                    r.authorizes(id),
+                    y_weak && !failed_weak,
+                    "{x_weak} {y_weak} {failed_weak}"
+                );
+            }
+        }
     }
 }

@@ -23,7 +23,9 @@
 //! A pinned snapshot requires a matching pass for unconditional given support under
 //! every policy. Only snapshot policy ignores failures on a known different snapshot.
 //! Applicable failures also exclude facts that individually imply the failed fact
-//! under the same scoped conjunction rules used for derivation. When qualifying
+//! within one scope. For conjunctions, TRUE implies non-FALSE. The reverse holds
+//! only for terms known to be two-valued. This failure analysis does not extend
+//! positive derivation beyond strong predicates and NOT NULL. When qualifying
 //! givens jointly imply a failure, admission withholds every contributing given
 //! before recomputing support, even for separately exported conclusions.
 //!
@@ -56,7 +58,7 @@ use crate::evidence::{
 use crate::fact::{Fact, Scope, UnknownHandling};
 use crate::graph::{FactGraph, GraphError};
 use crate::ident::FactId;
-use crate::predicate::{col, Predicate};
+use crate::predicate::{col, CmpOp, Predicate, Term};
 
 /// Most alternative condition sets kept per fact. Dropping alternatives is sound (each kept one
 /// is a valid way to hold) and never drops an unconditional alternative.
@@ -1029,7 +1031,7 @@ fn conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
             &f.scope,
             BTreeSet::from([Predicate::is_not_null(col(f.column.clone()))]),
         )),
-        Fact::RowPredicate(f) if f.unknown == UnknownHandling::Violates => {
+        Fact::RowPredicate(f) => {
             let terms = match &f.predicate {
                 Predicate::And { operands } => operands.iter().cloned().collect(),
                 p => BTreeSet::from([p.clone()]),
@@ -1040,13 +1042,78 @@ fn conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
     }
 }
 
+// SQL AND is TRUE iff every term is TRUE, and non-FALSE iff every
+// term is non-FALSE. A counterexample violates at least one such set.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AllowedTruths {
+    True,
+    TrueOrUnknown,
+}
+
+fn two_valued(p: &Predicate) -> bool {
+    let non_null = |term: &Term| matches!(term, Term::Value { value } if !value.is_null());
+    match p {
+        Predicate::True | Predicate::False | Predicate::IsNull { .. } => true,
+        Predicate::Compare { cmp, left, right } => {
+            matches!(cmp, CmpOp::Distinct | CmpOp::NotDistinct)
+                || (non_null(left) && non_null(right))
+        }
+        Predicate::In { term, values } => {
+            values.is_empty() || (non_null(term) && values.iter().all(|v| !v.is_null()))
+        }
+        Predicate::Not { operand } => two_valued(operand),
+        Predicate::And { operands } | Predicate::Or { operands } => operands.iter().all(two_valued),
+    }
+}
+
+type Requirement = (Predicate, AllowedTruths);
+
+fn requirements(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+    let (scope, terms) = conjuncts(fact)?;
+    let weak = matches!(fact, Fact::RowPredicate(f) if f.unknown == UnknownHandling::Permitted);
+    Some((
+        scope,
+        terms
+            .into_iter()
+            .map(|p| {
+                let allowed = if weak && !two_valued(&p) {
+                    AllowedTruths::TrueOrUnknown
+                } else {
+                    AllowedTruths::True
+                };
+                (p, allowed)
+            })
+            .collect(),
+    ))
+}
+
+// Index each guarantee under every truth set it satisfies. This expansion
+// is for detecting conflicts only and cannot authorize a derivation.
+fn guarantees(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+    let (scope, mut terms) = requirements(fact)?;
+    let weaker: Vec<_> = terms
+        .iter()
+        .filter(|(_, allowed)| *allowed == AllowedTruths::True)
+        .map(|(p, _)| (p.clone(), AllowedTruths::TrueOrUnknown))
+        .collect();
+    terms.extend(weaker);
+    Some((scope, terms))
+}
+
+fn strong_conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
+    if matches!(fact, Fact::RowPredicate(f) if f.unknown == UnknownHandling::Permitted) {
+        return None;
+    }
+    conjuncts(fact)
+}
+
 fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
-    let Some((scope, required)) = graph.fact(goal).and_then(conjuncts) else {
+    let Some((scope, required)) = graph.fact(goal).and_then(strong_conjuncts) else {
         return false;
     };
     let mut known = BTreeSet::new();
     for id in premises {
-        let Some((source, terms)) = graph.fact(id).and_then(conjuncts) else {
+        let Some((source, terms)) = graph.fact(id).and_then(strong_conjuncts) else {
             return false;
         };
         if source != scope || terms.is_disjoint(&required) {
@@ -1064,31 +1131,28 @@ fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
 fn joint_conflicts(
     graph: &FactGraph,
     given: &BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)>,
-    failures: &BTreeSet<FactId>,
+    failures: &BTreeMap<FactId, (&Scope, BTreeSet<Requirement>)>,
 ) -> BTreeMap<FactId, BTreeSet<FactId>> {
     let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
     if failures.is_empty() {
         return conflicts;
     }
-    let mut sources = BTreeMap::<&Scope, BTreeMap<Predicate, Vec<&FactId>>>::new();
+    let mut sources = BTreeMap::<&Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
     for id in given.keys() {
-        if let Some((scope, terms)) = graph.fact(id).and_then(conjuncts) {
+        if let Some((scope, terms)) = graph.fact(id).and_then(guarantees) {
             let index = sources.entry(scope).or_default();
             for term in terms {
                 index.entry(term).or_default().push(id);
             }
         }
     }
-    for failed in failures {
-        let Some((scope, required)) = graph.fact(failed).and_then(conjuncts) else {
-            continue;
-        };
-        let Some(index) = sources.get(scope) else {
+    for (failed, (scope, required)) in failures {
+        let Some(index) = sources.get(*scope) else {
             continue;
         };
         if required.iter().all(|term| index.contains_key(term)) {
             for term in required {
-                for &id in &index[&term] {
+                for &id in &index[term] {
                     conflicts
                         .entry(id.clone())
                         .or_default()
@@ -1224,16 +1288,22 @@ pub fn admit(
 
     // A counterexample to F refutes any single claim that establishes F.
     // Exclude these first so they cannot implicate independent givens.
-    let failures = blocked.clone();
-    if !blocked.is_empty() {
+    let failures: BTreeMap<_, _> = blocked
+        .iter()
+        .filter_map(|id| Some((id.clone(), requirements(graph.fact(id)?)?)))
+        .collect();
+    if !failures.is_empty() {
         for id in &order {
-            if failures.contains(id) {
+            if blocked.contains(id) {
                 continue;
             }
+            let Some((scope, known)) = graph.fact(id).and_then(guarantees) else {
+                continue;
+            };
             let implied: Vec<_> = failures
                 .iter()
-                .filter(|failed| establishes(graph, failed, std::slice::from_ref(id)))
-                .cloned()
+                .filter(|(_, (target, required))| *target == scope && required.is_subset(&known))
+                .map(|(failed, _)| failed.clone())
                 .collect();
             if !implied.is_empty() {
                 blocked.insert(id.clone());
