@@ -209,7 +209,7 @@ impl Outcome {
 /// database where all of its premises hold. When unsure, conclude nothing and say why with
 /// [`Outcome::drop_fact`]. Unknown fact kinds must be dropped, not forwarded.
 ///
-/// # Writing a join rule (issue #62)
+/// # Writing a rule
 ///
 /// ```
 /// use kumosql_facts::propagation::*;

@@ -17,9 +17,9 @@
 //! # Interfaces for extension
 //!
 //! * [`PropagationRule`] handles a kind of [`Step`] and concludes facts through an [`Outcome`].
-//!   Register one with [`Propagator::with_rule`]; it runs ahead of the built-ins. Join rules
-//!   (issue #62) are the first user: [`Step::Join`] already exists and the default rule drops
-//!   everything with [`DropReason::JoinNotModeled`].
+//!   Register one with [`Propagator::with_rule`]; it runs ahead of the built-ins. The default
+//!   [`JoinRule`] is itself such a rule; [`JoinPlaceholderRule`] is the conservative alternative
+//!   that drops everything with [`DropReason::JoinNotModeled`].
 //! * [`DropReason`] is `#[non_exhaustive]`; [`Dropped::path`] returns the premise path of a fact
 //!   that stopped.
 //!
@@ -31,7 +31,7 @@
 //! | [`FilterStep`] | unique, non-null, dependencies, row conditions, inclusions **from** the relation; inclusions **into** it only if the child guarantees the filter | the condition as a row predicate; non-null for `NULL`-rejecting conditions; constants; uniqueness for `DISTINCT` |
 //! | [`GroupStep`] | facts whose columns are all selected keys | `unique(keys)` (null-safe), `keys -> aggregates` |
 //! | [`UnionStep`] | non-null (intersection), row condition (disjunction), unique (each branch unique **and** provably disjoint), inclusions | `unique(all)` for `UNION DISTINCT` |
-//! | [`JoinStep`] | nothing (issue #62) | nothing |
+//! | [`JoinStep`] | per-input facts, guarded on null-extended sides (see [`JoinRule`]; query with [`JoinAnalysis`]) | key and match facts, grain preservation, pair-key uniqueness |
 //! | [`OpaqueStep`] | nothing | nothing |
 //!
 //! # Soundness
