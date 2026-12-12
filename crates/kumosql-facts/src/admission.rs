@@ -20,6 +20,11 @@
 //! counts as verification. None of these can authorize a proof silently: each is reported in
 //! [`Decision::reasons`] and, where a policy still admits the fact, as an [`Assumption`].
 //!
+//! A pinned snapshot requires a matching pass for unconditional given support under
+//! every policy. Only snapshot policy ignores failures on a known different snapshot.
+//! Applicable failures also exclude facts that individually imply the failed fact
+//! under the same scoped conjunction rules used for derivation.
+//!
 //! # Derivation
 //!
 //! A derived fact is admitted when a checked derivation has only admitted premises. It inherits
@@ -145,7 +150,8 @@ impl AdmissionContext {
         self.now = Some(now);
         self
     }
-    /// Sets the snapshot.
+    /// Pins the proof to this snapshot. Current enforcement no longer verifies
+    /// a claim, regardless of policy. Age and failure rules still follow the policy.
     #[must_use]
     pub fn on_snapshot(mut self, snapshot: impl Into<SnapshotId>) -> Self {
         self.snapshot = Some(snapshot.into());
@@ -254,7 +260,7 @@ pub enum ReasonCode {
     Expired,
     /// Freshness cannot be judged (no clock supplied, or an observation from the future).
     FreshnessUnknown,
-    /// A check of this fact found a violation.
+    /// A check of this fact or a fact it implies found a violation.
     FailedCheck,
     /// A check covered a different fact or scope.
     MismatchedCheck,
@@ -761,7 +767,10 @@ fn evaluate_record(
                                 ));
                                 continue;
                             }
-                            Some(now) if now.0.saturating_sub(o.observed_at.0) > max => {
+                            Some(now)
+                                if i128::from(now.0) - i128::from(o.observed_at.0)
+                                    > i128::from(max) =>
+                            {
                                 problems.insert(AssumptionKind::StaleObservation);
                                 why_not.push(reason(
                                     ReasonCode::StaleObservation,
@@ -824,8 +833,9 @@ fn evaluate_record(
     }
 
     let trusted = untrusted.is_empty();
-    let enforcement_counts = !snapshot_policy && r.enforcement == Enforcement::Enforced;
-    if snapshot_policy && r.enforcement == Enforcement::Enforced {
+    let needs_snapshot = snapshot_policy || ctx.snapshot.is_some();
+    let enforcement_counts = !needs_snapshot && r.enforcement == Enforcement::Enforced;
+    if needs_snapshot && r.enforcement == Enforcement::Enforced {
         ev.notes.push(reason(
             ReasonCode::EnforcementIgnored,
             label,
@@ -863,7 +873,7 @@ fn evaluate_record(
         kinds.extend(untrusted_kinds);
         kinds.extend(problems);
         let detail = if trusted {
-            "admitted on a live claim that nothing enforces or has verified"
+            "admitted on a live claim without applicable verification"
         } else {
             "admitted for exploration only; the source is not trusted"
         };
@@ -878,7 +888,7 @@ fn evaluate_record(
             ReasonCode::NotVerified,
             label,
             vec![],
-            if snapshot_policy {
+            if needs_snapshot {
                 "no passing check of this fact on the context snapshot"
             } else {
                 "neither enforced nor covered by a fresh passing check of this fact"
@@ -1161,6 +1171,40 @@ pub fn admit(
             evaluated.insert(id.clone(), result);
         }
     }
+    let unused_evidence = evidence
+        .facts()
+        .filter(|id| !evaluated.contains_key(*id))
+        .cloned()
+        .collect();
+
+    // A counterexample to F refutes any single claim that establishes F.
+    // Use only original failures, never the converse or a union of premises.
+    if !blocked.is_empty() {
+        let failures = blocked.clone();
+        for id in &order {
+            if failures.contains(id) {
+                continue;
+            }
+            let implied: Vec<_> = failures
+                .iter()
+                .filter(|failed| establishes(graph, failed, std::slice::from_ref(id)))
+                .cloned()
+                .collect();
+            if !implied.is_empty() {
+                blocked.insert(id.clone());
+                let result = evaluated.entry(id.clone()).or_default();
+                if let Some(q) = result.qualified.take() {
+                    result.reasons.retain(|r| r != &q.reason);
+                }
+                result.reasons.push(reason(
+                    ReasonCode::FailedCheck,
+                    None,
+                    implied,
+                    "this fact implies a fact whose check found a violation",
+                ));
+            }
+        }
+    }
     let given_ok: BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)> = evaluated
         .iter()
         .filter_map(|(id, g)| {
@@ -1322,11 +1366,6 @@ pub fn admit(
         );
     }
 
-    let unused_evidence = evidence
-        .facts()
-        .filter(|id| !evaluated.contains_key(*id))
-        .cloned()
-        .collect();
     AdmissionReport {
         policy,
         snapshot: ctx.snapshot.clone(),

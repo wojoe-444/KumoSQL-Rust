@@ -91,7 +91,11 @@ Under every policy a **failed** check of the fact excludes it, a **disabled** so
 
 A pass needs `Population::NonEmpty`. The default `Unknown` is inconclusive. The caller attests that the check covered the entire claimed scope. A sample cannot verify a broader claim. With a supplied clock, future passes never qualify, even without an age limit or on an immutable snapshot. Without a clock the caller accepts the observation time unless an expiry or applicable age limit requires one. Snapshot selection ignores age limits.
 
+Pinning a snapshot with `AdmissionContext::on_snapshot` makes it the subject of the proof under every policy. Current enforcement cannot verify that snapshot. A given needs a qualifying pass on that exact snapshot for unconditional support. Contractual and exploratory selection may still carry an unverified claim as an assumption. Pinning alone leaves the policy's age and failure rules unchanged.
+
 An exact failure from an enabled source blocks the conclusion before consistency checks and propagation, even for derived-only facts or multiple paths. Only snapshot policy ignores a failure explicitly tied to a different known snapshot. A missing snapshot cannot establish that exception. Expiry and age limits on positive evidence never erase a violation. Positive records can seed only given facts.
+
+Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives. A failed conjunction alone does not identify which conjunct failed. Admission does not search combinations of separate premises for refutations.
 
 ### Inheritance and alternatives
 
