@@ -15,6 +15,8 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::inclusion::InclusionFact;
+
 /// The note every result relying on declared facts carries.
 pub const DECLARED_FACTS_NOTE: &str = "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)";
 
@@ -181,6 +183,10 @@ pub fn normalize_table_key(name: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProverSchema {
     pub tables: IndexMap<String, TableSchema>,
+    /// Inclusions between two tables, with scopes on either side (see [`crate::inclusion`]). A
+    /// plain foreign key stays in [`TableSchema::foreign_keys`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inclusions: Vec<InclusionFact>,
 }
 
 impl ProverSchema {
@@ -231,8 +237,22 @@ impl ProverSchema {
         self
     }
 
+    /// Register an inclusion (the same fact twice changes nothing). A fact that does not
+    /// validate is ignored: the prover never relies on an ill-formed one.
+    pub fn add_inclusion(&mut self, fact: InclusionFact) -> &mut Self {
+        if fact.validate().is_ok() && !self.inclusions.contains(&fact) {
+            self.inclusions.push(fact);
+        }
+        self
+    }
+
+    pub fn with_inclusion(mut self, fact: InclusionFact) -> Self {
+        self.add_inclusion(fact);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
+        self.tables.is_empty() && self.inclusions.is_empty()
     }
 
     /// The registered key a spelling names, when exactly one table has it as a suffix.
@@ -271,7 +291,7 @@ impl ProverSchema {
 
     /// The notes a result relying on this schema's facts carries.
     pub fn notes(&self) -> Vec<String> {
-        if self.tables.values().any(TableSchema::has_facts) {
+        if !self.inclusions.is_empty() || self.tables.values().any(TableSchema::has_facts) {
             vec![DECLARED_FACTS_NOTE.to_string()]
         } else {
             Vec::new()
@@ -404,6 +424,21 @@ impl ProverSchema {
                     .collect(),
             };
             schema.add_table(&name, table);
+        }
+        for mut fact in raw.inclusions {
+            fact.child = normalize_table_key(&fact.child);
+            fact.parent = normalize_table_key(&fact.parent);
+            fact.child_columns = fact
+                .child_columns
+                .iter()
+                .map(|c| c.to_lowercase())
+                .collect();
+            fact.parent_columns = fact
+                .parent_columns
+                .iter()
+                .map(|c| c.to_lowercase())
+                .collect();
+            schema.add_inclusion(fact);
         }
         Ok(schema)
     }

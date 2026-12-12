@@ -37,6 +37,7 @@ pub mod difference_surface;
 pub mod equivalence;
 pub mod eval;
 pub mod exact;
+pub mod inclusion;
 pub mod lift_subqueries;
 pub mod logic;
 pub mod schema;
@@ -64,6 +65,7 @@ pub use equivalence::{
 };
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
+pub use inclusion::{InclusionFact, InclusionMatching, InclusionMultiplicity};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, Witness};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
