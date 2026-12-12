@@ -9,23 +9,44 @@ _Path: TypeAlias = str | os.PathLike[str]
 _Document: TypeAlias = tuple[str, str, list[tuple[str, str]]]
 
 VERSION: str
+MAX_CONTAINMENT_BYTES: int
+MAX_SCHEMA_BYTES: int
 
 def scan_tableau(path: _Path) -> tuple[int, str]: ...
 def scan_notebook(path: _Path) -> tuple[int, str]: ...
-def change_report(base: _Path, head: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
+def change_report(
+    base: _Path, head: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
-    project_dir: _Path, tool: str, arguments: str, schema: _Path | None = None
+    project_dir: _Path,
+    tool: str,
+    arguments: str,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 
-def actions(project_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
-def compiled_lineage(
-    compiled_graph: _Path, jobs: _Path | None = None, schema: _Path | None = None
+def actions(
+    project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
-def malloy(models_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
-def malloy_text(document: _Document, schema: _Path | None) -> tuple[int, str]: ...
+def compiled_lineage(
+    compiled_graph: _Path,
+    jobs: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def malloy(
+    models_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def malloy_text(
+    document: _Document, schema: _Path | None, schema_text: str | None
+) -> tuple[int, str]: ...
 def malloy_resolve_text(
-    document: _Document, source: str, paths: list[str], schema: _Path | None
+    document: _Document,
+    source: str,
+    paths: list[str],
+    schema: _Path | None,
+    schema_text: str | None,
 ) -> tuple[int, str]: ...
 def serve_text(
     document: _Document,
@@ -34,12 +55,15 @@ def serve_text(
     equivalence: bool,
     synthetic: bool,
     schema: _Path | None,
+    schema_text: str | None,
 ) -> tuple[int, str]: ...
 def malloy_resolve(
-    models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None
+    models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def transforms(
-    project_dir: _Path, table: str | None = None, schema: _Path | None = None
+    project_dir: _Path, table: str | None = None, schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -48,21 +72,33 @@ def serve(
     equivalence: bool = False,
     synthetic: bool = False,
     schema: _Path | None = None,
+    schema_text: str | None = None,
     target_sql: str | None = None,
 ) -> tuple[int, str]: ...
 def containment(
-    profiles: _Path, a: str, b: str, schema: _Path | None = None
+    profiles: _Path, a: str, b: str, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def containment_json(
+    profiles: str, a: str, b: str, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def containment_values(
+    json: str, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
 def format_sql(sql: str) -> tuple[int, str]: ...
 def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
-def facts(project_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
-def checks(contracts: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
+def facts(
+    project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def checks(
+    contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
 def prove(
     left: str,
     right: str,
     same_tie_breaking: bool,
     contracts: _Path | None = None,
     schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...

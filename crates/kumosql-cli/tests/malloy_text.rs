@@ -150,3 +150,14 @@ fn errors_are_bounded_and_redacted() {
         )
     );
 }
+
+#[test]
+fn inline_models_take_schema_text_from_stdin() {
+    let ddl = b"CREATE TABLE proj.raw.orders (id INT64, region_id INT64, amount NUMERIC)";
+    let args = ["malloy", "resolve", "--text", MODEL, "orders", "amount"];
+    assert_eq!(run(&args, &[], 0)["results"][0]["status"], "unverified");
+    let with_schema = run(&[&args[..], &["--schema", "-"]].concat(), ddl, 0);
+    assert_ne!(with_schema["results"][0]["status"], "unverified");
+    let doc = run(&["malloy", "--stdin", "--schema", "-"], b"private_input", 2);
+    assert_eq!(doc["error"]["kind"], "bad_arguments");
+}

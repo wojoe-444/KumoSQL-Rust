@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
-use kumosql_cli::{run, CliError, Command, ErrorKind, Output, Request};
+use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request};
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
@@ -53,10 +53,12 @@ struct Cli {
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
-    /// Table schema file: {"table": {"fields": [...]}} with nested records, or
+    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
+    /// {"table": {"fields": [...]}} with nested records, or
     /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared tables), `serve` and `prove` (column types).
-    /// Elsewhere it is read and checked but changes nothing.
+    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared
+    /// tables), `serve` and `prove` (column types). Elsewhere it is read and checked but changes
+    /// nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -116,17 +118,21 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Whether every value of column A appears in column B, from saved profiles.
+    /// Whether every value of A appears in B. JSON on stdin is limited to 8 MiB.
     Containment {
-        /// A profile JSON file (one profile, a list, or {"profiles": [...]}) or a folder of them.
-        #[arg(value_name = "PROFILES")]
-        profiles: PathBuf,
+        /// A v1 profile JSON file (one profile, a list, or {"profiles": [...]}), folder, or - for stdin.
+        #[arg(value_name = "PROFILES", required_unless_present = "values")]
+        profiles: Option<PathBuf>,
         /// Column A as TABLE.COLUMN.
-        #[arg(value_name = "TABLE.COLUMN_A")]
-        a: String,
+        #[arg(value_name = "TABLE.COLUMN_A", required_unless_present = "values")]
+        a: Option<String>,
         /// Column B as TABLE.COLUMN.
-        #[arg(value_name = "TABLE.COLUMN_B")]
-        b: String,
+        #[arg(value_name = "TABLE.COLUMN_B", required_unless_present = "values")]
+        b: Option<String>,
+        /// Read {"a_values":["EU"],"b_values":["EU","US"],"a_complete":true,"b_complete":true}
+        /// from stdin. Completeness defaults to false. Optional a_nulls adds to inline nulls.
+        #[arg(long, conflicts_with_all = ["profiles", "a", "b"])]
+        values: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -283,6 +289,65 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     Ok((input(left)?, input(right)?))
 }
 
+/// Reserve stdin before reading any input, including when Malloy has a subcommand.
+fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
+    let (schema, pretty, in_use) = match command {
+        Cmd::Actions { common, .. }
+        | Cmd::Transforms { common, .. }
+        | Cmd::Facts { common, .. }
+        | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
+        Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
+        Cmd::Malloy(args) => match &mut args.sub {
+            Some(MalloySub::Resolve { common, input, .. }) => {
+                (&mut common.schema, common.pretty, input.uses_stdin())
+            }
+            None => (
+                &mut args.common.schema,
+                args.common.pretty,
+                args.input.uses_stdin(),
+            ),
+        },
+        Cmd::Containment {
+            common,
+            profiles,
+            values,
+            ..
+        } => (
+            &mut common.schema,
+            common.pretty,
+            *values || profiles.as_deref() == Some(std::path::Path::new("-")),
+        ),
+        Cmd::Prove { pair, schema, .. } => (
+            schema,
+            pair.output.pretty,
+            pair.left == "-" || pair.right == "-",
+        ),
+        Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
+        Cmd::Local(local) => match local.common_mut() {
+            Some(common) => (&mut common.schema, common.pretty, false),
+            None => return Ok(None),
+        },
+        Cmd::Format(_)
+        | Cmd::Rewrite { .. }
+        | Cmd::Check(_)
+        | Cmd::QueryContainment { .. }
+        | Cmd::Schema { .. } => return Ok(None),
+    };
+    if schema.as_deref() != Some(std::path::Path::new("-")) {
+        return Ok(None);
+    }
+    if in_use {
+        return Err(Output::error(
+            &CliError::new(ErrorKind::BadArguments, "only one input may use stdin"),
+            pretty,
+        ));
+    }
+    *schema = None;
+    kumosql_cli::read_schema_text(std::io::stdin().lock())
+        .map(Some)
+        .map_err(|error| Output::error(&error, pretty))
+}
+
 /// The request and `--pretty`.
 fn request(command: Cmd) -> Result<(Request, bool), CliError> {
     Ok(match command {
@@ -421,16 +486,35 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             profiles,
             a,
             b,
+            values,
             common,
-        } => (
-            Request::Containment {
-                profiles,
-                a,
-                b,
-                schema: common.schema,
-            },
-            common.pretty,
-        ),
+        } => {
+            let pretty = common.pretty;
+            let schema = common.schema;
+            let stdin = || kumosql_cli::read_containment_json(std::io::stdin().lock());
+            let request = match (values, profiles, a, b) {
+                (true, None, None, None) => Request::ContainmentValues {
+                    json: stdin()?,
+                    schema,
+                },
+                (false, Some(path), Some(a), Some(b)) if path.as_os_str() == "-" => {
+                    Request::ContainmentJson {
+                        profiles: stdin()?,
+                        a,
+                        b,
+                        schema,
+                    }
+                }
+                (false, Some(profiles), Some(a), Some(b)) => Request::Containment {
+                    profiles,
+                    a,
+                    b,
+                    schema,
+                },
+                _ => unreachable!("clap enforces the containment argument groups"),
+            };
+            (request, pretty)
+        }
         Cmd::Format(q) => (Request::Format { sql: input(q.sql)? }, q.output.pretty),
         Cmd::Rewrite { query, rule } => (
             Request::Rewrite {
@@ -527,7 +611,7 @@ fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
     std::panic::set_hook(Box::new(|_| {}));
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
             if matches!(
@@ -580,8 +664,12 @@ fn main() -> ExitCode {
             return emit(&Output::error(&error, pretty));
         }
     };
+    let schema = match stdin_schema(&mut cli.command) {
+        Ok(schema) => schema,
+        Err(output) => return emit(&output),
+    };
     match request(cli.command) {
-        Ok((request, pretty)) => emit(&run(&request, pretty)),
+        Ok((request, pretty)) => emit(&run_with_schema_text(&request, pretty, schema.as_deref())),
         Err(error) => emit(&Output::error(
             &error,
             std::env::args_os().any(|a| a == "--pretty"),

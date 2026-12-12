@@ -44,7 +44,11 @@ use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTa
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
+mod containment_input;
 mod lineage;
+pub use containment_input::{
+    containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
+};
 mod sql;
 pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
@@ -280,9 +284,9 @@ pub struct ServeOutput {
 /// `kumosql containment`: the two selectors as given and the answer.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ContainmentOutput {
-    /// Column A (`TABLE.COLUMN`), as given.
+    /// Column A (`TABLE.COLUMN`), or `a` for raw values.
     pub a: String,
-    /// Column B (`TABLE.COLUMN`), as given.
+    /// Column B (`TABLE.COLUMN`), or `b` for raw values.
     pub b: String,
     #[serde(flatten)]
     pub result: Containment,
@@ -433,19 +437,62 @@ pub fn load_schema(path: Option<&Path>) -> Result<Option<SchemaFile>, CliError> 
             format!("the schema file {} lists no tables", display_name(path)),
         )),
         Ok(schema) => Ok(Some(schema)),
-        Err(e) => {
-            let detail = match e {
-                kumosql_pipeline::PipelineError::Invalid(text) => text,
-                other => other.to_string(),
-            };
-            Err(CliError::new(
-                ErrorKind::BadSchemaFile,
-                format!(
-                    "the schema file {} cannot be read as a schema: {detail}",
-                    display_name(path)
-                ),
-            ))
-        }
+        Err(_) => Err(CliError::new(
+            ErrorKind::BadSchemaFile,
+            format!(
+                "the schema file {} cannot be read as a schema",
+                display_name(path)
+            ),
+        )),
+    }
+}
+
+/// Same limit as a schema read from disk, in UTF-8 bytes.
+pub use kumosql_pipeline::schema_file::MAX_BYTES as MAX_SCHEMA_BYTES;
+
+fn check_schema_size(bytes: u64) -> Result<(), CliError> {
+    if bytes > MAX_SCHEMA_BYTES {
+        return Err(CliError::new(
+            ErrorKind::BadSchemaFile,
+            format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit"),
+        ));
+    }
+    Ok(())
+}
+
+/// Read schema text from a bounded stream without echoing input on failure.
+pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> {
+    use std::io::Read;
+    let mut text = String::new();
+    reader
+        .take(MAX_SCHEMA_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| CliError::new(ErrorKind::BadSchemaFile, "expected UTF-8 schema text"))?;
+    check_schema_size(text.len() as u64)?;
+    Ok(text)
+}
+
+/// Load one optional schema from a path or inline DDL, nested JSON or snapshot text.
+pub fn load_schema_input(
+    path: Option<&Path>,
+    text: Option<&str>,
+) -> Result<Option<SchemaFile>, CliError> {
+    let Some(text) = text else {
+        return load_schema(path);
+    };
+    if path.is_some() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give either a schema path or schema text",
+        ));
+    }
+    check_schema_size(text.len() as u64)?;
+    match SchemaFile::parse(text, "schema") {
+        Ok(schema) if !schema.is_empty() => Ok(Some(schema)),
+        _ => Err(CliError::new(
+            ErrorKind::BadSchemaFile,
+            "expected a nonempty schema as CREATE TABLE DDL, nested JSON or a column snapshot",
+        )),
     }
 }
 
@@ -473,8 +520,14 @@ pub fn actions(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<ActionsReport>, CliError> {
-    let schema = load_schema(schema)?;
-    let pipeline = load_project(project_dir, schema.as_ref())?;
+    actions_with_schema(project_dir, load_schema(schema)?.as_ref())
+}
+
+fn actions_with_schema(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ActionsReport>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
     Ok(Envelope::new(Command::Actions, action_records(&pipeline)))
 }
 
@@ -495,9 +548,17 @@ pub fn malloy_resolve(
     paths: &[String],
     schema: Option<&Path>,
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
-    let schema = load_schema(schema)?;
+    malloy_resolve_with_schema(models_dir, source, paths, load_schema(schema)?.as_ref())
+}
+
+fn malloy_resolve_with_schema(
+    models_dir: &Path,
+    source: &str,
+    paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
     require_dir(models_dir, "models folder")?;
-    resolve_model(read_malloy_dir(models_dir), source, paths, schema.as_ref())
+    resolve_model(read_malloy_dir(models_dir), source, paths, schema)
 }
 
 fn resolve_model(
@@ -531,8 +592,15 @@ pub fn transforms(
     table: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<TransformsOutput>, CliError> {
-    let schema = load_schema(schema)?;
-    let pipeline = load_project(project_dir, schema.as_ref())?;
+    transforms_with_schema(project_dir, table, load_schema(schema)?.as_ref())
+}
+
+fn transforms_with_schema(
+    project_dir: &Path,
+    table: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<TransformsOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
     let report = transform_summary(&pipeline, table);
     Ok(Envelope::new(
         Command::Transforms,
@@ -559,27 +627,26 @@ pub fn serve(
     synthetic: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
-    serve_file(
+    serve_with_schema(
         run_file,
         target,
         project,
         equivalence,
         synthetic,
-        schema,
+        load_schema(schema)?.as_ref(),
         None,
     )
 }
 
-fn serve_file(
+fn serve_with_schema(
     run_file: &Path,
     target: &str,
     project: Option<&Path>,
     equivalence: bool,
     synthetic: bool,
-    schema: Option<&Path>,
+    schema: Option<&SchemaFile>,
     target_sql: Option<&str>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
-    let schema = load_schema(schema)?;
     require_file(run_file, "run file")?;
     if !run_file
         .extension()
@@ -595,7 +662,7 @@ fn serve_file(
     }
     malloy_input::validate_target(target, target_sql)?;
     let pipeline = match project {
-        Some(dir) => Some(load_project(dir, schema.as_ref())?),
+        Some(dir) => Some(load_project(dir, schema)?),
         None => None,
     };
     let options = ServingOptions {
@@ -607,7 +674,7 @@ fn serve_file(
         run_file,
         target,
         pipeline.as_ref(),
-        schema.as_ref(),
+        schema,
         options,
         target_sql,
     )
@@ -662,14 +729,18 @@ pub fn containment(
     })?;
     let result = check_containment_in(&loaded, a, b)
         .map_err(|e| CliError::new(ErrorKind::BadArguments, e.to_string()))?;
-    Ok(Envelope::new(
+    Ok(containment_report(a, b, result))
+}
+
+fn containment_report(a: &str, b: &str, result: Containment) -> Envelope<ContainmentOutput> {
+    Envelope::new(
         Command::Containment,
         ContainmentOutput {
             a: a.to_string(),
             b: b.to_string(),
             result,
         },
-    ))
+    )
 }
 
 /// `kumosql schema <command>`: the JSON Schema of a command's document.
@@ -728,6 +799,16 @@ pub enum Request {
         profiles: PathBuf,
         a: String,
         b: String,
+        schema: Option<PathBuf>,
+    },
+    ContainmentJson {
+        profiles: String,
+        a: String,
+        b: String,
+        schema: Option<PathBuf>,
+    },
+    ContainmentValues {
+        json: String,
         schema: Option<PathBuf>,
     },
     Format {
@@ -840,7 +921,13 @@ const RUN_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// The request runs on its own thread with a large stack ([`RUN_STACK_BYTES`]), so deeply
 /// nested input does not overflow the caller's stack.
 pub fn run(request: &Request, pretty: bool) -> Output {
-    let guarded = || catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty)));
+    run_with_schema_text(request, pretty, None)
+}
+
+/// Like [`run`], with optional schema text in place of the request's schema path.
+/// Supplying both sources is an argument error. Parsing runs inside the analysis guard.
+pub fn run_with_schema_text(request: &Request, pretty: bool, text: Option<&str>) -> Output {
+    let guarded = || catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty, text)));
     let result = std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(RUN_STACK_BYTES)
@@ -860,54 +947,109 @@ pub fn run(request: &Request, pretty: bool) -> Output {
     }
 }
 
-fn run_inner(request: &Request, pretty: bool) -> Output {
+fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
+    let path = match request {
+        Request::MalloyText { schema, .. }
+        | Request::ServeSql { schema, .. }
+        | Request::Actions { schema, .. }
+        | Request::Malloy { schema, .. }
+        | Request::MalloyResolve { schema, .. }
+        | Request::Transforms { schema, .. }
+        | Request::Serve { schema, .. }
+        | Request::Containment { schema, .. }
+        | Request::ContainmentJson { schema, .. }
+        | Request::ContainmentValues { schema, .. }
+        | Request::CompiledLineage { schema, .. }
+        | Request::Facts { schema, .. }
+        | Request::ProveWithContracts { schema, .. }
+        | Request::Checks { schema, .. }
+        | Request::ChangeReport { schema, .. }
+        | Request::McpCall { schema, .. } => schema.as_deref(),
+        Request::Schema { .. } if text.is_some() => {
+            return Output::error(
+                &CliError::new(
+                    ErrorKind::BadArguments,
+                    "schema output takes no input schema",
+                ),
+                pretty,
+            );
+        }
+        Request::Format { .. }
+        | Request::Rewrite { .. }
+        | Request::Prove { .. }
+        | Request::Check { .. }
+        | Request::Lineage { .. }
+        | Request::QueryContainment { .. }
+        | Request::Assets { .. }
+        | Request::McpTools
+            if text.is_some() =>
+        {
+            return Output::error(
+                &CliError::new(
+                    ErrorKind::BadArguments,
+                    "this command takes no input schema",
+                ),
+                pretty,
+            );
+        }
+        Request::Format { .. }
+        | Request::Rewrite { .. }
+        | Request::Prove { .. }
+        | Request::Check { .. }
+        | Request::Lineage { .. }
+        | Request::QueryContainment { .. }
+        | Request::Assets { .. }
+        | Request::McpTools
+        | Request::Schema { .. } => None,
+    };
+    let loaded = match load_schema_input(path, text) {
+        Ok(schema) => schema,
+        Err(error) if matches!(request, Request::CompiledLineage { .. }) => {
+            return Output::error(&lineage::redact_schema_error(error), pretty);
+        }
+        Err(error) => return Output::error(&error, pretty),
+    };
+    let schema = loaded.as_ref();
     match request {
         Request::MalloyText {
-            input,
-            operation,
-            schema,
-        } => input.run(operation, schema.as_deref(), pretty),
+            input, operation, ..
+        } => input.run(operation, schema, pretty),
         Request::ServeSql {
             run_file,
             target,
             target_sql,
             equivalence,
             synthetic,
-            schema,
+            ..
         } => Output::document(
-            serve_file(
+            serve_with_schema(
                 run_file,
                 target,
                 None,
                 *equivalence,
                 *synthetic,
-                schema.as_deref(),
+                schema,
                 Some(target_sql),
             ),
             pretty,
         ),
-        Request::Actions {
-            project_dir,
-            schema,
-        } => Output::document(actions(project_dir, schema.as_deref()), pretty),
-        Request::Malloy { models_dir, schema } => {
-            Output::document(malloy(models_dir, schema.as_deref()), pretty)
+        Request::Actions { project_dir, .. } => {
+            Output::document(actions_with_schema(project_dir, schema), pretty)
         }
+        Request::Malloy { models_dir, .. } => Output::document(malloy(models_dir, None), pretty),
         Request::MalloyResolve {
             models_dir,
             source,
             paths,
-            schema,
+            ..
         } => Output::document(
-            malloy_resolve(models_dir, source, paths, schema.as_deref()),
+            malloy_resolve_with_schema(models_dir, source, paths, schema),
             pretty,
         ),
         Request::Transforms {
-            project_dir,
-            table,
-            schema,
+            project_dir, table, ..
         } => Output::document(
-            transforms(project_dir, table.as_deref(), schema.as_deref()),
+            transforms_with_schema(project_dir, table.as_deref(), schema),
             pretty,
         ),
         Request::Serve {
@@ -916,24 +1058,28 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             project,
             equivalence,
             synthetic,
-            schema,
+            ..
         } => Output::document(
-            serve(
+            serve_with_schema(
                 run_file,
                 target,
                 project.as_deref(),
                 *equivalence,
                 *synthetic,
-                schema.as_deref(),
+                schema,
+                None,
             ),
             pretty,
         ),
-        Request::Containment {
-            profiles,
-            a,
-            b,
-            schema,
-        } => Output::document(containment(profiles, a, b, schema.as_deref()), pretty),
+        Request::Containment { profiles, a, b, .. } => {
+            Output::document(containment(profiles, a, b, None), pretty)
+        }
+        Request::ContainmentJson { profiles, a, b, .. } => {
+            Output::document(containment_json(profiles, a, b, None), pretty)
+        }
+        Request::ContainmentValues { json, .. } => {
+            Output::document(containment_values(json, None), pretty)
+        }
         Request::Format { sql } => Output::document(format_sql(sql), pretty),
         Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
         Request::Prove {
@@ -946,9 +1092,9 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
         Request::CompiledLineage {
             compiled_graph,
             jobs,
-            schema,
+            ..
         } => Output::document(
-            compiled_lineage(compiled_graph, jobs.as_deref(), schema.as_deref()),
+            lineage::compiled_lineage_with_schema(compiled_graph, jobs.as_deref(), schema),
             pretty,
         ),
         Request::QueryContainment {
@@ -961,42 +1107,40 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
-        Request::ChangeReport { base, head, schema } => {
-            Output::document(change_report(base, head, schema.as_deref()), pretty)
+        Request::ChangeReport { base, head, .. } => {
+            Output::document(local::change_report_with_schema(base, head, schema), pretty)
         }
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
         Request::McpCall {
             project_dir,
             tool,
             arguments,
-            schema,
+            ..
         } => Output::document(
-            mcp_call(project_dir, tool, arguments, schema.as_deref()),
+            local::mcp_call_with_schema(project_dir, tool, arguments, schema),
             pretty,
         ),
-        Request::Facts {
-            project_dir,
-            schema,
-        } => Output::document(facts(project_dir, schema.as_deref()), pretty),
+        Request::Facts { project_dir, .. } => {
+            Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
+        }
         Request::ProveWithContracts {
             left,
             right,
             same_tie_breaking,
             contracts,
-            schema,
+            ..
         } => Output::document(
-            prove_with_contracts(
+            proofs::prove_with_contracts_and_schema(
                 left,
                 right,
                 *same_tie_breaking,
                 contracts.as_deref(),
-                schema.as_deref(),
+                schema,
             ),
             pretty,
         ),
-        Request::Checks { contracts, schema } => {
-            Output::document(checks(contracts, schema.as_deref()), pretty)
-        }
+        // The schema was loaded and checked above; the checks do not depend on it.
+        Request::Checks { contracts, .. } => Output::document(checks(contracts, None), pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {
@@ -1014,6 +1158,17 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_schema_uses_the_file_size_limit() {
+        assert!(check_schema_size(kumosql_pipeline::schema_file::MAX_BYTES).is_ok());
+        assert_eq!(
+            check_schema_size(kumosql_pipeline::schema_file::MAX_BYTES + 1)
+                .unwrap_err()
+                .kind,
+            ErrorKind::BadSchemaFile,
+        );
+    }
 
     #[test]
     fn envelope_keys_come_first() {
