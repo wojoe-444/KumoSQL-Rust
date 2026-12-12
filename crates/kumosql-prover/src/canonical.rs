@@ -1282,7 +1282,6 @@ impl<'a> Canon<'a> {
             return Ok(None);
         }
         let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
-        let depth_count = self.scopes.len();
         if parts.len() >= 2 {
             // `x.c`: the nearest FROM item named x, unless a nearer source surely has a column x
             let mut passed_unknown = false;
@@ -1363,7 +1362,10 @@ impl<'a> Canon<'a> {
             let pick = match (known.len(), maybe.len()) {
                 (1, 0) => known[0],
                 (0, 0) => continue,
-                (0, 1) if depth == 0 && depth_count >= 1 => maybe[0],
+                // An array subquery in the first FROM factor can have an
+                // enclosing scope with no sources. It cannot capture a column
+                // from that scope. Retain uncertainty if any outer range exists.
+                (0, 1) if self.scopes[..depth].iter().all(|s| s.sources.is_empty()) => maybe[0],
                 (n, _) if n >= 2 => return unsupported(format!("the column {first} is ambiguous")),
                 _ => {
                     self.unresolved.push(first);
