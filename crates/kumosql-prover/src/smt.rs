@@ -1273,6 +1273,9 @@ fn slots_select(
             TableFactor::Derived { subquery, .. } => {
                 slots_query(subquery, aliases, schema, out, n, rows)
             }
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                factors(table, aliases, schema, out, n, rows);
+            }
             TableFactor::NestedJoin { table, .. } => {
                 factors(&mut table.relation, aliases, schema, out, n, rows);
                 for j in &mut table.joins {

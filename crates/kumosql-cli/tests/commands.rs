@@ -1,8 +1,9 @@
 //! Runs the real `kumosql` binary on the fixtures and checks every document against its JSON
 //! Schema, the envelope, determinism, exit codes and `--pretty`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -25,11 +26,20 @@ struct Run {
 }
 
 fn kumosql<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Run {
-    let out = Command::new(BIN)
+    with_stdin(args, b"")
+}
+
+fn with_stdin<S: AsRef<std::ffi::OsStr>>(args: &[S], input: &[u8]) -> Run {
+    let mut child = Command::new(BIN)
         .args(args)
         .env_remove("RUST_BACKTRACE")
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("the kumosql binary runs");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
     Run {
         stdout: String::from_utf8(out.stdout).expect("stdout is UTF-8"),
         stderr: String::from_utf8(out.stderr).expect("stderr is UTF-8"),
@@ -118,6 +128,149 @@ fn input_error(run: &Run, kind: &str) -> Value {
 }
 
 // ------------------------------------------------------------------------------ commands
+
+const MODEL: &str =
+    "config { type: 'view' }\nselect id from ${ref('items')} where 1 = 1 and id > 2";
+const TIED: &str = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items";
+
+#[test]
+fn standalone_sql_and_sqlx() {
+    let formatted = with_stdin(&["format", "--pretty", "--offline"], MODEL.as_bytes());
+    ok(&formatted);
+    let doc = checked(&formatted, "format");
+    let sql = doc["sql"].as_str().unwrap();
+    assert!(sql.starts_with("config { type: 'view' }\nSELECT"));
+    assert!(sql.contains("${ref('items')}"));
+    assert_eq!(
+        checked(&kumosql(&["format", sql]), "format")["changed"],
+        false
+    );
+
+    let rewritten = kumosql(&["rewrite", MODEL, "--rule", "remove_trivial_predicates"]);
+    compact(&rewritten);
+    let doc = checked(&rewritten, "rewrite");
+    assert_eq!(doc["status"], "proven");
+    assert!(doc["sql"].as_str().unwrap().contains("${ref('items')}"));
+    assert!(!doc["sql"].as_str().unwrap().contains("1 = 1"));
+
+    let doc = checked(
+        &kumosql(&["check", "SELECT id FROM items WHERE id NOT IN (1, NULL)"]),
+        "check",
+    );
+    assert!(doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["check"] == "not_in_null"));
+    let doc = checked(&kumosql(&["lineage", MODEL]), "lineage");
+    assert_eq!(doc["tables"], serde_json::json!(["items"]));
+    assert_eq!(doc["columns"][0]["sources"][0]["column"], "id");
+    assert_eq!(doc["conditions"][0]["table"], "items");
+    let star = checked(&kumosql(&["lineage", "SELECT * FROM items"]), "lineage");
+    assert!(star["opaque"].is_string());
+}
+
+#[test]
+fn inline_and_stdin_match_for_every_query_command() {
+    for name in ["format", "rewrite", "check", "lineage"] {
+        let inline = kumosql(&[name, MODEL]);
+        compact(&inline);
+        checked(&inline, name);
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, "-"], MODEL.as_bytes()).stdout
+        );
+    }
+    for name in ["prove", "query-containment"] {
+        let other = "SELECT id FROM items WHERE id > 2";
+        let inline = kumosql(&[name, MODEL, other]);
+        compact(&inline);
+        let doc = checked(&inline, name);
+        assert_eq!(
+            doc["status"],
+            if name == "prove" {
+                "proven"
+            } else {
+                "contained"
+            }
+        );
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, "-", other], MODEL.as_bytes()).stdout
+        );
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, MODEL, "-"], other.as_bytes()).stdout
+        );
+        input_error(&kumosql(&[name, "-", "-"]), "bad_arguments");
+    }
+}
+
+#[test]
+fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
+    let cmd = "query-containment";
+    let all = "SELECT id FROM items";
+    let distinct = "SELECT DISTINCT id FROM items";
+    let bag = checked(&kumosql(&[cmd, all, distinct]), cmd);
+    assert_eq!(bag["semantics"], "bag");
+    assert_eq!(bag["status"], "not_contained");
+    let filtered = "SELECT id FROM items WHERE id > 2";
+    assert_eq!(
+        checked(&kumosql(&[cmd, filtered, all]), cmd)["status"],
+        "contained"
+    );
+    assert_eq!(
+        checked(&kumosql(&[cmd, all, filtered]), cmd)["status"],
+        "not_contained"
+    );
+    let set = checked(&kumosql(&[cmd, all, distinct, "--set"]), cmd);
+    assert_eq!(set["semantics"], "set");
+    assert_eq!(set["status"], "contained");
+    for (name, expected) in [("prove", "proven"), (cmd, "contained")] {
+        assert_eq!(
+            checked(&kumosql(&[name, TIED, TIED]), name)["status"],
+            "unknown"
+        );
+        let doc = checked(&kumosql(&[name, TIED, TIED, "--same-tie-breaking"]), name);
+        assert_eq!(doc["status"], expected);
+        assert!(doc["assumptions"].as_array().unwrap().iter().any(|a| {
+            let a = a.as_str().unwrap();
+            a.contains("same way") && a.contains("window")
+        }));
+    }
+}
+
+#[test]
+fn query_errors_never_echo_sql() {
+    let bad = "SELECT 'synthetic_private_marker";
+    for args in [
+        vec!["check", bad],
+        vec!["prove", bad, "SELECT 1"],
+        vec!["lineage", bad],
+        vec!["format", bad],
+        vec!["query-containment", "SELECT 1", bad],
+        vec!["rewrite", bad],
+    ] {
+        let result = kumosql(&args);
+        input_error(&result, "bad_input");
+        assert!(!result.stdout.contains("synthetic_private_marker"));
+        assert!(!result.stderr.contains("synthetic_private_marker"));
+    }
+    let extra = kumosql(&["format", "SELECT 1", bad]);
+    input_error(&extra, "bad_arguments");
+    assert!(!extra.stdout.contains("synthetic_private_marker"));
+    assert!(!extra.stderr.contains("synthetic_private_marker"));
+    input_error(
+        &kumosql(&["rewrite", "SELECT 1", "--rule", "no_such_rule"]),
+        "bad_arguments",
+    );
+    input_error(
+        &kumosql(&["lineage", "SELECT * FROM ${ref(variable)}"]),
+        "bad_input",
+    );
+    input_error(&with_stdin(&["check", "-"], &[0xff]), "not_readable");
+    input_error(&kumosql(&["format", "-"]), "bad_input");
+}
 
 #[test]
 fn actions_lists_every_action_and_what_was_not_read() {
@@ -389,15 +542,7 @@ fn containment_reads_profiles() {
 
 #[test]
 fn every_schema_prints_with_its_id() {
-    for command in [
-        "actions",
-        "malloy",
-        "malloy-resolve",
-        "transforms",
-        "serve",
-        "containment",
-        "error",
-    ] {
+    for command in kumosql_cli::Command::ALL.map(kumosql_cli::Command::name) {
         let schema = schema_of(command);
         assert_eq!(
             schema["$id"],
