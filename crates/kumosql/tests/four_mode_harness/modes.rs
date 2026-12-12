@@ -10,16 +10,14 @@ use kumosql::pipeline::Pipeline;
 use kumosql::prover::{
     prove_equivalent, EquivalenceResult, ProveOptions, ProverSchema, TableSchema,
 };
-use kumosql::refactor::pipeline_equivalence::{inlined, prover_schema};
+use kumosql::refactor::pipeline_equivalence::{inlined, prover_schema, resolve_model};
 
-use crate::format::{Case, Mode};
+use std::collections::BTreeSet;
+
+use crate::format::{Case, Mode, LEFT_MODEL, RIGHT_MODEL};
 
 /// How long one prover call may take before it counts as timed out.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// The model names the two sides of a case take inside the project adapter.
-const LEFT_MODEL: &str = "four_mode_case_left";
-const RIGHT_MODEL: &str = "four_mode_case_right";
 
 /// Everything the prover is given for one case in one mode.
 pub struct ModeInput {
@@ -27,6 +25,9 @@ pub struct ModeInput {
     pub left_sql: String,
     pub right_sql: String,
     pub schema: Option<ProverSchema>,
+    /// The project models read through (inlined into both queries), by pipeline key. Empty in
+    /// `sql` and `schema` mode, whatever the case defines.
+    pub inlined_models: Vec<String>,
 }
 
 /// The kinds of declared facts a schema carries, by table.
@@ -70,10 +71,41 @@ fn names_and_types(case: &Case) -> ProverSchema {
     schema
 }
 
+/// The project models a query reads, directly or through other models, by pipeline key.
+fn models_read(pipeline: &Pipeline, start: &[&str]) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<String> = start.iter().map(|s| s.to_string()).collect();
+    while let Some(key) = todo.pop() {
+        let Some(model) = pipeline.models.get(&key) else {
+            continue;
+        };
+        let Ok(query) = kumosql::sql::parser::parse_query(&model.sql) else {
+            continue;
+        };
+        for table in query.referenced_tables() {
+            if let Some(found) = pipeline.resolve(&table.key()) {
+                if pipeline.models.contains_key(&found)
+                    && found != LEFT_MODEL
+                    && found != RIGHT_MODEL
+                    && seen.insert(found.clone())
+                {
+                    todo.push(found);
+                }
+            }
+        }
+    }
+    seen
+}
+
 /// Assertion-free project definitions: the case's tables as declared project sources and its
 /// upstream models as project models, read through the refactor crate's pipeline adapter. The
 /// two queries become models of the project so any upstream model they read is inlined.
-fn project_input(case: &Case) -> Result<(String, String, ProverSchema), String> {
+///
+/// The adapter refuses a case it cannot read with certainty, so a model is never silently left
+/// as a plain table: every model must be read by a query (a misspelled name would otherwise
+/// leave the declared table in place), must be readable, and must return the columns the schema
+/// declares for its table.
+fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<String>), String> {
     let source_schema = case
         .schema
         .iter()
@@ -99,7 +131,41 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema), String> 
         case.id
     );
     if case.project_models.is_empty() {
-        return Ok((case.left_sql.clone(), case.right_sql.clone(), schema));
+        return Ok((
+            case.left_sql.clone(),
+            case.right_sql.clone(),
+            schema,
+            Vec::new(),
+        ));
+    }
+    let mut stated = BTreeSet::new();
+    for name in case.project_models.keys() {
+        let key = resolve_model(&pipeline, name)?;
+        if let Some(declared) = case.schema.get(name) {
+            let declared: Vec<String> = declared.keys().cloned().collect();
+            let returned: Vec<String> = pipeline
+                .output_columns(&key)
+                .iter()
+                .map(|c| c.to_lowercase())
+                .collect();
+            if returned.is_empty() || returned.iter().any(|c| c == "*") {
+                return Err(format!(
+                    "the columns of project model {name} cannot be read, so they cannot be compared with its schema"
+                ));
+            }
+            if returned != declared {
+                return Err(format!(
+                    "project model {name} returns {returned:?}, but the schema declares {declared:?}"
+                ));
+            }
+        }
+        stated.insert(key);
+    }
+    let used = models_read(&pipeline, &[LEFT_MODEL, RIGHT_MODEL]);
+    if let Some(unused) = stated.iter().find(|k| !used.contains(*k)) {
+        return Err(format!(
+            "project model {unused} is read by neither query, so it would not be inlined"
+        ));
     }
     let read = |key: &str, side: &str| {
         inlined(&pipeline, key, &[])
@@ -112,6 +178,7 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema), String> 
         read(LEFT_MODEL, "left")?,
         read(RIGHT_MODEL, "right")?,
         schema,
+        used.into_iter().collect(),
     ))
 }
 
@@ -140,23 +207,37 @@ fn with_contracts(case: &Case, mut schema: ProverSchema) -> ProverSchema {
 
 /// The input of a case in a mode, or why the mode cannot take the case.
 pub fn input(case: &Case, mode: Mode) -> Result<ModeInput, String> {
-    let (left_sql, right_sql, schema) = match mode {
-        Mode::Sql => (case.left_sql.clone(), case.right_sql.clone(), None),
+    let (left_sql, right_sql, schema, inlined_models) = match mode {
+        Mode::Sql => (
+            case.left_sql.clone(),
+            case.right_sql.clone(),
+            None,
+            Vec::new(),
+        ),
         Mode::Schema => (
             case.left_sql.clone(),
             case.right_sql.clone(),
             Some(names_and_types(case)),
+            Vec::new(),
         ),
         Mode::Project => {
-            let (l, r, schema) = project_input(case)?;
-            (l, r, Some(schema))
+            let (l, r, schema, models) = project_input(case)?;
+            (l, r, Some(schema), models)
         }
         Mode::Contracts => {
+            // facts the adapter cannot express make the whole mode unsupported: running with
+            // the rest would answer a different question than the case asks
+            if !case.contract_gaps.is_empty() {
+                return Err(format!(
+                    "the contracts adapter cannot take this case: {}",
+                    case.contract_gaps.join("; ")
+                ));
+            }
             if case.contracts.is_empty() {
                 return Err("the case states no explicit contract facts".into());
             }
-            let (l, r, schema) = project_input(case)?;
-            (l, r, Some(with_contracts(case, schema)))
+            let (l, r, schema, models) = project_input(case)?;
+            (l, r, Some(with_contracts(case, schema)), models)
         }
     };
     Ok(ModeInput {
@@ -164,6 +245,7 @@ pub fn input(case: &Case, mode: Mode) -> Result<ModeInput, String> {
         left_sql,
         right_sql,
         schema,
+        inlined_models,
     })
 }
 

@@ -12,6 +12,8 @@
 //! Offline and local: no warehouse, no network. Files are written only when the caller sets
 //! `KUMOSQL_FOUR_MODE_REPORT` (JSON report path) or `KUMOSQL_FOUR_MODE_FLOOR` (proposed baseline).
 
+mod adapters;
+mod facts;
 mod format;
 mod modes;
 mod report;
@@ -375,6 +377,7 @@ fn a_prover_that_decides_nothing_loses_the_protected_cases() {
 fn fixture_witnesses_agree_with_the_bounded_evaluator() {
     let cases = load();
     let mut confirmed = 0;
+    let mut below_confirmed = 0;
     let mut unevaluable = Vec::new();
     for case in &cases {
         match witness::check(case) {
@@ -383,9 +386,18 @@ fn fixture_witnesses_agree_with_the_bounded_evaluator() {
             witness::Check::Unevaluable(why) => unevaluable.push(format!("{}: {why}", case.id)),
             witness::Check::Mismatch(why) => panic!("{}: {why}", case.id),
         }
+        // the below-mode witness must break the facts of the weakest mode and keep those below it
+        match witness::check_below(case) {
+            witness::Check::Absent => {}
+            witness::Check::Confirmed => below_confirmed += 1,
+            witness::Check::Unevaluable(why) => {
+                unevaluable.push(format!("{} (below-mode witness): {why}", case.id))
+            }
+            witness::Check::Mismatch(why) => panic!("{} (below-mode witness): {why}", case.id),
+        }
     }
     println!(
-        "witnesses: {confirmed} confirmed by evaluation, {} not evaluable",
+        "witnesses: {confirmed} confirmed by evaluation ({below_confirmed} below-mode), {} not evaluable",
         unevaluable.len()
     );
     for u in &unevaluable {

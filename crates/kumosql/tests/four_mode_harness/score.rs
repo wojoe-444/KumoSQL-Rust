@@ -11,6 +11,7 @@ use kumosql::prover::{
     DECLARED_FACTS_NOTE, EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION,
 };
 
+use crate::facts::broken_contract;
 use crate::format::{Case, Expected, Mode};
 use crate::modes::{ModeInput, Run};
 
@@ -103,6 +104,8 @@ pub struct Record {
     pub expected: Expected,
     pub weakest_mode: Mode,
     pub mode: Mode,
+    /// What an ideal engine answers with exactly this mode's inputs.
+    pub mode_expected: Expected,
     /// `proven`, `not_equivalent`, `unknown` or `unsupported`.
     pub status: &'static str,
     pub outcome: Outcome,
@@ -167,6 +170,7 @@ fn describe(
         expected: case.expected,
         weakest_mode: case.weakest_mode,
         mode,
+        mode_expected: case.expected_in(mode),
         status,
         outcome,
         reason,
@@ -179,101 +183,6 @@ fn describe(
         witness: Witness::None,
         latency,
     }
-}
-
-fn find_table<'a>(db: &'a Database, name: &str) -> Option<&'a Table> {
-    let wanted = name.to_lowercase();
-    if let Some(t) = db.tables.get(&wanted) {
-        return Some(t);
-    }
-    let mut found = None;
-    for (key, t) in &db.tables {
-        if key.ends_with(&format!(".{wanted}")) || wanted.ends_with(&format!(".{key}")) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(t);
-        }
-    }
-    found
-}
-
-fn column_index(table: &Table, column: &str) -> Option<usize> {
-    table
-        .columns
-        .iter()
-        .position(|c| c.eq_ignore_ascii_case(column))
-}
-
-/// The first explicit contract the counterexample database breaks, if any.
-fn broken_contract(case: &Case, db: &Database) -> Option<String> {
-    let c = &case.contracts;
-    for (table, columns) in &c.not_null {
-        let Some(t) = find_table(db, table) else {
-            continue;
-        };
-        for column in columns {
-            let Some(i) = column_index(t, column) else {
-                continue;
-            };
-            if t.rows.iter().any(|r| r[i].is_null()) {
-                return Some(format!("NULL in {table}.{column}, declared NOT NULL"));
-            }
-        }
-    }
-    for (table, keys) in &c.unique_keys {
-        let Some(t) = find_table(db, table) else {
-            continue;
-        };
-        for key in keys {
-            let idx: Option<Vec<usize>> = key.iter().map(|k| column_index(t, k)).collect();
-            let Some(idx) = idx else { continue };
-            let mut seen = BTreeSet::new();
-            for row in &t.rows {
-                let tuple: Vec<String> = idx.iter().map(|&i| row[i].group_key()).collect();
-                if !seen.insert(tuple) {
-                    return Some(format!("duplicate key {key:?} in {table}"));
-                }
-            }
-        }
-    }
-    for (table, fks) in &c.foreign_keys {
-        let Some(t) = find_table(db, table) else {
-            continue;
-        };
-        for fk in fks {
-            let Some(parent) = find_table(db, &fk.parent) else {
-                continue;
-            };
-            let child: Option<Vec<usize>> = fk.columns.iter().map(|k| column_index(t, k)).collect();
-            let par: Option<Vec<usize>> = fk
-                .parent_columns
-                .iter()
-                .map(|k| column_index(parent, k))
-                .collect();
-            let (Some(child), Some(par)) = (child, par) else {
-                continue;
-            };
-            let parents: BTreeSet<Vec<String>> = parent
-                .rows
-                .iter()
-                .map(|r| par.iter().map(|&i| r[i].group_key()).collect())
-                .collect();
-            for row in &t.rows {
-                if child.iter().any(|&i| row[i].is_null()) {
-                    continue;
-                }
-                let tuple: Vec<String> = child.iter().map(|&i| row[i].group_key()).collect();
-                if !parents.contains(&tuple) {
-                    return Some(format!(
-                        "{table}.{:?} has no parent row in {}",
-                        fk.columns, fk.parent
-                    ));
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Run both queries on the prover's counterexample ourselves and compare. Never trust the
@@ -365,36 +274,60 @@ fn score(
         EquivalenceStatus::NotEquivalent => "not_equivalent",
         EquivalenceStatus::Unknown => "unknown",
     };
-    let below = mode < case.weakest_mode;
+    // what an ideal engine answers with this mode's inputs: the verdict the case states for the
+    // mode, which is `unknown` below the weakest sufficient mode of a pair that needs more input
+    let want = case.expected_in(mode);
+    // a pair whose truth is known but not decidable from this mode's inputs
+    let below = want == Expected::Unknown
+        && matches!(case.expected, Expected::Equivalent | Expected::Different);
     let mut witness = Witness::None;
     let outcome = match result.status {
-        EquivalenceStatus::Proven => match case.expected {
-            Expected::Equivalent if below => Outcome::Wrong(format!(
+        EquivalenceStatus::Proven => match want {
+            Expected::Equivalent => Outcome::Proved,
+            _ if case.expected == Expected::Equivalent => Outcome::Wrong(format!(
                 "proved in {} mode, below the weakest sufficient mode ({}): an unsound proof or a mislabeled case",
                 mode.name(),
                 case.weakest_mode.name()
             )),
-            Expected::Equivalent => Outcome::Proved,
-            other => Outcome::Wrong(format!("proved a pair expected {other:?}")),
+            _ => Outcome::Wrong(format!(
+                "proved a pair expected {:?}{}{}",
+                case.expected,
+                if below {
+                    format!(" (undecidable in {} mode)", mode.name())
+                } else {
+                    String::new()
+                },
+                // reported, not excused: the proof is still a wrong verdict for this case
+                if result
+                    .assumptions
+                    .iter()
+                    .any(|a| a == EXACT_ARITHMETIC_ASSUMPTION)
+                {
+                    "; the proof lists the exact-arithmetic assumption"
+                } else {
+                    ""
+                }
+            )),
         },
         EquivalenceStatus::NotEquivalent => {
             witness = match &result.counterexample {
                 Some(cex) => recheck(case, input, cex),
                 None => Witness::Structural,
             };
-            match (&witness, case.expected) {
+            match (&witness, want) {
                 (Witness::Failed(why), _) => Outcome::Wrong(format!("refutation does not hold: {why}")),
                 (_, Expected::Different) => Outcome::Refuted,
                 // below the weakest sufficient mode a refutation is right only when it carries a
                 // witness this harness re-evaluated itself
-                (Witness::Confirmed, Expected::Equivalent) if below => Outcome::RefutedBelowWeakest,
-                (_, Expected::Equivalent) if below => Outcome::Wrong(
-                    "refuted a pair expected equivalent without a witness that re-evaluates".into(),
-                ),
+                (Witness::Confirmed, _) if below => Outcome::RefutedBelowWeakest,
+                (_, _) if below => Outcome::Wrong(format!(
+                    "refuted a pair expected {:?} without a witness that re-evaluates",
+                    case.expected
+                )),
                 (_, Expected::Equivalent) => {
                     Outcome::Wrong("refuted a pair expected equivalent in this mode".into())
                 }
-                (_, other) => Outcome::Wrong(format!("refuted a pair expected {other:?}")),
+                (_, _) => Outcome::Wrong(format!("refuted a pair expected {:?}", case.expected)),
             }
         }
         EquivalenceStatus::Unknown => {

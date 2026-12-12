@@ -236,6 +236,7 @@ pub fn to_json(records: &[Record]) -> Json {
                 "expected": format!("{:?}", r.expected).to_lowercase(),
                 "weakest_mode": r.weakest_mode.name(),
                 "mode": r.mode.name(),
+                "mode_expected": format!("{:?}", r.mode_expected).to_lowercase(),
                 "status": r.status,
                 "outcome": r.outcome.class(),
                 "unknown_cause": match &r.outcome { Outcome::Unknown(c) => Json::from(c.name()), _ => Json::Null },
