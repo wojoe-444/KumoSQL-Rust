@@ -137,6 +137,25 @@ kumosql actions my_dataform_project
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
 
+### Malloy from text or stdin
+
+For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
+
+```sh
+model="source: orders is bigquery.table('demo.ds.orders')"
+kumosql malloy --text "$model"
+kumosql malloy resolve --text "$model" orders amount
+printf '%s\n' 'import "shared/orders.malloy"' 'run: orders -> { aggregate: n is count() }' |
+  kumosql serve --stdin --buffer "shared/orders.malloy=$model" --target order_counts \
+    --target-sql 'SELECT COUNT(*) AS n FROM demo.ds.orders' --equivalence
+```
+
+Use unique relative `.malloy` names with `/` separators. Imports resolve relative to the importing buffer and never read disk. Model reports include all supplied buffers. Serving follows imports from the main document only. Missing imports appear in `unknown`. Without a schema, a table column can remain `unverified`. Without target SQL, a requested proof can remain `unknown`. The same v1 documents and `--schema FILE` option apply in both modes.
+
+Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply up to 500 documents for models or 200 for serving, including the main one. Command-line arguments can appear in shell history or process listings. Prefer stdin for sensitive Malloy text.
+
+`--target-sql` also works with a run file. Give a logical target name with `--target`. The SQL is analyzed locally. `--project` requires file mode and cannot be combined with `--target-sql`.
+
 ### `kumosql malloy <models-dir>`
 
 Reads every `.malloy` file under the folder. Imports are followed only to files inside that folder. Each source lists its table or SQL query, the source it extends, and its dimensions, measures, joins, and filters, including inherited ones (`inherited_from` names the source that defines each one).

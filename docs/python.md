@@ -37,6 +37,25 @@ print(kumosql.query_containment(sql, "SELECT id FROM items")["status"])
 
 The [inline query guide](cli.md#inline-queries) describes SQLX limits and report fields. For `prove` and `query_containment`, read `assumptions` before relying on the verdict. Use `same_tie_breaking=True` only if both queries break ordering ties identically.
 
+For an unsaved Malloy document, pass its text and optionally a mapping of other relative `.malloy` names to their contents.
+
+```python
+import kumosql
+
+buffers = {"shared/orders.malloy": "source: orders is bigquery.table('demo.ds.orders')"}
+text = 'import "shared/orders.malloy"\nrun: orders -> { aggregate: n is count() }'
+model = kumosql.read_malloy_text(text, buffers=buffers)
+fields = kumosql.resolve_fields_text(text, "orders", ["amount"], buffers=buffers)
+report = kumosql.serve_text(
+    text, "order_counts", buffers=buffers, equivalence=True,
+    target_sql="SELECT COUNT(*) AS n FROM demo.ds.orders",
+)
+```
+
+The main document defaults to `name="main.malloy"`. Imports only see the supplied documents, with the same [limits and evidence rules as the CLI](cli.md#malloy-from-text-or-stdin). All three functions accept an optional `schema` file. File-based `serve` also accepts `target_sql` when `project` is omitted.
+
+For local projects and folders, pass their paths.
+
 ```python
 from pathlib import Path
 import kumosql

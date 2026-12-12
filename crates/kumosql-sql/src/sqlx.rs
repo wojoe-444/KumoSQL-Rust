@@ -181,9 +181,16 @@ impl SqlScanner {
 
     fn skip_block(&mut self, text: &str, opening: usize, kind: &SqlxSectionKind) -> Result<()> {
         if matches!(kind, SqlxSectionKind::Config | SqlxSectionKind::Js) {
-            if let Some(end) = skip_js_braces(text, opening) {
+            let mut scanner = JsScanner::new(text, opening);
+            if let Some(end) = scanner.group_end() {
                 self.pos = end;
                 return Ok(());
+            }
+            if let Some(offset) = scanner.line_break_in_string {
+                let (line, column) = crate::error::line_column(text, offset);
+                return Err(SqlError::Sqlx(format!(
+                    "line break inside a string at line {line}, column {column}"
+                )));
             }
         } else {
             self.pos = opening + 1;
