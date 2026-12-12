@@ -9,6 +9,10 @@
 //! in ON. Both inclusion checks skip NULL child keys; non-nullness is separate.
 //! Smallest means fewest total input rows, breaking ties by enumeration order.
 //! Minimality is by set inclusion in this vocabulary, not logical strength.
+//! #176 minimizes databases, not rows, and only within these 280: four
+//! pairwise disjoint refuter sets force four databases for refutation bits,
+//! and the strongest set's nonempty support refutes nothing, forcing a fifth
+//! to reproduce three-way outcomes and mined minimal sets.
 //! Survival on finite synthetic inputs is not a proof.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Key = Option<u8>;
 const KEYS: [Key; 3] = [None, Some(0), Some(1)];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Database {
     children: Vec<Key>,
     parents: Vec<(Key, bool)>,
@@ -74,14 +78,14 @@ fn subsets() -> Vec<Facts> {
     sets
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     All,
     Active,
 }
 use Scope::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rewrite {
     LeftToInner,
     RemoveLeft,
@@ -299,4 +303,252 @@ fn null_keys_never_match_and_duplicate_children_survive_left_join() {
     };
     assert_eq!(case.projected_joins(Active), (vec![None; 2], vec![]));
     assert!(!case.facts().contains(&ChildNotNull));
+}
+
+#[derive(Debug)]
+struct Candidate {
+    scope: Scope,
+    rewrite: Rewrite,
+    premises: Facts,
+    refuters: BTreeSet<usize>,
+}
+
+impl Candidate {
+    fn replay(&self, cases: &[Database]) -> Verdict {
+        match check(cases, self.scope, self.rewrite, &self.premises) {
+            Outcome::Vacuous => Verdict::Vacuous,
+            Outcome::Refuted(_) => Verdict::Refuted,
+            Outcome::Survived => Verdict::Survived,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Vacuous,
+    Refuted,
+    Survived,
+}
+
+fn candidates(cases: &[Database]) -> Vec<Candidate> {
+    let mut result = Vec::new();
+    for scope in [All, Active] {
+        for rewrite in [LeftToInner, RemoveLeft, RemoveInner] {
+            for premises in subsets() {
+                let refuters = cases
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, case)| {
+                        (premises.is_subset(&case.facts()) && case.differs(scope, rewrite))
+                            .then_some(index)
+                    })
+                    .collect();
+                result.push(Candidate {
+                    scope,
+                    rewrite,
+                    premises,
+                    refuters,
+                });
+            }
+        }
+    }
+    result
+}
+
+/// Greedily picks candidates with pairwise disjoint nonempty refuter sets,
+/// smallest first. Each needs its own database, so their count is a lower bound
+/// on any refuting corpus drawn from these cases. The test re-checks
+/// disjointness and attainment itself.
+fn pack(candidates: &[Candidate]) -> Vec<usize> {
+    let mut ordered: Vec<_> = (0..candidates.len())
+        .filter(|&index| !candidates[index].refuters.is_empty())
+        .collect();
+    ordered.sort_by_key(|&index| candidates[index].refuters.len());
+    let mut used = BTreeSet::new();
+    let mut obligations = Vec::new();
+    for index in ordered {
+        let refuters = &candidates[index].refuters;
+        if used.is_disjoint(refuters) {
+            used.extend(refuters.iter().copied());
+            obligations.push(index);
+        }
+    }
+    obligations
+}
+
+fn db(children: &[Key], parents: &[(Key, bool)]) -> Database {
+    Database {
+        children: children.to_vec(),
+        parents: parents.to_vec(),
+    }
+}
+
+fn minimal_keys(cases: &[Database], scope: Scope, rewrite: Rewrite) -> BTreeSet<Facts> {
+    mine(cases, scope, rewrite).into_keys().collect()
+}
+
+#[test]
+fn minimum_bounded_corpus() {
+    let cases = databases();
+    let candidates = candidates(&cases);
+    assert_eq!(candidates.len(), 96);
+
+    // Lower bound: four obligations whose refuter sets are nonempty and
+    // pairwise disjoint, checked here rather than trusted from `pack`.
+    let obligations: Vec<_> = pack(&candidates)
+        .into_iter()
+        .map(|index| &candidates[index])
+        .collect();
+    let named: Vec<_> = obligations
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.scope,
+                candidate.rewrite,
+                candidate.premises.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (Active, RemoveLeft, Facts::from([ChildNotNull, Inclusion])),
+            (
+                Active,
+                LeftToInner,
+                Facts::from([ParentUnique, ChildNotNull, Inclusion])
+            ),
+            (
+                All,
+                LeftToInner,
+                Facts::from([ParentUnique, FilteredCoverage])
+            ),
+            (All, LeftToInner, Facts::from([ParentUnique, ChildNotNull])),
+        ]
+    );
+    for (position, first) in obligations.iter().enumerate() {
+        assert!(!first.refuters.is_empty(), "{first:?}");
+        for second in &obligations[position + 1..] {
+            assert!(
+                first.refuters.is_disjoint(&second.refuters),
+                "{first:?} {second:?}"
+            );
+        }
+    }
+    println!(
+        "obligation choices: {:?}",
+        obligations
+            .iter()
+            .map(|candidate| candidate.refuters.len())
+            .collect::<Vec<_>>()
+    );
+
+    // Attainment: four named databases, located in the enumeration by content.
+    let mut corpus = vec![
+        db(&[Some(0)], &[(Some(0), true), (Some(0), true)]),
+        db(&[Some(0)], &[(Some(0), false)]),
+        db(&[None], &[]),
+        db(&[Some(0)], &[]),
+    ];
+    let ids: Vec<_> = corpus
+        .iter()
+        .map(|named| cases.iter().position(|case| case == named).unwrap())
+        .collect();
+    assert_eq!(ids, [109, 42, 7, 8]);
+    // Every obligation is refuted by exactly one corpus database; no pairing
+    // by position is assumed.
+    for obligation in &obligations {
+        let hits = ids
+            .iter()
+            .filter(|index| obligation.refuters.contains(index))
+            .count();
+        assert_eq!(hits, 1, "{obligation:?}");
+    }
+    let mut refuted = 0;
+    for candidate in &candidates {
+        let covered = ids.iter().any(|index| candidate.refuters.contains(index));
+        assert_eq!(covered, !candidate.refuters.is_empty(), "{candidate:?}");
+        assert_eq!(
+            covered,
+            candidate.replay(&cases) == Verdict::Refuted,
+            "{candidate:?}"
+        );
+        assert_eq!(
+            covered,
+            candidate.replay(&corpus) == Verdict::Refuted,
+            "{candidate:?}"
+        );
+        refuted += usize::from(covered);
+    }
+    assert_eq!(refuted, 65);
+    println!("{refuted} refuted");
+    for (removed, id) in ids.iter().enumerate() {
+        let mut mutant = corpus.clone();
+        mutant.remove(removed);
+        assert!(
+            candidates.iter().any(|candidate| {
+                !candidate.refuters.is_empty() && candidate.replay(&mutant) != Verdict::Refuted
+            }),
+            "removing database {id} lost no refutations"
+        );
+    }
+
+    // Fifth database: the strongest set survives on all 280 but is vacuous on
+    // the four. Every database that supports it refutes no candidate, so no
+    // refuting database can also supply support.
+    let strongest = candidates
+        .iter()
+        .max_by_key(|candidate| candidate.premises.len())
+        .unwrap();
+    assert_eq!(strongest.replay(&cases), Verdict::Survived);
+    assert_eq!(strongest.replay(&corpus), Verdict::Vacuous);
+    let support: Vec<_> = (0..cases.len())
+        .filter(|&index| {
+            !cases[index].children.is_empty() && strongest.premises.is_subset(&cases[index].facts())
+        })
+        .collect();
+    for index in &support {
+        assert!(candidates
+            .iter()
+            .all(|candidate| !candidate.refuters.contains(index)));
+    }
+    let fifth = db(&[Some(0)], &[(Some(0), true)]);
+    assert_eq!(cases[support[0]], fifth);
+    assert_eq!(support[0], 43);
+    println!("support {} ({} choices)", support[0], support.len());
+    corpus.push(fifth);
+    for candidate in &candidates {
+        let full = candidate.replay(&cases);
+        assert_ne!(full, Verdict::Vacuous);
+        assert_eq!(candidate.replay(&corpus), full, "{candidate:?}");
+    }
+    // Mined minimal premise keys, not witness sizes, must match all 280 for
+    // every family with five databases. The four alone lose RemoveInner's.
+    let mut lost_without_fifth = Vec::new();
+    for scope in [All, Active] {
+        for rewrite in [LeftToInner, RemoveLeft, RemoveInner] {
+            let full = minimal_keys(&cases, scope, rewrite);
+            assert!(!full.is_empty(), "{scope:?} {rewrite:?}");
+            assert_eq!(
+                minimal_keys(&corpus, scope, rewrite),
+                full,
+                "{scope:?} {rewrite:?}"
+            );
+            if minimal_keys(&corpus[..4], scope, rewrite) != full {
+                lost_without_fifth.push((scope, rewrite));
+            }
+        }
+    }
+    println!("four databases lose minimal keys for {lost_without_fifth:?}");
+    assert_eq!(
+        lost_without_fifth,
+        [(All, RemoveInner), (Active, RemoveInner)]
+    );
+
+    corpus[1].parents[0].1 = true;
+    assert!(candidates.iter().any(|candidate| {
+        matches!(candidate.scope, Active)
+            && candidate.replay(&corpus) == Verdict::Survived
+            && !candidate.refuters.is_empty()
+    }));
 }
