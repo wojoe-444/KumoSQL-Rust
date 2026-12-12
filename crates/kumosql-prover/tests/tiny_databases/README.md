@@ -150,3 +150,7 @@ Value encoding follows `Value::to_json`: NULL, booleans, integers and finite flo
   bound or a different semantics is outside the search.
 * `setup_sql` is checked textually against the witness; the evaluator cannot execute it, so replay runs
   the witness tables, not the script.
+* This support runs on the prover crate's own evaluator. To challenge successful proofs with an
+  evaluator that shares no code with the prover beyond the parser and core types (`kumosql-eval`),
+  typed result schemas, NaN, infinities and INT64 bounds, see the proof challenge
+  (`crates/kumosql/tests/proof_challenge`, [docs/proof-challenge.md](../../../../docs/proof-challenge.md)).
