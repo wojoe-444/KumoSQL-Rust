@@ -374,6 +374,11 @@ fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverB
             ProverFact::UniqueKey { table, columns } => {
                 (table.clone(), "unique".to_string(), columns.clone())
             }
+            ProverFact::RowCondition { table, label, .. } => (
+                table.clone(),
+                "row_condition".to_string(),
+                vec![label.clone()],
+            ),
             ProverFact::ForeignKey {
                 table,
                 columns,
