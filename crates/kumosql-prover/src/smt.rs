@@ -351,19 +351,29 @@ impl Condition {
     }
 
     fn declared(&self, schema: Option<&ProverSchema>) -> bool {
-        let Some(table) = schema.and_then(|s| s.table(&self.table)) else {
+        let Some(schema) = schema else {
+            return false;
+        };
+        let Some(table) = schema.table(&self.table) else {
             return false;
         };
         match self.kind {
             ConditionKind::NotNull => table.is_not_null(&self.columns[0]),
             ConditionKind::Unique => table.key_within(&self.columns).is_some(),
-            ConditionKind::ForeignKey => table.foreign_keys.iter().any(|fk| {
-                fk.columns == self.columns
-                    && fk.parent_columns == self.parent_columns
-                    && schema.and_then(|s| s.resolve_key(&fk.parent))
-                        == schema
-                            .and_then(|s| s.resolve_key(self.parent.as_deref().unwrap_or_default()))
-            }),
+            ConditionKind::ForeignKey => {
+                let Some(parent) = self
+                    .parent
+                    .as_deref()
+                    .and_then(|name| schema.resolve_key(name))
+                else {
+                    return false;
+                };
+                table.foreign_keys.iter().any(|fk| {
+                    fk.columns == self.columns
+                        && fk.parent_columns == self.parent_columns
+                        && schema.resolve_key(&fk.parent).as_ref() == Some(&parent)
+                })
+            }
         }
     }
 }

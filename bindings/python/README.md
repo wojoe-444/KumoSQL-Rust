@@ -2,7 +2,7 @@
 
 Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and saved data profiles, as Python dicts.
 
-This package is a thin [PyO3](https://pyo3.rs) wrapper over the [`kumosql` command](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md). Each function runs the same Rust code as the matching command and returns the same JSON document: the same keys, in the same order, with the same values, including the `schema` (`kumosql/<command>/v1`) and `kumosql_version` keys.
+This package is a thin [PyO3](https://pyo3.rs) wrapper over the [`kumosql` command](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md). Each analysis returns the same report as the matching command, including `schema` (`kumosql/<command>/v1`) and `kumosql_version`. `json_schema(command)` returns the JSON Schema itself, without the report envelope.
 
 Everything runs on your machine. The package opens no network connection, sends no telemetry and writes no files. It reads only the paths you pass to it, and it is built without the BigQuery HTTPS transport.
 
@@ -19,7 +19,7 @@ pip install kumosql
 From a [GitHub release](https://github.com/wojoe-444/KumoSQL-Rust/releases): download the wheel for your platform (`kumosql-<version>-cp39-abi3-<platform>.whl`) and install the file:
 
 ```sh
-pip install kumosql-0.2.1-cp39-abi3-manylinux_2_28_x86_64.whl
+pip install kumosql-0.3.0-cp39-abi3-manylinux_2_28_x86_64.whl
 ```
 
 From source, with Rust 1.90 or newer:
@@ -58,13 +58,13 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | --- | --- | --- |
 | `load_actions(dir, schema=None)` | `kumosql actions` | `kumosql/actions/v1`: one record per Dataform action |
 | `read_malloy(dir, schema=None)` | `kumosql malloy` | `kumosql/malloy/v1`: one record per Malloy source |
-| `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve` | `kumosql/malloy-resolve/v1`: whether each field path (a list of `str`) resolves |
+| `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve` | `kumosql/malloy-resolve/v1`: whether each field path resolves. Pass a nonempty sequence such as `["regions.name"]`, not a single string |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
-`schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as every document's `kumosql_version`.
+`schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
 
 The [CLI guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md) describes each document's fields, the determinism guarantees and schema versioning. They apply unchanged.
 

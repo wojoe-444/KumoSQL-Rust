@@ -175,6 +175,10 @@ impl Entry {
 }
 
 fn decode(text: &str, token: &Token) -> Result<String, ConfigSyntaxError> {
+    static BRACED: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^\{([0-9a-fA-F]{1,6})\}").expect("valid"));
+    static PLAIN: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^[0-9a-fA-F]{4}").expect("valid"));
     let quote = text[token.start..].chars().next().unwrap_or('"');
     let body = &text[token.start + 1..token.end.saturating_sub(1).max(token.start + 1)];
     let chars: Vec<char> = body.chars().collect();
@@ -206,12 +210,8 @@ fn decode(text: &str, token: &Token) -> Result<String, ConfigSyntaxError> {
                 }
                 'u' => {
                     let rest: String = chars[index + 2..].iter().collect();
-                    static BRACED: OnceLock<Regex> = OnceLock::new();
-                    static PLAIN: OnceLock<Regex> = OnceLock::new();
-                    let braced = BRACED
-                        .get_or_init(|| Regex::new(r"^\{([0-9a-fA-F]{1,6})\}").expect("valid"));
-                    let plain =
-                        PLAIN.get_or_init(|| Regex::new(r"^[0-9a-fA-F]{4}").expect("valid"));
+                    let braced = &*BRACED;
+                    let plain = &*PLAIN;
                     if let Some(c) = braced.captures(&rest) {
                         let code = u32::from_str_radix(&c[1], 16).unwrap_or(0);
                         out.push(char::from_u32(code).unwrap_or('\u{fffd}'));

@@ -184,7 +184,7 @@ fn resolve<'a>(
         match factor {
             TableFactor::Table { name, .. } => {
                 let table = name.table_name();
-                let key = table.key();
+                let key = table.dotted();
                 if TableName::parse(&key) != table {
                     return None;
                 }

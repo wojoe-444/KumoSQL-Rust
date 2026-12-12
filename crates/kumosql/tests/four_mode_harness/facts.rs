@@ -5,7 +5,7 @@
 //!
 //! Every check fails closed. A contract the database cannot be shown to keep is never read as
 //! kept: a table name that fits two tables, a column the table lacks, a row shorter than its
-//! columns and a database that folds two table names into one are all `Unresolved`, and a foreign
+//! columns and a database with duplicate table keys are all `Unresolved`, and a foreign
 //! key whose parent table is missing is broken as soon as a child row needs a parent.
 //!
 //! Key semantics follow the prover and the shared corpus: a unique key compares as `GROUP BY`
@@ -18,6 +18,7 @@ use kumosql::prover::schema::normalize_table_key;
 use kumosql::prover::{evaluate_sql, Database, Value};
 
 use crate::format::Case;
+use crate::shape::table_key;
 
 /// What looking a table up by name found.
 pub enum Lookup<'a> {
@@ -29,20 +30,16 @@ pub enum Lookup<'a> {
     Ambiguous,
 }
 
-/// The table a name refers to: its exact normalized key, else the one table whose key ends in
-/// the name (or the other way round). A name that fits two tables is ambiguous, never guessed.
-pub fn lookup<'a>(db: &'a Database, name: &str) -> Lookup<'a> {
-    let wanted = normalize_table_key(name);
-    if let Some(t) = db.tables.get(&wanted) {
-        return Lookup::Found(t);
-    }
+/// Resolve supplied names against every declaration, never a fact against just
+/// the populated tables. In particular an absent exact parent stays absent.
+fn lookup<'a>(case: &Case, db: &'a Database, name: &str) -> Lookup<'a> {
     let mut found = None;
-    for (key, t) in &db.tables {
-        if key.ends_with(&format!(".{wanted}")) || wanted.ends_with(&format!(".{key}")) {
-            if found.is_some() {
-                return Lookup::Ambiguous;
-            }
-            found = Some(t);
+    for (key, table) in &db.tables {
+        let Ok(resolved) = table_key(key, case.schema.keys()) else {
+            return Lookup::Ambiguous;
+        };
+        if resolved == name && found.replace(table).is_some() {
+            return Lookup::Ambiguous;
         }
     }
     found.map_or(Lookup::Missing, Lookup::Found)
@@ -55,23 +52,20 @@ pub fn column_index(table: &Table, column: &str) -> Option<usize> {
         .position(|c| c.eq_ignore_ascii_case(column))
 }
 
-/// A database from `(table, columns, rows)`, or why the tables cannot be one. Table names fold
-/// to one key, so two names that differ only by case would silently become one table and the
-/// second would replace the first; a column list may not repeat a name case-insensitively; every
-/// row needs exactly one cell per column.
-pub fn build_database<'a>(
-    tables: impl IntoIterator<Item = (&'a str, Vec<String>, Vec<Vec<Value>>)>,
+/// A database from `(table, columns, rows)`, or why the tables cannot be one.
+/// Table keys must be distinct, column names unique ignoring case and rows rectangular.
+pub fn build_database<N: AsRef<str>>(
+    tables: impl IntoIterator<Item = (N, Vec<String>, Vec<Vec<Value>>)>,
 ) -> Result<Database, String> {
     let mut db = Database::new();
     for (name, columns, rows) in tables {
+        let name = name.as_ref();
         let key = normalize_table_key(name);
         if key.is_empty() {
             return Err("a table has no name".into());
         }
         if db.tables.contains_key(&key) {
-            return Err(format!(
-                "two tables fold to {key}: table names that differ only by case are one table here, so which rows belong to which is unknowable"
-            ));
+            return Err(format!("duplicate table key {key}"));
         }
         for (i, c) in columns.iter().enumerate() {
             if columns[..i].iter().any(|d| d.eq_ignore_ascii_case(c)) {
@@ -122,7 +116,7 @@ pub fn contract_check(case: &Case, db: &Database) -> ContractCheck {
     };
     let c = &case.contracts;
     for (table, columns) in &c.not_null {
-        let t = match lookup(db, table) {
+        let t = match lookup(case, db, table) {
             Lookup::Found(t) => t,
             Lookup::Missing => continue,
             Lookup::Ambiguous => {
@@ -151,7 +145,7 @@ pub fn contract_check(case: &Case, db: &Database) -> ContractCheck {
         }
     }
     for (table, keys) in &c.unique_keys {
-        let t = match lookup(db, table) {
+        let t = match lookup(case, db, table) {
             Lookup::Found(t) => t,
             Lookup::Missing => continue,
             Lookup::Ambiguous => {
@@ -182,7 +176,7 @@ pub fn contract_check(case: &Case, db: &Database) -> ContractCheck {
         }
     }
     for (table, fks) in &c.foreign_keys {
-        let t = match lookup(db, table) {
+        let t = match lookup(case, db, table) {
             Lookup::Found(t) => t,
             // no child rows, so no row needs a parent
             Lookup::Missing => continue,
@@ -219,7 +213,7 @@ pub fn contract_check(case: &Case, db: &Database) -> ContractCheck {
             if needing.is_empty() {
                 continue;
             }
-            let parents: BTreeSet<Vec<String>> = match lookup(db, &fk.parent) {
+            let parents: BTreeSet<Vec<String>> = match lookup(case, db, &fk.parent) {
                 Lookup::Ambiguous => {
                     note(format!("the parent name {} fits two tables", fk.parent));
                     continue;
@@ -284,7 +278,7 @@ pub fn check_models(case: &Case, db: &Database) -> ModelCheck {
             Ok(r) => r,
             Err(e) => return ModelCheck::Unevaluable(format!("{name}: {e}")),
         };
-        let stored = match lookup(db, name) {
+        let stored = match lookup(case, db, name) {
             Lookup::Found(t) => Relation {
                 columns: t.columns.clone(),
                 rows: t.rows.clone(),

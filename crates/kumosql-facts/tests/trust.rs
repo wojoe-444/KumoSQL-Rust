@@ -34,6 +34,157 @@ fn verified(g: &mut FactGraph, e: &mut EvidenceTable, f: Fact) -> FactId {
     id
 }
 
+fn check_failure(candidate: Fact, failure: Fact, blocked: bool) {
+    let mut graph = FactGraph::new();
+    let mut evidence = EvidenceTable::new();
+    let source = verified(&mut graph, &mut evidence, candidate);
+    let failed = graph.assume(failure).unwrap();
+    assert_ne!(source, failed);
+    evidence
+        .attach(
+            failed.clone(),
+            Evidence::asserted("check")
+                .observed(Observation::failed(failed.clone(), Timestamp(2)).on_snapshot("s")),
+        )
+        .unwrap();
+    for policy in policies() {
+        let report = admit(
+            &graph,
+            &evidence,
+            policy,
+            &AdmissionContext::new().on_snapshot("s"),
+        );
+        assert_eq!(
+            report.decision(&source).unwrap().status == Status::Excluded,
+            blocked
+        );
+        assert_eq!(
+            report
+                .decision(&source)
+                .unwrap()
+                .reasons
+                .iter()
+                .any(|reason| reason.code == ReasonCode::FailedCheck
+                    && reason.facts == [failed.clone()]),
+            blocked
+        );
+    }
+}
+
+#[test]
+fn scoped_sql_failure_refutes_global_null_safe_subset_key() {
+    let failed = Fact::unique("`p.d.T`")
+        .columns(["a", "b"])
+        .matching(Matching::Sql)
+        .filter(Predicate::is_not_null(col("flag")))
+        .build()
+        .unwrap();
+    let key = Fact::unique("p.d.T").columns(["A"]).build().unwrap();
+    check_failure(key.clone(), failed.clone(), true);
+    check_failure(failed.clone(), key, false);
+    check_failure(
+        Fact::unique("p.d.t").columns(["A"]).build().unwrap(),
+        failed,
+        false,
+    );
+    check_failure(
+        Fact::unique("t")
+            .columns(["a"])
+            .matching(Matching::Sql)
+            .build()
+            .unwrap(),
+        Fact::unique("t").columns(["a", "b"]).build().unwrap(),
+        false,
+    );
+}
+
+#[test]
+fn dependency_failure_refutes_stronger_dependencies_and_keys() {
+    let failed = Fact::functional_dependency("t", ["a", "b"], ["c"])
+        .determinant_matching(Matching::Sql)
+        .filter(Predicate::is_not_null(col("flag")))
+        .build()
+        .unwrap();
+    check_failure(
+        Fact::functional_dependency("`t`", ["A"], ["C", "d"])
+            .build()
+            .unwrap(),
+        failed.clone(),
+        true,
+    );
+    check_failure(
+        Fact::unique("t").columns(["B"]).build().unwrap(),
+        failed.clone(),
+        true,
+    );
+    check_failure(
+        Fact::functional_dependency("t", ["a"], ["d"])
+            .build()
+            .unwrap(),
+        failed,
+        false,
+    );
+}
+
+#[test]
+fn inclusion_failure_respects_scope_direction_pairing_and_sql_exemptions() {
+    let filter = Predicate::is_not_null(col("flag"));
+    let failed = Fact::inclusion("t", ["a"])
+        .references("p", ["x"])
+        .child_filter(filter.clone())
+        .build()
+        .unwrap();
+    let composite = |matching| {
+        Fact::inclusion("`t`", ["B", "A"])
+            .references("`p`", ["Y", "X"])
+            .matching(matching)
+            .bag()
+            .parent_filter(filter.clone())
+            .build()
+            .unwrap()
+    };
+    check_failure(composite(Matching::NullSafe), failed.clone(), true);
+    check_failure(composite(Matching::Sql), failed.clone(), false);
+    check_failure(
+        Fact::inclusion("t", ["a", "b"])
+            .references("p", ["y", "x"])
+            .matching(Matching::NullSafe)
+            .build()
+            .unwrap(),
+        failed,
+        false,
+    );
+    check_failure(
+        Fact::inclusion("t", ["a"])
+            .references("p", ["x"])
+            .build()
+            .unwrap(),
+        Fact::inclusion("t", ["a"])
+            .references("p", ["x"])
+            .parent_filter(filter)
+            .build()
+            .unwrap(),
+        false,
+    );
+}
+
+#[test]
+fn row_failure_matches_column_aliases_without_folding_table_case() {
+    let failed = Fact::row_predicate("`t`", Predicate::is_not_null(col("`A`")))
+        .filter(Predicate::is_not_null(col("Flag")))
+        .build()
+        .unwrap();
+    check_failure(
+        Fact::not_null("t", "a")
+            .filter(Predicate::is_not_null(col("flag")))
+            .build()
+            .unwrap(),
+        failed.clone(),
+        true,
+    );
+    check_failure(Fact::not_null("T", "a").build().unwrap(), failed, false);
+}
+
 #[test]
 fn provenance_cannot_forge_proofs() {
     let mut g = FactGraph::new();

@@ -44,7 +44,8 @@ fn canary() -> Value {
 }
 
 /// The family's tables as declared facts: columns with their types, NOT NULL columns, the primary key and every
-/// unique key (as the reference passes them).
+/// unique key (as the reference passes them). The source suites use lowercase and uppercase
+/// spellings interchangeably, so declare both explicitly in the case-sensitive catalog.
 fn options(family: &Value, extended: bool) -> ProveOptions {
     let mut schema = ProverSchema::new();
     for (name, table) in family["tables"].as_object().unwrap() {
@@ -73,6 +74,7 @@ fn options(family: &Value, extended: bool) -> ProveOptions {
         for key in table["unique"].as_array().unwrap() {
             t = t.with_unique_key(key.as_array().unwrap().iter().filter_map(Value::as_str));
         }
+        schema.add_table(&name.to_ascii_uppercase(), t.clone());
         schema.add_table(name, t);
     }
     let mut options = ProveOptions::default().with_schema(schema);

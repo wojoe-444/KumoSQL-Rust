@@ -36,7 +36,7 @@ pub struct Table {
     pub rows: Vec<Vec<Value>>,
 }
 
-/// Tables by lower-cased dotted name.
+/// Tables by case-sensitive dotted name.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct Database {
     pub tables: IndexMap<String, Table>,
@@ -54,27 +54,7 @@ impl Database {
 
     /// The table a name refers to: the exact key, or the one key it is a suffix of.
     pub fn lookup(&self, name: &TableName) -> Option<&Table> {
-        let key = name.key();
-        if let Some(t) = self.tables.get(&key) {
-            return Some(t);
-        }
-        let parts: Vec<&str> = key.split('.').collect();
-        let mut found = None;
-        for (k, t) in &self.tables {
-            let kp: Vec<&str> = k.split('.').collect();
-            let hit = if parts.len() <= kp.len() {
-                kp[kp.len() - parts.len()..] == parts[..]
-            } else {
-                parts[parts.len() - kp.len()..] == kp[..]
-            };
-            if hit {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(t);
-            }
-        }
-        found
+        crate::schema::resolve_table(&self.tables, &name.dotted()).map(|(_, table)| table)
     }
 }
 

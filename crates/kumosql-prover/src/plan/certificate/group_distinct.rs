@@ -140,7 +140,7 @@ pub fn record(
         schema_sha256: binding.schema_sha256,
         compare_names: binding.compare_names,
         ignore_row_order: binding.ignore_row_order,
-        source_sha256: digest(left.source.table.key()),
+        source_sha256: digest(left.source.table.dotted()),
         direction,
         group_column,
         before_column: left.column,

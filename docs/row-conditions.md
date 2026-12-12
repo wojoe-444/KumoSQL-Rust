@@ -5,7 +5,7 @@ A **row condition** says that in every row of a table where a *scope* is `TRUE`,
 The equivalence prover (`kumosql-prover`) reads them from `TableSchema::row_conditions`. `kumosql-contracts` writes an admitted `row_predicate` fact there (see [contracts.md](contracts.md)); a Rust caller can build one with `RowCondition::new`. Nothing here reads a file, clock or network.
 
 ```rust
-use kumosql_prover::{ProverSchema, RowCondition, TableSchema, prove_equivalent_smt, SmtOptions};
+use kumosql::prover::{ProverSchema, RowCondition, TableSchema, prove_equivalent_smt, SmtOptions};
 
 let mut orders = TableSchema::new(["id", "status", "paid_at"]);
 orders.row_conditions.push(RowCondition::new(

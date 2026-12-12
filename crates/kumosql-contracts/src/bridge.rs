@@ -75,7 +75,8 @@ use kumosql_facts::{
 use kumosql_prover::schema::normalize_table_key;
 use kumosql_prover::{FunctionalDependency, ProverSchema, RowCondition, TableSchema};
 
-/// A fact in the prover's own vocabulary, table names normalized (lower case, dotted).
+/// A fact in the prover's own vocabulary: table names dotted as the prover keys them (letter
+/// case kept), column names lower case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProverFact {
     /// `TableSchema::not_null`.
@@ -276,8 +277,9 @@ pub struct AppliedFact {
 pub struct ApplyReport {
     /// Facts written, in fact-id order.
     pub applied: Vec<AppliedFact>,
-    /// Facts that were not written: an ambiguous table spelling, or every converted fact when
-    /// the policy is exploratory (it authorizes nothing).
+    /// Facts that were not written: an ambiguous or less-qualified table name, a table or column
+    /// the facts spell in more than one way, or every converted fact when the policy is
+    /// exploratory (it authorizes nothing).
     pub unresolved: Vec<UnresolvedFact>,
 }
 
@@ -300,6 +302,8 @@ pub struct ProverBridge {
     excluded: Vec<ExcludedFact>,
     claims: Vec<ClaimNote>,
     effects: Vec<ClaimEffect>,
+    /// Every table every fact of the graph names, as spelled, for [`apply`](Self::apply).
+    mentions: Vec<Mention>,
 }
 
 impl ProverBridge {
@@ -368,10 +372,12 @@ impl ProverBridge {
         let mut converted = Vec::new();
         let mut carried = Vec::new();
         let mut excluded = Vec::new();
+        let mut mentions = Vec::new();
         for decision in report.decisions() {
             let Some(fact) = graph.fact(&decision.fact) else {
                 continue;
             };
+            mentions.extend(mentions_of(&decision.fact, fact));
             if decision.status != Status::Admitted {
                 excluded.push(ExcludedFact {
                     fact: decision.fact.clone(),
@@ -418,6 +424,7 @@ impl ProverBridge {
             excluded,
             claims: Vec::new(),
             effects: Vec::new(),
+            mentions,
         }
     }
 
@@ -455,11 +462,20 @@ impl ProverBridge {
     /// whatever the caller does with [`notes`](Self::notes). Prove with live declarations under
     /// the contractual policy; inspect an exploratory bridge through its accessors.
     ///
-    /// A table is found the way the prover finds it: its normalized dotted name, or the one table
-    /// that has the name as a suffix (or the other way round). A name that fits **two** tables
-    /// is left unresolved, never guessed. A name that fits none is registered as a new table with
-    /// unknown columns, so a standalone schema can be built from contracts alone. The same
-    /// fact written twice changes nothing.
+    /// A table is found by its normalized dotted name, or else as the one table (of the schema,
+    /// or named by another fact of the bridge) that qualifies the name further: `sales.orders`
+    /// is `proj.sales.orders`. A name is **never** taken to be a *less* qualified table, so
+    /// `p1.ds.t` and `p2.ds.t` are not both written to a schema table `ds.t` (that fact is left
+    /// unresolved, with the reason). A name that fits **two** tables, or that matches a table only
+    /// when letter case is ignored, is left unresolved, never guessed. A name that fits none is
+    /// registered as a new table with unknown columns, so a standalone schema can be built from
+    /// contracts alone. The same fact written twice changes nothing.
+    ///
+    /// **One spelling per table and column.** Admission compares names byte for byte, so a
+    /// failed or conflicting check spelled `ds.Orders` (or `p.ds.orders`, or column `ID`) never
+    /// reaches a fact spelled `ds.orders` (or column `id`). When the facts of the graph, admitted
+    /// or not, name one schema table or column in more than one spelling, no fact on it is
+    /// written: each is listed in [`ApplyReport::unresolved`] with the spellings found.
     pub fn apply(&self, schema: &mut ProverSchema) -> ApplyReport {
         let mut report = ApplyReport::default();
         if self.report.policy.kind == PolicyKind::Exploratory {
@@ -474,16 +490,32 @@ impl ProverBridge {
                 .collect();
             return report;
         }
+        let resolver = Resolver::new(schema, &self.mentions);
+        let spellings = Spellings::new(&resolver, &self.mentions);
+        let resolve = |table: &str, fact: &FactId| -> Result<String, String> {
+            let key = resolver.resolve(table)?;
+            let columns: Vec<String> = self
+                .mentions
+                .iter()
+                .filter(|m| m.fact == *fact && normalize_table_key(&m.relation) == *table)
+                .flat_map(|m| m.columns.iter().cloned())
+                .collect();
+            match spellings.conflict(&key, &columns) {
+                Some(why) => Err(why),
+                None => Ok(key),
+            }
+        };
         for c in &self.converted {
+            let resolve = |table: &str| resolve(table, &c.fact);
             let resolved = match &c.target {
                 ProverFact::NotNull { table, column } => {
-                    resolve(schema, table).map(|table| ProverFact::NotNull {
+                    resolve(table).map(|table| ProverFact::NotNull {
                         table,
                         column: column.clone(),
                     })
                 }
                 ProverFact::UniqueKey { table, columns } => {
-                    resolve(schema, table).map(|table| ProverFact::UniqueKey {
+                    resolve(table).map(|table| ProverFact::UniqueKey {
                         table,
                         columns: columns.clone(),
                     })
@@ -494,7 +526,7 @@ impl ProverBridge {
                     dependent,
                     scope,
                     null_safe,
-                } => resolve(schema, table).map(|table| ProverFact::FunctionalDependency {
+                } => resolve(table).map(|table| ProverFact::FunctionalDependency {
                     table,
                     determinant: determinant.clone(),
                     dependent: dependent.clone(),
@@ -507,7 +539,7 @@ impl ProverBridge {
                     scope,
                     predicate,
                     unknown_permitted,
-                } => resolve(schema, table).map(|table| ProverFact::RowCondition {
+                } => resolve(table).map(|table| ProverFact::RowCondition {
                     table,
                     label: label.clone(),
                     scope: scope.clone(),
@@ -519,8 +551,8 @@ impl ProverBridge {
                     columns,
                     parent,
                     parent_columns,
-                } => resolve(schema, table).and_then(|table| {
-                    resolve(schema, parent).map(|parent| ProverFact::ForeignKey {
+                } => resolve(table).and_then(|table| {
+                    resolve(parent).map(|parent| ProverFact::ForeignKey {
                         table,
                         columns: columns.clone(),
                         parent,
@@ -1020,36 +1052,250 @@ fn value_sql(v: &Value) -> Result<String, String> {
     })
 }
 
-/// The key of the one table `name` names in `schema`, the normalized name when none does, or an
-/// error when it fits several.
-fn resolve(schema: &mut ProverSchema, name: &str) -> Result<String, String> {
-    let wanted = normalize_table_key(name);
-    if schema.tables.contains_key(&wanted) {
-        return Ok(wanted);
-    }
-    let wanted_parts: Vec<&str> = wanted.split('.').collect();
-    let fits: Vec<String> = schema
-        .tables
-        .keys()
-        .filter(|key| {
-            let parts: Vec<&str> = key.split('.').collect();
-            if wanted_parts.len() <= parts.len() {
-                parts[parts.len() - wanted_parts.len()..] == wanted_parts[..]
-            } else {
-                wanted_parts[wanted_parts.len() - parts.len()..] == parts[..]
+/// One relation a fact of the graph mentions, as the caller spelled it, with the columns the
+/// fact names on it (as spelled).
+#[derive(Clone, Debug)]
+struct Mention {
+    fact: FactId,
+    relation: String,
+    columns: Vec<String>,
+}
+
+fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
+    fn filter_columns(p: &Predicate, out: &mut Vec<String>) {
+        fn term(t: &Term, out: &mut Vec<String>) {
+            if let Term::Column { name } = t {
+                out.push(name.as_str().to_owned());
             }
-        })
-        .cloned()
-        .collect();
-    match fits.len() {
-        0 => {
-            schema.add_table(&wanted, TableSchema::default());
-            Ok(wanted)
         }
-        1 => Ok(fits.into_iter().next().unwrap_or(wanted)),
-        n => Err(format!(
-            "the table name `{wanted}` fits {n} tables of the schema; name it with its dataset or project"
-        )),
+        match p {
+            Predicate::True | Predicate::False => {}
+            Predicate::Compare { left, right, .. } => {
+                term(left, out);
+                term(right, out);
+            }
+            Predicate::IsNull { term: t } | Predicate::In { term: t, .. } => term(t, out),
+            Predicate::Not { operand } => filter_columns(operand, out),
+            Predicate::And { operands } | Predicate::Or { operands } => {
+                for o in operands {
+                    filter_columns(o, out);
+                }
+            }
+        }
+    }
+    let mention = |scope: &kumosql_facts::Scope, named: &[&kumosql_facts::Column]| {
+        let mut columns: Vec<String> = named.iter().map(|c| c.as_str().to_owned()).collect();
+        filter_columns(&scope.filter, &mut columns);
+        Mention {
+            fact: id.clone(),
+            relation: scope.relation.as_str().to_owned(),
+            columns,
+        }
+    };
+    match fact {
+        Fact::NotNull(n) => vec![mention(&n.scope, &[&n.column])],
+        Fact::Unique(u) => vec![mention(&u.scope, &u.columns.iter().collect::<Vec<_>>())],
+        Fact::Inclusion(i) => vec![
+            mention(&i.child, &i.child_columns.iter().collect::<Vec<_>>()),
+            mention(&i.parent, &i.parent_columns.iter().collect::<Vec<_>>()),
+        ],
+        Fact::FunctionalDependency(d) => vec![mention(
+            &d.scope,
+            &d.determinant.iter().chain(&d.dependent).collect::<Vec<_>>(),
+        )],
+        Fact::RowPredicate(r) => {
+            let mut m = mention(&r.scope, &[]);
+            filter_columns(&r.predicate, &mut m.columns);
+            vec![m]
+        }
+        // a custom fact never reaches the schema, but its spelling of a table still counts
+        other => other
+            .relations()
+            .into_iter()
+            .map(|r| Mention {
+                fact: id.clone(),
+                relation: r.as_str().to_owned(),
+                columns: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+/// A table name as written, without backticks or blanks and **with its letter case**: two
+/// spellings that differ here are two names to the facts crate, which compares byte for byte.
+fn spelling(name: &str) -> String {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in name.trim().chars() {
+        match ch {
+            '`' => quoted = !quoted,
+            '.' => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            c if c.is_whitespace() && !quoted => {}
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts.join(".")
+}
+
+fn parts(key: &str) -> Vec<&str> {
+    key.split('.').collect()
+}
+
+/// `longer` names `shorter` with more qualifiers in front: `p.ds.t` over `ds.t`.
+fn qualifies(longer: &str, shorter: &str) -> bool {
+    let (l, s) = (parts(longer), parts(shorter));
+    l.len() > s.len() && l[l.len() - s.len()..] == s[..]
+}
+
+/// How the bridge finds a table, without touching the schema.
+///
+/// A name is the table whose key it is, or else the one table (of the schema, or named by
+/// another fact of the bridge) that qualifies it further. It is **never** a less qualified key:
+/// `p1.ds.t` and `p2.ds.t` are not both `ds.t`. A key that matches only when letter case is
+/// ignored is never taken: dataset and table names are case sensitive.
+struct Resolver {
+    existing: BTreeSet<String>,
+    named: BTreeSet<String>,
+}
+
+impl Resolver {
+    fn new(schema: &ProverSchema, mentions: &[Mention]) -> Self {
+        Self {
+            existing: schema.tables.keys().cloned().collect(),
+            named: mentions
+                .iter()
+                .map(|m| normalize_table_key(&m.relation))
+                .collect(),
+        }
+    }
+
+    fn known(&self) -> impl Iterator<Item = &String> {
+        self.existing
+            .iter()
+            .chain(self.named.difference(&self.existing))
+    }
+
+    /// Every key `name` could denote: what the spelling guard checks, so a name that cannot be
+    /// resolved still counts against each table it might be.
+    fn candidates(&self, name: &str) -> Vec<String> {
+        let wanted = normalize_table_key(name);
+        if self.existing.contains(&wanted) {
+            return vec![wanted];
+        }
+        let lower = wanted.to_lowercase();
+        let mut out: BTreeSet<String> = self
+            .known()
+            .filter(|k| {
+                qualifies(k, &wanted)
+                    || (self.existing.contains(*k) && qualifies(&wanted, k))
+                    || (**k != wanted
+                        && (k.to_lowercase() == lower || qualifies(&k.to_lowercase(), &lower)))
+            })
+            .cloned()
+            .collect();
+        out.insert(wanted);
+        out.into_iter().collect()
+    }
+
+    /// The key a fact on `name` is written under, or why it is not written.
+    fn resolve(&self, name: &str) -> Result<String, String> {
+        let wanted = normalize_table_key(name);
+        if self.existing.contains(&wanted) {
+            return Ok(wanted);
+        }
+        let lower = wanted.to_lowercase();
+        if let Some(k) = self.known().find(|k| {
+            **k != wanted
+                && (k.to_lowercase() == lower || qualifies(&k.to_lowercase(), &lower))
+                && !qualifies(k, &wanted)
+        }) {
+            return Err(format!(
+                "the table name `{wanted}` differs only by letter case from the table `{k}`; dataset and table names are case sensitive, so it is not guessed"
+            ));
+        }
+        if let Some(k) = self.existing.iter().find(|k| qualifies(&wanted, k)) {
+            return Err(format!(
+                "the schema names the table `{k}`, which may or may not be `{wanted}` (another project or dataset has a table of that name); name the schema's table in full"
+            ));
+        }
+        let fits: Vec<&String> = self.known().filter(|k| qualifies(k, &wanted)).collect();
+        match fits.as_slice() {
+            [] => Ok(wanted),
+            [only] => Ok((*only).clone()),
+            many => Err(format!(
+                "the table name `{wanted}` fits {} tables of the schema; name it with its dataset or project",
+                many.len()
+            )),
+        }
+    }
+}
+
+/// Names a resolved table or column carries in more than one spelling. The facts crate compares
+/// names byte for byte, so a failed check under one spelling never reaches a fact under another:
+/// writing either would let the failure be bypassed by respelling.
+#[derive(Default)]
+struct Spellings {
+    tables: BTreeMap<String, BTreeSet<String>>,
+    columns: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl Spellings {
+    fn new(resolver: &Resolver, mentions: &[Mention]) -> Self {
+        let mut s = Self::default();
+        for m in mentions {
+            for key in resolver.candidates(&m.relation) {
+                s.tables
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(spelling(&m.relation));
+                for c in &m.columns {
+                    s.columns
+                        .entry((key.clone(), c.to_lowercase()))
+                        .or_default()
+                        .insert(c.clone());
+                }
+            }
+        }
+        s
+    }
+
+    /// Why a fact on `key` naming `columns` may not be written, if it may not.
+    fn conflict(&self, key: &str, columns: &[String]) -> Option<String> {
+        let list = |set: &BTreeSet<String>| {
+            set.iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if let Some(names) = self.tables.get(key).filter(|n| n.len() > 1) {
+            return Some(format!(
+                "the facts name the table `{key}` in {} spellings ({}); facts are checked against each other by exact name, so a failed or conflicting check under one spelling would not reach this one: use one spelling per table",
+                names.len(),
+                list(names)
+            ));
+        }
+        for c in columns {
+            if let Some(names) = self
+                .columns
+                .get(&(key.to_owned(), c.to_lowercase()))
+                .filter(|n| n.len() > 1)
+            {
+                return Some(format!(
+                    "the facts name one column of `{key}` in {} spellings ({}); the schema treats them as one column, but facts are checked against each other by exact name: use one spelling per column",
+                    names.len(),
+                    list(names)
+                ));
+            }
+        }
+        None
     }
 }
 
@@ -1110,4 +1356,8 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
         ),
     };
     schema.add_table(table, fragment);
+    // a parent the schema did not know becomes a table with unknown columns
+    if let ProverFact::ForeignKey { parent, .. } = fact {
+        schema.add_table(parent, TableSchema::default());
+    }
 }

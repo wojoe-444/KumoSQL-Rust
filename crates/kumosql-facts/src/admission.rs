@@ -23,7 +23,9 @@
 //! A pinned snapshot requires a matching pass for unconditional given support under
 //! every policy. Only snapshot policy ignores failures on a known different snapshot.
 //! Applicable failures also exclude facts that individually imply the failed fact
-//! within one scope. For conjunctions, TRUE implies non-FALSE. The reverse holds
+//! over the failed population. Conflict checks ignore identifier backticks and
+//! ASCII column case, but preserve relation case and do not change fact IDs.
+//! For conjunctions, TRUE implies non-FALSE. The reverse holds
 //! only for terms known to be two-valued. This failure analysis does not extend
 //! positive derivation beyond strong predicates and NOT NULL. When qualifying
 //! givens jointly imply a failure, admission withholds every contributing given
@@ -55,9 +57,9 @@ use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
 };
-use crate::fact::{Fact, Scope, UnknownHandling};
+use crate::fact::{Fact, Matching, Scope, UnknownHandling};
 use crate::graph::{Derivation, FactGraph, GraphError};
-use crate::ident::{DerivationId, FactId};
+use crate::ident::{Column, DerivationId, FactId};
 use crate::predicate::{col, CmpOp, Predicate, Term};
 use crate::propagation::PropagationPlan;
 
@@ -1086,13 +1088,153 @@ fn two_valued(p: &Predicate) -> bool {
 
 type Requirement = (Predicate, AllowedTruths);
 
-fn requirements(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+fn conflict_column(column: &Column) -> Column {
+    column.as_str().replace('`', "").to_ascii_lowercase().into()
+}
+
+fn conflict_predicate(mut predicate: Predicate) -> Predicate {
+    fn fold_term(term: &mut Term) {
+        if let Term::Column { name } = term {
+            *name = conflict_column(name);
+        }
+    }
+    fn fold(predicate: &mut Predicate) {
+        match predicate {
+            Predicate::True | Predicate::False => {}
+            Predicate::Compare { left, right, .. } => {
+                fold_term(left);
+                fold_term(right);
+            }
+            Predicate::IsNull { term } | Predicate::In { term, .. } => fold_term(term),
+            Predicate::Not { operand } => fold(operand),
+            Predicate::And { operands } | Predicate::Or { operands } => {
+                operands.iter_mut().for_each(fold);
+            }
+        }
+    }
+    fold(&mut predicate);
+    predicate.normalized()
+}
+
+fn conflict_scope(scope: &Scope) -> Scope {
+    Scope::filtered(
+        scope.relation.as_str().replace('`', ""),
+        conflict_predicate(scope.filter.clone()),
+    )
+}
+
+fn covers(source: &Scope, target: &Scope) -> bool {
+    fn terms(filter: &Predicate) -> &[Predicate] {
+        match filter {
+            Predicate::True => &[],
+            Predicate::And { operands } => operands,
+            other => std::slice::from_ref(other),
+        }
+    }
+    source.relation == target.relation
+        && terms(&source.filter)
+            .iter()
+            .all(|term| terms(&target.filter).contains(term))
+}
+
+fn key_implies(
+    source: &[Column],
+    matching: Matching,
+    target: &[Column],
+    required: Matching,
+) -> bool {
+    (matching == Matching::NullSafe || required == Matching::Sql || source.is_empty())
+        && source.iter().all(|column| target.contains(column))
+}
+
+fn relational_claim(fact: &Fact) -> Option<Fact> {
+    let mut claim = fact.clone();
+    let columns = |items: &mut Vec<Column>| {
+        for item in items {
+            *item = conflict_column(item);
+        }
+    };
+    match &mut claim {
+        Fact::Unique(key) => {
+            key.scope = conflict_scope(&key.scope);
+            columns(&mut key.columns);
+        }
+        Fact::FunctionalDependency(fd) => {
+            fd.scope = conflict_scope(&fd.scope);
+            columns(&mut fd.determinant);
+            columns(&mut fd.dependent);
+        }
+        Fact::Inclusion(inc) => {
+            inc.child = conflict_scope(&inc.child);
+            inc.parent = conflict_scope(&inc.parent);
+            columns(&mut inc.child_columns);
+            columns(&mut inc.parent_columns);
+        }
+        _ => return None,
+    }
+    Some(claim)
+}
+
+fn relational_implies(source: &Fact, target: &Fact) -> bool {
+    match (source, target) {
+        (Fact::Unique(key), Fact::Unique(goal)) => {
+            covers(&key.scope, &goal.scope)
+                && key_implies(&key.columns, key.matching, &goal.columns, goal.matching)
+        }
+        (Fact::Unique(key), Fact::FunctionalDependency(goal)) => {
+            covers(&key.scope, &goal.scope)
+                && key_implies(
+                    &key.columns,
+                    key.matching,
+                    &goal.determinant,
+                    goal.determinant_matching,
+                )
+        }
+        (Fact::FunctionalDependency(fd), Fact::FunctionalDependency(goal)) => {
+            covers(&fd.scope, &goal.scope)
+                && key_implies(
+                    &fd.determinant,
+                    fd.determinant_matching,
+                    &goal.determinant,
+                    goal.determinant_matching,
+                )
+                && goal.dependent.iter().all(|column| {
+                    goal.determinant.contains(column) || fd.dependent.contains(column)
+                })
+        }
+        (Fact::Inclusion(inc), Fact::Inclusion(goal)) => {
+            covers(&inc.child, &goal.child)
+                && covers(&goal.parent, &inc.parent)
+                && inc.multiplicity >= goal.multiplicity
+                && (inc.matching == Matching::NullSafe
+                    || (goal.matching == Matching::Sql
+                        && inc
+                            .child_columns
+                            .iter()
+                            .all(|column| goal.child_columns.contains(column))))
+                && goal
+                    .child_columns
+                    .iter()
+                    .zip(&goal.parent_columns)
+                    .all(|pair| {
+                        inc.child_columns
+                            .iter()
+                            .zip(&inc.parent_columns)
+                            .any(|candidate| candidate == pair)
+                    })
+        }
+        _ => false,
+    }
+}
+
+fn requirements(fact: &Fact) -> Option<(Scope, BTreeSet<Requirement>)> {
     let (scope, terms) = conjuncts(fact)?;
     let weak = matches!(fact, Fact::RowPredicate(f) if f.unknown == UnknownHandling::Permitted);
     Some((
-        scope,
+        conflict_scope(scope),
         terms
             .into_iter()
+            .map(conflict_predicate)
             .map(|p| {
                 let allowed = if weak && !two_valued(&p) {
                     AllowedTruths::TrueOrUnknown
@@ -1107,7 +1249,7 @@ fn requirements(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
 
 // Index each guarantee under every truth set it satisfies. This expansion
 // is for detecting conflicts only and cannot authorize a derivation.
-fn guarantees(fact: &Fact) -> Option<(&Scope, BTreeSet<Requirement>)> {
+fn guarantees(fact: &Fact) -> Option<(Scope, BTreeSet<Requirement>)> {
     let (scope, mut terms) = requirements(fact)?;
     let weaker: Vec<_> = terms
         .iter()
@@ -1146,13 +1288,13 @@ fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
 // givens. Several independent exports may jointly imply a failed check.
 fn joint_conflicts<'a>(
     sources_in_scope: impl Iterator<Item = (&'a FactId, &'a Fact)>,
-    failures: &BTreeMap<FactId, (&Scope, BTreeSet<Requirement>)>,
+    failures: &BTreeMap<FactId, (Scope, BTreeSet<Requirement>)>,
 ) -> BTreeMap<FactId, BTreeSet<FactId>> {
     let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
     if failures.is_empty() {
         return conflicts;
     }
-    let mut sources = BTreeMap::<&Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
+    let mut sources = BTreeMap::<Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
     for (id, fact) in sources_in_scope {
         if let Some((scope, terms)) = guarantees(fact) {
             let index = sources.entry(scope).or_default();
@@ -1162,7 +1304,7 @@ fn joint_conflicts<'a>(
         }
     }
     for (failed, (scope, required)) in failures {
-        let Some(index) = sources.get(*scope) else {
+        let Some(index) = sources.get(scope) else {
             continue;
         };
         if required.iter().all(|term| index.contains_key(term)) {
@@ -1320,19 +1462,42 @@ pub(crate) fn admit_replayed(
         .iter()
         .filter_map(|id| Some((id.clone(), requirements(graph.fact(id)?)?)))
         .collect();
-    if !failures.is_empty() {
+    let relational_failures: BTreeMap<_, _> = blocked
+        .iter()
+        .filter_map(|id| Some((id.clone(), relational_claim(graph.fact(id)?)?)))
+        .collect();
+    let implied_failures = |fact: &Fact| -> Vec<FactId> {
+        if !failures.is_empty() {
+            if let Some((scope, known)) = guarantees(fact) {
+                return failures
+                    .iter()
+                    .filter(|(_, (target, required))| {
+                        covers(&scope, target) && required.is_subset(&known)
+                    })
+                    .map(|(failed, _)| failed.clone())
+                    .collect();
+            }
+        }
+        if !relational_failures.is_empty() {
+            if let Some(source) = relational_claim(fact) {
+                return relational_failures
+                    .iter()
+                    .filter(|(_, target)| relational_implies(&source, target))
+                    .map(|(failed, _)| failed.clone())
+                    .collect();
+            }
+        }
+        Vec::new()
+    };
+    if !failures.is_empty() || !relational_failures.is_empty() {
         for id in &order {
             if blocked.contains(id) {
                 continue;
             }
-            let Some((scope, known)) = graph.fact(id).and_then(guarantees) else {
+            let Some(fact) = graph.fact(id) else {
                 continue;
             };
-            let implied: Vec<_> = failures
-                .iter()
-                .filter(|(_, (target, required))| *target == scope && required.is_subset(&known))
-                .map(|(failed, _)| failed.clone())
-                .collect();
+            let implied = implied_failures(fact);
             if !implied.is_empty() {
                 blocked.insert(id.clone());
                 let result = evaluated.entry(id.clone()).or_default();
@@ -1435,13 +1600,7 @@ pub(crate) fn admit_replayed(
         }
         plan.conflict_exports(known, |fact| {
             let id = fact.id();
-            if removed.contains(&id)
-                || guarantees(&fact).is_some_and(|(scope, known)| {
-                    failures
-                        .values()
-                        .any(|(target, required)| *target == scope && required.is_subset(&known))
-                })
-            {
+            if removed.contains(&id) || !implied_failures(&fact).is_empty() {
                 return false;
             }
             potential.insert(id, fact);

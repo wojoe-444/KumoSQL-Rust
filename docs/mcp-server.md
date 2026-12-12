@@ -3,7 +3,7 @@
 Enable the optional `mcp` Cargo feature.
 
 ```sh
-cargo add kumosql@0.2 --features mcp
+cargo add kumosql@0.3 --features mcp
 ```
 
 Use `kumosql::mcp::Session` to configure a local project and call `Session::start` to build its index. Construct a `Server` with the session and call `serve` with your own input and output streams. The protocol library handles JSON-RPC framing, bounded analysis answers, and optional local profile resources. You choose where those streams go.
