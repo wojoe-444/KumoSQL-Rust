@@ -261,23 +261,23 @@ pub(crate) fn prove_parsed(
 ) -> EquivalenceResult {
     if dynamic {
         let mut out = if l == r {
-            let (blocking, assumptions) =
-                crate::smt::nondeterminism(l, opts.schema.as_ref(), opts.same_tie_breaking);
-            if blocking.is_empty() {
-                let mut out = EquivalenceResult::unknown("the queries are identical");
-                out.status = EquivalenceStatus::Proven;
-                out.proof_method = Some("identical".into());
-                out.assumptions = assumptions;
-                out.assumptions.push(
-                    "a masked Dataform expression compiles to the same SQL on both sides".into(),
-                );
-                out
-            } else {
-                let mut out = EquivalenceResult::unknown(
-                    "nondeterministic value or row selection was not proven stable",
-                );
-                out.diagnostics = blocking;
-                out
+            match crate::smt::check_inputs(l, r, &opts.smt()) {
+                Ok(assumptions) => {
+                    let mut out = EquivalenceResult::unknown("the queries are identical");
+                    out.status = EquivalenceStatus::Proven;
+                    out.proof_method = Some("identical".into());
+                    out.assumptions = assumptions;
+                    out.assumptions.push(
+                        "a masked Dataform expression compiles to the same SQL on both sides"
+                            .into(),
+                    );
+                    out
+                }
+                Err(refusal) => {
+                    let mut out = EquivalenceResult::unknown(refusal.reason);
+                    out.diagnostics = refusal.diagnostics;
+                    out
+                }
             }
         } else {
             EquivalenceResult::unknown(

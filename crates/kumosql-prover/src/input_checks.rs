@@ -27,6 +27,7 @@ fn source<'a>(
     s: &Select,
     parts: &[&str],
     schema: Option<&'a ProverSchema>,
+    is_cte: &dyn Fn(&str) -> bool,
 ) -> Option<&'a TableSchema> {
     let schema = schema?;
     let mut factors = s
@@ -53,16 +54,33 @@ fn source<'a>(
     let TableFactor::Table { name, .. } = factor else {
         return None;
     };
-    schema.table(&name.dotted())
+    let table = name.dotted();
+    if !table.contains('.') && is_cte(&table) {
+        return None;
+    }
+    schema.table(&table)
+}
+
+fn defines(q: &Query, name: &str) -> bool {
+    q.with.as_ref().is_some_and(|with| {
+        with.ctes
+            .iter()
+            .any(|cte| cte.name.value.eq_ignore_ascii_case(name))
+    })
 }
 
 // Follow a simple projected column through an inline view. An ORDER BY
 // alone does not make a declared integer SUM unsafe.
-fn column_type(s: &Select, arg: &Expr, schema: Option<&ProverSchema>) -> Option<String> {
+fn column_type(
+    s: &Select,
+    arg: &Expr,
+    schema: Option<&ProverSchema>,
+    is_cte: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let schema = schema?;
     let parts = arg.unnested().column_parts()?;
     let column = parts.last()?;
-    if let Some(table) = source(s, &parts, Some(schema)) {
+    if let Some(table) = source(s, &parts, Some(schema), is_cte) {
         return table.base_type_of(column);
     }
     let [t] = s.from.as_slice() else { return None };
@@ -85,7 +103,9 @@ fn column_type(s: &Select, arg: &Expr, schema: Option<&ProverSchema>) -> Option<
     if outputs.next().is_some() {
         return None;
     }
-    column_type(inner, expr, Some(schema))
+    column_type(inner, expr, Some(schema), &|name| {
+        defines(subquery, name) || is_cte(name)
+    })
 }
 
 // An ordered input can be flattened by bag normalization. Without a type
@@ -102,6 +122,7 @@ fn ordered_input(s: &Select) -> bool {
 #[derive(Default)]
 struct Scan<'a> {
     schema: Option<&'a ProverSchema>,
+    visible: Vec<String>,
     invalid_set: bool,
     missing: bool,
     unstable: bool,
@@ -110,19 +131,33 @@ struct Scan<'a> {
 impl Visitor for Scan<'_> {
     fn visit_query(&mut self, q: &Query) {
         self.invalid_set |= invalid_set(&q.body);
-        // Avoid resolving a CTE against a shadowed physical table.
-        if let (Some(with), Some(schema)) = (&q.with, self.schema) {
-            if with
-                .ctes
-                .iter()
-                .any(|cte| schema.table(&cte.name.value).is_some())
-            {
-                self.schema = None;
+        // WITH RECURSIVE makes all names visible even in the first definition.
+        if let Some(with) = &q.with {
+            if with.recursive {
+                self.visible
+                    .extend(with.ctes.iter().map(|cte| cte.name.value.clone()));
             }
         }
     }
 
+    fn leave_cte(&mut self, with: &With, cte: &Cte) {
+        if !with.recursive {
+            self.visible.push(cte.name.value.clone());
+        }
+    }
+
+    fn leave_query(&mut self, q: &Query) {
+        if let Some(with) = &q.with {
+            self.visible.truncate(self.visible.len() - with.ctes.len());
+        }
+    }
+
     fn visit_select(&mut self, s: &Select) {
+        let is_cte = |name: &str| {
+            self.visible
+                .iter()
+                .any(|cte| cte.eq_ignore_ascii_case(name))
+        };
         for item in &s.projection {
             let SelectItem::Expr { expr, .. } = item else {
                 continue;
@@ -130,7 +165,7 @@ impl Visitor for Scan<'_> {
             expr.walk_shallow(&mut |node| {
                 if let Some(parts) = node.column_parts() {
                     if let [_, column] = parts.as_slice() {
-                        self.missing |= source(s, &parts, self.schema)
+                        self.missing |= source(s, &parts, self.schema, &is_cte)
                             .and_then(|t| t.has_column(column))
                             == Some(false);
                     }
@@ -138,7 +173,7 @@ impl Visitor for Scan<'_> {
                 if let Expr::Function(f) = node {
                     if matches!(f.upper_name().as_str(), "SUM" | "AVG") {
                         if let Some(FunctionArg::Expr(arg)) = f.args.first() {
-                            let ty = column_type(s, arg, self.schema);
+                            let ty = column_type(s, arg, self.schema, &is_cte);
                             self.unstable |= ty.as_deref() == Some("FLOAT64")
                                 || (ty.is_none() && ordered_input(s));
                         }
@@ -184,5 +219,6 @@ pub(super) fn unresolved_label(q: &Query, index: usize, schema: Option<&ProverSc
     let Some(parts) = expr.unnested().column_parts() else {
         return false;
     };
-    source(s, &parts, schema).and_then(|t| t.has_column(parts.last()?)) != Some(true)
+    source(s, &parts, schema, &|name| defines(q, name)).and_then(|t| t.has_column(parts.last()?))
+        != Some(true)
 }

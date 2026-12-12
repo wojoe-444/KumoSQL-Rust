@@ -2067,6 +2067,10 @@ impl DataType {
 /// Something a query walk can visit: queries, selects, expressions and table factors.
 pub trait Visitor {
     fn visit_query(&mut self, _query: &Query) {}
+    /// Called after walking one definition, before the next definition or query body.
+    fn leave_cte(&mut self, _with: &With, _cte: &Cte) {}
+    /// Called after all children, including ORDER BY, LIMIT and pipes.
+    fn leave_query(&mut self, _query: &Query) {}
     fn visit_select(&mut self, _select: &Select) {}
     fn visit_expr(&mut self, _expr: &Expr) {}
     fn visit_table_factor(&mut self, _factor: &TableFactor) {}
@@ -2319,6 +2323,7 @@ pub fn walk_query<V: Visitor>(query: &Query, v: &mut V) {
     if let Some(with) = &query.with {
         for cte in &with.ctes {
             walk_query(&cte.query, v);
+            v.leave_cte(with, cte);
         }
     }
     walk_set_expr(&query.body, v);
@@ -2334,6 +2339,7 @@ pub fn walk_query<V: Visitor>(query: &Query, v: &mut V) {
     for pipe in &query.pipes {
         walk_pipe(pipe, v);
     }
+    v.leave_query(query);
 }
 
 fn walk_order_by<V: Visitor>(o: &OrderByExpr, v: &mut V) {

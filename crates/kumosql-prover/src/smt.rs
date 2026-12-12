@@ -665,7 +665,7 @@ pub(crate) fn external_input_refusal(
     Some(refusal)
 }
 
-fn check_inputs(
+pub(crate) fn check_inputs(
     l: &Query,
     r: &Query,
     opts: &SmtOptions,
@@ -1385,6 +1385,26 @@ mod tests {
 
     fn prove(a: &str, b: &str) -> SmtEquivalenceResult {
         prove_equivalent_smt(a, b, &SmtOptions::default())
+    }
+
+    #[test]
+    fn external_backends_cannot_override_input_refusals() {
+        let table = TableSchema::new(["a"]).with_types([("a", "FLOAT64")]);
+        let schema = ProverSchema::new()
+            .with_table("u", table.clone())
+            .with_table("t", table);
+        for (sql, reason) in [
+            (
+                "WITH u AS (SELECT 1 AS x) SELECT t.missing AS x FROM t",
+                "absent",
+            ),
+            ("SELECT SUM(a) FROM t", "aggregation order"),
+        ] {
+            let query = kumosql_sql::parse_query(sql).unwrap();
+            let refusal = external_input_refusal(&query, &query, Some(&schema)).unwrap();
+            assert_eq!(refusal.status, SmtStatus::Unknown);
+            assert!(refusal.reason.contains(reason), "{refusal:?}");
+        }
     }
 
     #[test]
