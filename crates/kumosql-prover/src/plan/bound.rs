@@ -21,6 +21,15 @@ fn compatible(probe: &Type, key: &Type, group: &Type, coercion: Coercion) -> boo
             .all(|t| matches!(t, Type::Known(Domain::Int64)))
 }
 
+/// The same comparison with its operands exchanged.
+fn mirrored(coercion: Coercion) -> Coercion {
+    match coercion {
+        Coercion::LeftToFloat => Coercion::RightToFloat,
+        Coercion::RightToFloat => Coercion::LeftToFloat,
+        other => other,
+    }
+}
+
 impl Plan<'_> {
     fn direct(&self, id: ExprId) -> Option<SlotId> {
         match self.expressions[id.0].kind {
@@ -90,7 +99,8 @@ impl Plan<'_> {
         (!evidence.is_empty()).then_some(evidence)
     }
 
-    fn equalities(
+    /// Each coercion is reported relative to (probe, key), whatever the ON operand order.
+    pub(super) fn equalities(
         &self,
         id: ExprId,
         left: &Node,
@@ -105,10 +115,10 @@ impl Plan<'_> {
             }
             Scalar::Binary(a, BinaryOperator::Eq, b, c) => {
                 let (a, b) = (self.direct(a)?, self.direct(b)?);
-                let (probe, key) = if left.slots.contains(&a) && right.slots.contains(&b) {
-                    (a, b)
+                let (probe, key, c) = if left.slots.contains(&a) && right.slots.contains(&b) {
+                    (a, b, c)
                 } else if left.slots.contains(&b) && right.slots.contains(&a) {
-                    (b, a)
+                    (b, a, mirrored(c))
                 } else {
                     return None;
                 };
