@@ -1,0 +1,13 @@
+{
+  "tables": [
+    {
+      "target": {"database": "proj", "schema": "core", "name": "totals"},
+      "query": "SELECT SUM(amount) AS revenue FROM `proj.stage.paid`",
+      "dependencyTargets": [{"database": "proj", "schema": "stage", "name": "paid"}]
+    }
+  ],
+  "declarations": [
+    {"target": {"database": "proj", "schema": "stage", "name": "paid"}},
+    {"target": {"database": "proj", "schema": "raw", "name": "orders"}}
+  ]
+}

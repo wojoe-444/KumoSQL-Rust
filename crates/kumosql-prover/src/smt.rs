@@ -506,12 +506,51 @@ fn prove_with_parser(
         }
         parse(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
     };
-    let result =
-        match parse_side(left, "left").and_then(|l| parse_side(right, "right").map(|r| (l, r))) {
-            Ok((l, r)) => return prove_queries(&l, &r, opts),
-            Err(reason) => SmtEquivalenceResult::unknown(reason),
-        };
+    let result = match crate::sqlx::Input::pair(left, right) {
+        Err(reason) => SmtEquivalenceResult::unknown(reason),
+        Ok((left, right)) => {
+            let bound = opts.schema.and_then(|s| left.schema(s));
+            let opts = &SmtOptions {
+                schema: bound.as_ref().or(opts.schema),
+                ..*opts
+            };
+            match parse_side(&left.sql, "left")
+                .and_then(|l| parse_side(&right.sql, "right").map(|r| (l, r)))
+            {
+                Ok((l, r)) if left.dynamic => dynamic_identity(&l, &r, opts),
+                Ok((l, r)) => {
+                    let mut result = prove_queries(&l, &r, opts);
+                    left.restore_smt(&mut result);
+                    result
+                }
+                Err(reason) => SmtEquivalenceResult::unknown(reason),
+            }
+        }
+    };
     settle_deadline(result, opts)
+}
+
+/// Only called after comparing the unmasked templates and their enclosing blocks.
+pub(crate) fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    if l != r {
+        return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
+    }
+    let mut out = match check_inputs(l, r, opts) {
+        Ok(assumptions) => {
+            let mut out = SmtEquivalenceResult::unknown("the queries are identical");
+            out.status = SmtStatus::Proven;
+            out.method = Some("identical".into());
+            out.assumptions = assumptions;
+            out.assumptions.push(
+                "a masked Dataform expression compiles to the same deterministic SQL on both sides"
+                    .into(),
+            );
+            out
+        }
+        Err(refusal) => *refusal,
+    };
+    out.diagnostics.push("masked SQLX expression".into());
+    out
 }
 
 #[derive(Default)]
