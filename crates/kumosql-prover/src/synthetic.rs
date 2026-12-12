@@ -448,6 +448,20 @@ pub fn check_result_equivalence_with_runner(
             Vec::new(),
         );
     }
+    let prepared = crate::sqlx::Input::pair(left, right).and_then(|(l, r)| {
+        let bind = |input: crate::sqlx::Input| {
+            input
+                .concrete(|t| schema.contains_key(t))
+                .map(|s| s.into_owned())
+        };
+        Ok((bind(l)?, bind(r)?))
+    });
+    let (left, right) = match prepared {
+        Ok(pair) => pair,
+        Err(reason) => {
+            return ResultEquivalence::new(ResultEquivalenceStatus::Inconclusive, reason, vec![])
+        }
+    };
     let mut checked = Vec::new();
     for &seed in seeds {
         let dataset = match generate_synthetic_dataset_with(
@@ -466,7 +480,7 @@ pub fn check_result_equivalence_with_runner(
             }
         };
         let mut outputs = Vec::new();
-        for (side, sql) in [("left", left), ("right", right)] {
+        for (side, sql) in [("left", &left), ("right", &right)] {
             let first = runner.run(sql, &dataset);
             let second = runner.run(sql, &dataset);
             match (first, second) {

@@ -92,10 +92,15 @@ pub fn find_difference_surface(
     right: &str,
     opts: &ProveOptions,
 ) -> Option<DifferenceSurface> {
-    let l = kumosql_sql::parse_query(left).ok()?;
-    let r = kumosql_sql::parse_query(right).ok()?;
+    let (left, right) = crate::sqlx::Input::pair(left, right).ok()?;
+    if left.dynamic {
+        return None;
+    }
+    let l = kumosql_sql::parse_query(&left.sql).ok()?;
+    let r = kumosql_sql::parse_query(&right.sql).ok()?;
+    let bound = opts.schema.as_ref().and_then(|s| left.schema(s));
     let smt = SmtOptions {
-        schema: opts.schema.as_ref(),
+        schema: bound.as_ref().or(opts.schema.as_ref()),
         ignore_row_order: opts.ignore_row_order,
         compare_names: opts.compare_names,
         counterexamples: false,
@@ -119,6 +124,15 @@ pub fn find_difference_surface(
         )
         .map(|f| Counterexample::from_found(&f));
     }
+    surface.tables = surface
+        .tables
+        .into_iter()
+        .map(|t| left.restore(t))
+        .collect();
+    surface.check_sql = surface.check_sql.map(|sql| left.restore(sql));
+    surface.predicate_sql = left.restore(surface.predicate_sql);
+    surface.description = left.restore(surface.description);
+    surface.witness = surface.witness.map(|w| left.restore_witness(w));
     Some(surface)
 }
 
