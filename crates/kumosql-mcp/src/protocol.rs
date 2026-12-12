@@ -36,7 +36,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "list_tables: what is in the project, with filters (tables nothing reads, reading two or more models, deepest, by folder or tag). ",
     "clean_query: tidy a query with the verified rewrites and get a small diff (each change proven; nothing is written). ",
     "project_checks: what is wrong with the repository itself, without the warehouse (declared and built, disabled but read, declared twice, filters that cannot prune, re-aggregated ratios, one column name defined differently in several models). ",
-    "join_profile: what joining two tables on given keys does (cardinality, match rate each way, null keys); planned only unless project is given, run only with run=true. ",
+    "join_profile: cardinality, match rates and null keys. Paired left_rows and right_rows run in memory. BigQuery needs project for a dry run and run=true for execution. ",
     "rows_filtered: where rows are dropped on the way to a column, and with a predicate which conditions remove the rows you expect. ",
     "deployed_status: is a table built, and does it match the repository, compared offline from the schema snapshot. ",
     "writers, readers (since=90d, outside_project=true), freshness, owner, where_defined, references: the asset index (Inputs::asset_index, or the loaded ",
@@ -46,7 +46,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "check_malloy: is a Malloy model's primary_key the grain of its table, and does each join_one match one row (contradicted, unconfirmed or confirmed by the evidence held; structural problems too). ",
     "crosswalk_lookup: which column of an old table is which column of a new one (saved equal, differs and missing entries). ",
     "rules_list: the known-difference rules that explain rows two tables disagree on (--rules files). ",
-    "reconcile_summary: a saved reconciliation summed up (matched, explained, unexplained rows by kind and column); it reads saved results and never runs a query. ",
+    "reconcile_summary: summarize a reconciliation or rules check from an inline result object or a saved file. It never runs a query. ",
     "Every answer states what it could not determine and why, and names a next step; 'more' says which argument (offset, max_bytes) returns the rest. ",
     "All tools are read-only of your project. None makes a network call unless asked: check_query with dry_run=true and profile_table or join_profile with ",
     "project=... reach BigQuery (a free dry run; they need run=true to run, under the byte cap; a finished run is saved outside the project). ",
@@ -233,10 +233,13 @@ impl Server {
                 );
             }
         }
-        let (body, failed) = match self.session.before_call() {
-            Gate::Ready(project) => registry::call(tool, &project, params.get("arguments")),
-            Gate::Answer(body, failed) => (body, failed),
-        };
+        let arguments = params.get("arguments");
+        let (body, failed) = registry::call_inline(tool, arguments).unwrap_or_else(|| {
+            match self.session.before_call() {
+                Gate::Ready(project) => registry::call(tool, &project, arguments),
+                Gate::Answer(body, failed) => (body, failed),
+            }
+        });
         Ok(json!({"content": [{"type": "text", "text": body.dump()}], "isError": failed}))
     }
 }

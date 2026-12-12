@@ -15,6 +15,31 @@ use crate::project::Project;
 
 pub type Run = fn(&Project, &Args) -> Result<Answer, ToolError>;
 
+/// A tool mode answered entirely from the request, including when only part of a
+/// required pair was supplied. Its input budget covers all the listed arguments.
+struct Inline {
+    inputs: &'static [&'static str],
+    max_bytes: u64,
+    run: fn(&Args) -> Result<Answer, ToolError>,
+}
+
+/// Count compact JSON bytes without allocating a serialized copy of the input.
+struct RemainingBytes(u64);
+
+impl std::io::Write for RemainingBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len() as u64)
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A question the asset index answers alone: the index, how principals are shown, the arguments.
 pub type AssetRun =
     fn(&kumosql_assets::asset_index::AssetIndex, &str, &Args) -> Result<Answer, ToolError>;
@@ -74,6 +99,27 @@ fn common() -> Vec<(&'static str, Value)> {
 }
 
 impl Tool {
+    fn inline(&self, arguments: &Map<String, Value>) -> Option<Inline> {
+        use crate::tools::{join_profile, reconcile};
+        let mode = match self.name {
+            "reconcile_summary" => Inline {
+                inputs: &["result"],
+                max_bytes: reconcile::MAX_RESULT_BYTES,
+                run: reconcile::inline_summary,
+            },
+            "join_profile" => Inline {
+                inputs: &["left_rows", "right_rows"],
+                max_bytes: join_profile::MAX_INLINE_BYTES,
+                run: join_profile::inline_join,
+            },
+            _ => return None,
+        };
+        mode.inputs
+            .iter()
+            .any(|key| arguments.contains_key(*key))
+            .then_some(mode)
+    }
+
     /// The `tools/list` entry: read-only; closed-world unless the tool can reach BigQuery on request.
     pub fn definition(&self) -> Value {
         let mut properties = Map::new();
@@ -101,9 +147,10 @@ impl Tool {
 
     /// The arguments, or a [`ToolError`] that names the mistake.
     pub fn check(&self, arguments: Option<&Value>) -> Result<Args, ToolError> {
+        let empty = Map::new();
         let map = match arguments {
-            None | Some(Value::Null) => Map::new(),
-            Some(Value::Object(map)) => map.clone(),
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(map)) => map,
             Some(_) => return Err(ToolError::new("arguments must be an object")),
         };
         let all: Vec<(&'static str, Value)> =
@@ -134,7 +181,7 @@ impl Tool {
                     .with_next(format!("Pass {name}: {description}").trim().to_string()));
             }
         }
-        for (name, value) in &map {
+        for (name, value) in map {
             let spec = &all
                 .iter()
                 .find(|(n, _)| n == name)
@@ -142,10 +189,14 @@ impl Tool {
                 .1;
             let kind = spec.get("type").and_then(Value::as_str).unwrap_or("");
             let ok = match kind {
+                "object" => value.is_object(),
                 "string" => value.is_string(),
                 "integer" => value.is_i64() || value.is_u64(),
                 "number" => value.is_number(),
                 "boolean" => value.is_boolean(),
+                "array" if spec["items"]["type"] == "object" => value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_object)),
                 "array" => value
                     .as_array()
                     .is_some_and(|items| items.iter().all(Value::is_string)),
@@ -153,10 +204,12 @@ impl Tool {
             };
             if !ok {
                 let what = match kind {
+                    "object" => "an object",
                     "string" => "a string",
                     "integer" => "an integer",
                     "number" => "a number",
                     "boolean" => "true or false",
+                    "array" if spec["items"]["type"] == "object" => "a list of objects",
                     _ => "a list of strings",
                 };
                 return Err(ToolError::new(format!("argument {name:?} must be {what}")));
@@ -171,7 +224,19 @@ impl Tool {
                 }
             }
         }
-        Ok(Args { map })
+        // Enforce the combined limit before cloning the argument map.
+        if let Some(mode) = self.inline(map) {
+            let mut budget = RemainingBytes(mode.max_bytes);
+            for value in mode.inputs.iter().filter_map(|name| map.get(*name)) {
+                serde_json::to_writer(&mut budget, value).map_err(|_| {
+                    ToolError::new(format!(
+                        "inline input exceeds {} bytes of compact JSON",
+                        mode.max_bytes
+                    ))
+                })?;
+            }
+        }
+        Ok(Args { map: map.clone() })
     }
 }
 
@@ -239,10 +304,20 @@ impl Args {
 /// answered as an error that says where it was raised ([`crate::failure`]); the server keeps
 /// running.
 pub fn call(tool: &Tool, project: &Project, arguments: Option<&Value>) -> (J, bool) {
+    if let Some(reply) = call_inline(tool, arguments) {
+        return reply;
+    }
     let log = project.ui_log();
     finish(tool, arguments, log.as_deref(), |args| {
         (tool.run)(project, args)
     })
+}
+
+/// Handle an explicit result before fetching a project or resolving its log path.
+/// Even null and invalid results must stay on this path for argument checking.
+pub(crate) fn call_inline(tool: &Tool, arguments: Option<&Value>) -> Option<(J, bool)> {
+    let mode = tool.inline(arguments?.as_object()?)?;
+    Some(finish(tool, arguments, None, mode.run))
 }
 
 /// [`call`] for an asset-index question answered from an index file alone (`--asset-index`).

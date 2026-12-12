@@ -9,7 +9,8 @@
 //! completed BigQuery run is saved outside the project so `check_query` can judge joins from it.
 //! Two local files inside the project folder (`left_file`, `right_file`) run at once, free; so do two
 //! tables of a DuckDB database file inside the project folder (`duckdb`), read-only, through the
-//! optional `duckdb` command-line program.
+//! optional `duckdb` command-line program. A pair of inline row arrays runs in memory without a
+//! project, files or warehouse access.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -27,6 +28,8 @@ use crate::tools::profile::{duckdb_executor, local_executor, not_run, physical, 
 use crate::warehouse::{human, thousands};
 
 const MAX_KEYS: usize = 6;
+pub(crate) const MAX_INLINE_BYTES: u64 = 5_000_000;
+const MAX_INLINE_ROWS: usize = 10_000;
 const DEFAULT_TOP: i64 = 5;
 const MAX_TOP: i64 = 20;
 const SUMMARY: [&str; 14] = [
@@ -34,18 +37,26 @@ const SUMMARY: [&str; 14] = [
 ];
 
 pub fn tool() -> Tool {
+    let rows = |side: &str| {
+        json!({
+            "type": "array", "items": {"type": "object"}, "minItems": 1,
+            "description": format!("Inline {side} rows. Pass both left_rows and right_rows, up to {MAX_INLINE_ROWS} rows and {MAX_INLINE_BYTES} compact JSON bytes combined. Use scalar keys and split values. Omit left, right, file, DuckDB and billing arguments.")
+        })
+    };
     Tool {
         name: "join_profile",
         title: "Profile a join of two tables",
         description: "What does joining these two tables on these keys do? One query returns the row counts, the cardinality class (1:1, 1:N, \
 N:1, N:M), the share of rows that find a partner each way, the null-key share and, with split_by, where the unmatched rows are. The \
-whole population is counted. Like profile_table it is only planned unless you pass project: with project (and no run) BigQuery's free \
+whole population is counted. Inline left_rows and right_rows run in memory without a project or saving. For warehouse tables, with project (and no run) BigQuery's free \
 dry run reports the estimated scan against the byte cap; with project and run=true it runs under that cap and the result is saved \
 outside the project, so check_query judges later joins of these tables from it. Two CSV/TSV/JSON files (left_file, right_file) or two \
 tables of a DuckDB database (duckdb) inside the project folder are free and run at once (a DuckDB database needs the DuckDB command-line program).",
         properties: vec![
             ("left", string("The left table: a table of the project, project.dataset.table, or dataset.table (read in the project's default project).")),
             ("right", string("The right table, written the same way.")),
+            ("left_rows", rows("left")),
+            ("right_rows", rows("right")),
             ("keys", string("Join columns, comma separated: a name used on both sides, or left_column=right_column (customer_id=id).")),
             ("split_by", string("A column to count unmatched rows by (the left table's unless written right.column). Values are table data.")),
             ("top", integer(&format!("How many split_by values to show (1 to {MAX_TOP}, default {DEFAULT_TOP})."))),
@@ -55,7 +66,7 @@ tables of a DuckDB database (duckdb) inside the project folder are free and run 
             ("right_file", string("With left_file: the file holding the right table.")),
             ("duckdb", string("Instead: a DuckDB database file inside the project folder; left and right are tables of it (free, read-only).")),
         ],
-        required: &["left", "right", "keys"],
+        required: &["keys"],
         open_world: true,
         run,
         assets: None,
@@ -449,6 +460,7 @@ fn result_answer(result: &JoinResult, mode: &str, source: &str, saved: Option<St
             crate::obj! {
                 "table" => clip(table, 80),
                 "rows" => result.side(label, "rows"),
+                "unmatched_rows" => result.side(label, "rows").saturating_sub(result.side(label, "matched_rows")),
                 "null_key_rate" => result.rate_of(label, "null_key_rate"),
                 "distinct_keys" => result.side(label, "distinct_keys"),
                 "duplicate_rows" => result.side(label, "duplicate_rows"),
@@ -512,6 +524,10 @@ fn result_answer(result: &JoinResult, mode: &str, source: &str, saved: Option<St
     }
     if saved.is_some() {
         answer.next("check_query now judges joins of these tables on these keys from this result (no extra call).");
+    } else if source == "inline" {
+        answer.next(
+            "This profile applies only to the supplied rows. Repeat with new rows to refresh it.",
+        );
     } else if mode == "profiled" {
         answer.next("This local run was not saved: a local copy need not hold the warehouse table's rows. Run it on BigQuery (project=..., run=true) to have check_query use it.");
     }
@@ -542,7 +558,7 @@ fn physical_join(p: &Project, text: &str) -> Result<String, ToolError> {
     Ok(physical(p, value)?.0)
 }
 
-/// The join of two tables an executor holds, run at once (a local file or a DuckDB database).
+/// The join of two tables an executor holds, run at once.
 fn local_join(
     executor: &mut dyn Executor,
     left: &str,
@@ -550,6 +566,7 @@ fn local_join(
     pairs: &[(String, String)],
     split: Option<(String, String)>,
     top: i64,
+    source: &str,
 ) -> Result<Answer, ToolError> {
     let sql = build_sql(
         &executor
@@ -571,16 +588,135 @@ fn local_join(
         .with_next("Check the table names and key columns.")
     })?;
     let result = read_rows(&rows, left, right, pairs, split, top).map_err(ToolError::new)?;
-    Ok(result_answer(&result, "profiled", "local, free", None))
+    Ok(result_answer(&result, "profiled", source, None))
 }
 
-fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let pairs = parse_keys(args.str("keys").unwrap_or_default())?;
+/// Project only the requested columns before type inference. Sparse rows can otherwise
+/// expand into a dense table with one column for every distinct field in the request.
+fn add_inline_table(
+    executor: &mut LocalExecutor,
+    name: &str,
+    rows: &[Value],
+    mut columns: Vec<&str>,
+) -> Result<(), ToolError> {
+    columns.sort_unstable_by_key(|column| column.to_ascii_lowercase());
+    columns.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut record = data_profile::Record::new();
+        for (key, value) in row
+            .as_object()
+            .ok_or_else(|| ToolError::new("expected row objects"))?
+        {
+            let Some(&column) = columns.iter().find(|c| c.eq_ignore_ascii_case(key)) else {
+                continue;
+            };
+            if value.is_array() || value.is_object() || (value.is_u64() && !value.is_i64()) {
+                return Err(ToolError::new(
+                    "inline keys and split_by need scalar values with integers in the INT64 range",
+                ));
+            }
+            if record.insert(column.to_owned(), value.clone()).is_some() {
+                return Err(ToolError::new("ambiguous column names in inline rows"));
+            }
+        }
+        records.push(record);
+    }
+    if columns
+        .iter()
+        .any(|column| !records.iter().any(|r| r.contains_key(*column)))
+    {
+        return Err(ToolError::new(
+            "a key or split_by column is missing from the inline rows",
+        ));
+    }
+    let (nodes, table) = data_profile::table_from_records(&records);
+    executor.add_table(name, nodes, table);
+    Ok(())
+}
+
+pub(crate) fn inline_join(args: &Args) -> Result<Answer, ToolError> {
+    let (Some(left), Some(right)) = (
+        args.map.get("left_rows").and_then(Value::as_array),
+        args.map.get("right_rows").and_then(Value::as_array),
+    ) else {
+        return Err(ToolError::new("left_rows and right_rows go together"));
+    };
+    if [
+        "left",
+        "right",
+        "left_file",
+        "right_file",
+        "duckdb",
+        "project",
+        "run",
+    ]
+    .iter()
+    .any(|key| args.has(key))
+    {
+        return Err(ToolError::new(
+            "inline rows cannot be combined with table names, files, duckdb, project or run",
+        ));
+    }
+    if left.is_empty() || right.is_empty() || left.len() + right.len() > MAX_INLINE_ROWS {
+        return Err(ToolError::new(format!(
+            "provide two nonempty arrays with at most {MAX_INLINE_ROWS} rows combined"
+        )));
+    }
+    let pairs = parse_keys(args.str("keys").unwrap_or_default()).map_err(|_| {
+        ToolError::new(format!(
+            "use 1 to {MAX_KEYS} plain key columns or left=right pairs"
+        ))
+    })?;
     let split = parse_split(args.str("split_by"))?;
+    let top = top_count(args)?;
+    let mut left_columns: Vec<_> = pairs.iter().map(|p| p.0.as_str()).collect();
+    let mut right_columns: Vec<_> = pairs.iter().map(|p| p.1.as_str()).collect();
+    if let Some((side, column)) = &split {
+        if side == "left" {
+            left_columns.push(column);
+        } else {
+            right_columns.push(column);
+        }
+    }
+    let mut executor = LocalExecutor::new();
+    add_inline_table(&mut executor, "inline_left", left, left_columns)?;
+    add_inline_table(&mut executor, "inline_right", right, right_columns)?;
+    local_join(
+        &mut executor,
+        "inline_left",
+        "inline_right",
+        &pairs,
+        split,
+        top,
+        "inline",
+    )
+    .map_err(|_| {
+        ToolError::new("could not profile the inline join")
+            .with_next("Check that key types are compatible and split_by is a scalar column.")
+    })
+}
+
+fn top_count(args: &Args) -> Result<i64, ToolError> {
     let top = args.int("top").unwrap_or(DEFAULT_TOP);
     if !(1..=MAX_TOP).contains(&top) {
         return Err(ToolError::new(format!("top must be from 1 to {MAX_TOP}")));
     }
+    Ok(top)
+}
+
+fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    if args.has("left_rows") || args.has("right_rows") {
+        return inline_join(args);
+    }
+    if args.str("left").is_none() || args.str("right").is_none() {
+        return Err(ToolError::new(
+            "left and right are required for table and file joins",
+        ));
+    }
+    let pairs = parse_keys(args.str("keys").unwrap_or_default())?;
+    let split = parse_split(args.str("split_by"))?;
+    let top = top_count(args)?;
     let project = args.str("project").map(str::trim).unwrap_or("");
     let run_it = args.flag("run");
     let (left_file, right_file) = (args.str("left_file"), args.str("right_file"));
@@ -613,13 +749,29 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             args.str("right").unwrap_or_default().trim(),
         );
         let mut executor = duckdb_executor(p, database)?;
-        return local_join(&mut executor, left, right, &pairs, split, top);
+        return local_join(
+            &mut executor,
+            left,
+            right,
+            &pairs,
+            split,
+            top,
+            "local, free",
+        );
     }
     if let (Some(lf), Some(rf)) = (left_file, right_file) {
         let mut executor = LocalExecutor::new();
         let left_name = local_executor(&mut executor, p, lf)?;
         let right_name = local_executor(&mut executor, p, rf)?;
-        return local_join(&mut executor, &left_name, &right_name, &pairs, split, top);
+        return local_join(
+            &mut executor,
+            &left_name,
+            &right_name,
+            &pairs,
+            split,
+            top,
+            "local, free",
+        );
     }
     let left = physical_join(p, args.str("left").unwrap_or_default())?;
     let right = physical_join(p, args.str("right").unwrap_or_default())?;
