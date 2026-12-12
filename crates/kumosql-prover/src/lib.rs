@@ -69,6 +69,7 @@ pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Tabl
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, Witness};
+pub use plan::certificate;
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{

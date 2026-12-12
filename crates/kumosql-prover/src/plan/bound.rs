@@ -1,4 +1,4 @@
-//! Test-only local theorem, for successful results. Each RHS group contributes
+//! Local theorem, for successful results. Each RHS group contributes
 //! at most one row. Two matches for a fixed left row agree on every grouping
 //! component, hence are that same row. This says nothing about error freedom,
 //! join elimination, or what the consumer can observe.
@@ -6,12 +6,12 @@ use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct MatchEvidence {
-    probe: SlotId,
+    pub(super) probe: SlotId,
     key: SlotId,
     equality: ExprId,
 }
 
-/// Replacement point for #100. Ordinary equality must imply grouping
+/// Ordinary equality must imply grouping
 /// equality for two matches against the same probe. NULL never matches.
 /// This fragment has no widening or collation rules.
 fn compatible(probe: &Type, key: &Type, group: &Type, coercion: Coercion) -> bool {
@@ -19,6 +19,12 @@ fn compatible(probe: &Type, key: &Type, group: &Type, coercion: Coercion) -> boo
         && [probe, key, group]
             .into_iter()
             .all(|t| matches!(t, Type::Known(Domain::Int64)))
+        && {
+            use crate::comparison::{compare, Domain::Int64, Relation::SqlEquality};
+            compare(Int64, Int64, Int64, SqlEquality)
+                .at_most_one_group
+                .established()
+        }
 }
 
 /// The same comparison with its operands exchanged.
@@ -31,14 +37,14 @@ fn mirrored(coercion: Coercion) -> Coercion {
 }
 
 impl Plan<'_> {
-    fn direct(&self, id: ExprId) -> Option<SlotId> {
+    pub(super) fn direct(&self, id: ExprId) -> Option<SlotId> {
         match self.expressions[id.0].kind {
             Scalar::Ref { slot, depth: 0, .. } => Some(slot),
             _ => None,
         }
     }
 
-    fn projected(&self, slot: SlotId) -> Option<SlotId> {
+    pub(super) fn projected(&self, slot: SlotId) -> Option<SlotId> {
         let Lineage::Output(id) = self.slots[slot.0].origin else {
             return None;
         };
