@@ -1080,6 +1080,10 @@ fn independent_proof_path_coverage_of_proven_verdicts() {
     let records = run_suite(&PublicProver, &cases);
     let coverage = certificates::measure(&cases, &records);
     println!("{}", coverage.summary());
+    if let Ok(path) = std::env::var("KUMOSQL_GROUP_DISTINCT_REPORT") {
+        let report = certificates::group_distinct_report(&cases, &records);
+        std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
     if let Ok(path) = std::env::var("KUMOSQL_CERTIFICATE_COVERAGE_REPORT") {
         let text = serde_json::to_string_pretty(&coverage.to_json(true)).unwrap();
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));

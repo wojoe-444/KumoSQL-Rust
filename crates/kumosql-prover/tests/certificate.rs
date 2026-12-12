@@ -12,6 +12,127 @@ const FILTER: &str = "SELECT id FROM orders WHERE k > 10 AND k > 5";
 const SIMPLE: &str = "SELECT id FROM orders WHERE k > 10";
 const FIXTURE: &str = include_str!("fixtures/grouped_left_certificate.json");
 
+const GROUP: &str = "SELECT k FROM orders GROUP BY k";
+const DISTINCT: &str = "SELECT DISTINCT k FROM orders";
+
+#[test]
+fn group_distinct_rechecks_every_field_in_both_directions() {
+    use kumosql_prover::certificate::group_distinct as gd;
+    let opts = options();
+    for (before, after) in [(GROUP, DISTINCT), (DISTINCT, GROUP)] {
+        let cert = gd::record(before, after, &opts).unwrap();
+        gd::replay(&cert, before, after, &opts).unwrap();
+        assert!(gd::replay(&cert, after, before, &opts).is_err());
+        assert!(gd::replay(&cert, &format!(" {before}"), after, &opts).is_err());
+        let mut changed = opts.clone();
+        changed.compare_names = !opts.compare_names;
+        assert!(gd::replay(&cert, before, after, &changed).is_err());
+        let encoded = serde_json::to_value(cert).unwrap();
+        assert_eq!(encoded["group_column"], 1);
+        let decoded = serde_json::from_str(&encoded.to_string()).unwrap();
+        gd::replay(&decoded, before, after, &opts).unwrap();
+        let mut wrapped = encoded.clone();
+        let direction = encoded["direction"].as_str().unwrap();
+        wrapped["direction"] = json!({(direction): null});
+        assert!(serde_json::from_str::<gd::Certificate>(&wrapped.to_string()).is_err());
+        let mut wrong = encoded.clone();
+        for field in ["group_column", "before_column", "after_column"] {
+            wrong[field] = json!(0);
+        }
+        let forged = serde_json::from_value(wrong).unwrap();
+        assert_eq!(
+            gd::replay(&forged, before, after, &opts),
+            Err(ReplayError::Invalid)
+        );
+        for (field, value) in encoded.as_object().unwrap() {
+            let mut altered = encoded.clone();
+            altered[field] = match value {
+                Value::Bool(flag) => json!(!flag),
+                Value::Number(_) => json!(99),
+                Value::String(text) if text == "GroupByToDistinct" => json!("DistinctToGroupBy"),
+                Value::String(text) if text == "DistinctToGroupBy" => json!("GroupByToDistinct"),
+                Value::String(_) => json!("0".repeat(64)),
+                _ => unreachable!(),
+            };
+            let forged = serde_json::from_value(altered).unwrap();
+            assert_eq!(
+                gd::replay(&forged, before, after, &opts),
+                Err(ReplayError::Invalid),
+                "{field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn group_distinct_binds_layout_and_requested_names() {
+    use kumosql_prover::certificate::group_distinct as gd;
+    let mut opts = options();
+    opts.compare_names = true;
+    let cert = gd::record(GROUP, DISTINCT, &opts).unwrap();
+    let renamed = "SELECT DISTINCT k AS renamed FROM orders";
+    assert!(gd::record(GROUP, renamed, &opts).is_err());
+    opts.compare_names = false;
+    let unnamed = gd::record(GROUP, renamed, &opts).unwrap();
+    gd::replay(&unnamed, GROUP, renamed, &opts).unwrap();
+    opts.compare_names = true;
+    for columns in [
+        [("k", "INT64"), ("id", "INT64")],
+        [("id", "STRING"), ("k", "INT64")],
+    ] {
+        let mut schema = ProverSchema::new();
+        schema.add_table("orders", TableSchema::default().with_types(columns));
+        opts.schema = Some(schema);
+        let fresh = gd::record(GROUP, DISTINCT, &opts).unwrap();
+        gd::replay(&fresh, GROUP, DISTINCT, &opts).unwrap();
+        assert_eq!(
+            gd::replay(&cert, GROUP, DISTINCT, &opts),
+            Err(ReplayError::Invalid)
+        );
+    }
+}
+
+#[test]
+fn group_distinct_refuses_other_shapes_and_domains() {
+    use kumosql_prover::certificate::group_distinct as gd;
+    let mut opts = options();
+    opts.compare_names = false;
+    for other in [
+        "SELECT DISTINCT id FROM orders",
+        "SELECT DISTINCT k FROM dim",
+        "SELECT DISTINCT k FROM orders WHERE id > 0",
+        "SELECT DISTINCT CAST(k AS INT64) FROM orders",
+        "SELECT DISTINCT bad.k FROM orders",
+        "SELECT k FROM orders",
+        GROUP,
+    ] {
+        assert!(gd::record(GROUP, other, &opts).is_err(), "{other}");
+    }
+    for other in [
+        "SELECT k FROM orders GROUP BY k, id",
+        "SELECT k FROM orders WHERE FALSE GROUP BY k",
+        "SELECT k FROM orders GROUP BY k HAVING FALSE",
+        "SELECT k FROM orders GROUP BY k LIMIT 0",
+        "SELECT k FROM orders AS `` GROUP BY k",
+        "SELECT id AS k FROM orders GROUP BY 1",
+        "SELECT k FROM orders GROUP BY 1",
+        "SELECT k AS id FROM orders GROUP BY id",
+        "SELECT k FROM orders GROUP BY id",
+        "SELECT COUNT(k) FROM orders GROUP BY k",
+        DISTINCT,
+    ] {
+        assert!(gd::record(other, DISTINCT, &opts).is_err(), "{other}");
+    }
+    for domain in ["FLOAT64", "STRING", "INT64 COLLATE 'und:ci'"] {
+        let mut schema = ProverSchema::new();
+        schema.add_table("orders", TableSchema::default().with_types([("k", domain)]));
+        opts.schema = Some(schema);
+        assert!(gd::record(GROUP, DISTINCT, &opts).is_err());
+    }
+    opts.schema = None;
+    assert!(gd::record(GROUP, DISTINCT, &opts).is_err());
+}
+
 fn options() -> ProveOptions {
     let mut schema = ProverSchema::new();
     schema.add_table(

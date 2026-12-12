@@ -221,6 +221,34 @@ fn layout(schema: &ProverSchema) -> Value {
     json!(tables)
 }
 
+pub fn group_distinct_report(cases: &[Case], records: &[Record]) -> Value {
+    use kumosql::prover::certificate::group_distinct;
+    let mut recordings = Vec::new();
+    let mut proven = 0;
+    for run in records.iter().filter(|run| run.status == "proven") {
+        proven += 1;
+        let case = cases.iter().find(|case| case.id == run.id).unwrap();
+        let input = input(case, run.mode).unwrap();
+        let opts = options(&input);
+        let before = &input.left_sql;
+        let after = &input.right_sql;
+        if let Ok(cert) = group_distinct::record(before, after, &opts) {
+            assert_eq!(case.expected, Expected::Equivalent);
+            group_distinct::replay(&cert, before, after, &opts).unwrap();
+            recordings.push(json!({
+                "origin": run.origin, "id": run.id, "mode": run.mode.name(), "status": run.status,
+                "before": before, "after": after, "layout": layout(input.schema.as_ref().unwrap()),
+                "certificate": cert,
+            }));
+        }
+    }
+    let inventory: Vec<_> = records
+        .iter()
+        .map(|run| json!([run.origin, run.id, run.mode.name(), run.status]))
+        .collect();
+    json!({"runs": records.len(), "proven": proven, "recordings": recordings, "inventory": inventory})
+}
+
 /// Measure the certificate path for every record. `records` must come from one run of the suite
 /// over `cases`; inputs are rebuilt from the case, which is deterministic, so the prover is not
 /// run again.
