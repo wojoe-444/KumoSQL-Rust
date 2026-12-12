@@ -8,11 +8,15 @@
 //!
 //! The analysis runs without the GIL. Nothing here opens a network connection or writes a file.
 
+mod malloy_text;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use kumosql_cli::{CliError, Command, ErrorKind, Output, Request};
 use pyo3::prelude::*;
+
+mod local;
 
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
 ///
@@ -38,6 +42,25 @@ fn actions(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i3
         py,
         Request::Actions {
             project_dir,
+            schema,
+        },
+    )
+}
+
+/// `kumosql lineage`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (compiled_graph, jobs=None, schema=None))]
+fn compiled_lineage(
+    py: Python<'_>,
+    compiled_graph: PathBuf,
+    jobs: Option<PathBuf>,
+    schema: Option<PathBuf>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
             schema,
         },
     )
@@ -92,7 +115,8 @@ fn transforms(
 
 /// `kumosql serve`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None))]
+#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, target_sql=None))]
+#[allow(clippy::too_many_arguments)]
 fn serve(
     py: Python<'_>,
     run_file: PathBuf,
@@ -101,7 +125,26 @@ fn serve(
     equivalence: bool,
     synthetic: bool,
     schema: Option<PathBuf>,
+    target_sql: Option<String>,
 ) -> (i32, String) {
+    if let Some(target_sql) = target_sql {
+        if project.is_some() {
+            let error = CliError::new(ErrorKind::BadArguments, "give either project or target_sql");
+            let output = Output::error(&error, false);
+            return (output.exit_code, output.stdout);
+        }
+        return run(
+            py,
+            Request::ServeSql {
+                run_file,
+                target,
+                target_sql,
+                equivalence,
+                synthetic,
+                schema,
+            },
+        );
+    }
     run(
         py,
         Request::Serve {
@@ -250,7 +293,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // extension module's copy of the Rust runtime only.
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_cli::VERSION)?;
+    local::register(m)?;
+    malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
+    m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(transforms, m)?)?;

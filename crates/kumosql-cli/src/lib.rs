@@ -14,8 +14,8 @@
 //! println!("{}", kumosql_cli::render(&doc, false));
 //! ```
 //!
-//! Nothing here opens a network connection, writes a file or reads the environment beyond the
-//! paths given. The analyses live in the underlying libraries. This crate only
+//! Nothing here opens a network connection or writes a file. The pipeline reads its lineage
+//! time limits from the environment. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
@@ -29,7 +29,11 @@ pub use proofs::{
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::malloy_serving::{check_serving_path, ServingOptions, ServingReport};
+pub mod malloy_input;
+
+use kumosql_analysis::malloy_serving::{
+    check_serving_path_with_sql, ServingOptions, ServingReport,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -40,8 +44,12 @@ use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTa
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
+mod lineage;
 mod sql;
+pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
+mod local;
+pub use local::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -71,6 +79,10 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Assets,
+    ChangeReport,
+    McpTools,
+    McpCall,
     Facts,
     Checks,
     Error,
@@ -78,7 +90,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 15] = [
+    pub const ALL: [Command; 19] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -91,6 +103,10 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Assets,
+        Command::ChangeReport,
+        Command::McpTools,
+        Command::McpCall,
         Command::Facts,
         Command::Checks,
         Command::Error,
@@ -111,6 +127,10 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Assets => "assets",
+            Command::ChangeReport => "change-report",
+            Command::McpTools => "mcp-tools",
+            Command::McpCall => "mcp-call",
             Command::Facts => "facts",
             Command::Checks => "checks",
             Command::Error => "error",
@@ -137,6 +157,10 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Assets => "kumosql/assets/v1",
+            Command::ChangeReport => "kumosql/change-report/v1",
+            Command::McpTools => "kumosql/mcp-tools/v1",
+            Command::McpCall => "kumosql/mcp-call/v1",
             Command::Facts => "kumosql/facts/v1",
             Command::Checks => "kumosql/checks/v1",
             Command::Error => "kumosql/error/v1",
@@ -160,6 +184,10 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Assets => include_str!("../schemas/v1/assets.schema.json"),
+            Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
+            Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
+            Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
             Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
@@ -469,14 +497,22 @@ pub fn malloy_resolve(
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
     let schema = load_schema(schema)?;
     require_dir(models_dir, "models folder")?;
+    resolve_model(read_malloy_dir(models_dir), source, paths, schema.as_ref())
+}
+
+fn resolve_model(
+    model: MalloyModel,
+    source: &str,
+    paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
     if paths.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "give at least one field path to resolve",
         ));
     }
-    let model = read_malloy_dir(models_dir);
-    let report = resolve_fields(&model, source, paths, schema.as_ref());
+    let report = resolve_fields(&model, source, paths, schema);
     Ok(Envelope::new(
         Command::MalloyResolve,
         MalloyResolveReport {
@@ -523,6 +559,26 @@ pub fn serve(
     synthetic: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
+    serve_file(
+        run_file,
+        target,
+        project,
+        equivalence,
+        synthetic,
+        schema,
+        None,
+    )
+}
+
+fn serve_file(
+    run_file: &Path,
+    target: &str,
+    project: Option<&Path>,
+    equivalence: bool,
+    synthetic: bool,
+    schema: Option<&Path>,
+    target_sql: Option<&str>,
+) -> Result<Envelope<ServeOutput>, CliError> {
     let schema = load_schema(schema)?;
     require_file(run_file, "run file")?;
     if !run_file
@@ -537,12 +593,7 @@ pub fn serve(
             ),
         ));
     }
-    if target.trim().is_empty() {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "--target names no table",
-        ));
-    }
+    malloy_input::validate_target(target, target_sql)?;
     let pipeline = match project {
         Some(dir) => Some(load_project(dir, schema.as_ref())?),
         None => None,
@@ -552,12 +603,13 @@ pub fn serve(
         synthetic,
         ..ServingOptions::default()
     };
-    let report = check_serving_path(
+    let report = check_serving_path_with_sql(
         run_file,
         target,
         pipeline.as_ref(),
         schema.as_ref(),
         options,
+        target_sql,
     )
     .map_err(|_| {
         CliError::new(
@@ -630,6 +682,21 @@ pub fn json_schema(command: Command) -> &'static str {
 /// One invocation, independent of how its arguments were parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Analyze explicitly supplied Malloy buffers, without a filesystem import loader.
+    MalloyText {
+        input: malloy_input::MalloyText,
+        operation: malloy_input::Operation,
+        schema: Option<PathBuf>,
+    },
+    /// Serve a file against an explicit query without a Dataform project.
+    ServeSql {
+        run_file: PathBuf,
+        target: String,
+        target_sql: String,
+        equivalence: bool,
+        synthetic: bool,
+        schema: Option<PathBuf>,
+    },
     Actions {
         project_dir: PathBuf,
         schema: Option<PathBuf>,
@@ -681,11 +748,32 @@ pub enum Request {
     Lineage {
         sql: String,
     },
+    CompiledLineage {
+        compiled_graph: PathBuf,
+        jobs: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
     QueryContainment {
         narrow: String,
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+    },
+    Assets {
+        kind: AssetKind,
+        path: PathBuf,
+    },
+    ChangeReport {
+        base: PathBuf,
+        head: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    McpTools,
+    McpCall {
+        project_dir: PathBuf,
+        tool: String,
+        arguments: ToolArguments,
+        schema: Option<PathBuf>,
     },
     Facts {
         project_dir: PathBuf,
@@ -774,6 +862,30 @@ pub fn run(request: &Request, pretty: bool) -> Output {
 
 fn run_inner(request: &Request, pretty: bool) -> Output {
     match request {
+        Request::MalloyText {
+            input,
+            operation,
+            schema,
+        } => input.run(operation, schema.as_deref(), pretty),
+        Request::ServeSql {
+            run_file,
+            target,
+            target_sql,
+            equivalence,
+            synthetic,
+            schema,
+        } => Output::document(
+            serve_file(
+                run_file,
+                target,
+                None,
+                *equivalence,
+                *synthetic,
+                schema.as_deref(),
+                Some(target_sql),
+            ),
+            pretty,
+        ),
         Request::Actions {
             project_dir,
             schema,
@@ -831,6 +943,14 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
         Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
+            schema,
+        } => Output::document(
+            compiled_lineage(compiled_graph, jobs.as_deref(), schema.as_deref()),
+            pretty,
+        ),
         Request::QueryContainment {
             narrow,
             broad,
@@ -838,6 +958,20 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             same_tie_breaking,
         } => Output::document(
             query_containment(narrow, broad, *set, *same_tie_breaking),
+            pretty,
+        ),
+        Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
+        Request::ChangeReport { base, head, schema } => {
+            Output::document(change_report(base, head, schema.as_deref()), pretty)
+        }
+        Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::McpCall {
+            project_dir,
+            tool,
+            arguments,
+            schema,
+        } => Output::document(
+            mcp_call(project_dir, tool, arguments, schema.as_deref()),
             pretty,
         ),
         Request::Facts {

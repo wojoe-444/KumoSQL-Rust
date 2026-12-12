@@ -218,6 +218,9 @@ pub fn malloy_sources(p: &Project) -> Arc<MalloyFolders> {
 /// The saved crosswalk entries of the data folder, as JSON.
 pub fn saved_equivalences(p: &Project) -> Arc<Vec<Value>> {
     p.memo("saved_equivalences", || {
+        if !p.load_saved_profiles_and_equivalences {
+            return Vec::new();
+        }
         kumosql_analysis::equivalences::load_all(&p.inputs.data_dir())
             .iter()
             .map(|e| e.to_json())

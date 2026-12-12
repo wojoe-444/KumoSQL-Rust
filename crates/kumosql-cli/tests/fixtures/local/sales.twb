@@ -1,0 +1,9 @@
+<workbook>
+  <datasources>
+    <datasource name="orders" caption="Orders">
+      <connection class="bigquery" project="demo" schema="sales">
+        <relation type="table" name="orders" table="[demo.sales].[orders]" />
+      </connection>
+    </datasource>
+  </datasources>
+</workbook>

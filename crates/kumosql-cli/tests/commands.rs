@@ -7,9 +7,13 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod lineage;
 mod proofs;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+#[path = "commands/local.rs"]
+mod local;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

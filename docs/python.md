@@ -37,6 +37,25 @@ print(kumosql.query_containment(sql, "SELECT id FROM items")["status"])
 
 The [inline query guide](cli.md#inline-queries) describes SQLX limits and report fields. For `prove` and `query_containment`, read `assumptions` before relying on the verdict. Use `same_tie_breaking=True` only if both queries break ordering ties identically.
 
+For an unsaved Malloy document, pass its text and optionally a mapping of other relative `.malloy` names to their contents.
+
+```python
+import kumosql
+
+buffers = {"shared/orders.malloy": "source: orders is bigquery.table('demo.ds.orders')"}
+text = 'import "shared/orders.malloy"\nrun: orders -> { aggregate: n is count() }'
+model = kumosql.read_malloy_text(text, buffers=buffers)
+fields = kumosql.resolve_fields_text(text, "orders", ["amount"], buffers=buffers)
+report = kumosql.serve_text(
+    text, "order_counts", buffers=buffers, equivalence=True,
+    target_sql="SELECT COUNT(*) AS n FROM demo.ds.orders",
+)
+```
+
+The main document defaults to `name="main.malloy"`. Imports only see the supplied documents, with the same [limits and evidence rules as the CLI](cli.md#malloy-from-text-or-stdin). All three functions accept an optional `schema` file. File-based `serve` also accepts `target_sql` when `project` is omitted.
+
+For local projects and folders, pass their paths.
+
 ```python
 from pathlib import Path
 import kumosql
@@ -57,20 +76,55 @@ for result in paths["results"]:
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |
 | `load_actions(dir, schema=None)` | `kumosql actions <dir> [--schema FILE]` |
+| `lineage(*, compiled_graph, jobs=None, schema=None)` | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--schema FILE]` |
 | `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve <dir> <source> <path>...` |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms <dir> [--table NAME]` |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve <run-file> --target <TABLE> [--project DIR] [--equivalence] [--synthetic]` |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment <profiles> <A> <B>` |
+| `scan_tableau(path)` | `kumosql assets tableau <path>` |
+| `scan_notebook(path)` | `kumosql assets notebook <path>` |
+| `change_report(base, head, schema=None)` | `kumosql change-report <base> <head>` |
+| `mcp_tools()` | `kumosql mcp tools` |
+| `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |
 | `json_schema(command)` | `kumosql schema <command>` |
 
 Paths are `str` or any `os.PathLike`. `kumosql.__version__` is the version every document carries in `kumosql_version`. `kumosql.COMMANDS` lists the names `json_schema` takes. The package ships type annotations (`py.typed`).
 
+### Assets, change reports and local tools
+
+```python
+import kumosql
+
+reads = kumosql.scan_tableau("sales.twb")["references"]
+notebook = kumosql.scan_notebook("sales.ipynb")
+changes = kumosql.change_report("base", "head")["changes"]
+schemas = {t["name"]: t["inputSchema"] for t in kumosql.mcp_tools()["tools"]}
+result = kumosql.mcp_call("dataform", "describe_table", {"table": "summary"})["result"]
+```
+
+Both scans accept one file or a folder and use the `assets` schema. Look at `unknown` for gaps. Notebook scans inspect SQL magic cells without running them. The `change-report` document compares two Dataform folders without editing either one. Pass a dictionary of JSON arguments to `mcp_call`. The default is an empty object. The `mcp-tools` and `mcp-call` documents cover only the [local tool subset](cli.md#discover-and-call-local-mcp-tools). Calls never start a server or use saved profiles or crosswalks. Successful answers can include project SQL expressions.
+
 The [proof and check walkthrough](prove-and-checks.md) uses inline queries and a contract manifest with both Python and the CLI.
 
 Each call releases the GIL while the analysis runs, so other threads keep running.
+
+### Column lineage
+
+Use a local compiled Dataform graph, optionally with a job history export, manifest or job folder. A manifest also reads the scripts it names. The [CLI guide](cli.md#kumosql-lineage---compiled-graph-file---jobs-path) explains the fields and input formats. Reports may include SQL expressions and filter values.
+
+```python
+import kumosql
+
+report = kumosql.lineage(compiled_graph="graph.json", jobs="history.json")
+if not report["complete"]:
+    print(report["gaps"])
+for row in report["column_lineage"]:
+    print(row["node"], row["column"], row["sources"])
+schema = kumosql.json_schema("lineage")
+```
 
 ## Same documents as the command
 

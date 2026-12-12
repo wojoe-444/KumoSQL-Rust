@@ -3689,6 +3689,18 @@ pub fn check_serving_path(
     schema: Option<&SchemaFile>,
     options: ServingOptions,
 ) -> Result<ServingReport, MalloyInputError> {
+    check_serving_path_with_sql(run_file, target, pipeline, schema, options, None)
+}
+
+/// Like [`check_serving_path`], with optional target SQL when no project model is available.
+pub fn check_serving_path_with_sql(
+    run_file: &Path,
+    target: &str,
+    pipeline: Option<&Pipeline>,
+    schema: Option<&SchemaFile>,
+    options: ServingOptions,
+    target_sql: Option<&str>,
+) -> Result<ServingReport, MalloyInputError> {
     if !run_file.is_file() {
         return Err(MalloyInputError(format!(
             "{} is not a file: pass the .malloy file holding the run: statements",
@@ -3706,7 +3718,7 @@ pub fn check_serving_path(
         target: target.to_string(),
         pipeline,
         schema,
-        target_sql: None,
+        target_sql: target_sql.map(str::to_owned),
         target_grain: None,
         options,
     };

@@ -39,7 +39,7 @@ fn invalid() -> PipelineError {
     PipelineError::Invalid("the SQLX query could not be read".into())
 }
 
-fn is_sqlx(sql: &str) -> bool {
+pub(crate) fn is_sqlx(sql: &str) -> bool {
     let sql = sql.trim_start_matches('\u{feff}');
     // A marker inside a SQL comment or literal must not turn a script into one action.
     // Outside quotes the SQL lexer rejects `$`, and block braces are punctuation.
