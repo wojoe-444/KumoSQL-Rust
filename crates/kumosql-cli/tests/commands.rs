@@ -1,12 +1,19 @@
 //! Runs the real `kumosql` binary on the fixtures and checks every document against its JSON
 //! Schema, the envelope, determinism, exit codes and `--pretty`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod lineage;
+mod proofs;
+
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+#[path = "commands/local.rs"]
+mod local;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,11 +32,20 @@ struct Run {
 }
 
 fn kumosql<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Run {
-    let out = Command::new(BIN)
+    with_stdin(args, b"")
+}
+
+fn with_stdin<S: AsRef<std::ffi::OsStr>>(args: &[S], input: &[u8]) -> Run {
+    let mut child = Command::new(BIN)
         .args(args)
         .env_remove("RUST_BACKTRACE")
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("the kumosql binary runs");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
     Run {
         stdout: String::from_utf8(out.stdout).expect("stdout is UTF-8"),
         stderr: String::from_utf8(out.stderr).expect("stderr is UTF-8"),
@@ -118,6 +134,149 @@ fn input_error(run: &Run, kind: &str) -> Value {
 }
 
 // ------------------------------------------------------------------------------ commands
+
+const MODEL: &str =
+    "config { type: 'view' }\nselect id from ${ref('items')} where 1 = 1 and id > 2";
+const TIED: &str = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items";
+
+#[test]
+fn standalone_sql_and_sqlx() {
+    let formatted = with_stdin(&["format", "--pretty", "--offline"], MODEL.as_bytes());
+    ok(&formatted);
+    let doc = checked(&formatted, "format");
+    let sql = doc["sql"].as_str().unwrap();
+    assert!(sql.starts_with("config { type: 'view' }\nSELECT"));
+    assert!(sql.contains("${ref('items')}"));
+    assert_eq!(
+        checked(&kumosql(&["format", sql]), "format")["changed"],
+        false
+    );
+
+    let rewritten = kumosql(&["rewrite", MODEL, "--rule", "remove_trivial_predicates"]);
+    compact(&rewritten);
+    let doc = checked(&rewritten, "rewrite");
+    assert_eq!(doc["status"], "proven");
+    assert!(doc["sql"].as_str().unwrap().contains("${ref('items')}"));
+    assert!(!doc["sql"].as_str().unwrap().contains("1 = 1"));
+
+    let doc = checked(
+        &kumosql(&["check", "SELECT id FROM items WHERE id NOT IN (1, NULL)"]),
+        "check",
+    );
+    assert!(doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["check"] == "not_in_null"));
+    let doc = checked(&kumosql(&["lineage", MODEL]), "lineage");
+    assert_eq!(doc["tables"], serde_json::json!(["items"]));
+    assert_eq!(doc["columns"][0]["sources"][0]["column"], "id");
+    assert_eq!(doc["conditions"][0]["table"], "items");
+    let star = checked(&kumosql(&["lineage", "SELECT * FROM items"]), "lineage");
+    assert!(star["opaque"].is_string());
+}
+
+#[test]
+fn inline_and_stdin_match_for_every_query_command() {
+    for name in ["format", "rewrite", "check", "lineage"] {
+        let inline = kumosql(&[name, MODEL]);
+        compact(&inline);
+        checked(&inline, name);
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, "-"], MODEL.as_bytes()).stdout
+        );
+    }
+    for name in ["prove", "query-containment"] {
+        let other = "SELECT id FROM items WHERE id > 2";
+        let inline = kumosql(&[name, MODEL, other]);
+        compact(&inline);
+        let doc = checked(&inline, name);
+        assert_eq!(
+            doc["status"],
+            if name == "prove" {
+                "proven"
+            } else {
+                "contained"
+            }
+        );
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, "-", other], MODEL.as_bytes()).stdout
+        );
+        assert_eq!(
+            inline.stdout,
+            with_stdin(&[name, MODEL, "-"], other.as_bytes()).stdout
+        );
+        input_error(&kumosql(&[name, "-", "-"]), "bad_arguments");
+    }
+}
+
+#[test]
+fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
+    let cmd = "query-containment";
+    let all = "SELECT id FROM items";
+    let distinct = "SELECT DISTINCT id FROM items";
+    let bag = checked(&kumosql(&[cmd, all, distinct]), cmd);
+    assert_eq!(bag["semantics"], "bag");
+    assert_eq!(bag["status"], "not_contained");
+    let filtered = "SELECT id FROM items WHERE id > 2";
+    assert_eq!(
+        checked(&kumosql(&[cmd, filtered, all]), cmd)["status"],
+        "contained"
+    );
+    assert_eq!(
+        checked(&kumosql(&[cmd, all, filtered]), cmd)["status"],
+        "not_contained"
+    );
+    let set = checked(&kumosql(&[cmd, all, distinct, "--set"]), cmd);
+    assert_eq!(set["semantics"], "set");
+    assert_eq!(set["status"], "contained");
+    for (name, expected) in [("prove", "proven"), (cmd, "contained")] {
+        assert_eq!(
+            checked(&kumosql(&[name, TIED, TIED]), name)["status"],
+            "unknown"
+        );
+        let doc = checked(&kumosql(&[name, TIED, TIED, "--same-tie-breaking"]), name);
+        assert_eq!(doc["status"], expected);
+        assert!(doc["assumptions"].as_array().unwrap().iter().any(|a| {
+            let a = a.as_str().unwrap();
+            a.contains("same way") && a.contains("window")
+        }));
+    }
+}
+
+#[test]
+fn query_errors_never_echo_sql() {
+    let bad = "SELECT 'synthetic_private_marker";
+    for args in [
+        vec!["check", bad],
+        vec!["prove", bad, "SELECT 1"],
+        vec!["lineage", bad],
+        vec!["format", bad],
+        vec!["query-containment", "SELECT 1", bad],
+        vec!["rewrite", bad],
+    ] {
+        let result = kumosql(&args);
+        input_error(&result, "bad_input");
+        assert!(!result.stdout.contains("synthetic_private_marker"));
+        assert!(!result.stderr.contains("synthetic_private_marker"));
+    }
+    let extra = kumosql(&["format", "SELECT 1", bad]);
+    input_error(&extra, "bad_arguments");
+    assert!(!extra.stdout.contains("synthetic_private_marker"));
+    assert!(!extra.stderr.contains("synthetic_private_marker"));
+    input_error(
+        &kumosql(&["rewrite", "SELECT 1", "--rule", "no_such_rule"]),
+        "bad_arguments",
+    );
+    input_error(
+        &kumosql(&["lineage", "SELECT * FROM ${ref(variable)}"]),
+        "bad_input",
+    );
+    input_error(&with_stdin(&["check", "-"], &[0xff]), "not_readable");
+    input_error(&kumosql(&["format", "-"]), "bad_input");
+}
 
 #[test]
 fn actions_lists_every_action_and_what_was_not_read() {
@@ -295,13 +454,14 @@ fn serve_checks_runs_against_a_project_target() {
     };
 
     let doc = serve(&fixture("schema.json"));
-    assert_eq!(doc["equivalence"]["status"], "unknown");
+    assert_eq!(doc["equivalence"]["status"], "proved");
     let prover = &doc["equivalence"]["stacked"]["prover"];
-    assert_eq!(prover["status"], "unknown");
-    assert!(prover["reason"]
-        .as_str()
+    assert_eq!(prover["status"], "proved");
+    assert!(prover["assumptions"]
+        .as_array()
         .unwrap()
-        .contains("aggregation order"));
+        .iter()
+        .any(|a| a.as_str().unwrap().contains("aggregation order")));
 
     // Keep both the input amount and the declared target revenue exact.
     let mut schema: Value = serde_json::from_str(include_str!("fixtures/schema.json")).unwrap();
@@ -387,16 +547,197 @@ fn containment_reads_profiles() {
 }
 
 #[test]
-fn every_schema_prints_with_its_id() {
-    for command in [
-        "actions",
+fn inline_schema_matches_files_and_preserves_unresolved_paths() {
+    let project = fixture("dataform");
+    let ddl = include_str!("fixtures/orders.sql");
+    let file = kumosql(&["transforms", &project, "--schema", &fixture("orders.sql")]);
+    let inline = with_stdin(&["transforms", &project, "--schema", "-"], ddl.as_bytes());
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    let schema = kumosql_cli::load_schema_input(None, Some(ddl))
+        .unwrap()
+        .unwrap();
+    assert_eq!(schema.tables["demo.ds.orders"][1].name, "amount");
+
+    let models = fixture("malloy");
+    let path = "customer.address.city";
+    let args = [
+        "malloy", "resolve", &models, "orders", path, "--schema", "-",
+    ];
+    let inline = with_stdin(&args, include_bytes!("fixtures/schema.json"));
+    let file = kumosql(&[
         "malloy",
-        "malloy-resolve",
-        "transforms",
-        "serve",
-        "containment",
-        "error",
+        "resolve",
+        &models,
+        "orders",
+        path,
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    assert_eq!(
+        checked(&inline, "malloy-resolve")["results"][0]["status"],
+        "ok"
+    );
+    let omitted = kumosql(&["malloy", "resolve", &models, "orders", path]);
+    assert_ne!(
+        checked(&omitted, "malloy-resolve")["results"][0]["status"],
+        "ok"
+    );
+}
+
+#[test]
+fn inline_schema_conflicts_and_redacted_errors() {
+    for input in ["", "{}", "CREATE TABLE private_marker (", "private_marker"] {
+        let run = with_stdin(
+            &["actions", &fixture("dataform"), "--schema", "-"],
+            input.as_bytes(),
+        );
+        input_error(&run, "bad_schema_file");
+        assert!(!run.stdout.contains("private_marker") && !run.stderr.contains("private_marker"));
+    }
+    for args in [
+        vec!["containment", "--values", "--schema", "-"],
+        vec!["containment", "-", "a.x", "b.y", "--schema", "-"],
+        vec!["actions", ".", "--schema", "-", "--schema", "file"],
     ] {
+        input_error(&kumosql(&args), "bad_arguments");
+    }
+    let conflict = kumosql_cli::load_schema_input(Some(Path::new("file")), Some("private_marker"));
+    assert_eq!(
+        conflict.unwrap_err().kind,
+        kumosql_cli::ErrorKind::BadArguments
+    );
+}
+
+#[test]
+fn inline_schema_reaches_lineage_and_proofs() {
+    let graph = fixture("lineage/partial.json");
+    let lineage = ["lineage", "--compiled-graph", &graph, "--schema"];
+    let file = kumosql(&[&lineage[..], &[&fixture("schema.json")]].concat());
+    let inline = with_stdin(
+        &[&lineage[..], &["-"]].concat(),
+        include_bytes!("fixtures/schema.json"),
+    );
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    let bad = with_stdin(&[&lineage[..], &["-"]].concat(), b"private_marker");
+    input_error(&bad, "bad_schema_file");
+    assert!(!bad.stdout.contains("private_marker") && !bad.stderr.contains("private_marker"));
+
+    let query = "SELECT id FROM demo.ds.orders";
+    let ddl = include_bytes!("fixtures/orders.sql");
+    let file = kumosql(&["prove", query, query, "--schema", &fixture("orders.sql")]);
+    let inline = with_stdin(&["prove", query, query, "--schema", "-"], ddl);
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    let both = with_stdin(&["prove", "-", query, "--schema", "-"], ddl);
+    input_error(&both, "bad_arguments");
+}
+
+fn containment_stdin(args: &[&str], input: &[u8]) -> Run {
+    with_stdin(&[&["containment"][..], args].concat(), input)
+}
+
+#[test]
+fn containment_profile_stdin_matches_files_and_rejects_bad_versions() {
+    let profiles = include_str!("fixtures/profiles.json");
+    let a = "sales.region_code";
+    let b = "regions.code";
+    let file = kumosql(&["containment", &fixture("profiles.json"), a, b]);
+    let inline = containment_stdin(&["-", a, b], profiles.as_bytes());
+    compact(&inline);
+    assert_eq!(inline.stdout, file.stdout);
+
+    let mut invalid: Value = serde_json::from_str(profiles).unwrap();
+    invalid["profiles"][1]["version"] = 2.into();
+    invalid["profiles"][1]["table"] = "private_marker".into();
+    let run = containment_stdin(&["-", a, b], invalid.to_string().as_bytes());
+    input_error(&run, "bad_input");
+    assert!(!run.stdout.contains("private_marker") && !run.stderr.contains("private_marker"));
+    let run = containment_stdin(&["-", "private_marker", b], profiles.as_bytes());
+    input_error(&run, "bad_arguments");
+    assert!(!run.stdout.contains("private_marker") && !run.stderr.contains("private_marker"));
+}
+
+#[test]
+fn containment_values_match_direct_analysis() {
+    use kumosql_analysis::value_containment::{check_values_containment, Containment};
+    use serde_json::json;
+
+    for (a, b, nulls, ac, bc) in [
+        (json!(["EU"]), json!(["EU", "US"]), 0, true, true),
+        (json!(["FR", null]), json!(["EU"]), 2, false, true),
+        (json!(["EU"]), json!(["EU"]), 0, false, true),
+        (json!(["FR"]), json!(["EU"]), 0, true, false),
+        (json!([1]), json!([1.0]), 0, true, false),
+        (json!([true]), json!([false]), 0, true, true),
+        (json!([1]), json!(["1"]), 0, true, true),
+    ] {
+        let expected =
+            check_values_containment(a.as_array().unwrap(), b.as_array().unwrap(), nulls, ac, bc);
+        let input = json!({
+            "a_values": a, "b_values": b, "a_nulls": nulls,
+            "a_complete": ac, "b_complete": bc,
+        });
+        let run = containment_stdin(&["--values", "--pretty"], input.to_string().as_bytes());
+        ok(&run);
+        let doc = checked(&run, "containment");
+        assert_eq!(doc["a"], "a");
+        assert_eq!(doc["b"], "b");
+        assert_eq!(
+            serde_json::from_value::<Containment>(doc).unwrap(),
+            expected
+        );
+    }
+    let run = containment_stdin(&["--values"], br#"{"a_values":["EU"],"b_values":["EU"]}"#);
+    assert_eq!(checked(&run, "containment")["status"], "unknown");
+}
+
+#[test]
+fn containment_values_reject_bad_evidence_without_echoing_it() {
+    for input in [
+        br#"{"a_values":["private_marker"],"b_values":[],"a_complete":"true"}"#.as_slice(),
+        br#"{"a_values":[],"b_values":[],"private_marker":true}"#,
+        br#"{"a_values":[],"b_values":[],"a_nulls":-1}"#,
+        br#"{"a_values":["private_marker"]}"#,
+        br#"[[],[],0,true,true]"#,
+        b"\xff",
+    ] {
+        let run = containment_stdin(&["--values"], input);
+        input_error(&run, "bad_input");
+        assert!(!run.stdout.contains("private_marker") && !run.stderr.contains("private_marker"));
+    }
+    let run = kumosql(&["containment", "--values", "file", "a.x", "b.y"]);
+    input_error(&run, "bad_arguments");
+}
+
+#[test]
+fn containment_limits_stdin_and_in_memory_inputs() {
+    use kumosql_cli::{
+        containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
+    };
+    let mut input = " ".repeat(MAX_CONTAINMENT_BYTES);
+    assert!(read_containment_json(input.as_bytes()).is_ok());
+    input.push_str("  ");
+    let mut reader = input.as_bytes();
+    let err = read_containment_json(&mut reader).unwrap_err();
+    assert_eq!(reader.len(), 1);
+    assert_eq!(containment_json(&input, "a", "b", None).unwrap_err(), err);
+    assert_eq!(containment_values(&input, None).unwrap_err(), err);
+}
+
+#[test]
+fn every_schema_prints_with_its_id() {
+    // Exercise the shipped files independently of the command registry. This also keeps
+    // the binary test harness from linking the entire CLI alongside the schema validator.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name();
+        let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
+            continue;
+        };
         let schema = schema_of(command);
         assert_eq!(
             schema["$id"],

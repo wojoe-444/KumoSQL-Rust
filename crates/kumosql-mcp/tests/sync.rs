@@ -1694,7 +1694,7 @@ fn serve_writes_json_rpc_without_saving_a_cache_when_disabled() {
     let answer: Value =
         serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(answer["column"], "p.ds.report.total", "{answer}");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 26);
     assert!(!home.join("mcp-cache").exists(), "no_cache saves nothing");
 }
 

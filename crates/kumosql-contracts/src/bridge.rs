@@ -307,6 +307,14 @@ pub struct ProverBridge {
 }
 
 impl ProverBridge {
+    /// Analyze authorized evidence with the default one-day observation window.
+    /// An otherwise applicable stale pass is conditional. Keep [`Self::notes`]
+    /// alongside the result when using the resulting schema. Use
+    /// [`Self::from_contracts`] to supply a different policy or age limit.
+    pub fn for_analysis(contracts: &ContractSet, ctx: &AdmissionContext) -> Self {
+        Self::from_contracts(contracts, SelectionPolicy::default(), ctx)
+    }
+
     /// Admits a [`ContractSet`] under `policy` and sorts every fact, keeping what the manifest
     /// claimed about itself next to the verdict: [`notes`](Self::notes) lists every claim of
     /// enforcement or success that was ignored (not authorized, no stated check, unknown

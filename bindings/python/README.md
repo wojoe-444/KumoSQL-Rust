@@ -1,10 +1,10 @@
 # kumosql for Python
 
-Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and saved data profiles, as Python dicts.
+Offline JSON reports on inline SQL and SQLX, Dataform projects, Malloy models, Malloy serving and saved data profiles, as Python dicts.
 
 This package is a thin [PyO3](https://pyo3.rs) wrapper over the [`kumosql` command](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md). Each analysis returns the same report as the matching command, including `schema` (`kumosql/<command>/v1`) and `kumosql_version`. `json_schema(command)` returns the JSON Schema itself, without the report envelope.
 
-Everything runs on your machine. The package opens no network connection, sends no telemetry and writes no files. It reads only the paths you pass to it, and it is built without the BigQuery HTTPS transport.
+Everything runs on your machine. The package opens no network connection, sends no telemetry and writes no files. It reads local inputs, including scripts referenced by job manifests, and is built without the BigQuery HTTPS transport.
 
 ## Install
 
@@ -33,6 +33,24 @@ pip install target/wheels/kumosql-*.whl
 
 ## Example
 
+Pass a string directly, or pass `sys.stdin.read()` to analyze piped text.
+
+```python
+import kumosql
+
+sql = 'config { type: "view" } SELECT id FROM ${ref("items")} WHERE id > 2'
+print(kumosql.format_sql(sql)["sql"])
+print(kumosql.rewrite(sql)["sql"])
+print(kumosql.check(sql)["findings"])
+print(kumosql.lineage(sql)["columns"])
+print(kumosql.prove("SELECT 1 + 2 AS n", "SELECT 3 AS n")["status"])
+print(kumosql.query_containment(sql, "SELECT id FROM items")["status"])
+```
+
+Comparisons cover query bodies with literal references as written. Read `assumptions` before relying on the result. Both comparisons accept `same_tie_breaking=True` to assume ties break identically in both queries. This is off by default. For set containment, pass `set=True` to ignore duplicates. The [inline query guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md#inline-queries) describes the SQLX limits.
+
+You can also analyze local projects.
+
 ```python
 from pathlib import Path
 import kumosql
@@ -57,16 +75,64 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | Function | Command | Document |
 | --- | --- | --- |
 | `load_actions(dir, schema=None)` | `kumosql actions` | `kumosql/actions/v1`: one record per Dataform action |
+| `lineage(sql)` | `kumosql lineage SQL` | `kumosql/lineage/v1` with query tables, output columns and row conditions |
+| `lineage(*, compiled_graph, jobs=None, schema=None)` | `kumosql lineage` | `kumosql/lineage/v1` with column sources, job writers and gap counts |
 | `read_malloy(dir, schema=None)` | `kumosql malloy` | `kumosql/malloy/v1`: one record per Malloy source |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve` | `kumosql/malloy-resolve/v1`: whether each field path resolves. Pass a nonempty sequence such as `["regions.name"]`, not a single string |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
+| `containment_json(profiles, a, b, schema=None)` | `kumosql containment - A B` | The same report from profile JSON text |
+| `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
+| `scan_tableau(path)` | `kumosql assets tableau` | Table reads in local Tableau workbooks |
+| `scan_notebook(path)` | `kumosql assets notebook` | Reads and writes in notebook SQL magic cells |
+| `change_report(base, head, schema=None)` | `kumosql change-report` | Model changes between two Dataform folders |
+| `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
+| `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |
+| `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
+| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
+| `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
-`schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
+`kumosql.lineage(compiled_graph="graph.json", jobs="history.json")` reads a compiled Dataform graph and a local job export. You can also pass a trusted job manifest or folder, which reads the scripts the manifest names. The report can contain SQL expressions and filter values.
+
+`schema` takes the inputs described under [Optional schemas](#optional-schemas). `kumosql.COMMANDS` lists the names accepted by `json_schema`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
 
 The [CLI guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md) describes each document's fields, the determinism guarantees and schema versioning. They apply unchanged.
+
+## Optional schemas
+
+All analyses accept a path, a nested schema dict or a list of column snapshot rows as `schema=`. For DDL, JSON, CSV or JSON lines text, pass the keyword `schema_text=` instead. Supply at most one source. Without a schema, facts that need schema evidence may remain unknown.
+
+```python
+ddl = "CREATE TABLE demo.ds.orders (id INT64, amount NUMERIC);"
+doc = kumosql.transforms("my_dataform_project", schema_text=ddl)
+doc = kumosql.transforms("my_dataform_project", schema={"demo.ds.orders": ["id", "amount"]})
+```
+
+The CLI reads the same formats from stdin with `--schema -`. Only one input may use stdin per command. The file and inline size limit is 200,000,000 UTF-8 bytes. No warehouse connection is made.
+
+## Containment without files
+
+`containment` accepts a v1 profile dict, a list of profile dicts, or a dict with a `profiles` list. Strings passed to `containment` are paths. For JSON text, use `containment_json(text, "sales.region_code", "regions.code")` or pipe the text to `kumosql containment - sales.region_code regions.code`.
+
+For raw values, supply two lists, tuples or sets of JSON values. Each side defaults to observations. Mark a side complete only when it includes every distinct non-null value.
+
+```python
+import kumosql
+
+result = kumosql.containment_values(["EU"], ["EU", "US"], a_complete=True, b_complete=True)
+assert result["status"] == "contained"
+assert kumosql.containment_values(["EU"], ["EU", "US"])["status"] == "unknown"
+```
+
+The equivalent CLI call reads one JSON object from stdin.
+
+```sh
+echo '{"a_values":["EU"],"b_values":["EU","US"],"a_complete":true,"b_complete":true}' | kumosql containment --values
+```
+
+A complete A can be contained in observed B values. A missing value proves non-containment only when B is complete. Results may include missing values from A. Nulls in A are ignored for comparison and counted in `nulls_in_a`, along with any additional `a_nulls`. Numbers and strings are distinct kinds, so comparing `[1]` with `["1"]` yields `unknown`. Both inline forms accept up to 8 MiB of UTF-8 JSON.
 
 ## Errors
 

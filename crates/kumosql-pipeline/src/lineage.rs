@@ -234,13 +234,15 @@ pub fn trace_query(
     Ok(tracer.finish(relation))
 }
 
-/// Parse a SQL query or script (`analyse_script` -> `final_query_with_temps()` falling back to
-/// `parse_query`) and trace its column lineage against `catalog`.
+/// Trace a SQL query, script or Dataform SQLX body against `catalog`. Incremental SQLX
+/// uses the incremental branch, including reads of the configured target via `self()`.
 pub fn trace_query_sql(
     sql: &str,
     catalog: &dyn Catalog,
     deadline: Option<Instant>,
 ) -> crate::error::Result<TracedQuery> {
+    let input = crate::lineage_input::query_sql(sql, None)?;
+    let sql = input.as_ref();
     let analysis = kumosql_sql::scripts::analyse_script(sql);
     let query = match analysis.final_query_with_temps() {
         Some(q) => q,
@@ -2216,6 +2218,9 @@ impl<'c> Tracer<'c> {
                 Some(column) => narrow(column, &parts[1..], None),
                 None => Resolved::default(),
             };
+        }
+        if first.contains("${") {
+            return Resolved::unknown("unresolved_template");
         }
         if is_template_token(first) {
             return Resolved::default();

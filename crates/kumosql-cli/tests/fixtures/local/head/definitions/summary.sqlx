@@ -1,0 +1,2 @@
+config { type: "view", schema: "sales" }
+SELECT id FROM ${ref("orders")}

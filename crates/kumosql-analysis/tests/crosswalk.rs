@@ -2,13 +2,13 @@
 //! `crosswalk.json`), looking them up, suggesting new ones from column meanings, and reading
 //! them as a reconcile crosswalk (`--map saved`, `--map FILE`).
 //!
-//! Every test uses its own data folder, so nothing touches a user's saved declarations.
+//! Tests that persist declarations use their own data folder.
 
 use std::path::Path;
 
 use kumosql_analysis::crosswalk::*;
 use kumosql_analysis::data_profile::{table_from_records, LocalExecutor, Record};
-use kumosql_analysis::equivalences::{self, Equivalence};
+use kumosql_analysis::equivalences::{self, validate_candidate, Equivalence};
 use kumosql_analysis::reconcile::*;
 use kumosql_analysis::reconcile_rules::{parse_rule, KnownDiffRule};
 use kumosql_pipeline::{load_sqlx_project, Pipeline};
@@ -26,6 +26,66 @@ fn add(dir: &Path, item: Json) -> Equivalence {
 
 fn statuses(items: &[Equivalence]) -> Vec<&str> {
     items.iter().map(|i| i.status.as_str()).collect()
+}
+
+#[test]
+fn candidate_validation_checks_rewrites_in_memory() {
+    let whole = |left: &str, right: &str| Equivalence::equal(left, right, &[], true);
+    let first = whole("demo.ds.a", "demo.ds.b");
+    let mut entries = vec![validate_candidate(&[], &first).unwrap()];
+    let reverse = whole("demo.ds.b", "demo.ds.a");
+    let err = validate_candidate(&entries, &reverse).unwrap_err();
+    assert!(err.0.contains("already defined through"));
+    let repeated = whole("demo.ds.c", "demo.ds.b");
+    let err = validate_candidate(&entries, &repeated).unwrap_err();
+    assert!(err.0.contains("already has an equivalence"));
+    let second = validate_candidate(&entries, &whole("demo.ds.b", "demo.ds.c")).unwrap();
+    entries.push(second);
+    assert!(validate_candidate(&entries, &whole("demo.ds.c", "demo.ds.a")).is_err());
+    assert!(validate_candidate(&entries, &whole("demo.ds.c", "demo.ds.d")).is_ok());
+}
+
+#[test]
+fn candidate_validation_checks_all_statuses_and_column_mappings() {
+    let whole = Equivalence::equal("a", "b", &[], true);
+    let differs = equivalences::parse(&json!({
+        "left": "b", "right": "a", "status": "differs", "columns": [["y", "x"]]
+    }))
+    .unwrap();
+    let missing = equivalences::parse(&json!({
+        "left": "a", "right": "b", "status": "missing", "columns": [["x", null]]
+    }))
+    .unwrap();
+    let lonely = equivalences::parse(&json!({"left": "b", "status": "missing"})).unwrap();
+    for (old, new) in [
+        (&whole, &differs),
+        (&whole, &missing),
+        (&whole, &lonely),
+        (&differs, &missing),
+    ] {
+        assert!(validate_candidate(std::slice::from_ref(old), new).is_err());
+        assert!(validate_candidate(std::slice::from_ref(new), old).is_err());
+    }
+    let disjoint = Equivalence::equal("a", "b", &[("id", "id")], false);
+    assert!(validate_candidate(&[missing], &disjoint).is_ok());
+    for pairs in [[("x", "y"), ("X", "z")], [("x", "y"), ("z", "Y")]] {
+        let duplicate = Equivalence::equal("a", "b", &pairs, false);
+        let err = validate_candidate(&[], &duplicate).unwrap_err();
+        assert!(err.0.contains("listed twice"));
+    }
+}
+
+#[test]
+fn candidate_validation_enforces_limits_before_saving() {
+    let entries: Vec<_> = (0..equivalences::MAX_DECLARATIONS)
+        .map(|i| Equivalence::equal("a", &format!("b{i}"), &[], true))
+        .collect();
+    let mut next = Equivalence::equal("a", "c", &[], true);
+    assert!(validate_candidate(&entries[1..], &next).is_ok());
+    let err = validate_candidate(&entries, &next).unwrap_err();
+    assert!(err.0.contains("too many equivalences"));
+    next.evidence = Some("e".repeat(equivalences::MAX_EVIDENCE + 1));
+    assert!(validate_candidate(&[], &next).is_err());
 }
 
 // --------------------------------------------------------------------- the store
@@ -232,7 +292,7 @@ fn bad_entries_are_refused_and_nothing_is_saved() {
 fn contradicting_or_repeated_entries_are_refused() {
     let home = tempfile::tempdir().unwrap();
     let d = home.path();
-    add(
+    let first = add(
         d,
         json!({"left": "p.d.a", "right": "p.d.b", "columns": [["id", "order_id"]], "whole": true}),
     );
@@ -244,8 +304,11 @@ fn contradicting_or_repeated_entries_are_refused() {
         json!({"left": "p.d.x", "right": "p.d.b", "columns": [["q", "q"]]}), // one equal per right table
         json!({"left": "p.d.b", "right": "p.d.a", "columns": [["q", "q"]]}), // a cycle
     ] {
-        assert!(
-            equivalences::add(d, &contradiction).is_err(),
+        let candidate = equivalences::parse(&contradiction).unwrap();
+        let expected = validate_candidate(std::slice::from_ref(&first), &candidate).unwrap_err();
+        assert_eq!(
+            equivalences::add(d, &contradiction).unwrap_err(),
+            expected,
             "{contradiction}"
         );
     }

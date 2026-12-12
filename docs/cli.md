@@ -1,16 +1,49 @@
 # The `kumosql` command
 
-`kumosql` is a small, offline command-line front end over the KumoSQL-Rust libraries. Each command reads local files, runs one analysis, and prints a single JSON document to stdout. The analyses are the library functions in `kumosql-pipeline` and `kumosql-analysis`. The `kumosql-cli` crate only parses arguments, loads inputs, and wraps the reports.
+`kumosql` runs the KumoSQL-Rust libraries offline. Each command takes query text or local paths and prints one JSON document to stdout.
 
 | Command | What it reports |
 | --- | --- |
+| `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
+| `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
+| `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
+| `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
 | `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
+| `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
+| `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
+| `kumosql change-report <base> <head>` | Model changes between two local Dataform folders |
+| `kumosql mcp tools` | Available local MCP tools and their input schemas |
+| `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
+| `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
+| `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
+
+## Inline queries
+
+Supply one SQL or SQLX query per argument. A single-query command also reads UTF-8 from stdin when you omit the query. Use `-` for stdin in any one query position. Pass `--` before positional arguments that start with a SQL comment such as `-- note`. Shell history and process listings may expose arguments, so prefer stdin for sensitive text. Reports can contain query text, expressions and identifiers.
+
+```sh
+printf '%s\n' 'select id from items' | kumosql format
+kumosql rewrite 'SELECT id FROM items WHERE 1 = 1 AND id > 2' --rule remove_trivial_predicates
+kumosql check 'SELECT id FROM items WHERE id NOT IN (1, NULL)'
+kumosql lineage 'config { type: "view" } SELECT id FROM ${ref("items")}'
+printf '%s\n' 'SELECT 1 + 2 AS n' | kumosql prove - 'SELECT 3 AS n'
+kumosql query-containment 'SELECT id FROM items WHERE id > 2' 'SELECT id FROM items'
+```
+
+These commands need no files, project, or schema. SQLX checks, lineage, and comparisons use the query body and interpret literal `ref` and `resolve` targets as written. They cannot determine project prefixes, `self()`, or dynamic JavaScript. Comparisons describe query results only. They do not compare configuration or operations blocks. Formatting and rewriting preserve SQLX blocks and references.
+
+`rewrite` uses the canonical rule order unless you specify rules. It returns the original text if verification fails. For lineage, `opaque` describes output columns that cannot be expanded, such as a star over an unknown schema. `unresolved` lists unresolved references.
+
+For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
 ## Install
 
@@ -46,7 +79,7 @@ Both methods install a binary named `kumosql`. It is built without the BigQuery 
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads only the paths you pass to it. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -56,7 +89,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms` (columns of declared tables, so `SELECT *` expands), and `serve` (column types of base tables and the target). The other analysis commands, `actions`, `malloy`, and `containment`, accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## The envelope
 
@@ -66,7 +99,7 @@ Analysis reports and errors start with the same two keys:
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0", ...the report's fields... }
 ```
 
-`schema` identifies the document type and its version: `kumosql/actions/v1`, `kumosql/malloy/v1`, `kumosql/malloy-resolve/v1`, `kumosql/transforms/v1`, `kumosql/serve/v1`, `kumosql/containment/v1`, or `kumosql/error/v1`. `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
+`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
@@ -92,7 +125,7 @@ The same inputs always produce the same output, byte for byte, on every run and 
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
-The one exception is `serve --equivalence`. Each proof attempt has a 20-second limit, so on a very slow machine `timed_out` could differ between runs.
+Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
 
 ## Commands
 
@@ -109,6 +142,25 @@ kumosql actions my_dataform_project
 ```json
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
+
+### Malloy from text or stdin
+
+For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
+
+```sh
+model="source: orders is bigquery.table('demo.ds.orders')"
+kumosql malloy --text "$model"
+kumosql malloy resolve --text "$model" orders amount
+printf '%s\n' 'import "shared/orders.malloy"' 'run: orders -> { aggregate: n is count() }' |
+  kumosql serve --stdin --buffer "shared/orders.malloy=$model" --target order_counts \
+    --target-sql 'SELECT COUNT(*) AS n FROM demo.ds.orders' --equivalence
+```
+
+Use unique relative `.malloy` names with `/` separators. Imports resolve relative to the importing buffer and never read disk. Model reports include all supplied buffers. Serving follows imports from the main document only. Missing imports appear in `unknown`. Without a schema, a table column can remain `unverified`. Without target SQL, a requested proof can remain `unknown`. The same v1 documents and `--schema FILE` option apply in both modes.
+
+Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply up to 500 documents for models or 200 for serving, including the main one. Command-line arguments can appear in shell history or process listings. Prefer stdin for sensitive Malloy text.
+
+`--target-sql` also works with a run file. Give a logical target name with `--target`. The SQL is analyzed locally. `--project` requires file mode and cannot be combined with `--target-sql`.
 
 ### `kumosql malloy <models-dir>`
 
@@ -129,6 +181,27 @@ kumosql malloy resolve models orders regions.region_label customer.zip --schema 
 ```json
 {"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.3.0","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
 ```
+
+### `kumosql lineage --compiled-graph FILE [--jobs PATH]`
+
+Use `--compiled-graph` without positional SQL. This mode skips stdin and reads a local `dataform compile --json` result with at least one action list (`tables`, `assertions`, `operations` or `declarations`). KumoSQL does not run Dataform or execute the SQL. Supply `--schema` to expand stars over declared sources.
+
+Try the [synthetic fixtures](../crates/kumosql-cli/tests/fixtures/lineage) from the repository root.
+
+```sh
+cd crates/kumosql-cli/tests/fixtures/lineage
+kumosql lineage --compiled-graph graph.json
+kumosql lineage --compiled-graph graph.json --jobs history.json --pretty
+kumosql schema lineage
+```
+
+In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amount`. The second adds the writer of `proj.stage.paid`, so you can follow `amount` back to `proj.raw.orders.amount`. The `node_identities` map names the writer as job `paid_orders`, step 1.
+
+`--jobs` accepts a saved job history (JSON, JSON lines or CSV), a manifest (YAML or JSON), or a folder containing `jobs.yaml`, `jobs.yml` or `jobs.json`. Use trusted manifests. The loader reads each script relative to its manifest. The example folder `jobs/` produces the same result as `history.json`. Failed jobs and dry runs are skipped. Multiple writers for a declaration leave it unresolved.
+
+The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
+
+Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
 ### `kumosql transforms <project-dir> [--table NAME]`
 
@@ -158,9 +231,46 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 {"schema":"kumosql/containment/v1","kumosql_version":"0.3.0","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
+### Scan local assets
+
+```sh
+kumosql assets tableau sales.twb
+kumosql assets notebook sales.ipynb
+```
+
+Pass one file or a folder to scan recursively for `.twb` and `.twbx` workbooks or `.ipynb` notebooks. Both commands return `kumosql/assets/v1`. Check `files` for the number of matching files and `unknown` for files, sources or cells the scanner could not read. Each entry in `references` gives the table, relation (`reads` or `writes`), relative file, actor (data source or one-based cell), origin and confidence.
+
+Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau scans cover declared relations and custom SQL. Notebook scans inspect code cells beginning with `%%bigquery` or `%%sql`. Other code, markdown and outputs do not count as SQL references. The scanner builds a temporary index in memory. It never executes cells or SQL, opens a data connection, edits a workbook or saves an index.
+
+### Compare two Dataform snapshots
+
+```sh
+kumosql change-report base head --pretty
+```
+
+Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. Costs are unavailable because this command takes no billing data. Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+
+### Discover and call local MCP tools
+
+```sh
+kumosql mcp tools
+kumosql mcp call dataform list_tables
+kumosql mcp call dataform describe_table --arguments describe.json
+```
+
+For the last example, `describe.json` contains `{"table":"summary","max_bytes":1000}`. The file must contain a JSON object. Omitting it supplies `{}`. Each entry in `tools` includes an `inputSchema` with accepted arguments. The available tools are `list_tables`, `find_tables`, `describe_table`, `trace_column`, `impact`, `rows_filtered` and `find_existing`. Unsupported tools, invalid arguments and unresolved requests return an input error.
+
+The `result` object contains the tool's answer, with tool-specific fields, counts and next steps. The tool bounds the compact answer to about 2 KB by default. Use `max_bytes` (1,000–20,000) or `offset` for paging. Successful answers may contain expressions from the project. Treat them as project data. Suggestions in an answer can mention other server tools. Only the tools listed by `mcp tools` are callable here.
+
+Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable.
+
+### Facts, proofs and checks
+
+The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
 ### `kumosql schema <command>`
 
-Prints the JSON Schema for `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, or `error` exactly as shipped.
+Prints the JSON Schema for the named command or `error` exactly as shipped. The `lineage` schema covers both inline SQL and compiled graph reports.
 
 ## Schema versioning
 

@@ -23,6 +23,16 @@ path = "src/main.rs"
 # the workspace), so this binary cannot reach a warehouse.
 kumosql-pipeline.workspace = true
 kumosql-analysis.workspace = true
+kumosql-checks.workspace = true
+kumosql-contracts.workspace = true
+kumosql-facts.workspace = true
+kumosql-prover.workspace = true
+kumosql-rewrite.workspace = true
+kumosql-sql.workspace = true
+kumosql-types.workspace = true
+kumosql-assets.workspace = true
+kumosql-refactor.workspace = true
+kumosql-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true

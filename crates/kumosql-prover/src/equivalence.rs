@@ -9,8 +9,10 @@
 //!
 //! [`prove_statements`] does the same for scripts and Dataform SQLX files: blocks other than SQL
 //! must be identical, `${...}` interpolations are masked by content (the same interpolation is
-//! the same opaque name on both sides), `CREATE TABLE/VIEW ... AS` and `INSERT ... SELECT` are
-//! equivalent when their headers match and their queries are, and other statements must be equal.
+//! the same opaque name on both sides). Both entry points require byte-identical source text
+//! for interpolations that can expand to arbitrary SQL. `CREATE TABLE/VIEW ... AS` and
+//! `INSERT ... SELECT` are equivalent when their headers match and their queries are equivalent.
+//! Other statements must be equal.
 //!
 //! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
 //! execution check, never a proof. It compares emitted rows by both `TO_JSON_STRING` (capturing
@@ -18,18 +20,16 @@
 //! as `DATE` vs `STRING`), but cannot check declared column schemas on empty or all-`NULL`
 //! results.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::sqlx::Input;
 use kumosql_sql::ast::*;
-use kumosql_sql::sqlx::{
-    dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sqlx_sections,
-    SqlxSectionKind,
-};
 use serde::Serialize;
 
 use crate::schema::ProverSchema;
 use crate::search::SearchConfig;
-use crate::smt::{prove_queries_for_fallback, Condition, Counterexample, SmtOptions, SmtStatus};
+use crate::smt::{prove_queries_with_keys, Condition, Counterexample, SmtOptions, SmtStatus};
 use crate::synthetic::{
     check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
 };
@@ -164,9 +164,41 @@ impl std::fmt::Debug for ProveOptions {
 }
 
 impl ProveOptions {
+    /// Replace the entire schema, including any previously supplied inline facts.
     pub fn with_schema(mut self, schema: ProverSchema) -> Self {
         self.schema = Some(schema);
         self
+    }
+
+    /// Add an unchecked [unique key](ProverSchema::with_unique_key) to the current schema.
+    /// A proof that uses it is conditional on that key holding in the data.
+    ///
+    /// ```
+    /// use kumosql_prover::{prove_equivalent, ProveOptions};
+    ///
+    /// let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
+    /// let result = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
+    /// assert!(result.proven());
+    /// assert!(result.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+    /// ```
+    pub fn with_unique_key<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        key: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_unique_key(table, key))
+    }
+
+    /// Add unchecked [NOT NULL assumptions](ProverSchema::with_not_null) to the current schema.
+    /// Inspect [`EquivalenceResult::assumptions`] for the facts a proof relies on.
+    pub fn with_not_null<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_not_null(table, columns))
     }
 
     fn smt(&self) -> SmtOptions<'_> {
@@ -182,29 +214,6 @@ impl ProveOptions {
             ..SmtOptions::default()
         }
     }
-}
-
-/// SQLX-masked texts, or why they cannot be read.
-fn masked_pair(left: &str, right: &str) -> Result<(String, String, bool), String> {
-    if !left.contains("${")
-        && !right.contains("${")
-        && !left.contains("__sqlx_")
-        && !right.contains("__sqlx_")
-    {
-        return Ok((left.to_string(), right.to_string(), false));
-    }
-    let l = mask_sqlx_by_content(left).map_err(|e| format!("SQLX: {e}"))?;
-    let r = mask_sqlx_by_content(right).map_err(|e| format!("SQLX: {e}"))?;
-    if let Some(problem) = masked_template_problem(&[&l, &r]) {
-        return Err(problem.to_string());
-    }
-    let dynamic = !dynamic_sentinels(left)
-        .map_err(|e| e.to_string())?
-        .is_empty()
-        || !dynamic_sentinels(right)
-            .map_err(|e| e.to_string())?
-            .is_empty();
-    Ok((l, r, dynamic))
 }
 
 fn single_query(sql: &str, side: &str, extended: bool) -> Result<Query, String> {
@@ -230,24 +239,37 @@ fn statement_parser(extended: bool) -> fn(&str) -> kumosql_sql::Result<Vec<State
     }
 }
 
+fn bound_options(input: &Input, opts: &ProveOptions) -> Option<ProveOptions> {
+    let schema = input.schema(opts.schema.as_ref()?)?;
+    Some(opts.clone().with_schema(schema))
+}
+
 /// Prove two queries equivalent.
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    let (l_sql, r_sql, dynamic) = match masked_pair(left, right) {
-        Ok(x) => x,
+    let (left, right) = match Input::pair(left, right) {
+        Ok(pair) => pair,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
-    let l = match single_query(&l_sql, "left", opts.extended_syntax) {
+    let l = match single_query(&left.sql, "left", opts.extended_syntax) {
         Ok(q) => q,
         Err(e) => return EquivalenceResult::unknown(e),
     };
-    let r = match single_query(&r_sql, "right", opts.extended_syntax) {
+    let r = match single_query(&right.sql, "right", opts.extended_syntax) {
         Ok(q) => q,
         Err(e) => return EquivalenceResult::unknown(e),
     };
-    let mut result = prove_parsed(&l, &r, opts, dynamic);
-    if !dynamic && !left.contains("${") && !right.contains("${") {
-        result.verifier_sql = build_bag_verifier_sql(left, right);
+    let bound = bound_options(&left, opts);
+    let mut result = prove_parsed(
+        &l,
+        &r,
+        bound.as_ref().unwrap_or(opts),
+        left.dynamic,
+        &left.output_keys(),
+    );
+    if !left.interpolated() {
+        result.verifier_sql = build_bag_verifier_sql(&left.sql, &right.sql);
     }
+    left.restore_equivalence(&mut result);
     result
 }
 
@@ -258,36 +280,13 @@ pub(crate) fn prove_parsed(
     r: &Query,
     opts: &ProveOptions,
     dynamic: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
 ) -> EquivalenceResult {
-    if dynamic {
-        let mut out = if l == r {
-            match crate::smt::check_inputs(l, r, &opts.smt()) {
-                Ok(assumptions) => {
-                    let mut out = EquivalenceResult::unknown("the queries are identical");
-                    out.status = EquivalenceStatus::Proven;
-                    out.proof_method = Some("identical".into());
-                    out.assumptions = assumptions;
-                    out.assumptions.push(
-                        "a masked Dataform expression compiles to the same SQL on both sides"
-                            .into(),
-                    );
-                    out
-                }
-                Err(refusal) => {
-                    let mut out = EquivalenceResult::unknown(refusal.reason);
-                    out.diagnostics = refusal.diagnostics;
-                    out
-                }
-            }
-        } else {
-            EquivalenceResult::unknown(
-                "the queries hold Dataform expressions that can compile to any SQL; only identical queries are proven",
-            )
-        };
-        out.diagnostics.push("masked SQLX expression".into());
-        return out;
-    }
-    let (smt, allow_fallback) = prove_queries_for_fallback(l, r, &opts.smt());
+    let (smt, allow_fallback) = if dynamic {
+        (crate::smt::dynamic_identity(l, r, &opts.smt()), false)
+    } else {
+        prove_queries_with_keys(l, r, &opts.smt(), keys)
+    };
     let mut out = EquivalenceResult {
         status: match smt.status {
             SmtStatus::Proven => EquivalenceStatus::Proven,
@@ -402,7 +401,7 @@ fn statement_pair(
     dynamic: bool,
 ) -> EquivalenceResult {
     match (l, r) {
-        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic),
+        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic, &[]),
         _ => match (header(l), header(r)) {
             (Some((lh, lq)), Some((rh, rq))) => {
                 if lh != rh {
@@ -410,7 +409,7 @@ fn statement_pair(
                         "the statements write different objects, or the same object with different options",
                     );
                 }
-                let mut inner = prove_parsed(&lq, &rq, opts, dynamic);
+                let mut inner = prove_parsed(&lq, &rq, opts, dynamic, &[]);
                 if inner.proven() {
                     inner.reason = format!(
                         "both statements write the same object with the same options; {}",
@@ -435,46 +434,50 @@ fn statement_pair(
     }
 }
 
+/// Check script-local routine identity before extracting queries for standalone proofs.
+/// Use folded names only to find potential references, including a changed call that
+/// would otherwise be resolved as a built-in. Compare the actual spellings exactly.
+pub fn script_routine_calls_match(left: &[Statement], right: &[Statement]) -> bool {
+    let created: HashSet<_> = left
+        .iter()
+        .chain(right)
+        .filter_map(|s| match s {
+            Statement::CreateFunction(f) => Some(f.name.dotted().to_ascii_uppercase()),
+            _ => None,
+        })
+        .collect();
+    if created.is_empty() {
+        return true;
+    }
+    let calls = |s: &Statement| {
+        let mut names = Vec::new();
+        s.walk_exprs(|e| {
+            if let Expr::Function(f) = e {
+                if created.contains(&f.upper_name()) {
+                    names.push(f.name.dotted());
+                }
+            }
+        });
+        names
+    };
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| calls(a) == calls(b))
+}
+
 /// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    let sqlx = kumosql_sql::looks_like_sqlx(left) || kumosql_sql::looks_like_sqlx(right);
-    let (l_sql, r_sql) = if sqlx {
-        let (ls, rs) = match (split_sqlx_sections(left), split_sqlx_sections(right)) {
-            (Ok(a), Ok(b)) => (a, b),
-            (Err(e), _) | (_, Err(e)) => return EquivalenceResult::unknown(format!("SQLX: {e}")),
-        };
-        fn blocks(s: &[kumosql_sql::SqlxSection]) -> Vec<(SqlxSectionKind, &str)> {
-            s.iter()
-                .filter(|x| x.is_block())
-                .map(|x| (x.kind.clone(), x.text.trim()))
-                .collect()
-        }
-        if blocks(&ls) != blocks(&rs) {
-            return EquivalenceResult::unknown(
-                "the SQLX files differ outside their SQL (config, js, pre/post operations)",
-            );
-        }
-        let sql = |s: &[kumosql_sql::SqlxSection]| -> String {
-            s.iter()
-                .filter(|x| !x.is_block())
-                .map(|x| x.text.clone())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        (sql(&ls), sql(&rs))
-    } else {
-        (left.to_string(), right.to_string())
-    };
-    let (l_sql, r_sql, dynamic) = match masked_pair(&l_sql, &r_sql) {
-        Ok(x) => x,
+    let (left, right) = match Input::pair(left, right) {
+        Ok(pair) => pair,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
+    let bound = bound_options(&left, opts);
+    let opts = bound.as_ref().unwrap_or(opts);
+    let dynamic = left.dynamic;
     let parse = statement_parser(opts.extended_syntax);
-    let ls = match parse(&l_sql) {
+    let ls = match parse(&left.sql) {
         Ok(s) => s,
         Err(e) => return EquivalenceResult::unknown(format!("the left SQL does not parse: {e}")),
     };
-    let rs = match parse(&r_sql) {
+    let rs = match parse(&right.sql) {
         Ok(s) => s,
         Err(e) => return EquivalenceResult::unknown(format!("the right SQL does not parse: {e}")),
     };
@@ -488,14 +491,23 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     if ls.is_empty() {
         return EquivalenceResult::unknown("no statements");
     }
+    if !script_routine_calls_match(&ls, &rs) {
+        return EquivalenceResult::unknown("a call to a case-sensitive script function changed");
+    }
     if ls.len() == 1 {
-        let mut out = statement_pair(&ls[0], &rs[0], opts, dynamic);
+        let mut out = match (&ls[0], &rs[0]) {
+            (Statement::Query(a), Statement::Query(b)) => {
+                prove_parsed(a, b, opts, dynamic, &left.output_keys())
+            }
+            (a, b) => statement_pair(a, b, opts, dynamic),
+        };
         if !dynamic
-            && !sqlx
+            && !left.interpolated()
             && matches!((&ls[0], &rs[0]), (Statement::Query(_), Statement::Query(_)))
         {
-            out.verifier_sql = build_bag_verifier_sql(left, right);
+            out.verifier_sql = build_bag_verifier_sql(&left.sql, &right.sql);
         }
+        left.restore_equivalence(&mut out);
         return out;
     }
     let mut assumptions = Vec::new();
@@ -538,41 +550,49 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
 /// need strict schema compatibility on empty or all-`NULL` results should compare schemas
 /// separately (for example via BigQuery dry-run metadata or `kumosql-types`).
 pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
-    let left = left.trim().trim_end_matches(';').trim();
-    let right = right.trim().trim_end_matches(';').trim();
-    for sql in [left, right] {
+    fn embedded_query(sql: &str) -> Option<String> {
+        let sql = sql.trim();
         if sql.contains("${") {
             return None;
         }
         kumosql_sql::validate_readonly_query(sql).ok()?;
         single_query(sql, "verified", false).ok()?;
+        // Remove only real statement delimiters. A comment can follow the last
+        // delimiter, and both strings and comments can themselves contain ';'.
+        let mut query = sql.to_owned();
+        for token in kumosql_sql::tokenize(sql).ok()?.iter().rev() {
+            if token.text == ";" {
+                query.replace_range(token.span.start..token.span.end, " ");
+            }
+        }
+        Some(query)
     }
+
+    let (left, right) = Input::pair(left, right).ok()?;
+    if left.interpolated() {
+        return None;
+    }
+    let left = embedded_query(&left.sql)?;
+    let right = embedded_query(&right.sql)?;
+    // Sibling derived tables keep each histogram out of the other input's
+    // namespace. A preceding WITH left_counts would shadow a real table.
     Some(format!(
-        "WITH
-left_counts AS (
+        "SELECT COUNTIF(COALESCE(left_counts.row_count, 0) != COALESCE(right_counts.row_count, 0)) = 0 AS equivalent
+FROM (
   SELECT TO_JSON_STRING(left_row) AS row_signature, FORMAT('%T', left_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {left}
   ) AS left_row
   GROUP BY row_signature, row_typed
-),
-right_counts AS (
+) AS left_counts
+FULL OUTER JOIN (
   SELECT TO_JSON_STRING(right_row) AS row_signature, FORMAT('%T', right_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {right}
   ) AS right_row
   GROUP BY row_signature, row_typed
-),
-joined_counts AS (
-  SELECT
-    COALESCE(left_counts.row_count, 0) AS left_count,
-    COALESCE(right_counts.row_count, 0) AS right_count
-  FROM left_counts
-  FULL OUTER JOIN right_counts
-    USING (row_signature, row_typed)
-)
-SELECT COUNTIF(left_count != right_count) = 0 AS equivalent
-FROM joined_counts"
+) AS right_counts
+USING (row_signature, row_typed)"
     ))
 }
 
@@ -589,6 +609,40 @@ mod tests {
         let sql = build_bag_verifier_sql("SELECT a FROM t", "SELECT a FROM u;").unwrap();
         assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
         assert!(build_bag_verifier_sql("DELETE FROM t WHERE TRUE", "SELECT 1").is_none());
+    }
+
+    #[test]
+    fn verifier_inputs_cannot_see_the_other_histogram() {
+        for table in [
+            "left_counts",
+            "`LEFT_COUNTS`",
+            "left_counts_1",
+            "right_counts",
+        ] {
+            let input = format!("SELECT 1 AS x FROM {table}");
+            for (left, right) in [
+                ("SELECT 1 AS x", input.as_str()),
+                (input.as_str(), "SELECT 1 AS x"),
+            ] {
+                let sql = build_bag_verifier_sql(left, right).unwrap();
+                let parsed = kumosql_sql::parse_query(&sql).unwrap();
+                assert!(parsed.with.is_none(), "{sql}");
+                assert!(sql.contains(&input), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn verifier_keeps_comments_and_literal_semicolons_on_both_sides() {
+        for comment in ["-- note;", "# note;", "/* note; */"] {
+            let input = format!("SELECT 'λ;' AS x; {comment}");
+            let sql = build_bag_verifier_sql(&input, &input).unwrap();
+            kumosql_sql::parse_query(&sql).unwrap();
+            assert_eq!(sql.matches(comment).count(), 2);
+            assert_eq!(sql.matches("'λ;'").count(), 2);
+            assert!(!sql.contains("AS x;"));
+        }
+        assert!(build_bag_verifier_sql("SELECT 1; -- note\nSELECT 2", "SELECT 1").is_none());
     }
 
     #[test]

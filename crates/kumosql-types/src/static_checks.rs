@@ -303,6 +303,14 @@ pub fn run_static_checks(sql: &str, ctx: &StaticCheckContext<'_>) -> StaticCheck
         findings: Vec::new(),
         gaps: IndexMap::new(),
     };
+    let input = match crate::sqlx::prepare(sql) {
+        Ok(input) => input,
+        Err(error) => {
+            state.gap("static checks not run", &error.message());
+            return finish(state);
+        }
+    };
+    let sql = input.sql.as_ref();
     let statements = match kumosql_sql::parse_statements(sql) {
         Ok(statements) => Some(statements),
         Err(error) => match repair_reserved(sql) {

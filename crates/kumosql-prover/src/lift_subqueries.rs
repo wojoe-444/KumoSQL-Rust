@@ -140,6 +140,28 @@ pub fn lift_subqueries(sql: &str) -> LiftResult {
                 continue;
             }
         };
+        // Arbitrary fragments can refer to aliases or introduce correlated reads that
+        // are invisible to the lifting verifier. Keep their scope intact.
+        if masked
+            .restorations
+            .iter()
+            .any(|r| !kumosql_sql::sqlx::is_relation_reference(&r.original))
+        {
+            match kumosql_sql::parse_statements(&masked.masked) {
+                Ok(statements) => {
+                    total.statements += statements.len();
+                    total.remaining_inline_subqueries += count_statements(&statements);
+                }
+                Err(_) => total.diagnostics.push(LiftDiagnostic {
+                    code: "parse_error".into(),
+                    message: "could not parse the masked SQLX body".into(),
+                    statement: None,
+                    fatal: true,
+                }),
+            }
+            out.push_str(&section.text);
+            continue;
+        }
         let lifted = lift_text(&masked.masked, total.statements);
         total.statements += lifted.statements;
         total.diagnostics.extend(lifted.diagnostics.clone());
@@ -214,9 +236,25 @@ fn lift_text(sql: &str, offset: usize) -> LiftResult {
             result.diagnostics.push(d);
         }
         if lifted > 0 && verified(statement, &s, &mut result.diagnostics, number) {
+            let source = &sql[span.start..span.end];
+            let rendered = kumosql_sql::to_sql(&s);
+            let replacement = match kumosql_sql::splice::splice_statement(source, &rendered) {
+                Ok(text) => text,
+                Err(_) => {
+                    result.diagnostics.push(LiftDiagnostic {
+                        code: "source_splice_error".into(),
+                        message: "the lifted statement could not preserve its source comments"
+                            .into(),
+                        statement: Some(number),
+                        fatal: true,
+                    });
+                    finals.push(statement.clone());
+                    continue;
+                }
+            };
             result.transformed_statements += 1;
             result.lifted_subqueries += lifted;
-            replacements.push((span.start, span.end, kumosql_sql::to_sql(&s)));
+            replacements.push((span.start, span.end, replacement));
             finals.push(s);
         } else {
             finals.push(statement.clone());

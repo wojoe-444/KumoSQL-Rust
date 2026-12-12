@@ -24,14 +24,37 @@ The check declines computed operands, casts, mixed or missing types, NULL-safe c
 
 The guard looks up two declared types per candidate equality. Matching a composite foreign key of width k uses O(k) temporary references and at most O(k²) pair comparisons per candidate key. It reads no table data. Run `cargo test --offline -p kumosql-prover --test join_comparisons` for the offline boundary cases.
 
+## Array expansion and membership
+
+The prover treats each explicit `UNNEST` as an expansion of its input row. It keeps duplicates, binds the array before introducing the element and optional offset, and preserves the order of lateral sources. For example, these queries return the same bag.
+
+```sql
+SELECT o.id, x AS tag, i AS pos FROM orders o, UNNEST(o.tags) x WITH OFFSET i
+SELECT a.id, y AS tag, offset AS pos FROM orders a CROSS JOIN UNNEST(a.tags) y WITH OFFSET
+```
+
+An empty array produces no inner rows. A left join with no match supplies NULL for both the element and offset. An offset can expose an unstable order from `ARRAY(SELECT ...)`. Use explicit projections when the element layout is unknown. The canonicalizer declines ambiguous bindings, modified stars over expansions, and expansions mixed with `USING`, parenthesized joins, `RIGHT` or `FULL` joins.
+
+A positive `WHERE` conjunct such as `3 IN UNNEST(items)` keeps the same rows as `EXISTS (SELECT 1 FROM UNNEST(items) x WHERE x = 3)`. In a projection or under negation, a NULL element can make membership NULL while the existence test returns FALSE. The prover keeps those forms distinct.
+
 ## Why a refactor stays unproven
 
-An unproven result carries its reason. Three causes are the caller's to settle:
+An unproven result carries its reason. The following checks can help explain it.
 
 - **No schema.** Without declared columns the prover cannot tell which table owns a `USING` column when several tables precede the join, or whether a `GROUP BY` name is a select alias or a column. Declare the tables with `ProverSchema` and `TableSchema` (columns, and unique keys where they hold) and pass it with `ProveOptions::with_schema`.
-- **Tie-dependent results.** `ROW_NUMBER`, `LAG`, `FIRST_VALUE` and other positional windows, `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY`, and `LIMIT` inside a subquery return different rows when ties break differently. They are proven when a declared unique key covers the ordering. When the data has no such key, set `ProveOptions::same_tie_breaking` to prove a pair that computes them from the same rows on the assumption that tied rows break the same way in both queries. Each such proof lists that assumption and the site it covers. Volatile calls (`RAND`, sampling, approximate aggregates) are never covered.
-- **Unsupported constructs.** `UNNEST`, `PIVOT`/`UNPIVOT`, `NATURAL JOIN` and a few others are not normalized yet, so a query that holds one is not proven even when the change leaves it untouched.
+- **Tie-dependent results.** `ROW_NUMBER`, `LAG`, `FIRST_VALUE` and other positional windows can change when ties break differently. The prover checks whether the partition and ordering together cover a unique key. It follows projected keys through CTEs and subqueries, including grouping columns, a complete `DISTINCT` row and the partition columns left by `QUALIFY ROW_NUMBER() OVER (...) = 1`. A global aggregate such as `SELECT COUNT(*) FROM t` produces at most one row. A key created by `QUALIFY` only helps later queries. The window choosing the survivor still needs its own tie check.
+- **SQLX keys.** For a single model query, literal `assertions.uniqueKey`, `assertions.uniqueKeys` and top-level `uniqueKey` can supply a window key when each key column passes through the final projection unchanged, possibly renamed, and no `QUALIFY`, `DISTINCT` or `LIMIT` removes rows after the window. Proofs list the assumption that the output key is unique even for nulls. The incremental merge key is unchecked. These claims never declare a key on an upstream table.
+- **Coordinating ties.** `ProveOptions::same_tie_breaking` is off by default. Set it to prove a pair that computes a tie-dependent result from the same rows on the assumption that tied rows break the same way in both queries. This also applies to `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY` and `LIMIT` inside a subquery. Each such proof lists the assumption and the site it covers. Volatile calls (`RAND`, sampling, approximate aggregates) are never covered.
+- **Unsupported constructs.** The prover declines queries with `NATURAL JOIN` or nonliteral `PIVOT` buckets even when the rewrite leaves them unchanged.
 
 `SELECT * REPLACE` and `FULL JOIN ... USING` are normalized. A name replaced by `REPLACE` that is then read by `GROUP BY`, `HAVING`, `QUALIFY` or `ORDER BY` is not proven.
 
 Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence. The result contains the resulting SQL and the verification of each step. Check `success()` before accepting the output. Use `check_idempotence` to test that a second application leaves the result unchanged.
+
+## Rewriting to a fixed point
+
+`apply_rules(&canonical_rule_order(), sql)` repeats the built-in cleanup sequence until every step reports zero changes and returns identical text. For example, removing a redundant `DISTINCT` can make two CTEs eligible for deduplication on the next pass. The result includes verification for every productive pass. If the sequence fails to settle within 16 passes, the pipeline reports a failure and returns the input. Other rule lists run once in the supplied order.
+
+Statement edits preserve the order and number of comments, including comments in deleted CTEs. The splicer matches commented fragments between SQL keywords before aligning individual tokens. For example, a comment after a unique `SELECT` list stays with that list when inlining removes its trailing comma. If fragments repeat, disappear or change order, a comment may move to a nearby token boundary or to the start of the statement.
+
+In SQLX, removing an unused CTE also removes its literal table references. Identical references can be merged or repeated. Dynamic expressions and placeholders for whole clauses still require exactly one occurrence, and ordinary `restore_sqlx` remains strict.

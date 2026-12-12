@@ -1,4 +1,4 @@
-"""Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and
+"""Offline JSON reports on SQL, SQLX, Dataform projects, Malloy models, Malloy serving and
 saved data profiles.
 
 Each function runs the same code as the matching ``kumosql`` command and returns its JSON
@@ -6,15 +6,15 @@ document as a ``dict``: the same keys, in the same order, with the same values, 
 ``schema`` (``kumosql/<command>/v1``) and ``kumosql_version``. ``json_schema(command)`` returns
 the JSON Schema of each document.
 
-Everything runs locally: no network connection, no telemetry, no files written. Only the paths
-passed in are read. An input that cannot be used raises :class:`KumoSQLError`.
+Everything runs locally with no network connection, telemetry or writes. Job manifests also
+read the scripts they name. An input that cannot be used raises :class:`KumoSQLError`.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Union
 
 from . import _native
@@ -23,12 +23,30 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "check",
+    "change_report",
+    "mcp_call",
+    "mcp_tools",
+    "scan_notebook",
+    "scan_tableau",
+    "checks",
     "containment",
+    "containment_json",
+    "containment_values",
+    "facts",
+    "format_sql",
     "json_schema",
+    "lineage",
     "load_actions",
+    "prove",
+    "query_containment",
     "read_malloy",
+    "read_malloy_text",
     "resolve_fields",
+    "resolve_fields_text",
+    "rewrite",
     "serve",
+    "serve_text",
     "transforms",
 ]
 
@@ -39,6 +57,7 @@ COMMANDS: tuple[str, ...] = tuple(_native.command_names())
 """The command names :func:`json_schema` takes."""
 
 StrPath = Union[str, "os.PathLike[str]"]
+Schema = Union[StrPath, dict[str, Any], list[dict[str, Any]]]
 
 
 class KumoSQLError(ValueError):
@@ -73,30 +92,46 @@ def _document(result: tuple[int, str]) -> dict[str, Any]:
     return document
 
 
-def load_actions(dir: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+def _schema_args(
+    schema: Schema | None, schema_text: str | None
+) -> tuple[StrPath | None, str | None]:
+    if schema is not None and schema_text is not None:
+        raise KumoSQLError("bad_arguments", "give either schema or schema_text")
+    if isinstance(schema, (dict, list)):
+        return None, _json_text(schema, _native.MAX_SCHEMA_BYTES, "bad_schema_file")
+    return schema, schema_text
+
+
+def load_actions(
+    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
     """One record per Dataform action of the project folder ``dir`` (``kumosql actions``).
 
-    ``schema`` is a table schema file; it is validated but does not change the records.
+    An optional schema is validated but does not change the records.
     Returns a ``kumosql/actions/v1`` document.
     """
-    return _document(_native.actions(dir, schema))
+    return _document(_native.actions(dir, *_schema_args(schema, schema_text)))
 
 
-def read_malloy(dir: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+def read_malloy(
+    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
     """One record per Malloy source in the models folder ``dir``, imports followed across files
     (``kumosql malloy``).
 
     ``schema`` is validated but does not change the records. Returns a ``kumosql/malloy/v1``
     document.
     """
-    return _document(_native.malloy(dir, schema))
+    return _document(_native.malloy(dir, *_schema_args(schema, schema_text)))
 
 
 def resolve_fields(
     dir: StrPath,
     source: str,
     paths: Sequence[str],
-    schema: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
 ) -> dict[str, Any]:
     """Resolve each field path from ``source`` through its joins and, with ``schema``, into the
     records of its table (``kumosql malloy resolve``).
@@ -106,13 +141,82 @@ def resolve_fields(
     """
     if isinstance(paths, str):
         raise TypeError("paths must be a list of strings, not a single string")
-    return _document(_native.malloy_resolve(dir, source, list(paths), schema))
+    return _document(_native.malloy_resolve(dir, source, list(paths), *_schema_args(schema, schema_text)))
+
+
+def _buffers(
+    name: str, text: str, buffers: Mapping[str, str] | None
+) -> tuple[str, str, list[tuple[str, str]]]:
+    return name, text, list(buffers.items()) if buffers is not None else []
+
+
+def read_malloy_text(
+    text: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Read sources from the main Malloy text and any additional named buffers.
+
+    Give relative .malloy names using / separators. Imports only see these documents.
+    """
+    return _document(
+        _native.malloy_text(_buffers(name, text, buffers), *_schema_args(schema, schema_text))
+    )
+
+
+def resolve_fields_text(
+    text: str,
+    source: str,
+    paths: Sequence[str],
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Resolve fields in the same in-memory documents as read_malloy_text."""
+    if isinstance(paths, str):
+        raise TypeError("paths must be a list of strings, not a single string")
+    return _document(
+        _native.malloy_resolve_text(
+            _buffers(name, text, buffers), source, list(paths), *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def serve_text(
+    text: str,
+    target: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    target_sql: str | None = None,
+    equivalence: bool = False,
+    synthetic: bool = False,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Check runs in text, following only imports from the supplied buffers.
+
+    target may be a logical name for target_sql. Proof and synthetic checks are opt-in.
+    """
+    return _document(
+        _native.serve_text(
+            _buffers(name, text, buffers), target, target_sql, bool(equivalence), bool(synthetic),
+            *_schema_args(schema, schema_text),
+        )
+    )
 
 
 def transforms(
     dir: StrPath,
     table: str | None = None,
-    schema: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
 ) -> dict[str, Any]:
     """Per-column transform classes and the reshape-only verdict of each table built in the
     Dataform project folder ``dir`` (``kumosql transforms``).
@@ -121,7 +225,7 @@ def transforms(
     With ``schema``, declared tables' columns come from it. Returns a ``kumosql/transforms/v1``
     document.
     """
-    return _document(_native.transforms(dir, table, schema))
+    return _document(_native.transforms(dir, table, *_schema_args(schema, schema_text)))
 
 
 def serve(
@@ -130,39 +234,238 @@ def serve(
     project: StrPath | None = None,
     equivalence: bool = False,
     synthetic: bool = False,
-    schema: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+    target_sql: str | None = None,
 ) -> dict[str, Any]:
     """Whether the ``run:`` statements of the Malloy file ``run_file`` can serve the table
     ``target`` (``kumosql serve``).
 
-    With ``project``, the target is a model of that Dataform project folder. With ``schema``,
+    Give either a Dataform ``project`` or direct ``target_sql``, or omit both. With ``schema``,
     column types come from it. ``equivalence`` attempts a static proof and ``synthetic`` compares
     results on seeded synthetic data; both run locally. Returns a ``kumosql/serve/v1`` document.
     """
     return _document(
-        _native.serve(run_file, target, project, bool(equivalence), bool(synthetic), schema)
+        _native.serve(
+            run_file, target, project, bool(equivalence), bool(synthetic),
+            *_schema_args(schema, schema_text), target_sql,
+        )
     )
 
 
+def _json_text(data: Any, limit: int, kind: str) -> str:
+    # Bound the serialized copy too, including repeated references to the same object.
+    encoder = json.JSONEncoder(allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+    buf = bytearray()
+    try:
+        for chunk in encoder.iterencode(data):
+            remaining = limit - len(buf)
+            part = chunk.encode("utf-8")
+            if len(part) > remaining:
+                raise KumoSQLError(kind, f"JSON exceeds the {limit}-byte limit")
+            buf.extend(part)
+    except KumoSQLError:
+        raise
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise KumoSQLError(kind, "expected JSON-compatible data") from None
+    return buf.decode("utf-8")
+
+
 def containment(
-    profiles: StrPath,
+    profiles: StrPath | dict[str, Any] | list[dict[str, Any]],
     a: str,
     b: str,
-    schema: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
 ) -> dict[str, Any]:
     """Whether every value of column ``a`` appears in column ``b`` (both ``TABLE.COLUMN``), from
-    saved data profiles: one JSON file or a folder of them (``kumosql containment``).
+    a file, folder, v1 profile dict, list of profiles or dict containing a profiles list.
 
     ``schema`` is validated but does not change the answer. Returns a
     ``kumosql/containment/v1`` document.
     """
-    return _document(_native.containment(profiles, a, b, schema))
+    args = _schema_args(schema, schema_text)
+    if isinstance(profiles, (dict, list)):
+        text = _json_text(profiles, _native.MAX_CONTAINMENT_BYTES, "bad_input")
+        return _document(_native.containment_json(text, a, b, *args))
+    return _document(_native.containment(profiles, a, b, *args))
+
+
+def containment_json(
+    profiles: str,
+    a: str,
+    b: str,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare two TABLE.COLUMN selectors in v1 profile JSON text (up to 8 MiB)."""
+    return _document(_native.containment_json(profiles, a, b, *_schema_args(schema, schema_text)))
+
+
+def containment_values(
+    a_values: list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any],
+    b_values: list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any],
+    *,
+    a_complete: bool = False,
+    b_complete: bool = False,
+    a_nulls: int = 0,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare two collections of JSON values (``kumosql containment --values``).
+
+    Each collection contains observations unless explicitly marked complete.
+    ``a_nulls`` adds to the number of None entries in A. The result uses labels
+    ``a`` and ``b`` and can include missing values from A.
+    """
+    data = {
+        "a_values": list(a_values) if isinstance(a_values, (set, frozenset)) else a_values,
+        "b_values": list(b_values) if isinstance(b_values, (set, frozenset)) else b_values,
+        "a_complete": a_complete,
+        "b_complete": b_complete,
+        "a_nulls": a_nulls,
+    }
+    args = _schema_args(schema, schema_text)
+    text = _json_text(data, _native.MAX_CONTAINMENT_BYTES, "bad_input")
+    return _document(_native.containment_values(text, *args))
+
+
+def format_sql(sql: str) -> dict[str, Any]:
+    """Format inline SQL or SQLX. The formatted text is in ``sql``."""
+    return _document(_native.format_sql(sql))
+
+
+def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
+    """Apply verified rewrites in order. An empty sequence uses the canonical pipeline."""
+    if isinstance(rules, str):
+        raise TypeError("pass rule names as a sequence of strings")
+    return _document(_native.rewrite(sql, list(rules)))
+
+
+def facts(
+    project_dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Extract local Dataform assertion facts, refusals and a reusable contract manifest."""
+    return _document(_native.facts(project_dir, *_schema_args(schema, schema_text)))
+
+
+def checks(
+    contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
+
+
+def prove(
+    left: str,
+    right: str,
+    *,
+    same_tie_breaking: bool = False,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Prove query equivalence under optional assumptions from a manifest or facts report.
+
+    Opt in to same_tie_breaking only if ties break identically on both sides.
+    Read status together with assumptions, contract_assumptions and excluded_contracts.
+    """
+    return _document(
+        _native.prove(
+            left, right, same_tie_breaking, contracts, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def check(sql: str) -> dict[str, Any]:
+    """Run offline static checks and report tie-dependent sites in one query."""
+    return _document(_native.check(sql))
+
+
+def lineage(
+    sql: str | None = None,
+    *,
+    compiled_graph: StrPath | None = None,
+    jobs: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Trace output columns of an inline query or a local compiled Dataform graph.
+
+    Pass either ``sql`` or ``compiled_graph``. Graph mode accepts an optional job history,
+    manifest or job folder and a source table schema. Manifests read the scripts they name.
+    The ``kumosql/lineage/v1`` graph report can contain SQL expressions and filter values.
+    """
+    if compiled_graph is not None:
+        if sql is not None:
+            raise KumoSQLError("bad_arguments", "pass only one of sql and compiled_graph")
+        return _document(
+            _native.compiled_lineage(compiled_graph, jobs, *_schema_args(schema, schema_text))
+        )
+    if jobs is not None or schema is not None or schema_text is not None:
+        raise KumoSQLError("bad_arguments", "jobs and schema require compiled_graph")
+    if sql is None:
+        raise KumoSQLError("bad_arguments", "pass sql or compiled_graph")
+    return _document(_native.lineage(sql))
+
+
+def query_containment(
+    narrow: str, broad: str, *, set: bool = False, same_tie_breaking: bool = False
+) -> dict[str, Any]:
+    """Check query containment, including multiplicities unless ``set=True``.
+
+    Opt into ``same_tie_breaking`` only if ties break identically on both sides.
+    """
+    return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
 
 
 def json_schema(command: str) -> dict[str, Any]:
     """The JSON Schema (draft 2020-12) of a command's document (``kumosql schema``).
 
-    ``command`` is one of :data:`COMMANDS`: ``actions``, ``malloy``, ``malloy-resolve``,
-    ``transforms``, ``serve``, ``containment`` or ``error``.
+    ``command`` is one of :data:`COMMANDS`.
     """
     return _document(_native.json_schema(command))
+
+
+def scan_tableau(path: StrPath) -> dict[str, Any]:
+    """List table reads from a local Tableau workbook (.twb or .twbx) or folder."""
+    return _document(_native.scan_tableau(path))
+
+
+def scan_notebook(path: StrPath) -> dict[str, Any]:
+    """List table reads and writes in SQL magic cells of a notebook or folder."""
+    return _document(_native.scan_notebook(path))
+
+
+def change_report(
+    base: StrPath,
+    head: StrPath,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare two local Dataform folders, optionally using the same schema for both."""
+    return _document(_native.change_report(base, head, *_schema_args(schema, schema_text)))
+
+
+def mcp_tools() -> dict[str, Any]:
+    """List supported offline MCP tools with their input schemas."""
+    return _document(_native.mcp_tools())
+
+
+def mcp_call(
+    project_dir: StrPath,
+    tool: str,
+    arguments: dict[str, Any] | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Run one supported MCP tool locally on a Dataform project, without a server."""
+    payload = json.dumps({} if arguments is None else arguments, allow_nan=False)
+    return _document(
+        _native.mcp_call(project_dir, tool, payload, *_schema_args(schema, schema_text))
+    )

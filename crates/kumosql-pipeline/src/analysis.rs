@@ -892,7 +892,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 ));
             }
             let incremental_index = model.pre_operations.len() + model.post_operations.len();
-            if index == incremental_index && model.is_query() {
+            // Only a compiled graph's incremental_sql can supply a query here.
+            // SQLX incremental operations are side scripts even without a query variant.
+            if index == incremental_index && !model.incremental_sql.is_empty() && model.is_query() {
                 if let Some(p) = prepare(&extra) {
                     incremental_prepared.insert(key.clone(), p);
                 }
@@ -1405,13 +1407,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .iter()
             .filter(|t| !schema.contains_key(&t.to_lowercase()))
             .collect();
-        let templated: Vec<&&String> = unknown
-            .iter()
-            .filter(|t| t.contains("__sqlx_token_"))
-            .collect();
+        let is_template = |t: &str| t.contains("__sqlx_token_") || t.contains("${");
         let plain: Vec<&str> = unknown
             .iter()
-            .filter(|t| !t.contains("__sqlx_token_"))
+            .filter(|t| !is_template(t))
             .map(|t| t.as_str())
             .collect();
         if !plain.is_empty() {
@@ -1421,7 +1420,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 format!("reads tables outside the pipeline: {}", plain.join(", ")),
             ));
         }
-        if !templated.is_empty() {
+        if plain.len() != unknown.len() {
             templated_models.insert(key.clone());
             a.diagnostics.push(PipelineDiagnostic::new(
                 key.clone(),

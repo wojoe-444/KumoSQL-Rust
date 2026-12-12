@@ -15,7 +15,9 @@ import json
 import os
 import pickle
 import re
+import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -27,11 +29,20 @@ REPO = BINDINGS.parents[1]
 FIXTURES = REPO / "crates" / "kumosql-cli" / "tests" / "fixtures"
 
 DATAFORM = FIXTURES / "dataform"
+GRAPH = FIXTURES / "lineage" / "graph.json"
+HISTORY = GRAPH.with_name("history.json")
+BAD_JOBS = GRAPH.with_name("invalid-jobs.json")
 MALLOY = FIXTURES / "malloy"
 SCHEMA = FIXTURES / "schema.json"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
 PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
+LOCAL = FIXTURES / "local"
+PROOFS = FIXTURES / "proofs"
+GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
+REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
+VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
+FD = PROOFS / "fd.json"
 
 
 # ---------------------------------------------------------------------------- the binary
@@ -97,7 +108,57 @@ def assert_same_document(actual: dict[str, Any], stdout: bytes) -> None:
 
 Call = Callable[[], dict[str, Any]]
 
+MODEL = 'config { type: "view" }\nselect id from ${ref("items")} where 1 = 1 and id > 2'
+TIED = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items"
+
 CASES: list[tuple[str, Call, list[Any]]] = [
+    ("format", lambda: kumosql.format_sql(MODEL), ["format", MODEL]),
+    ("rewrite", lambda: kumosql.rewrite(MODEL), ["rewrite", MODEL]),
+    (
+        "rewrite-rule",
+        lambda: kumosql.rewrite(MODEL, ["remove_trivial_predicates"]),
+        ["rewrite", MODEL, "--rule", "remove_trivial_predicates"],
+    ),
+    ("check", lambda: kumosql.check(MODEL), ["check", MODEL]),
+    ("lineage", lambda: kumosql.lineage(MODEL), ["lineage", MODEL]),
+    ("prove", lambda: kumosql.prove(TIED, TIED), ["prove", TIED, TIED]),
+    (
+        "prove-ties",
+        lambda: kumosql.prove(TIED, TIED, same_tie_breaking=True),
+        ["prove", TIED, TIED, "--same-tie-breaking"],
+    ),
+    (
+        "query-containment",
+        lambda: kumosql.query_containment(MODEL, "SELECT id FROM items"),
+        ["query-containment", MODEL, "SELECT id FROM items"],
+    ),
+    (
+        "query-containment-set-ties",
+        lambda: kumosql.query_containment(TIED, TIED, set=True, same_tie_breaking=True),
+        ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
+    ),
+    ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
+    ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
+    (
+        "prove-fd",
+        lambda: kumosql.prove(GROUPED, REPRESENTATIVE, contracts=FD, schema=PROOFS / "schema.json"),
+        ["prove", GROUPED, REPRESENTATIVE, "--contracts", FD, "--schema", PROOFS / "schema.json"],
+    ),
+    (
+        "prove-unknown",
+        lambda: kumosql.prove(VOLATILE, VOLATILE),
+        ["prove", VOLATILE, VOLATILE],
+    ),
+    (
+        "lineage-graph",
+        lambda: kumosql.lineage(compiled_graph=GRAPH),
+        ["lineage", "--compiled-graph", GRAPH],
+    ),
+    (
+        "lineage-jobs",
+        lambda: kumosql.lineage(compiled_graph=str(GRAPH), jobs=HISTORY, schema=SCHEMA),
+        ["lineage", "--compiled-graph", GRAPH, "--jobs", HISTORY, "--schema", SCHEMA],
+    ),
     ("actions", lambda: kumosql.load_actions(DATAFORM), ["actions", DATAFORM]),
     (
         "actions-schema",
@@ -182,6 +243,37 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "tableau",
+        lambda: kumosql.scan_tableau(LOCAL / "sales.twb"),
+        ["assets", "tableau", LOCAL / "sales.twb"],
+    ),
+    (
+        "notebooks",
+        lambda: kumosql.scan_notebook(LOCAL),
+        ["assets", "notebook", LOCAL],
+    ),
+    (
+        "change-report",
+        lambda: kumosql.change_report(LOCAL / "base", LOCAL / "head", schema=SCHEMA),
+        ["change-report", LOCAL / "base", LOCAL / "head", "--schema", SCHEMA],
+    ),
+    ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
+    (
+        "mcp-call",
+        lambda: kumosql.mcp_call(DATAFORM, "list_tables"),
+        ["mcp", "call", DATAFORM, "list_tables"],
+    ),
+    (
+        "mcp-call-arguments",
+        lambda: kumosql.mcp_call(
+            DATAFORM, "describe_table", {"table": "summary", "max_bytes": 1000}, schema=SCHEMA
+        ),
+        [
+            "mcp", "call", DATAFORM, "describe_table", "--arguments", LOCAL / "describe.json",
+            "--schema", SCHEMA,
+        ],
+    ),
+    (
         "containment-contained",
         lambda: kumosql.containment(PROFILES, "sales.region_code", "regions.code"),
         ["containment", PROFILES, "sales.region_code", "regions.code"],
@@ -215,6 +307,49 @@ def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -
 # ---------------------------------------------------------------------------- errors
 
 ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    ("bad-contracts", "bad_input", lambda: kumosql.checks(SCHEMA), ["checks", SCHEMA]),
+    (
+        "prove-missing",
+        "not_found",
+        lambda: kumosql.prove(GROUPED, GROUPED, contracts=PROOFS / "missing.json"),
+        ["prove", GROUPED, GROUPED, "--contracts", PROOFS / "missing.json"],
+    ),
+    (
+        "wrong-asset-kind",
+        "bad_input",
+        lambda: kumosql.scan_notebook(LOCAL / "sales.twb"),
+        ["assets", "notebook", LOCAL / "sales.twb"],
+    ),
+    (
+        "missing-snapshot",
+        "not_found",
+        lambda: kumosql.change_report(DATAFORM, LOCAL / "missing"),
+        ["change-report", DATAFORM, LOCAL / "missing"],
+    ),
+    (
+        "unsupported-tool",
+        "bad_arguments",
+        lambda: kumosql.mcp_call(DATAFORM, "profile_table"),
+        ["mcp", "call", DATAFORM, "profile_table"],
+    ),
+    (
+        "unsupported-arguments",
+        "bad_arguments",
+        lambda: kumosql.mcp_call(DATAFORM, "list_tables", {"run": True}),
+        ["mcp", "call", DATAFORM, "list_tables", "--arguments", LOCAL / "unsafe.json"],
+    ),
+    (
+        "lineage-invalid-graph",
+        "bad_input",
+        lambda: kumosql.lineage(compiled_graph=HISTORY),
+        ["lineage", "--compiled-graph", HISTORY],
+    ),
+    (
+        "lineage-invalid-jobs",
+        "bad_input",
+        lambda: kumosql.lineage(compiled_graph=GRAPH, jobs=BAD_JOBS),
+        ["lineage", "--compiled-graph", GRAPH, "--jobs", BAD_JOBS],
+    ),
     (
         "missing-project",
         "not_found",
@@ -291,6 +426,107 @@ def test_errors_match_the_binary_error_document(
     assert (caught.value.kind, caught.value.message) == (expected["kind"], expected["message"])
 
 
+def test_packaged_tableau_custom_sql(kumosql_bin: Path, tmp_path: Path) -> None:
+    package = tmp_path / "bundle.twbx"
+    workbook = (LOCAL / "sales.twb").read_text(encoding="utf-8").replace(
+        '<relation type="table" name="orders" table="[demo.sales].[orders]" />',
+        '<relation type="text" name="regions">SELECT * FROM demo.sales.regions</relation>',
+    )
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("sales.twb", workbook)
+    document = kumosql.scan_tableau(package)
+    assert document["references"][0]["table"] == "demo.sales.regions"
+    assert document["references"][0]["origin"] == "parsed"
+    run = run_cli(kumosql_bin, ["assets", "tableau", package])
+    assert run.returncode == 0
+    assert_same_document(document, run.stdout)
+    assert list(tmp_path.iterdir()) == [package]
+
+
+def test_asset_folders_skip_linked_files(tmp_path: Path) -> None:
+    link = tmp_path / "linked.ipynb"
+    try:
+        link.symlink_to(LOCAL / "sales.ipynb")
+    except OSError:
+        pytest.skip("creating symlinks is unavailable")
+    assert kumosql.scan_notebook(tmp_path)["files"] == 0
+    explicit = kumosql.scan_notebook(link)
+    assert explicit["references"][0]["file"] == "sales.ipynb"
+
+
+def test_local_reports_leave_inputs_and_home_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = shutil.copytree(LOCAL, tmp_path / "inputs")
+    monkeypatch.setenv("KUMOSQL_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
+    kumosql.scan_tableau(folder)
+    kumosql.scan_notebook(folder / "sales.ipynb")
+    kumosql.change_report(folder / "base", folder / "head")
+    kumosql.mcp_tools()
+    kumosql.mcp_call(folder / "head", "describe_table", {"table": "summary"})
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.mcp_call(folder / "head", "describe_table", {"table": "unused_private_text"})
+    assert caught.value.kind == "bad_arguments"
+    assert "unused_private_text" not in caught.value.message
+    assert snapshot() == before
+
+
+def test_saved_facts_supply_proofs_and_assertions(tmp_path: Path) -> None:
+    report = kumosql.facts(PROOFS / "project")
+    path = tmp_path / "facts.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    checks = kumosql.checks(path)["checks"]
+    assert [c["fact"] for c in checks] == [f["id"] for f in report["mined"]]
+    assert all(c["dataform_assertion"]["status"] == "generated" for c in checks)
+    assert any("demo.mart.orders" in c["dataform_assertion"]["source"] for c in checks)
+    left = "SELECT DISTINCT id FROM `demo.mart.orders`"
+    right = "SELECT id FROM `demo.mart.orders`"
+    proof = kumosql.prove(left, right, contracts=path)
+    assert proof["status"] == "proven"
+    assert proof["contract_assumptions"] and proof["excluded_contracts"]
+    assert {c["fact"] for c in checks if c["disabled"]}.isdisjoint(proof["applied_facts"])
+    assert set(tmp_path.iterdir()) == {path}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"origin": "hypothesis"},
+        {"observations": [{"result": "failed", "observed_at": 100}]},
+        {"expires_at": 200},
+    ],
+)
+def test_untrusted_contracts_cannot_prove_grouping(tmp_path: Path, claim: dict[str, Any]) -> None:
+    manifest = json.loads(FD.read_text(encoding="utf-8"))
+    manifest["contracts"][0].update(claim)
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    proof = kumosql.prove(GROUPED, REPRESENTATIVE, contracts=path)
+    assert proof["status"] != "proven"
+    assert not proof["applied_facts"] and proof["excluded_contracts"]
+
+
+def test_query_diagnostics_do_not_repeat_input() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as error:
+        kumosql.prove("SELECT 'private_literal", GROUPED, contracts=FD)
+    assert error.value.kind == "bad_input"
+    assert "private_literal" not in str(error.value)
+
+
+def test_lineage_keeps_query_and_file_inputs_separate() -> None:
+    for kwargs in ({"compiled_graph": GRAPH}, {"jobs": HISTORY}, {"schema": SCHEMA}):
+        with pytest.raises(kumosql.KumoSQLError) as caught:
+            kumosql.lineage("SELECT 'private'", **kwargs)
+        assert caught.value.kind == "bad_arguments"
+        assert "private" not in caught.value.message
+
+
 def test_resolve_fields_needs_a_path() -> None:
     with pytest.raises(kumosql.KumoSQLError) as caught:
         kumosql.resolve_fields(MALLOY, "orders", [])
@@ -353,6 +589,32 @@ def test_paths_accept_any_path_like() -> None:
     assert kumosql.read_malloy(Where(MALLOY)) == kumosql.read_malloy(MALLOY)
 
 
+def test_inline_queries_without_a_project() -> None:
+    assert kumosql.format_sql("select 1")["sql"].strip() == "SELECT 1"
+    assert '${ref("items")}' in kumosql.format_sql(MODEL)["sql"]
+    assert "1 = 1" not in kumosql.rewrite(MODEL, ["remove_trivial_predicates"])["sql"]
+    assert kumosql.check(TIED)["ties"]["findings"][0]["function"] == "ROW_NUMBER"
+    assert kumosql.lineage(MODEL)["tables"] == ["items"]
+    assert kumosql.prove("SELECT 1 + 2 AS n", "SELECT 3 AS n")["status"] == "proven"
+    assert kumosql.query_containment(MODEL, "SELECT id FROM items")["status"] == "contained"
+
+
+@pytest.mark.parametrize("compare", [kumosql.prove, kumosql.query_containment])
+def test_same_tie_breaking_is_explicit(compare: Callable[..., dict[str, Any]]) -> None:
+    assert compare(TIED, TIED)["status"] == "unknown"
+    result = compare(TIED, TIED, same_tie_breaking=True)
+    assert result["status"] in ("proven", "contained")
+    assert any("same way" in note and "window" in note for note in result["assumptions"])
+
+
+@pytest.mark.parametrize("call", [kumosql.format_sql, kumosql.rewrite, kumosql.check, kumosql.lineage])
+def test_invalid_inline_input_is_private(call: Callable[[str], dict[str, Any]]) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        call("SELECT 'synthetic_private_marker")
+    assert caught.value.kind == "bad_input"
+    assert "synthetic_private_marker" not in str(caught.value)
+
+
 def test_json_schema_returns_dicts() -> None:
     assert kumosql.COMMANDS == (
         "actions",
@@ -361,6 +623,18 @@ def test_json_schema_returns_dicts() -> None:
         "transforms",
         "serve",
         "containment",
+        "format",
+        "rewrite",
+        "prove",
+        "check",
+        "lineage",
+        "query-containment",
+        "assets",
+        "change-report",
+        "mcp-tools",
+        "mcp-call",
+        "facts",
+        "checks",
         "error",
     )
     for command in kumosql.COMMANDS:
@@ -383,6 +657,81 @@ def test_calls_run_from_several_threads() -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: kumosql.transforms(DATAFORM, schema=SCHEMA), range(8)))
     assert all(ordered(r) == ordered(expected) for r in results)
+
+
+def test_inline_schema_sources() -> None:
+    ddl = FIXTURES / "orders.sql"
+    assert kumosql.transforms(DATAFORM, schema_text=ddl.read_text()) == kumosql.transforms(
+        DATAFORM, schema=ddl
+    )
+    args = (MALLOY, "orders", ["customer.address.city"])
+    expected = kumosql.resolve_fields(*args, schema=SCHEMA)
+    assert expected["results"][0]["status"] == "ok"
+    assert kumosql.resolve_fields(*args, schema=json.loads(SCHEMA.read_text())) == expected
+    assert kumosql.resolve_fields(*args, schema_text=SCHEMA.read_text()) == expected
+    assert kumosql.resolve_fields(*args)["results"][0]["status"] != "ok"
+
+
+def test_inline_schema_errors() -> None:
+    for schema in [SCHEMA, {}]:
+        with pytest.raises(kumosql.KumoSQLError) as exc:
+            kumosql.load_actions(DATAFORM, schema=schema, schema_text="private_marker")
+        assert exc.value.kind == "bad_arguments"
+        assert "private_marker" not in str(exc.value)
+    for text in ["", "{}", "CREATE TABLE private_marker ("]:
+        with pytest.raises(kumosql.KumoSQLError) as exc:
+            kumosql.containment_values([], [], schema_text=text)
+        assert exc.value.kind == "bad_schema_file"
+        assert "private_marker" not in str(exc.value)
+
+
+def test_containment_in_memory_profiles() -> None:
+    a, b = "sales.region_code", "regions.code"
+    text = PROFILES.read_text(encoding="utf-8")
+    profiles = json.loads(text)
+    expected = kumosql.containment(PROFILES, a, b)
+    assert kumosql.containment_json(text, a, b) == expected
+    assert kumosql.containment(profiles, a, b) == expected
+    assert kumosql.containment(profiles["profiles"], a, b) == expected
+    assert kumosql.containment(profiles["profiles"][0], a, a)["status"] == "contained"
+
+    profiles["profiles"][0]["version"] = "private_marker"
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.containment(profiles, a, b)
+    assert exc.value.kind == "bad_input"
+    assert "private_marker" not in str(exc.value)
+
+
+def test_containment_values() -> None:
+    compare = kumosql.containment_values
+    assert compare({"EU"}, {"EU", "US"}, a_complete=True, b_complete=True)["status"] == "contained"
+    assert compare(["EU"], ["EU"])["status"] == "unknown"
+    assert compare([1], ["1"], a_complete=True, b_complete=True)["comparison"] == "none"
+    missing = compare(["FR", None], ["EU"], a_nulls=2, b_complete=True)
+    assert missing["status"] == "not_contained"
+    assert missing["missing_examples"] == ["FR"]
+    assert missing["nulls_in_a"] == 3
+
+
+def test_containment_values_cli_parity(kumosql_bin: Path) -> None:
+    data = {"a_values": [1, None], "b_values": [1.0], "a_complete": True, "a_nulls": 3}
+    out = subprocess.run(
+        [str(kumosql_bin), "containment", "--values"],
+        input=json.dumps(data).encode(),
+        capture_output=True,
+        check=True,
+    )
+    assert_same_document(kumosql.containment_values(**data), out.stdout)
+
+
+@pytest.mark.parametrize(
+    "bad", [object(), float("nan"), "x" * (8 * 1024 * 1024)], ids=["object", "nan", "size"]
+)
+def test_containment_values_bad_input(bad: Any) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.containment_values(["private_marker", bad], [])
+    assert exc.value.kind == "bad_input"
+    assert "private_marker" not in str(exc.value)
 
 
 # ---------------------------------------------------------------------------- versions

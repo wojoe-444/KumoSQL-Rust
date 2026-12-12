@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use kumosql_sql::js::{module_exports, JsValue};
 use kumosql_sql::sqlx::{
-    mask_sqlx, parse_sqlx_config, split_sqlx_sections, SqlxConfig, SqlxDependency, SqlxSectionKind,
+    mask_sqlx, parse_sqlx_config, split_sqlx_sections, sql_comment_spans, SqlxConfig,
+    SqlxDependency, SqlxSectionKind,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -318,7 +319,8 @@ struct Asset {
     scope: AssertionScope,
 }
 
-struct Project<'a> {
+#[derive(Default)]
+struct Project {
     settings: ProjectSettings,
     include_modules: BTreeSet<String>,
     diagnostics: Vec<PipelineDiagnostic>,
@@ -332,8 +334,9 @@ struct Project<'a> {
     ddl_schema: SourceSchema,
     computed_identities: bool,
     incomplete_js: bool,
-    reads_output: Vec<(String, Target)>,
-    _files: std::marker::PhantomData<&'a ()>,
+    /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
+    /// Config dependencies only order execution, so they are not here.
+    reads_output: Vec<(String, Target, &'static str)>,
 }
 
 fn placeholder_re() -> Regex {
@@ -341,7 +344,7 @@ fn placeholder_re() -> Regex {
         .expect("valid regex")
 }
 
-impl Project<'_> {
+impl Project {
     fn diag(&mut self, model: impl Into<String>, code: &str, message: impl Into<String>) {
         self.diagnostics
             .push(PipelineDiagnostic::new(model, code, message));
@@ -379,11 +382,59 @@ impl Project<'_> {
         }
     }
 
+    fn read_ddl(&mut self, path: &str, text: &str) -> bool {
+        let Some(ddl_tables) = parse_pure_ddl_statements(text) else {
+            return false;
+        };
+        for ct in ddl_tables {
+            let target = Target::from_key(&ct.name.dotted());
+            let key = target.key();
+            if key.is_empty() {
+                continue;
+            }
+            self.add_known(&target.name, target.clone());
+            self.source_paths
+                .insert(key.clone(), path.replace('\\', "/"));
+            let cols: IndexMap<String, String> = ct
+                .columns
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.value.clone(),
+                        kumosql_sql::printer::data_type_to_sql(&c.data_type),
+                    )
+                })
+                .collect();
+            self.ddl_schema.insert(key.clone(), cols);
+            let (unique_keys, _) = crate::schema_file::extract_ddl_constraints(&ct);
+            if !unique_keys.is_empty() {
+                self.source_keys.insert(key, unique_keys);
+            }
+        }
+
+        true
+    }
+
+    fn sqlx_asset(&mut self, path: &str, fallback: Target, text: &str) -> Option<Asset> {
+        match read_sqlx(text) {
+            Err(message) => {
+                self.diag(path, "sqlx_parse_error", message);
+                None
+            }
+            Ok((config, sections, problem)) => {
+                if let Some(problem) = problem {
+                    self.diag(path, "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
+                }
+                self.first_step(path, fallback, config, sections, text, "")
+            }
+        }
+    }
+
     /// The first pass of one action: its kind and target. A declaration becomes a source.
     fn first_step(
         &mut self,
         relative: &str,
-        stem: &str,
+        fallback: Target,
         config: SqlxConfig,
         sections: SectionTexts,
         raw: &str,
@@ -449,11 +500,21 @@ impl Project<'_> {
             self.settings.default_dataset.clone()
         };
         let logical = Target::new(
-            identity["database"]
+            identity["database"].clone().unwrap_or_else(|| {
+                if fallback.database.is_empty() {
+                    self.settings.default_project.clone()
+                } else {
+                    fallback.database
+                }
+            }),
+            identity["schema"]
                 .clone()
-                .unwrap_or_else(|| self.settings.default_project.clone()),
-            identity["schema"].clone().unwrap_or(dataset),
-            identity["name"].clone().unwrap_or_else(|| stem.to_string()),
+                .unwrap_or(if fallback.schema.is_empty() {
+                    dataset
+                } else {
+                    fallback.schema
+                }),
+            identity["name"].clone().unwrap_or(fallback.name),
         );
         let declaration = kind == ModelKind::Declaration;
         let target = if declaration {
@@ -551,46 +612,64 @@ impl Project<'_> {
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
         let mut declared_dependencies: Vec<Target> = Vec::new();
-        let note_refs = |refs: &[Target],
-                         problems_in: &[(String, String)],
-                         deps: &mut Vec<Target>,
-                         problems: &mut Vec<(String, String)>| {
-            for r in refs {
-                if !deps.contains(r) {
-                    deps.push(r.clone());
+        // ref() and resolve() read a table's output. A config dependency only orders execution.
+        let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
+        let mut render_variants = |text: &str, allow_incremental: bool| {
+            let full = render(text, &resolver, &asset.target, false);
+            let incremental = (allow_incremental && full.has_incremental)
+                .then(|| render(text, &resolver, &asset.target, true));
+            for rendered in std::iter::once(&full).chain(&incremental) {
+                for target in &rendered.refs {
+                    if !dependencies.contains(target) {
+                        dependencies.push(target.clone());
+                    }
+                }
+                let reads = rendered
+                    .refs
+                    .iter()
+                    .map(|t| (t, "ref"))
+                    .chain(rendered.resolved.iter().map(|t| (t, "resolve")));
+                for (target, function) in reads {
+                    if !output_reads.iter().any(|(t, _)| t == target) {
+                        output_reads.push((target.clone(), function));
+                    }
+                }
+                for problem in &rendered.problems {
+                    if !problems.contains(problem) {
+                        problems.push(problem.clone());
+                    }
                 }
             }
-            for p in problems_in {
-                if !problems.contains(p) {
-                    problems.push(p.clone());
-                }
-            }
+            (full, incremental)
         };
-        let full = render(&asset.body, &resolver, &asset.target, false);
-        note_refs(&full.refs, &full.problems, &mut dependencies, &mut problems);
-        let incremental = full
-            .has_incremental
-            .then(|| render(&asset.body, &resolver, &asset.target, true));
-        if let Some(inc) = &incremental {
-            note_refs(&inc.refs, &inc.problems, &mut dependencies, &mut problems);
-        }
-        let operations_of = |texts: &[String],
-                             deps: &mut Vec<Target>,
-                             problems: &mut Vec<(String, String)>|
-         -> Vec<String> {
-            let mut out = Vec::new();
+        let (full, incremental) = render_variants(&asset.body, true);
+        // Each operation can have its own condition even when the query has none.
+        let mut operations_of = |texts: &[String]| {
+            let mut full_ops = Vec::new();
+            let mut incremental_ops = None;
             for text in texts {
-                let rendered = render(text, &resolver, &asset.target, false);
-                note_refs(&rendered.refs, &rendered.problems, deps, problems);
-                let (masked, _, _) = mask(&rendered.sql);
+                let (full, inc) = render_variants(text, asset.kind == ModelKind::Incremental);
+                let (masked, _, _) = mask(&full.sql);
+                if let Some(inc) = inc {
+                    let ops = incremental_ops.get_or_insert_with(|| full_ops.clone());
+                    let (sql, _, _) = mask(&inc.sql);
+                    if !sql.trim().is_empty() {
+                        ops.push(sql);
+                    }
+                } else if let Some(ops) = &mut incremental_ops {
+                    if !masked.trim().is_empty() {
+                        ops.push(masked.clone());
+                    }
+                }
                 if !masked.trim().is_empty() {
-                    out.push(masked);
+                    full_ops.push(masked);
                 }
             }
-            out
+            let incremental_ops = incremental_ops.filter(|ops| *ops != full_ops);
+            (full_ops, incremental_ops)
         };
-        let pre = operations_of(&asset.pre, &mut dependencies, &mut problems);
-        let post = operations_of(&asset.post, &mut dependencies, &mut problems);
+        let (pre, incremental_pre) = operations_of(&asset.pre);
+        let (post, incremental_post) = operations_of(&asset.post);
         for dependency in &asset.config.dependencies {
             let found = match dependency {
                 SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
@@ -641,17 +720,19 @@ impl Project<'_> {
         for (code, message) in problems {
             self.diag(key.clone(), &code, message);
         }
-        for dependency in &dependencies {
-            self.reads_output.push((key.clone(), dependency.clone()));
+        for (target, function) in output_reads {
+            self.reads_output.push((key.clone(), target, function));
         }
-        let mut body = full.sql;
-        if asset.kind == ModelKind::Operations {
-            let separator = Regex::new(r"(?m)^[ \t]*---[ \t]*\r?$").expect("valid regex");
-            body = separator.replace_all(&body, ";").into_owned();
-        }
-        let (sql, masked, tokens) = mask(&body);
+        let mask_body = |body: &str| {
+            if asset.kind == ModelKind::Operations && body.contains("---") {
+                mask(&replace_operation_separators(body))
+            } else {
+                mask(body)
+            }
+        };
+        let (sql, masked, tokens) = mask_body(&full.sql);
         let incremental_query = incremental.as_ref().and_then(|inc| {
-            let (text, _, _) = mask(&inc.sql);
+            let (text, _, _) = mask_body(&inc.sql);
             (text.trim() != sql.trim()).then_some(text)
         });
         let config = &asset.config;
@@ -690,6 +771,8 @@ impl Project<'_> {
         model.dependencies = dependencies;
         model.pre_operations = pre;
         model.post_operations = post;
+        model.incremental_pre_operations = incremental_pre;
+        model.incremental_post_operations = incremental_post;
         model.incremental_conditions = incremental
             .map(|i| i.incremental_conditions)
             .unwrap_or_default();
@@ -732,6 +815,11 @@ impl Project<'_> {
         model.columns_doc = columns_doc;
         model.config_reads = config_reads;
         model.config_reads_unread = config_reads_unread;
+        self.insert_model(model);
+    }
+
+    fn insert_model(&mut self, model: Model) {
+        let key = model.key();
         if let Some(previous) = self.models.get(&key) {
             let earlier = previous.path.clone().unwrap_or_else(|| key.clone());
             self.diag(
@@ -742,6 +830,26 @@ impl Project<'_> {
         }
         self.models.insert(key, model);
     }
+}
+
+/// A standalone `---` is a SQL line comment. Only consider whole comment spans so
+/// matching lines inside literals and block comments stay intact.
+fn replace_operation_separators(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut cursor = 0;
+    for (start, end) in sql_comment_spans(sql) {
+        if sql[start..end].trim_end_matches([' ', '\t']) != "---" {
+            continue;
+        }
+        let prefix = sql[cursor..start].trim_end_matches([' ', '\t']);
+        if prefix.ends_with('\n') || (cursor == 0 && prefix.is_empty()) {
+            out.push_str(prefix);
+            out.push(';');
+            cursor = end;
+        }
+    }
+    out.push_str(&sql[cursor..]);
+    out
 }
 
 /// `(masked sql, originals, sentinels)`: comment templates defused, the rest masked.
@@ -825,8 +933,8 @@ fn config_column_reads(config: &SqlxConfig) -> (Vec<String>, Vec<String>) {
 }
 
 #[derive(Default)]
-struct SectionTexts {
-    body: String,
+pub(crate) struct SectionTexts {
+    pub(crate) body: String,
     pre: Vec<String>,
     post: Vec<String>,
     /// Byte offset of the config block in the file, when the file is `.sqlx` source.
@@ -850,7 +958,7 @@ fn regex_config(text: &str) -> SqlxConfig {
     config
 }
 
-fn read_sqlx(
+pub(crate) fn read_sqlx(
     text: &str,
 ) -> std::result::Result<(SqlxConfig, SectionTexts, Option<String>), String> {
     let sections = split_sqlx_sections(text).map_err(|e| e.to_string())?;
@@ -957,21 +1065,8 @@ fn build(
     options: &LoadOptions,
 ) -> Pipeline {
     let mut project = Project {
-        settings: ProjectSettings::default(),
-        include_modules: BTreeSet::new(),
         diagnostics,
-        models: BTreeMap::new(),
-        sources: BTreeMap::new(),
-        known: HashMap::new(),
-        renamed: HashMap::new(),
-        book: ColumnBook::default(),
-        source_keys: BTreeMap::new(),
-        source_paths: BTreeMap::new(),
-        ddl_schema: SourceSchema::new(),
-        computed_identities: false,
-        incomplete_js: false,
-        reads_output: Vec::new(),
-        _files: std::marker::PhantomData,
+        ..Project::default()
     };
     // settings
     let yaml = files
@@ -1104,33 +1199,7 @@ fn build(
             .map_or(file_name, |(s, _)| s)
             .to_string();
         if l.ends_with(".sql") && !block.is_match(text) {
-            if let Some(ddl_tables) = parse_pure_ddl_statements(text) {
-                for ct in ddl_tables {
-                    let target = Target::from_key(&ct.name.dotted());
-                    let key = target.key();
-                    if key.is_empty() {
-                        continue;
-                    }
-                    project.add_known(&target.name, target.clone());
-                    project
-                        .source_paths
-                        .insert(key.clone(), path.replace('\\', "/"));
-                    let cols: IndexMap<String, String> = ct
-                        .columns
-                        .iter()
-                        .map(|c| {
-                            (
-                                c.name.value.clone(),
-                                kumosql_sql::printer::data_type_to_sql(&c.data_type),
-                            )
-                        })
-                        .collect();
-                    project.ddl_schema.insert(key.clone(), cols);
-                    let (unique_keys, _) = crate::schema_file::extract_ddl_constraints(&ct);
-                    if !unique_keys.is_empty() {
-                        project.source_keys.insert(key, unique_keys);
-                    }
-                }
+            if project.read_ddl(path, text) {
                 continue;
             }
             let mut model = Model::new(
@@ -1145,29 +1214,11 @@ fn build(
             model.masked_expressions = masked;
             model.masked_tokens = tokens;
             project.add_known(&stem, model.target.clone());
-            if let Some(previous) = project.models.get(&model.key()) {
-                let earlier = previous.path.clone().unwrap_or_default();
-                project.diag(
-                    path.clone(),
-                    "duplicate_model",
-                    format!(
-                        "defines the same table as {earlier}; the earlier definition was replaced"
-                    ),
-                );
-            }
-            project.models.insert(model.key(), model);
+            project.insert_model(model);
             continue;
         }
-        match read_sqlx(text) {
-            Err(message) => project.diag(path.clone(), "sqlx_parse_error", message),
-            Ok((config, sections, problem)) => {
-                if let Some(problem) = problem {
-                    project.diag(path.clone(), "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
-                }
-                if let Some(asset) = project.first_step(path, &stem, config, sections, text, "") {
-                    pending.push(asset);
-                }
-            }
+        if let Some(asset) = project.sqlx_asset(path, Target::new("", "", stem), text) {
+            pending.push(asset);
         }
     }
     for (path, action) in &js_assets {
@@ -1181,22 +1232,68 @@ fn build(
             config_unreadable: false,
         };
         let label = format!("columns config in {path}");
-        if let Some(asset) =
-            project.first_step(path, &action.name, config, sections, &action.query, &label)
-        {
+        if let Some(asset) = project.first_step(
+            path,
+            Target::new("", "", &action.name),
+            config,
+            sections,
+            &action.query,
+            &label,
+        ) {
             pending.push(asset);
         }
     }
-    // second pass: resolve and build
     for asset in pending {
         project.second_step(asset);
     }
+    finish(project, options)
+}
+
+/// Use table keys directly. There are no file names, settings or project discovery rules.
+pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) -> Pipeline {
+    enum Input<'a> {
+        Sql(Target, &'a str),
+        Sqlx(Box<Asset>),
+    }
+    let mut project = Project::default();
+    let mut pending = Vec::new();
+    for (name, text) in inputs {
+        let name = name.as_ref();
+        let text = text.as_ref();
+        let target = Target::from_key(name);
+        if crate::lineage_input::is_sqlx(text) {
+            if let Some(asset) = project.sqlx_asset(name, target, text) {
+                pending.push(Input::Sqlx(Box::new(asset)));
+            }
+        } else if !project.read_ddl(name, text) {
+            project.add_known(&target.name, target.clone());
+            pending.push(Input::Sql(target, text));
+        }
+    }
+    // Preserve input order for duplicate diagnostics even when the two formats are mixed.
+    for input in pending {
+        match input {
+            Input::Sql(target, text) => {
+                project.insert_model(Model::new(target, ModelKind::Sql, text))
+            }
+            Input::Sqlx(asset) => project.second_step(*asset),
+        }
+    }
+    let mut pipeline = finish(project, &LoadOptions::default());
+    pipeline.source_paths.clear();
+    for model in pipeline.models.values_mut() {
+        model.path = None;
+    }
+    pipeline
+}
+
+fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
     let reads = std::mem::take(&mut project.reads_output);
-    for (reader, target) in reads {
+    for (reader, target, function) in reads {
         if let Some(operation) = project.models.get(&target.key()) {
             if operation.kind == ModelKind::Operations && !operation.has_output {
                 let message = format!(
-                    "ref() names the operations action {:?}, which has no output (hasOutput), so Dataform rejects the project",
+                    "{function}() names the operations action {:?}, which has no output (hasOutput), so Dataform rejects the project",
                     target.name
                 );
                 project.diag(reader, "ref_to_operation_without_output", message);
@@ -2058,6 +2155,60 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn operation_separators_preserve_multiline_literals_and_comments() {
+        for (nl, separator) in [("\n", "---"), ("\r\n", " \t--- \t")] {
+            for quote in ["'''", "\"\"\""] {
+                let first = format!("SELECT {quote}a{nl}---{nl}b{quote} AS msg");
+                let second = format!("/* note{nl}---{nl}*/{nl}SELECT 2 ---");
+                let source =
+                    format!("config {{type:'operations'}}{nl}{first}{nl}{separator}{nl}{second}");
+                let project = load_from_files(
+                    &files(&[
+                        (
+                            "workflow_settings.yaml",
+                            "defaultProject: p\ndefaultDataset: d\ndefaultLocation: US\n",
+                        ),
+                        ("definitions/report.sqlx", &source),
+                    ]),
+                    None,
+                )
+                .unwrap();
+                let sql = &project.models["p.d.report"].sql;
+                assert_eq!(sql, &format!("{nl}{first}{nl};{nl}{second}"));
+                assert_eq!(kumosql_sql::parse_statements(sql).unwrap().len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn operation_separators_apply_to_each_rendered_body() {
+        let project = load_from_files(
+            &files(&[(
+                "definitions/report.sqlx",
+                r#"config {type:'operations'}
+SELECT '''a
+---
+b''' AS msg
+---
+SELECT ${when(incremental(), "2", "1")}"#,
+            )]),
+            None,
+        )
+        .unwrap();
+        let model = project.models.values().next().unwrap();
+        for (sql, value) in [
+            (&model.sql, 1),
+            (model.incremental_query.as_ref().unwrap(), 2),
+        ] {
+            assert_eq!(
+                sql.trim(),
+                format!("SELECT '''a\n---\nb''' AS msg\n;\nSELECT {value}")
+            );
+            assert_eq!(kumosql_sql::parse_statements(sql).unwrap().len(), 2);
+        }
     }
 
     #[test]

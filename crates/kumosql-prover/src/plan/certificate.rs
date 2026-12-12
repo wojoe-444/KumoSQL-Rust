@@ -126,7 +126,14 @@ fn prepare(
     if !options.ignore_row_order || options.extended_syntax || options.same_tie_breaking {
         return Err(Unsupported);
     }
-    let parse = |sql: &str| {
+    if before.len() > 8192 || after.len() > 8192 {
+        return Err(Unsupported);
+    }
+    let (l, r) = crate::sqlx::Input::pair(before, after).map_err(|_| Unsupported)?;
+    let schema = options.schema.as_ref().ok_or(Unsupported)?;
+    let parse = |input: &crate::sqlx::Input| {
+        let sql = input.concrete(|t| schema.tables.contains_key(t)).ok()?;
+        let sql = sql.as_ref();
         if sql.len() > 8192
             || !sql.is_ascii()
             || sql.contains('\\')
@@ -137,12 +144,11 @@ fn prepare(
         parse_query(sql).ok()
     };
     let mut pair = Pair {
-        before: parse(before).ok_or(Unsupported)?,
-        after: parse(after).ok_or(Unsupported)?,
+        before: parse(&l).ok_or(Unsupported)?,
+        after: parse(&r).ok_or(Unsupported)?,
         catalog: Catalog::default(),
         compare_names: options.compare_names,
     };
-    let schema = options.schema.as_ref().ok_or(Unsupported)?;
     let mut layouts = BTreeMap::new();
     for query in [&pair.before, &pair.after] {
         resolve(query, schema, &mut pair.catalog, &mut layouts).ok_or(Unsupported)?;

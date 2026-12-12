@@ -621,10 +621,11 @@ fn cast_type(data_type: &DataType) -> Option<String> {
 
 /// Re-emit a BigQuery query as one line of Calcite-compatible SQL, or say why it cannot be.
 pub fn translate_query(sql: &str, schema: &SqlSolverSchema) -> Result<String, TranslationError> {
-    if kumosql_sql::looks_like_sqlx(sql) {
-        return refuse("SQLX files are not translated for SQLSolver (give plain queries)");
-    }
-    let mut query = kumosql_sql::parse_query(sql).map_err(|e| TranslationError(e.to_string()))?;
+    let input = crate::sqlx::Input::new(sql).map_err(TranslationError)?;
+    let sql = input
+        .concrete(|t| schema.tables.contains_key(t))
+        .map_err(TranslationError)?;
+    let mut query = kumosql_sql::parse_query(&sql).map_err(|e| TranslationError(e.to_string()))?;
 
     let mut refusals = Refusals::default();
     walk_query(&query, &mut refusals);
@@ -1012,26 +1013,38 @@ pub fn prove_equivalent_with_backend(
             None,
         );
     }
+    let (left, right) = match crate::sqlx::Input::pair(left_sql, right_sql) {
+        Ok(pair) => pair,
+        Err(reason) => return SmtEquivalenceResult::unknown(reason),
+    };
+    if left.dynamic && backend == Backend::Sqlsolver {
+        return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
+    }
     let parse = |sql: &str, side: &str| {
         kumosql_sql::parse_query(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
     };
-    let (l, r) = match (parse(left_sql, "left"), parse(right_sql, "right")) {
+    let (l, r) = match (parse(&left.sql, "left"), parse(&right.sql, "right")) {
         (Ok(l), Ok(r)) => (l, r),
         (Err(e), _) | (_, Err(e)) => return SmtEquivalenceResult::unknown(e),
     };
     let prover_schema = schema.map(SqlSolverSchema::to_prover_schema);
+    let bound = prover_schema.as_ref().and_then(|s| left.schema(s));
     let options = SmtOptions {
-        schema: prover_schema.as_ref(),
+        schema: bound.as_ref().or(prover_schema.as_ref()),
         conditional: false,
         ..SmtOptions::default()
     };
+    if left.dynamic {
+        return crate::smt::dynamic_identity(&l, &r, &options);
+    }
     let first = if backend == Backend::Sqlsolver {
         if let Some(result) = crate::smt::external_input_refusal(&l, &r, options.schema) {
             return result;
         }
         None
     } else {
-        let (result, allow_fallback) = crate::smt::prove_queries_for_fallback(&l, &r, &options);
+        let (mut result, allow_fallback) = crate::smt::prove_queries_for_fallback(&l, &r, &options);
+        left.restore_smt(&mut result);
         if backend != Backend::Auto || !allow_fallback {
             return result;
         }
@@ -1165,7 +1178,6 @@ mod tests {
                 "SAFE.SUBSTR",
             ),
             ("SELECT id FROM proj.ds.orders |> WHERE id > 1", "pipe"),
-            ("config {\n type: \"view\"\n}\nSELECT 1", "SQLX"),
         ] {
             let err = translate_query(sql, &schema).unwrap_err().0;
             assert!(err.contains(why), "{sql}: {err}");

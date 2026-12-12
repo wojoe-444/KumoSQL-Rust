@@ -118,11 +118,13 @@ type Memo = Mutex<HashMap<&'static str, Arc<dyn Any + Send + Sync>>>;
 
 /// One loaded project and its cached analyses.
 pub struct Project {
+    pub(crate) draft_only: bool,
     pub pipeline: Pipeline,
     pub settings: Arc<Settings>,
     /// The inputs beyond [`Settings`] (job SQL, asset index, rules, results, data folder).
     pub inputs: Arc<Inputs>,
     saved: Saved,
+    pub(crate) load_saved_profiles_and_equivalences: bool,
     profiles: OnceLock<BTreeMap<String, TableProfile>>,
     roles: OnceLock<BTreeMap<String, TableRole>>,
     downstream: OnceLock<BTreeMap<String, BTreeSet<String>>>,
@@ -150,16 +152,33 @@ impl std::fmt::Debug for Project {
 }
 
 impl Project {
+    /// Per-call analysis context with no project files or saved table observations.
+    pub(crate) fn draft(settings: Arc<Settings>, inputs: Arc<Inputs>) -> Self {
+        let mut project = Self::new(Pipeline::default(), settings).with_inputs(inputs);
+        project.draft_only = true;
+        project
+    }
+
     pub fn new(pipeline: Pipeline, settings: Arc<Settings>) -> Self {
         Project::with_saved(pipeline, settings, Saved::default())
     }
 
+    /// Use only the pipeline for tools that normally supplement it with saved profiles
+    /// or crosswalks. Callers must still select tools that need no other external inputs.
+    pub fn without_saved_profiles_and_equivalences(pipeline: Pipeline) -> Self {
+        let mut project = Self::new(pipeline, Arc::new(Settings::default()));
+        project.load_saved_profiles_and_equivalences = false;
+        project
+    }
+
     pub fn with_saved(pipeline: Pipeline, settings: Arc<Settings>, saved: Saved) -> Self {
         Project {
+            draft_only: false,
             pipeline,
             settings,
             inputs: Arc::new(Inputs::default()),
             saved,
+            load_saved_profiles_and_equivalences: true,
             profiles: OnceLock::new(),
             roles: OnceLock::new(),
             downstream: OnceLock::new(),
@@ -779,6 +798,9 @@ impl Project {
 
     /// The saved profile rows and key observations, read again only when a file changed.
     fn saved_profiles(&self) -> (Arc<Vec<Value>>, Arc<Vec<KeyObservation>>) {
+        if !self.load_saved_profiles_and_equivalences {
+            return Default::default();
+        }
         let signature = self.profile_signature();
         let mut cached = match self.profile_rows.lock() {
             Ok(guard) => guard,
@@ -826,6 +848,9 @@ impl Project {
 
     /// Key measurements in the saved data profiles and join profiles.
     pub fn key_observations(&self) -> Arc<Vec<KeyObservation>> {
+        if self.draft_only {
+            return Arc::default();
+        }
         self.saved_profiles().1
     }
 

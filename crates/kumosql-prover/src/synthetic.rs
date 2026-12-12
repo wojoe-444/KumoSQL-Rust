@@ -121,6 +121,14 @@ fn pick(t: ColType, rng: &mut StdRng) -> Value {
         ColType::Date => Value::Date(
             days_from_civil(2024, 1, 1) as i32 + DAY_OFFSETS[rng.gen_range(0..DAY_OFFSETS.len())],
         ),
+        array => {
+            let element = array.element().expect("array type");
+            Value::Array(
+                (0..rng.gen_range(0..=3))
+                    .map(|_| pick(element, rng))
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -213,7 +221,11 @@ pub fn generate_synthetic_dataset_with(
                     cols.iter()
                         .map(|(c, _, t)| {
                             if !not_null.contains(c) && rng.gen_bool(opts.null_rate) {
-                                Value::Null
+                                if t.element().is_some() {
+                                    Value::Array(Vec::new())
+                                } else {
+                                    Value::Null
+                                }
                             } else {
                                 pick(*t, &mut rng)
                             }
@@ -436,6 +448,20 @@ pub fn check_result_equivalence_with_runner(
             Vec::new(),
         );
     }
+    let prepared = crate::sqlx::Input::pair(left, right).and_then(|(l, r)| {
+        let bind = |input: crate::sqlx::Input| {
+            input
+                .concrete(|t| schema.contains_key(t))
+                .map(|s| s.into_owned())
+        };
+        Ok((bind(l)?, bind(r)?))
+    });
+    let (left, right) = match prepared {
+        Ok(pair) => pair,
+        Err(reason) => {
+            return ResultEquivalence::new(ResultEquivalenceStatus::Inconclusive, reason, vec![])
+        }
+    };
     let mut checked = Vec::new();
     for &seed in seeds {
         let dataset = match generate_synthetic_dataset_with(
@@ -454,7 +480,7 @@ pub fn check_result_equivalence_with_runner(
             }
         };
         let mut outputs = Vec::new();
-        for (side, sql) in [("left", left), ("right", right)] {
+        for (side, sql) in [("left", &left), ("right", &right)] {
             let first = runner.run(sql, &dataset);
             let second = runner.run(sql, &dataset);
             match (first, second) {

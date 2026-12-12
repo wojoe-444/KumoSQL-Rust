@@ -1,0 +1,325 @@
+//! Offline adapters. Keep the index, snapshots and MCP project in memory for one request.
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+use kumosql_assets::asset_index::{ingest, AssetIndex};
+use kumosql_mcp::{Project, Tool};
+use kumosql_pipeline::SchemaFile;
+use kumosql_refactor::change_report::{build_change_report, ReportOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssetKind {
+    Tableau,
+    Notebook,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetReferences {
+    pub kind: AssetKind,
+    pub files: u64,
+    pub references: Vec<TableReference>,
+    pub unknown: Vec<ScanGap>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TableReference {
+    pub table: String,
+    pub relation: String,
+    pub file: String,
+    /// File and data source or one-based cell number.
+    pub actor: String,
+    pub origin: String,
+    pub confidence: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScanGap {
+    pub file: String,
+    pub what: String,
+}
+
+/// Scan a single workbook or notebook, or a folder of the selected kind.
+pub fn scan_assets(kind: AssetKind, path: &Path) -> Result<Envelope<AssetReferences>, CliError> {
+    let (suffixes, count): (&[&str], _) = match kind {
+        AssetKind::Tableau => (&["twb", "twbx"], "workbooks"),
+        AssetKind::Notebook => (&["ipynb"], "notebooks"),
+    };
+    if !path.is_dir() {
+        require_file(path, "asset")?;
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        if !suffixes
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        {
+            return Err(CliError::new(
+                ErrorKind::BadInput,
+                "unexpected file extension for this asset kind",
+            ));
+        }
+    }
+    let mut index = AssetIndex::in_memory();
+    // Resolve an explicitly named link before deriving relative file labels.
+    let paths = [kumosql_assets::fsutil::absolute(path)];
+    let summary = match kind {
+        AssetKind::Tableau => ingest::ingest_workbooks(&mut index, &paths),
+        AssetKind::Notebook => ingest::ingest_notebooks(&mut index, &paths, "", ""),
+    }
+    .map_err(|_| CliError::new(ErrorKind::NotReadable, "the assets could not be scanned"))?;
+
+    // The index also holds absolute paths, timestamps and raw parser errors. Keep
+    // only the stable reference fields and the location of each coverage gap.
+    let references = index
+        .data
+        .edges
+        .into_values()
+        .map(|edge| TableReference {
+            table: edge.asset,
+            relation: edge.relation,
+            file: edge.path,
+            actor: edge.actor,
+            origin: edge.origin,
+            confidence: edge.confidence,
+        })
+        .collect();
+    let unknown = index
+        .data
+        .gaps
+        .into_values()
+        .map(|gap| ScanGap {
+            file: gap.scope.trim_start_matches("file:").to_owned(),
+            what: gap.what,
+        })
+        .collect();
+    Ok(Envelope::new(
+        Command::Assets,
+        AssetReferences {
+            kind,
+            files: summary[count].as_u64().unwrap_or_default(),
+            references,
+            unknown,
+        },
+    ))
+}
+
+// Project the library report onto stable, structured evidence. Parser messages,
+// proof details and counterexamples can contain fragments of the input.
+#[derive(Debug, Serialize)]
+pub struct ChangeReport {
+    pub changes: Vec<ModelChange>,
+    pub diagnostics: Vec<SnapshotDiagnostic>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ModelChange {
+    pub model: String,
+    pub kind: String,
+    pub verification: Verification,
+    pub consumers: Value,
+    pub cost: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Verification {
+    pub label: String,
+    pub checks: Vec<Check>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Check {
+    pub kind: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SnapshotDiagnostic {
+    pub snapshot: String,
+    pub asset: String,
+    pub code: String,
+}
+
+/// Compare local Dataform folders. No Git operations or write paths are involved.
+pub fn change_report(
+    base: &Path,
+    head: &Path,
+    schema: Option<&Path>,
+) -> Result<Envelope<ChangeReport>, CliError> {
+    change_report_with_schema(base, head, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn change_report_with_schema(
+    base: &Path,
+    head: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ChangeReport>, CliError> {
+    let options = ReportOptions {
+        base_root: Some(base),
+        head_root: Some(head),
+        generated_at: Some(String::new()),
+        skip_overlaps: true,
+        ..Default::default()
+    };
+    let base = load_project(base, schema)?;
+    let head = load_project(head, schema)?;
+    let mut report = build_change_report(&base, &head, &options);
+    // Use diagnostic codes from both pipelines instead of the free-form messages.
+    let changes = serde_json::from_value(report["changes"].take())
+        .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
+    let mut diagnostics = Vec::new();
+    for (snapshot, pipeline) in [("base", &base), ("head", &head)] {
+        for diagnostic in pipeline.all_diagnostics() {
+            diagnostics.push(SnapshotDiagnostic {
+                snapshot: snapshot.to_owned(),
+                asset: diagnostic.model,
+                code: diagnostic.code,
+            });
+        }
+    }
+    Ok(Envelope::new(
+        Command::ChangeReport,
+        ChangeReport {
+            changes,
+            diagnostics,
+        },
+    ))
+}
+
+/// A tool's arguments can come from a caller-owned JSON string or an explicit file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ToolArguments {
+    #[default]
+    Empty,
+    File(PathBuf),
+    Json(String),
+}
+
+impl ToolArguments {
+    fn parse(&self) -> Result<Value, CliError> {
+        let value: Value = match self {
+            Self::Empty => return Ok(Value::Object(Default::default())),
+            Self::File(path) => {
+                require_file(path, "arguments file")?;
+                let bytes = std::fs::read(path).map_err(|_| {
+                    CliError::new(ErrorKind::NotReadable, "cannot read the arguments file")
+                })?;
+                serde_json::from_slice(&bytes)
+            }
+            Self::Json(text) => serde_json::from_str(text),
+        }
+        .map_err(|_| CliError::new(ErrorKind::BadInput, "invalid JSON in tool arguments"))?;
+        if !value.is_object() {
+            return Err(CliError::new(
+                ErrorKind::BadInput,
+                "tool arguments must be a JSON object",
+            ));
+        }
+        Ok(value)
+    }
+}
+
+// A closed list shared by discovery and calls. Even some closed-world server
+// tools accept file paths, start a subprocess or consult a local store.
+fn local_tools() -> impl Iterator<Item = Tool> {
+    kumosql_mcp::tools::all().into_iter().filter(|tool| {
+        !tool.open_world
+            && matches!(
+                tool.name,
+                "describe_table"
+                    | "trace_column"
+                    | "impact"
+                    | "find_existing"
+                    | "find_tables"
+                    | "list_tables"
+                    | "rows_filtered"
+            )
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpTools {
+    pub tools: Vec<Value>,
+}
+
+/// Discover exactly the tools available to [`mcp_call`], without loading a project.
+pub fn mcp_tools() -> Envelope<McpTools> {
+    let tools = local_tools().map(|tool| tool.definition()).collect();
+    Envelope::new(Command::McpTools, McpTools { tools })
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpCall {
+    pub tool: &'static str,
+    pub result: kumosql_mcp::J,
+}
+
+/// Check arguments and render a bounded answer without starting a server, opening
+/// its cache or installing its log handler. A tool error may quote private input.
+pub fn mcp_call(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: Option<&Path>,
+) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, || {
+        Ok(load_schema(schema)?.map(Cow::Owned))
+    })
+}
+
+pub(crate) fn mcp_call_with_schema(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, || {
+        Ok(schema.map(Cow::Borrowed))
+    })
+}
+
+/// Check the tool and its arguments before reading the project or a schema path.
+fn mcp_call_inner<'a>(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: impl FnOnce() -> Result<Option<Cow<'a, SchemaFile>>, CliError>,
+) -> Result<Envelope<McpCall>, CliError> {
+    let tool = local_tools().find(|t| t.name == name).ok_or_else(|| {
+        CliError::new(
+            ErrorKind::BadArguments,
+            "unsupported local tool (see kumosql mcp tools)",
+        )
+    })?;
+    let args = tool.check(Some(&arguments.parse()?)).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadArguments,
+            "invalid tool arguments (see the tool's inputSchema)",
+        )
+    })?;
+    let schema = schema()?;
+    let pipeline = load_project(project_dir, schema.as_deref())?;
+    let project = Project::without_saved_profiles_and_equivalences(pipeline);
+    let answer = (tool.run)(&project, &args).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadArguments,
+            "the tool could not resolve the request in this project",
+        )
+    })?;
+    let result = kumosql_mcp::render(&answer, args.max_bytes());
+    Ok(Envelope::new(
+        Command::McpCall,
+        McpCall {
+            tool: tool.name,
+            result,
+        },
+    ))
+}

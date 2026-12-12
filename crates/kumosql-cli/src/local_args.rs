@@ -1,0 +1,108 @@
+//! Argument parsing for the local asset, refactor and MCP adapters.
+
+use super::Common;
+use clap::{Args, Subcommand, ValueEnum};
+use kumosql_cli::{AssetKind, Request, ToolArguments};
+use std::path::PathBuf;
+
+#[derive(Debug, Subcommand)]
+pub enum Local {
+    /// Scan a Tableau workbook or Jupyter notebook, or a folder of them, for table references.
+    Assets {
+        #[arg(value_enum)]
+        kind: Kind,
+        path: PathBuf,
+        #[command(flatten)]
+        output: OutputFlags,
+    },
+    /// Compare two local Dataform snapshots without applying changes.
+    ChangeReport {
+        base: PathBuf,
+        head: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Discover or invoke a local, read-only MCP tool.
+    #[command(subcommand)]
+    Mcp(Mcp),
+}
+
+#[derive(Debug, ValueEnum, Clone)]
+pub enum Kind {
+    Tableau,
+    Notebook,
+}
+
+#[derive(Debug, Args)]
+pub struct OutputFlags {
+    /// Read local files only (the only mode).
+    #[arg(long)]
+    offline: bool,
+    /// Indent the JSON.
+    #[arg(long)]
+    pretty: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Mcp {
+    /// List the available tools and their argument schemas.
+    Tools {
+        #[command(flatten)]
+        output: OutputFlags,
+    },
+    /// Ask one tool about a local Dataform project.
+    Call {
+        project_dir: PathBuf,
+        tool: String,
+        /// Read arguments from a JSON object file (default: empty object).
+        #[arg(long, value_name = "FILE")]
+        arguments: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+impl Local {
+    /// The schema flags, for commands that take a table schema.
+    pub fn common_mut(&mut self) -> Option<&mut Common> {
+        match self {
+            Self::ChangeReport { common, .. } | Self::Mcp(Mcp::Call { common, .. }) => Some(common),
+            Self::Assets { .. } | Self::Mcp(Mcp::Tools { .. }) => None,
+        }
+    }
+
+    pub fn request(self) -> (Request, bool) {
+        match self {
+            Self::Assets { kind, path, output } => {
+                let kind = match kind {
+                    Kind::Tableau => AssetKind::Tableau,
+                    Kind::Notebook => AssetKind::Notebook,
+                };
+                (Request::Assets { kind, path }, output.pretty)
+            }
+            Self::ChangeReport { base, head, common } => (
+                Request::ChangeReport {
+                    base,
+                    head,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::Mcp(Mcp::Tools { output }) => (Request::McpTools, output.pretty),
+            Self::Mcp(Mcp::Call {
+                project_dir,
+                tool,
+                arguments,
+                common,
+            }) => (
+                Request::McpCall {
+                    project_dir,
+                    tool,
+                    arguments: arguments.map(ToolArguments::File).unwrap_or_default(),
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+        }
+    }
+}

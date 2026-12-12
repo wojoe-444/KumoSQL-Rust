@@ -10,7 +10,7 @@ use regex::Regex;
 
 use crate::ast::{walk_statement, Query, SetExpr, Statement, Visitor};
 use crate::error::{Result, SqlError};
-use crate::parser::parse_statements;
+use crate::parser::parse_statements_strict;
 
 /// The longest query (in characters) the read-only check accepts.
 pub const MAX_READONLY_QUERY_CHARS: usize = 20_000;
@@ -65,7 +65,7 @@ pub fn validate_readonly_query_with_max(sql: &str, max_chars: usize) -> Result<(
     if sql.trim().is_empty() || sql.chars().count() > max_chars {
         return Err(refuse());
     }
-    let statements = parse_statements(sql).map_err(|_| refuse())?;
+    let statements = parse_statements_strict(sql).map_err(|_| refuse())?;
     let [statement] = statements.as_slice() else {
         return Err(refuse());
     };
