@@ -8,6 +8,46 @@ fn comment_texts(sql: &str) -> Vec<String> {
 }
 
 #[test]
+fn inlining_keeps_the_projection_comment_out_of_join_inputs() {
+    let source = "WITH unused AS (\n  SELECT id, flag FROM `p.d.t0`\n),\n\
+        a AS (\n  SELECT id, flag FROM `p.d.t1`\n),\n\
+        b AS (\n  SELECT id, flag FROM a AS src\n),\n\
+        c AS (\n  SELECT\n    id,\n    flag,\n  FROM `p.d.t3`\n),\n\
+        d AS (\n  SELECT\n    x.id,\n    x.flag, -- note\n  FROM b AS x JOIN c AS y ON x.id = y.id\n)\n\
+        SELECT\n  id,\n  flag,\nFROM d";
+    for note in ["-- note", "# note", "/* note */"] {
+        let sql = source.replace("-- note", note);
+        let result = apply_rule("inline_single_use_ctes", &sql).unwrap();
+        assert!(result.rule_success && result.changes == 4, "{result:?}");
+        assert_eq!(comment_texts(&result.sql), [note]);
+        let (before, after) = result.sql.split_once(note).unwrap();
+        assert!(before.trim_end().ends_with("x.flag"), "{}", result.sql);
+        assert!(after.trim_start().starts_with("FROM ("), "{}", result.sql);
+    }
+}
+
+#[test]
+fn adjacent_anchors_preserve_the_original_spacing() {
+    let query = "SELECT\n  id    -- identifier\n  FROM   t /* source */";
+    let source = format!("{query} WHERE TRUE");
+    let result = apply_rule("remove_trivial_predicates", &source).unwrap();
+    assert_eq!(result.sql.trim_end(), query);
+}
+
+#[test]
+fn removing_a_predicate_keeps_both_comments_in_the_cte() {
+    let sql = "WITH c AS (\n  SELECT a\n  FROM t -- note\n  WHERE 1 = 1\n  -- trailing\n)\nSELECT a FROM c";
+    let result = apply_rule("remove_trivial_predicates", sql).unwrap();
+    assert!(
+        result.rule_success && !result.sql.contains("WHERE"),
+        "{result:?}"
+    );
+    assert_eq!(comment_texts(&result.sql), ["-- note", "-- trailing"]);
+    let (cte, _) = result.sql.split_once(')').unwrap();
+    assert_eq!(comment_texts(cte), ["-- note", "-- trailing"]);
+}
+
+#[test]
 fn edits_keep_order_multiplicity_and_line_boundaries() {
     for (rule, source) in [
         ("remove_unused_ctes", "WITH /* same */ dead AS (SELECT -- π\r\n 1 /* same */ AS x # gone\n) SELECT 2; -- end"),
@@ -61,10 +101,12 @@ fn every_token_boundary_can_hold_trivia_during_a_structural_edit() {
 
 #[test]
 fn drops_only_the_removed_relations_and_keeps_sqlx_sections() {
-    let dead = r#"WITH unused AS (SELECT x FROM ${ref("unused")}) SELECT 1 AS x"#;
-    let result = apply_rule("remove_unused_ctes", dead).unwrap();
-    assert!(result.rule_success, "{result:?}");
-    assert_eq!(result.sql, "SELECT 1 AS x");
+    for relation in [r#"${ref("unused")}"#, r#"${ref("s", "t")}"#] {
+        let dead = format!("WITH unused AS (SELECT x FROM {relation}) SELECT 1 AS x");
+        let result = apply_rule("remove_unused_ctes", &dead).unwrap();
+        assert!(result.rule_success, "{result:?}");
+        assert_eq!(result.sql, "SELECT 1 AS x");
+    }
 
     let source = "config { type: 'view' }\r\n\r\n  WITH dead AS (SELECT x FROM ${self()}), \
         gone AS (SELECT x FROM ${resolve('gone')}) SELECT x FROM ${ref('kept')}\r\n";
