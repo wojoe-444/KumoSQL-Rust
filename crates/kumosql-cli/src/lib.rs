@@ -21,6 +21,11 @@
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
+mod proofs;
+pub use proofs::{
+    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+};
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
@@ -66,12 +71,14 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Facts,
+    Checks,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 15] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -84,6 +91,8 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Facts,
+        Command::Checks,
         Command::Error,
     ];
 
@@ -102,6 +111,8 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Facts => "facts",
+            Command::Checks => "checks",
             Command::Error => "error",
         }
     }
@@ -126,6 +137,8 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Facts => "kumosql/facts/v1",
+            Command::Checks => "kumosql/checks/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -147,6 +160,8 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
+            Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -672,6 +687,21 @@ pub enum Request {
         set: bool,
         same_tie_breaking: bool,
     },
+    Facts {
+        project_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    ProveWithContracts {
+        left: String,
+        right: String,
+        same_tie_breaking: bool,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
+    Checks {
+        contracts: PathBuf,
+        schema: Option<PathBuf>,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -810,6 +840,29 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             query_containment(narrow, broad, *set, *same_tie_breaking),
             pretty,
         ),
+        Request::Facts {
+            project_dir,
+            schema,
+        } => Output::document(facts(project_dir, schema.as_deref()), pretty),
+        Request::ProveWithContracts {
+            left,
+            right,
+            same_tie_breaking,
+            contracts,
+            schema,
+        } => Output::document(
+            prove_with_contracts(
+                left,
+                right,
+                *same_tie_breaking,
+                contracts.as_deref(),
+                schema.as_deref(),
+            ),
+            pretty,
+        ),
+        Request::Checks { contracts, schema } => {
+            Output::document(checks(contracts, schema.as_deref()), pretty)
+        }
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

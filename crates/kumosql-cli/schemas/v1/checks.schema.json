@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/checks.schema.json",
+  "title": "kumosql checks",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/checks/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}}
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["id", "disabled", "fact", "violation_sql", "dataform_assertion"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "disabled": {"type": "boolean"},
+        "fact": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"},
+        "violation_sql": {"$ref": "#/$defs/sql"},
+        "dataform_assertion": {"$ref": "#/$defs/assertion"}
+      }
+    },
+    "sql": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "fact", "kind", "description", "sql", "columns"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"const": "generated"},
+            "fact": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"},
+            "kind": {
+              "enum": [
+                "unique",
+                "not_null",
+                "inclusion",
+                "functional_dependency",
+                "row_predicate",
+                "custom"
+              ]
+            },
+            "description": {"type": "string"},
+            "sql": {"type": "string"},
+            "columns": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        {"$ref": "#/$defs/unsupported"}
+      ]
+    },
+    "assertion": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "fact", "name", "file_name", "source", "dependencies"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"const": "generated"},
+            "fact": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"},
+            "name": {"type": "string"},
+            "file_name": {"type": "string"},
+            "source": {"type": "string"},
+            "dependencies": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        {"$ref": "#/$defs/unsupported"}
+      ]
+    },
+    "unsupported": {
+      "type": "object",
+      "required": ["status", "reason"],
+      "additionalProperties": false,
+      "properties": {"status": {"const": "unsupported"}, "reason": {"type": "string"}}
+    }
+  }
+}

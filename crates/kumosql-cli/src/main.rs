@@ -49,8 +49,8 @@ struct Cli {
 struct Common {
     /// Table schema file: {"table": {"fields": [...]}} with nested records, or
     /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms` (columns of declared tables) and `serve` (column types);
-    /// elsewhere it is read and checked but changes nothing.
+    /// (record paths), `transforms` and `facts` (declared tables), `serve` and `prove` (column types).
+    /// Elsewhere it is read and checked but changes nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -130,7 +130,16 @@ enum Cmd {
         rule: Vec<String>,
     },
     /// Prove equivalence of two queries.
-    Prove(Pair),
+    Prove {
+        #[command(flatten)]
+        pair: Pair,
+        /// Contract manifest or saved facts report to assume under the contractual policy.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Local table schema with column names and types.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+    },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
     /// Trace output columns to input tables and columns.
@@ -142,6 +151,20 @@ enum Cmd {
         /// Ignore duplicate rows.
         #[arg(long)]
         set: bool,
+    },
+    /// Extract Dataform assertion facts and a reusable contract manifest.
+    Facts {
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Generate violation SQL and Dataform assertion text from a manifest or facts report.
+    Checks {
+        #[arg(value_name = "CONTRACTS")]
+        contracts: PathBuf,
+        #[command(flatten)]
+        common: Common,
     },
     /// Print the JSON Schema of a command's output document.
     Schema {
@@ -319,10 +342,16 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             },
             query.output.pretty,
         ),
-        Cmd::Prove(pair) => {
+        Cmd::Prove {
+            pair,
+            contracts,
+            schema,
+        } => {
             let (left, right) = inputs(pair.left, pair.right)?;
             (
-                Request::Prove {
+                Request::ProveWithContracts {
+                    contracts,
+                    schema,
                     left,
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
@@ -344,6 +373,23 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 pair.output.pretty,
             )
         }
+        Cmd::Facts {
+            project_dir,
+            common,
+        } => (
+            Request::Facts {
+                project_dir,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Checks { contracts, common } => (
+            Request::Checks {
+                contracts,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
