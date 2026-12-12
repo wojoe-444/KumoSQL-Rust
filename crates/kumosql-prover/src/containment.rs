@@ -301,7 +301,7 @@ fn stronger_filter(
                 SlotKind::Where => !aggregated && !windows,
                 SlotKind::Having => !windows,
                 SlotKind::Qualify => true,
-                SlotKind::On => false,
+                SlotKind::On | SlotKind::Projection => false,
             };
         if !monotone {
             return None;
