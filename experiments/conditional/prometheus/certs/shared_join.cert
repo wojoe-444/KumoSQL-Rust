@@ -1,0 +1,3 @@
+shared_join@1/successful-bags-v1|conditional|tags.customer_id:AT_MOST_ONE_ACTIVE@orders.customer_id;orders.customer_id:NOT_NULL;orders.customer_id->customers.id:COVER_NON_NULL;customers.id:AT_MOST_ONE@orders.customer_id
+tags|shared_join@1/successful-bags-v1|orders+customers+activeTags:payload|orders+customers:payload|payload:STRING!|tags.customer_id:AT_MOST_ONE_ACTIVE@orders.customer_id
+parent|shared_join@1/successful-bags-v1|orders+customers:payload|orders:payload|payload:STRING!|orders.customer_id:NOT_NULL;orders.customer_id->customers.id:COVER_NON_NULL;customers.id:AT_MOST_ONE@orders.customer_id

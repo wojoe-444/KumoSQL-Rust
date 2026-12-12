@@ -1,0 +1,2 @@
+smoke_distinct_on_unique_key@1/successful-bags-v1|conditional|orders.order_id:UNIQUE_NULLS_EQUAL
+dedup|smoke_distinct_on_unique_key@1/successful-bags-v1|orders:distinctPair|orders:pair|order_id:INT64?,amount:INT64?|orders.order_id:UNIQUE_NULLS_EQUAL

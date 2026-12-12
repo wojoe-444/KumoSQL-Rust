@@ -1,0 +1,2 @@
+smoke_group_by_equals_distinct@1/successful-bags-v1|scoped|
+group|smoke_group_by_equals_distinct@1/successful-bags-v1|orders:groupKey|orders:distinctKey|customer_id:INT64?|
