@@ -1,0 +1,47 @@
+{
+  "format_version": 1,
+  "id": "fanout-grouped-dimension-cte-left-join",
+  "family": "fanout",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "WITH d AS (SELECT customer_id, MIN(region) AS region FROM shop.customers GROUP BY customer_id) SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN d ON o.customer_id = d.customer_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64","amount":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "duplicate and NULL customer keys, unmatched order",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":100},
+          {"order_id":2,"customer_id":10,"amount":50},
+          {"order_id":3,"customer_id":null,"amount":7},
+          {"order_id":4,"customer_id":99,"amount":1}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":10,"region":"US"},
+          {"customer_id":null,"region":"XX"}
+        ]
+      },
+      "bag": [[158]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[[null]]}
+  ],
+  "tags": ["orders_fanout","empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "LEFT JOIN to a grouped dimension cannot multiply rows"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The CTE has one row per distinct customer_id, so each order matches at most one row under INT64 equality and the LEFT JOIN keeps each order exactly once. The proof comes from the SQL of the CTE alone; no declared key is involved. Compare fanout-upstream-model-grouped-dimension (same grouping behind a project model) and fanout-collated-comparison-defeats-binary-grouped-key."
+}

@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "filter-between-inclusive-vs-exclusive",
+  "family": "filter",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE amount BETWEEN 10 AND 20",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE amount > 10 AND amount < 20",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"amount":10},
+        {"order_id":2,"amount":15},
+        {"order_id":3,"amount":20}
+      ]
+    },
+    "left_bag": [[1],[2],[3]],
+    "right_bag": [[2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "inclusive BETWEEN bounds"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "BETWEEN includes both bounds; the boundary values 10 and 20 separate the queries."
+}

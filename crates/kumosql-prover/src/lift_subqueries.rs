@@ -13,7 +13,7 @@
 //! original (CTEs are inlined back by the canonicalizer); a statement whose check fails is left
 //! as it was.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kumosql_sql::ast::*;
 use kumosql_sql::sqlx::{mask_sqlx, restore_sqlx, split_sqlx_sections};
@@ -406,6 +406,12 @@ impl Lifter<'_> {
         for o in &mut q.order_by {
             self.exprs(&mut o.expr, outer, &nested);
         }
+        if let Some(limit) = &mut q.limit {
+            self.exprs(&mut limit.count, outer, &nested);
+            if let Some(offset) = &mut limit.offset {
+                self.exprs(offset, outer, &nested);
+            }
+        }
     }
 
     fn set_expr(&mut self, b: &mut SetExpr, outer: &[HashSet<String>], nested: &[HashSet<String>]) {
@@ -421,25 +427,39 @@ impl Lifter<'_> {
     }
 
     fn select(&mut self, s: &mut Select, outer: &[HashSet<String>], nested: &[HashSet<String>]) {
-        let here: HashSet<String> = crate::canonical::select_aliases(s)
-            .into_iter()
-            .map(|a| a.to_lowercase())
-            .chain(s.from.iter().flat_map(implicit_aliases))
-            .collect();
+        let mut here_counts = HashMap::new();
+        for t in &s.from {
+            collect_from_aliases(&t.relation, &mut here_counts);
+            for j in &t.joins {
+                collect_from_aliases(&j.relation, &mut here_counts);
+            }
+        }
+        let here: HashSet<String> = here_counts.keys().cloned().collect();
         let mut enclosing: Vec<HashSet<String>> = outer.to_vec();
         enclosing.push(here);
         for t in &mut s.from {
-            self.factor(&mut t.relation, outer, &enclosing, nested);
+            self.factor(&mut t.relation, outer, &enclosing, &here_counts, nested);
             for j in &mut t.joins {
-                self.factor(&mut j.relation, outer, &enclosing, nested);
+                self.factor(&mut j.relation, outer, &enclosing, &here_counts, nested);
                 if let JoinConstraint::On(e) = &mut j.constraint {
                     self.exprs(e, &enclosing, nested);
                 }
             }
         }
         for item in &mut s.projection {
-            if let SelectItem::Expr { expr, .. } = item {
-                self.exprs(expr, &enclosing, nested);
+            match item {
+                SelectItem::Expr { expr, .. } => self.exprs(expr, &enclosing, nested),
+                SelectItem::Wildcard(opts) => {
+                    for r in &mut opts.replace {
+                        self.exprs(&mut r.expr, &enclosing, nested);
+                    }
+                }
+                SelectItem::QualifiedWildcard { qualifier, options } => {
+                    self.exprs(qualifier, &enclosing, nested);
+                    for r in &mut options.replace {
+                        self.exprs(&mut r.expr, &enclosing, nested);
+                    }
+                }
             }
         }
         for e in s
@@ -449,6 +469,57 @@ impl Lifter<'_> {
             .chain(s.qualify.iter_mut())
         {
             self.exprs(e, &enclosing, nested);
+        }
+        if let Some(GroupBy::Items(items)) = &mut s.group_by {
+            for item in items {
+                self.group_by_item(item, &enclosing, nested);
+            }
+        }
+        for w in &mut s.window {
+            self.window_spec(&mut w.spec, &enclosing, nested);
+        }
+    }
+
+    fn group_by_item(
+        &mut self,
+        item: &mut GroupByItem,
+        enclosing: &[HashSet<String>],
+        nested: &[HashSet<String>],
+    ) {
+        match item {
+            GroupByItem::Expr(e) => self.exprs(e, enclosing, nested),
+            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
+                for e in es {
+                    self.exprs(e, enclosing, nested);
+                }
+            }
+            GroupByItem::GroupingSets(items) => {
+                for sub in items {
+                    self.group_by_item(sub, enclosing, nested);
+                }
+            }
+            GroupByItem::Empty => {}
+        }
+    }
+
+    fn window_spec(
+        &mut self,
+        spec: &mut WindowSpec,
+        enclosing: &[HashSet<String>],
+        nested: &[HashSet<String>],
+    ) {
+        for e in &mut spec.partition_by {
+            self.exprs(e, enclosing, nested);
+        }
+        for o in &mut spec.order_by {
+            self.exprs(&mut o.expr, enclosing, nested);
+        }
+        if let Some(frame) = &mut spec.frame {
+            for bound in std::iter::once(&mut frame.start).chain(frame.end.iter_mut()) {
+                if let FrameBound::Preceding(e) | FrameBound::Following(e) = bound {
+                    self.exprs(e, enclosing, nested);
+                }
+            }
         }
     }
 
@@ -464,16 +535,72 @@ impl Lifter<'_> {
         f: &mut TableFactor,
         outer: &[HashSet<String>],
         enclosing: &[HashSet<String>],
+        here_counts: &HashMap<String, usize>,
         nested: &[HashSet<String>],
     ) {
         match f {
+            TableFactor::Table { system_time, .. } => {
+                if let Some(e) = system_time {
+                    self.exprs(e, enclosing, nested);
+                }
+            }
             TableFactor::NestedJoin { table, .. } => {
-                self.factor(&mut table.relation, outer, enclosing, nested);
+                self.factor(&mut table.relation, outer, enclosing, here_counts, nested);
                 for j in &mut table.joins {
-                    self.factor(&mut j.relation, outer, enclosing, nested);
+                    self.factor(&mut j.relation, outer, enclosing, here_counts, nested);
                     if let JoinConstraint::On(e) = &mut j.constraint {
                         self.exprs(e, enclosing, nested);
                     }
+                }
+            }
+            TableFactor::Unnest { array, .. } => {
+                self.exprs(array, enclosing, nested);
+            }
+            TableFactor::TableFunction { function, .. } => {
+                for arg in &mut function.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        self.exprs(e, enclosing, nested);
+                    }
+                }
+                if let Some(h) = &mut function.having {
+                    self.exprs(&mut h.expr, enclosing, nested);
+                }
+                for o in &mut function.order_by {
+                    self.exprs(&mut o.expr, enclosing, nested);
+                }
+                if let Some(l) = &mut function.limit {
+                    self.exprs(l, enclosing, nested);
+                }
+                if let Some(WindowType::Spec(spec)) = &mut function.over {
+                    self.window_spec(spec, enclosing, nested);
+                }
+            }
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                ..
+            } => {
+                self.factor(table, outer, enclosing, here_counts, nested);
+                for a in aggregates.iter_mut().chain(values.iter_mut()) {
+                    self.exprs(&mut a.expr, enclosing, nested);
+                }
+                self.exprs(value_column, enclosing, nested);
+            }
+            TableFactor::Unpivot { table, .. } => {
+                self.factor(table, outer, enclosing, here_counts, nested);
+            }
+            TableFactor::MatchRecognize { table, spec, .. } => {
+                self.factor(table, outer, enclosing, here_counts, nested);
+                for e in spec.exprs_mut() {
+                    self.exprs(e, enclosing, nested);
+                }
+            }
+            TableFactor::Align { table, spec, .. } => {
+                self.factor(table, outer, enclosing, here_counts, nested);
+                for e in spec.exprs_mut() {
+                    self.exprs(e, enclosing, nested);
                 }
             }
             TableFactor::Derived {
@@ -486,7 +613,13 @@ impl Lifter<'_> {
                 if sample.is_some() {
                     return;
                 }
-                if correlated(subquery, enclosing) {
+                let own = alias.as_ref().map(|a| a.value.to_lowercase());
+                let siblings: HashSet<String> = here_counts
+                    .iter()
+                    .filter(|(k, count)| own.as_deref() != Some(k.as_str()) || **count > 1)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if correlated(subquery, outer, &siblings) {
                     self.diags.push(diag(
                         "correlated_subquery",
                         "a FROM subquery reads a relation of an enclosing query and stays in place",
@@ -526,26 +659,36 @@ impl Lifter<'_> {
                 };
                 self.lifted += 1;
             }
-            _ => {}
         }
     }
 }
 
-fn implicit_aliases(t: &TableWithJoins) -> Vec<String> {
-    let mut out = Vec::new();
-    for f in std::iter::once(&t.relation).chain(t.joins.iter().map(|j| &j.relation)) {
-        if let TableFactor::Table {
+fn collect_from_aliases(f: &TableFactor, counts: &mut HashMap<String, usize>) {
+    if let Some(a) = f.alias() {
+        *counts.entry(a.value.to_lowercase()).or_insert(0) += 1;
+    }
+    match f {
+        TableFactor::Table {
             name, alias: None, ..
-        } = f
-        {
-            out.push(name.base_name().to_lowercase());
+        } => {
+            *counts.entry(name.base_name().to_lowercase()).or_insert(0) += 1;
         }
+        TableFactor::NestedJoin { table, .. } => {
+            collect_from_aliases(&table.relation, counts);
+            for j in &table.joins {
+                collect_from_aliases(&j.relation, counts);
+            }
+        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. }
+        | TableFactor::Align { table, .. } => collect_from_aliases(table, counts),
+        _ => {}
     }
-    out
 }
 
-/// Whether a subquery reads a relation of the enclosing scopes.
-fn correlated(q: &Query, enclosing: &[HashSet<String>]) -> bool {
+/// Whether a subquery reads a relation of the enclosing or sibling scopes.
+fn correlated(q: &Query, outer: &[HashSet<String>], siblings: &HashSet<String>) -> bool {
     struct Inner(HashSet<String>);
     impl Visitor for Inner {
         fn visit_table_factor(&mut self, f: &TableFactor) {
@@ -569,29 +712,43 @@ fn correlated(q: &Query, enclosing: &[HashSet<String>]) -> bool {
     }
     let mut inner = Inner(HashSet::new());
     walk_query(q, &mut inner);
-    let outer: HashSet<String> = enclosing.iter().flatten().cloned().collect();
+    let outer_aliases: HashSet<String> = outer
+        .iter()
+        .flatten()
+        .chain(siblings.iter())
+        .cloned()
+        .collect();
     let mut hit = false;
     q.walk_exprs(|e| {
-        let first = match e {
-            Expr::CompoundIdentifier(parts) => parts[0].value.to_lowercase(),
-            Expr::Identifier(id) => id.value.to_lowercase(),
-            _ => return,
-        };
-        if outer.contains(&first) && !inner.0.contains(&first) {
-            hit = true;
+        if let Expr::CompoundIdentifier(parts) = e {
+            let first = parts[0].value.to_lowercase();
+            if outer_aliases.contains(&first) && !inner.0.contains(&first) {
+                hit = true;
+            }
         }
     });
     // a bare column in a select without FROM can only come from outside
     q.walk_selects(|s| {
         if s.from.is_empty() {
+            let check = |expr: &Expr, hit: &mut bool| {
+                crate::util::visit_shallow(expr, &mut |x| {
+                    if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                        *hit = true;
+                    }
+                });
+            };
             for item in &s.projection {
                 if let SelectItem::Expr { expr, .. } = item {
-                    crate::util::visit_shallow(expr, &mut |x| {
-                        if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-                            hit = true;
-                        }
-                    });
+                    check(expr, &mut hit);
                 }
+            }
+            for e in s
+                .where_clause
+                .iter()
+                .chain(s.having.iter())
+                .chain(s.qualify.iter())
+            {
+                check(e, &mut hit);
             }
         }
     });
@@ -711,5 +868,167 @@ mod tests {
         let r = lift_subqueries("SELECT FROM WHERE");
         assert!(!r.success());
         assert!(r.diagnostics[0].fatal);
+    }
+
+    #[test]
+    fn lifts_arbitrarily_deep_nested_subqueries_bottom_up() {
+        // 25 levels deep with distinct aliases
+        let depth = 25;
+        let mut sql = "SELECT a FROM t".to_string();
+        for level in (1..=depth).rev() {
+            sql = format!("SELECT a FROM ({sql}) AS level_{level}");
+        }
+        assert_eq!(count_inline_subqueries(&sql), depth);
+        let r = lift_subqueries(&sql);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, depth);
+        assert_eq!(r.remaining_inline_subqueries, 0);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+
+        let q = kumosql_sql::parse_query(&r.sql).unwrap();
+        let names: Vec<String> = q
+            .with
+            .as_ref()
+            .unwrap()
+            .ctes
+            .iter()
+            .map(|c| c.name.value.clone())
+            .collect();
+        let expected: Vec<String> = (1..=depth).rev().map(|i| format!("level_{i}")).collect();
+        assert_eq!(names, expected);
+
+        let proof = crate::equivalence::prove_equivalent(
+            &sql,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        );
+        assert!(proof.proven(), "{proof:?}");
+
+        // Idempotent once all subqueries are lifted.
+        let again = lift_subqueries(&r.sql);
+        assert!(again.success(), "{again:?}");
+        assert_eq!(again.lifted_subqueries, 0);
+        assert_eq!(again.sql, r.sql);
+    }
+
+    #[test]
+    fn lifts_deep_unaliased_and_same_name_nested_subqueries() {
+        // 10 levels deep without aliases
+        let mut unaliased = "SELECT a FROM t".to_string();
+        for _ in 0..10 {
+            unaliased = format!("SELECT a FROM ({unaliased})");
+        }
+        let r = lift_subqueries(&unaliased);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 10);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(crate::equivalence::prove_equivalent(
+            &unaliased,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        )
+        .proven());
+
+        // Nested subqueries whose aliases repeat across levels
+        let repeated =
+            "SELECT a FROM (SELECT a FROM (SELECT a FROM (SELECT a FROM t) AS s) AS s) AS s";
+        let r = lift_subqueries(repeated);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 3);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(crate::equivalence::prove_equivalent(
+            repeated,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        )
+        .proven());
+
+        // Nested subqueries whose aliases match column names must not trigger false correlation
+        let same_as_col =
+            "SELECT a FROM (SELECT a FROM (SELECT a FROM (SELECT a FROM t) AS a) AS a) AS a";
+        let r = lift_subqueries(same_as_col);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 3);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(kumosql_sql::parse_query(&r.sql).is_ok(), "{}", r.sql);
+
+        let qualified_same =
+            "SELECT a.a FROM (SELECT a.a FROM (SELECT a.a FROM (SELECT a FROM t) AS a) AS a) AS a";
+        let r = lift_subqueries(qualified_same);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 3);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(crate::equivalence::prove_equivalent(
+            qualified_same,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        )
+        .proven());
+
+        // Column sharing a sibling table's name must not be falsely flagged as correlated
+        let sibling_col =
+            "SELECT t.id, x.t FROM t JOIN (SELECT id, t FROM (SELECT id, t FROM u) AS inner_u) AS x ON t.id = x.id";
+        let r = lift_subqueries(sibling_col);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 2);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(crate::equivalence::prove_equivalent(
+            sibling_col,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        )
+        .proven());
+    }
+
+    #[test]
+    fn lifts_nested_subqueries_across_trees_sets_and_clauses() {
+        let tree = "\
+SELECT l.k, r.v
+FROM (
+  SELECT a.k
+  FROM (SELECT k FROM (SELECT k FROM t1) AS l_deep) AS a
+  JOIN (SELECT k FROM (SELECT k FROM t2) AS j_deep) AS b ON a.k = b.k
+  UNION ALL
+  SELECT k FROM (SELECT k FROM (SELECT k FROM t3) AS u_deep) AS u_mid
+) AS l
+JOIN (
+  SELECT k, v
+  FROM (SELECT k, v FROM t4) AS r_inner
+  WHERE k IN (SELECT k FROM (SELECT k FROM (SELECT k FROM t5) AS in_deep) AS in_mid)
+) AS r ON l.k = r.k";
+        assert_eq!(count_inline_subqueries(tree), 11);
+        let r = lift_subqueries(tree);
+        assert!(r.success(), "{r:?}");
+        assert_eq!(r.lifted_subqueries, 11);
+        assert_eq!(count_inline_subqueries(&r.sql), 0);
+        assert!(kumosql_sql::parse_query(&r.sql).is_ok(), "{}", r.sql);
+        assert!(crate::equivalence::prove_equivalent(
+            tree,
+            &r.sql,
+            &crate::equivalence::ProveOptions::default(),
+        )
+        .proven());
+
+        // Nested derived subqueries inside PIVOT, UNPIVOT, UNNEST, * REPLACE, and GROUP BY
+        let pivot = "SELECT * FROM (SELECT region, quarter, sales FROM (SELECT region, quarter, sales FROM raw_sales) AS base) PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2'))";
+        let rp = lift_subqueries(pivot);
+        assert!(rp.success(), "{rp:?}");
+        assert_eq!(rp.lifted_subqueries, 2);
+        assert_eq!(count_inline_subqueries(&rp.sql), 0);
+        assert!(kumosql_sql::parse_query(&rp.sql).is_ok(), "{}", rp.sql);
+
+        let unnest = "SELECT x FROM UNNEST(ARRAY(SELECT a FROM (SELECT a FROM (SELECT a FROM t) AS deep) AS mid)) AS x";
+        let ru = lift_subqueries(unnest);
+        assert!(ru.success(), "{ru:?}");
+        assert_eq!(ru.lifted_subqueries, 2);
+        assert_eq!(count_inline_subqueries(&ru.sql), 0);
+        assert!(kumosql_sql::parse_query(&ru.sql).is_ok(), "{}", ru.sql);
+
+        let replace = "SELECT * REPLACE ((SELECT MAX(v) FROM (SELECT v FROM (SELECT v FROM t2) AS r2) AS r1) AS v) FROM (SELECT v FROM t1) AS s1";
+        let rr = lift_subqueries(replace);
+        assert!(rr.success(), "{rr:?}");
+        assert_eq!(rr.lifted_subqueries, 3);
+        assert_eq!(count_inline_subqueries(&rr.sql), 0);
+        assert!(kumosql_sql::parse_query(&rr.sql).is_ok(), "{}", rr.sql);
     }
 }

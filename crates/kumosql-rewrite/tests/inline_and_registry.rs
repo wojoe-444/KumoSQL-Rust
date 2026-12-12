@@ -225,6 +225,13 @@ fn lift_rule_matches_public_function_and_is_verified() {
     assert_eq!(result.changes, 1);
     assert_eq!(result.verification.status, VerificationStatus::Proven);
     assert!(result.success());
+
+    let deep = "SELECT s.id FROM (SELECT s.id FROM (SELECT s.id FROM (SELECT id FROM `p.d.customers`) AS s) AS s) AS s";
+    let deep_result = apply_rule("lift_subqueries", deep).unwrap();
+    assert_eq!(deep_result.changes, 3);
+    assert_eq!(kumosql_prover::count_inline_subqueries(&deep_result.sql), 0);
+    assert_eq!(deep_result.verification.status, VerificationStatus::Proven);
+    assert!(deep_result.success());
 }
 
 #[test]

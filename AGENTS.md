@@ -8,3 +8,11 @@ KumoSQL is a library-first Rust workspace. Expose reusable operations through Ru
 - Run local SQL analysis on the caller's machine. Preserve caller-controlled local processing, file operations, logs, and caches. Document material local side effects.
 - Keep external connections deliberate. Callers may configure and explicitly use their own BigQuery project or select a Git remote. Document where data goes and keep the default `kumosql` feature set free of the built-in HTTPS transport.
 - Keep credentials and sensitive SQL or data out of diagnostics. Preserve existing read-only, billing, and file-write safeguards around the operations they protect.
+
+## Before pushing
+
+Check both workspaces with `cargo metadata --locked --format-version 1` and
+`cargo metadata --locked --format-version 1 --manifest-path bindings/python/Cargo.toml`.
+Cargo may fetch missing dependencies into its local cache. To run these checks on
+pushes of the checked-out commit, use `git config --local core.hooksPath .githooks`
+if you have no other hooks configured. Undo with `git config --local --unset core.hooksPath`.

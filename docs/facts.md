@@ -146,4 +146,4 @@ Explanations contain fact descriptions, evidence labels and structural text, nev
 - Cross-relation predicates and aggregate facts such as conservation or cardinality bounds.
 - Admission is exact-fact: a check covers a fact only when it checked that fact's own id. A stronger or differently scoped check never substitutes.
 - Implication between facts (for example, that a scoped fact follows from an unscoped one) and any proof search. These belong to the propagation and prover layers.
-- SQL generation: `Display` output is for diagnostics, not SQL.
+- SQL generation: `Display` output is for diagnostics, not SQL. Use [`kumosql-checks`](violation-sql.md) to turn a fact into a zero-row check or a Dataform assertion.

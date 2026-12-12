@@ -225,6 +225,20 @@ fn project_reduction_score_sql_and_reduce_queries() {
     assert_eq!(reduction.actions_before, 4);
     assert_eq!(reduction.actions_after, 1);
     assert!(reduction.changed.contains(&"c".to_string()));
+    let file_actions: BTreeMap<&str, &str> = reduction
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.action.as_str()))
+        .collect();
+    assert_eq!(
+        file_actions,
+        BTreeMap::from([
+            ("a.sql", "delete"),
+            ("b.sql", "delete"),
+            ("c.sql", "modify"),
+            ("unused.sql", "delete"),
+        ])
+    );
     let c_file = reduction
         .files
         .iter()
@@ -232,6 +246,21 @@ fn project_reduction_score_sql_and_reduce_queries() {
         .expect("modified c.sql");
     assert!(!c_file.after.contains("${ref("), "{}", c_file.after);
     assert!(c_file.after.contains("raw_orders"), "{}", c_file.after);
+
+    let full_copy = tempfile::TempDir::new().unwrap();
+    for (name, sql) in &queries {
+        std::fs::write(full_copy.path().join(format!("{name}.sql")), sql).unwrap();
+    }
+    reduction.apply(full_copy.path()).unwrap();
+    let remaining: Vec<String> = std::fs::read_dir(full_copy.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(remaining, vec!["c.sql"]);
+    assert_eq!(
+        std::fs::read_to_string(full_copy.path().join("c.sql")).unwrap(),
+        c_file.after
+    );
 
     // Drop-only via reduce_pipeline
     let drop_only = reduce_pipeline(
@@ -247,6 +276,24 @@ fn project_reduction_score_sql_and_reduce_queries() {
     assert_eq!(drop_only.actions_after, 3);
     assert_eq!(drop_only.removed.len(), 1);
     assert_eq!(drop_only.removed[0]["model"], "unused");
+    let drop_actions: BTreeMap<&str, &str> = drop_only
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.action.as_str()))
+        .collect();
+    assert_eq!(drop_actions, BTreeMap::from([("unused.sql", "delete")]));
+
+    let drop_copy = tempfile::TempDir::new().unwrap();
+    for (name, sql) in &queries {
+        std::fs::write(drop_copy.path().join(format!("{name}.sql")), sql).unwrap();
+    }
+    drop_only.apply(drop_copy.path()).unwrap();
+    let mut after_drop: Vec<String> = std::fs::read_dir(drop_copy.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    after_drop.sort();
+    assert_eq!(after_drop, vec!["a.sql", "b.sql", "c.sql"]);
 }
 
 #[test]

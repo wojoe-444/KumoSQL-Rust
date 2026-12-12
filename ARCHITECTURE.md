@@ -9,6 +9,7 @@ The `kumosql` package re-exports focused library crates under one namespace. The
 | `types` | `kumosql-types` | Type inference, built-in signatures, static checks, and schema snapshots |
 | `eval` | `kumosql-eval` | In-memory reference evaluator for GoogleSQL |
 | `facts` | `kumosql-facts` | Scoped facts, stable fact identity, derivation graph, and explanations; no project, SQL, or warehouse dependencies |
+| `checks` | `kumosql-checks` | Zero-row BigQuery violation SQL, standalone check scripts and Dataform assertion text generated from facts; depends only on `kumosql-facts` and never executes anything |
 | `duckdb` | `kumosql-duckdb` | Read-only DuckDB execution through an installed local program |
 | `prover` | `kumosql-prover` | Equivalence, counterexamples, canonicalization, and optional external solvers |
 | `pipeline` | `kumosql-pipeline` | Dataform/SQL loading, lineage, job SQL, boundaries, impact, and project checks |

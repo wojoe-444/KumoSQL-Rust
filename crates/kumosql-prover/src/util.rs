@@ -78,6 +78,26 @@ pub fn is_null_lit(e: &Expr) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Null))
 }
 
+/// A conditional can select a branch without converting its value when all
+/// non-NULL results are the same expression, or all are known INT64.
+/// Unreachable results also participate in BigQuery supertype selection.
+pub(crate) fn unchanged_branches<'a>(
+    results: impl Iterator<Item = &'a Expr> + Clone,
+    mut integer_column: impl FnMut(&Expr) -> bool,
+) -> bool {
+    let mut values = results.filter(|e| !is_null_lit(e)).map(Expr::unnested);
+    let mut check = values.clone();
+    let Some(first) = check.next() else {
+        return true;
+    };
+    check.all(|e| e == first)
+        || values.all(|e| match e {
+            Expr::Literal(Literal::Int(_)) => true,
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) => integer_column(e),
+            _ => false,
+        })
+}
+
 /// A literal other than `NULL` (its value is never NULL).
 pub fn is_non_null_literal(e: &Expr) -> bool {
     match e.unnested() {

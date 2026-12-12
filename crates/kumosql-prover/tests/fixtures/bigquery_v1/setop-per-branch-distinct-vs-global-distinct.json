@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "setop-per-branch-distinct-vs-global-distinct",
+  "family": "set_op",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT DISTINCT customer_id FROM shop.orders UNION ALL SELECT DISTINCT customer_id FROM shop.customers",
+  "right_sql": "SELECT DISTINCT customer_id FROM (SELECT customer_id FROM shop.orders UNION ALL SELECT customer_id FROM shop.customers)",
+  "schema": {"shop.orders":{"customer_id":"INT64"},"shop.customers":{"customer_id":"INT64"}},
+  "witness": {
+    "tables": {"shop.orders":[{"customer_id":10}],"shop.customers":[{"customer_id":10}]},
+    "left_bag": [[10],[10]],
+    "right_bag": [[10]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "deduplication before or after a union"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Deduplicating each branch leaves the value that occurs in both branches twice."
+}

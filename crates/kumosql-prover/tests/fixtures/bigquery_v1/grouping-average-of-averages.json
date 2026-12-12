@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "grouping-average-of-averages",
+  "family": "grouping",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT AVG(amount) AS a FROM shop.orders",
+  "right_sql": "SELECT AVG(avg_amount) AS a FROM (SELECT customer_id, AVG(amount) AS avg_amount FROM shop.orders GROUP BY customer_id)",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":10,"amount":100},
+        {"order_id":2,"customer_id":10,"amount":200},
+        {"order_id":3,"customer_id":11,"amount":600}
+      ]
+    },
+    "left_bag": [[300]],
+    "right_bag": [[375]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "average of group averages"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Customer 10 has two orders averaging 150 and customer 11 one order of 600. The overall mean is 900/3 = 300; the mean of the two group means is (150+600)/2 = 375."
+}

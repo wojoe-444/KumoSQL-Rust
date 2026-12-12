@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "id": "calendar-timestamp-between-vs-half-open",
+  "family": "calendar",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE created_at BETWEEN TIMESTAMP '2024-03-01' AND TIMESTAMP '2024-03-31'",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE created_at >= TIMESTAMP '2024-03-01' AND created_at < TIMESTAMP '2024-04-01'",
+  "schema": {"shop.orders":{"order_id":"INT64","created_at":"TIMESTAMP"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"created_at":"2024-02-29T23:59:59Z"},
+        {"order_id":2,"created_at":"2024-03-01T00:00:00Z"},
+        {"order_id":3,"created_at":"2024-03-31T12:00:00Z"},
+        {"order_id":4,"created_at":"2024-04-01T00:00:00Z"}
+      ]
+    },
+    "left_bag": [[2]],
+    "right_bag": [[2],[3]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "month boundary on timestamps"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The upper bound 2024-03-31 means midnight at the start of that day, so everything later on the 31st is missed by BETWEEN. Order 3 (noon on March 31) separates the queries."
+}

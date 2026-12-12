@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "invalid-date-compared-with-integer",
+  "family": "calendar",
+  "split": "development",
+  "expected": "invalid",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE order_date > 20240301",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date > DATE '2024-03-01'",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "invalid_side": "left",
+  "invalid_kind": "analysis",
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "type error"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A DATE cannot be compared with an INT64 in BigQuery (no matching signature for operator >). Rejecting it needs the DATE type of order_date. The same family of mistakes includes DATE + 7, which the reference evaluator declines to classify, so it is not used here."
+}

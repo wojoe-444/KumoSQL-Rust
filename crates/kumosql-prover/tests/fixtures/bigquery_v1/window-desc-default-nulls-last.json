@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "id": "window-desc-default-nulls-last",
+  "family": "window",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC, order_id) = 1",
+  "right_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (ORDER BY amount DESC NULLS LAST, order_id) = 1",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "a NULL amount and two values",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"amount":null},
+          {"order_id":2,"amount":50},
+          {"order_id":3,"amount":70}
+        ]
+      },
+      "bag": [[3]]
+    },
+    {
+      "name": "all-NULL amounts",
+      "tables": {"shop.orders":[{"order_id":1,"amount":null},{"order_id":2,"amount":null}]},
+      "bag": [[1]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input","all_null_column"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "BigQuery NULL ordering default"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "In BigQuery NULL is the smallest value: ASC puts NULLs first and DESC puts them last by default, so NULLS LAST is the default for DESC. (PostgreSQL has the opposite default.)"
+}
