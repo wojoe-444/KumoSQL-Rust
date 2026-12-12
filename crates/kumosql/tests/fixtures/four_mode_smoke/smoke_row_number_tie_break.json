@@ -1,0 +1,19 @@
+{
+  "id": "smoke_row_number_tie_break",
+  "family": "windows",
+  "left_sql": "SELECT order_id FROM (SELECT order_id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created) AS rn FROM orders) WHERE rn = 1",
+  "right_sql": "SELECT order_id FROM (SELECT order_id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created, order_id) AS rn FROM orders) WHERE rn = 1",
+  "expected": "unknown",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "Two orders of a customer on the same day tie: the first query picks one at random, so the pair cannot be decided. Synthetic; reasoned by hand, not by the prover."
+}

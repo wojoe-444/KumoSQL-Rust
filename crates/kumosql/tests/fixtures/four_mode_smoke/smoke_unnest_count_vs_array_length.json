@@ -1,0 +1,31 @@
+{
+  "id": "smoke_unnest_count_vs_array_length",
+  "family": "arrays",
+  "left_sql": "SELECT COUNT(*) AS n FROM events, UNNEST(tags) AS tag",
+  "right_sql": "SELECT SUM(ARRAY_LENGTH(tags)) AS n FROM events",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "events": {
+      "event_id": "INT64",
+      "tags": "ARRAY<STRING>"
+    }
+  },
+  "witness": {
+    "tables": {
+      "events": []
+    },
+    "left_bag": [
+      [
+        0
+      ]
+    ],
+    "right_bag": [
+      [
+        null
+      ]
+    ]
+  },
+  "notes": "Over an empty table COUNT is 0 and SUM is NULL. Synthetic; reasoned by hand, not by the prover."
+}

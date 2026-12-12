@@ -1,0 +1,30 @@
+{
+  "id": "smoke_empty_input_global_aggregate",
+  "family": "grouping",
+  "left_sql": "SELECT COUNT(*) AS n FROM orders",
+  "right_sql": "SELECT COUNT(*) AS n FROM orders GROUP BY status",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": []
+    },
+    "left_bag": [
+      [
+        0
+      ]
+    ],
+    "right_bag": []
+  },
+  "notes": "A global aggregate returns one row for an empty table; a grouped one returns none. Synthetic; reasoned by hand, not by the prover."
+}

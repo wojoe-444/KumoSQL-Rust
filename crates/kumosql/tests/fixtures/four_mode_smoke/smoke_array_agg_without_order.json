@@ -1,0 +1,19 @@
+{
+  "id": "smoke_array_agg_without_order",
+  "family": "arrays",
+  "left_sql": "SELECT ARRAY_AGG(order_id) AS ids FROM orders",
+  "right_sql": "SELECT ARRAY_AGG(order_id ORDER BY order_id) AS ids FROM orders",
+  "expected": "unknown",
+  "weakest_mode": "sql",
+  "split": "held_out",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "The first array has no defined order, so it may or may not equal the sorted one. Synthetic; reasoned by hand, not by the prover."
+}

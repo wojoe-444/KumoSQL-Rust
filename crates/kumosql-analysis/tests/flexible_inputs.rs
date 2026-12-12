@@ -4,7 +4,7 @@ use kumosql_analysis::duplicates::{duplicate_selects_sql, near_duplicate_selects
 use kumosql_analysis::expression_search::build_index_sql;
 use kumosql_analysis::fingerprint::{plan_output_comparison_sql, Location, Locator, PlanOptions};
 use kumosql_analysis::malloy_serving::{
-    check_serving, EquivalenceLevel, ServingInput, ServingOptions,
+    check_serving, EquivalenceLevel, EquivalenceReport, ServingInput, ServingOptions,
 };
 use kumosql_analysis::overlap::{find_overlaps_sql, OverlapOptions, OverlapTarget};
 use kumosql_analysis::repeated_work::find_repeated_work_sql;
@@ -32,9 +32,8 @@ CREATE TABLE proj.raw.regions (
 );
 "#;
 
-#[test]
-fn malloy_serving_works_with_target_sql_and_ddl_without_pipeline() {
-    let schema = SchemaFile::parse_ddl(DDL).expect("valid DDL");
+fn malloy_revenue_equivalence(ddl: &str) -> EquivalenceReport {
+    let schema = SchemaFile::parse_ddl(ddl).expect("valid DDL");
     let malloy = r#"
 source: regions is bigquery.table('proj.raw.regions') extend {
   primary_key: id
@@ -94,7 +93,12 @@ GROUP BY regions.name, orders.status
         Some(&["region_name".to_string(), "status".to_string()][..])
     );
 
-    let eq = report.equivalence.as_ref().expect("equivalence report");
+    report.equivalence.expect("equivalence report")
+}
+
+#[test]
+fn malloy_serving_works_with_target_sql_and_ddl_without_pipeline() {
+    let eq = malloy_revenue_equivalence(&DDL.replace("amount FLOAT64", "amount NUMERIC"));
     assert_eq!(eq.status, EquivalenceLevel::Proved, "{eq:?}");
     let stacked = eq.stacked.as_ref().expect("stacked comparison");
     assert_eq!(
@@ -102,6 +106,19 @@ GROUP BY regions.name, orders.status
         Some(EquivalenceLevel::Proved)
     );
     let syn = stacked.synthetic.as_ref().expect("synthetic outcome");
+    assert_eq!(syn.status, "equivalent", "{syn:?}");
+}
+
+#[test]
+fn malloy_serving_does_not_prove_float_sum_despite_synthetic_agreement() {
+    let eq = malloy_revenue_equivalence(DDL);
+    assert_eq!(eq.status, EquivalenceLevel::Unknown, "{eq:?}");
+    let stacked = eq.stacked.expect("stacked comparison");
+    assert_eq!(stacked.status, EquivalenceLevel::Unknown);
+    let prover = stacked.prover.expect("prover outcome");
+    assert_eq!(prover.status, EquivalenceLevel::Unknown);
+    assert!(prover.reason.contains("aggregation order"), "{prover:?}");
+    let syn = stacked.synthetic.expect("synthetic outcome");
     assert_eq!(syn.status, "equivalent", "{syn:?}");
 }
 

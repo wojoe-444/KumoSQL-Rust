@@ -92,11 +92,11 @@ fn a_missing_runtime_is_reported_not_replaced_by_another_prover() {
     assert!(result.assumptions.is_empty());
     // the constraint prover would have proven this pair; the z3 backend must not
     assert!(!result.proven());
-    // the real process runner says so too when the file is not there
+    // Use an encodable pair so the missing executable is the only failure.
     let result = prove_equivalent_z3(
         L,
         R,
-        None,
+        Some(&schema()),
         Duration::from_secs(5),
         &Z3Process,
         Some(Path::new("this/is/not/a/file/z3")),
@@ -200,7 +200,7 @@ fn what_is_outside_the_fragment_never_reaches_z3() {
     struct Forbidden;
     impl Z3Runner for Forbidden {
         fn version(&self, _: &Path, _: Duration) -> Result<Option<String>, String> {
-            Ok(Some("Z3 version 0.0.0".into()))
+            panic!("rejected inputs must not start Z3")
         }
         fn run(&self, _: &Path, _: &str, _: Duration) -> Result<Z3Output, String> {
             panic!("the script must not be sent to Z3")
@@ -208,6 +208,11 @@ fn what_is_outside_the_fragment_never_reaches_z3() {
     }
     let s = "FROM proj.ds.t";
     for (left, right, why) in [
+        (
+            format!("SELECT t.missing AS a {s} AS t"),
+            format!("SELECT a {s}"),
+            "not in the schema",
+        ),
         (
             format!("SELECT SUM(a) {s}"),
             format!("SELECT SUM(a) {s}"),
