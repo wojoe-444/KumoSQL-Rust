@@ -11,6 +11,15 @@ fn nn(c: &str) -> Fact {
     Fact::not_null("t", c).build().unwrap()
 }
 
+fn conjunction(columns: &[&str]) -> Fact {
+    Fact::row_predicate(
+        "t",
+        Predicate::all(columns.iter().map(|c| Predicate::is_not_null(col(*c)))),
+    )
+    .build()
+    .unwrap()
+}
+
 fn t(s: i64) -> Timestamp {
     Timestamp::from_unix_seconds(s)
 }
@@ -60,9 +69,9 @@ fn strict_needs_enforcement_or_verification() {
     assert_eq!(codes(&r, &id), vec![ReasonCode::AdmittedEnforced]);
 
     let f = nn("a");
-    let (g, e, id) = one(vec![
-        Evidence::asserted("assertion").observed(Observation::passed(f.id(), t(100)))
-    ]);
+    let (g, e, id) = one(vec![Evidence::asserted("assertion").observed(
+        Observation::passed(f.id(), t(100)).with_population(Population::NonEmpty),
+    )]);
     let r = run(&g, &e, SelectionPolicy::strict(), &ctx);
     assert!(r.authorizes(&id));
     assert_eq!(codes(&r, &id), vec![ReasonCode::AdmittedVerified]);
@@ -101,9 +110,15 @@ fn derived_facts_inherit_every_outstanding_assumption() {
     e.attach_to(&b, Evidence::declared("b")).unwrap();
     e.attach_to(&c, Evidence::warehouse_enforced("c")).unwrap();
     let d1 = g
-        .derive(nn("d"), "rule", [ia.clone(), ib.clone(), ic])
+        .derive(
+            conjunction(&["a", "b", "c"]),
+            "rule",
+            [ia.clone(), ib.clone(), ic],
+        )
         .unwrap();
-    let d2 = g.derive(nn("e"), "rule2", [d1.clone()]).unwrap();
+    let d2 = g
+        .derive(conjunction(&["a", "b"]), "rule2", [d1.clone()])
+        .unwrap();
 
     let r = run(
         &g,
@@ -133,7 +148,11 @@ fn derived_facts_inherit_every_outstanding_assumption() {
 fn alternate_support_paths_survive_and_stay_separate() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
-    let (a, b, goal) = (nn("a"), nn("b"), nn("goal"));
+    let (a, b, goal) = (
+        conjunction(&["a", "goal"]),
+        conjunction(&["b", "goal"]),
+        nn("goal"),
+    );
     let ia = g.assume(a.clone()).unwrap();
     let ib = g.assume(b.clone()).unwrap();
     e.attach_to(&a, Evidence::declared("a")).unwrap();
@@ -167,7 +186,11 @@ fn alternate_support_paths_survive_and_stay_separate() {
 fn an_unconditional_alternative_beats_conditional_ones() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
-    let (a, b, goal) = (nn("a"), nn("b"), nn("goal"));
+    let (a, b, goal) = (
+        conjunction(&["a", "goal"]),
+        conjunction(&["b", "goal"]),
+        nn("goal"),
+    );
     let ia = g.assume(a.clone()).unwrap();
     let ib = g.assume(b.clone()).unwrap();
     e.attach_to(&a, Evidence::declared("a")).unwrap();
@@ -303,9 +326,9 @@ fn a_mismatched_check_is_reported_and_leaves_a_declaration_conditional() {
 #[test]
 fn stale_evidence_and_missing_clock() {
     let f = nn("a");
-    let (g, e, id) = one(vec![
-        Evidence::asserted("assertion").observed(Observation::passed(f.id(), t(100)))
-    ]);
+    let (g, e, id) = one(vec![Evidence::asserted("assertion").observed(
+        Observation::passed(f.id(), t(100)).with_population(Population::NonEmpty),
+    )]);
     let policy = SelectionPolicy::strict().with_max_observation_age(60);
 
     let fresh = run(&g, &e, policy, &AdmissionContext::new().at(t(150)));
@@ -374,7 +397,11 @@ fn expiry_needs_a_clock_and_is_loud_under_exploration() {
 #[test]
 fn snapshot_policy_needs_a_matching_snapshot() {
     let f = nn("a");
-    let obs = |s: &str| Observation::passed(f.id(), t(10)).on_snapshot(s);
+    let obs = |s: &str| {
+        Observation::passed(f.id(), t(10))
+            .with_population(Population::NonEmpty)
+            .on_snapshot(s)
+    };
     let (g, e, id) = one(vec![Evidence::asserted("a").observed(obs("snap-1"))]);
     let policy = SelectionPolicy::snapshot();
 
@@ -424,7 +451,11 @@ fn snapshot_policy_needs_a_matching_snapshot() {
 fn a_failure_on_another_snapshot_only_matters_outside_the_snapshot_policy() {
     let f = nn("a");
     let (g, e, id) = one(vec![Evidence::asserted("a")
-        .observed(Observation::passed(f.id(), t(10)).on_snapshot("new"))
+        .observed(
+            Observation::passed(f.id(), t(10))
+                .with_population(Population::NonEmpty)
+                .on_snapshot("new"),
+        )
         .observed(Observation::failed(f.id(), t(5)).on_snapshot("old"))]);
     let ctx = AdmissionContext::new().on_snapshot("new");
     let r = run(&g, &e, SelectionPolicy::snapshot(), &ctx);
@@ -539,7 +570,7 @@ fn exploration_admits_unevidenced_facts_but_not_disabled_ones() {
 fn circular_justification_never_looks_like_support() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
-    let (x, y) = (nn("x"), nn("y"));
+    let (x, y) = (nn("x"), conjunction(&["x"]));
     let ix = g.assume(x.clone()).unwrap();
     let iy = g.derive(y.clone(), "x_gives_y", [ix.clone()]).unwrap();
     // x has failed its check; y cannot vouch for it in return.
@@ -565,7 +596,11 @@ fn circular_justification_never_looks_like_support() {
 fn a_failed_premise_removes_the_conclusion_unless_another_path_holds() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
-    let (a, b, goal) = (nn("a"), nn("b"), nn("goal"));
+    let (a, b, goal) = (
+        conjunction(&["a", "goal"]),
+        conjunction(&["b", "goal"]),
+        nn("goal"),
+    );
     let ia = g.assume(a.clone()).unwrap();
     let ib = g.assume(b.clone()).unwrap();
     e.attach_to(
@@ -629,7 +664,11 @@ fn evidence_is_not_part_of_identity_and_unused_evidence_is_reported() {
 fn explanations_say_why_each_premise_was_admitted_or_excluded() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
-    let (a, b, goal) = (nn("a"), nn("b"), nn("goal"));
+    let (a, b, goal) = (
+        conjunction(&["a", "goal"]),
+        conjunction(&["b", "goal"]),
+        nn("goal"),
+    );
     let ia = g.assume(a.clone()).unwrap();
     let ib = g.assume(b.clone()).unwrap();
     e.attach_to(&a, Evidence::warehouse_enforced("not-null-a"))
@@ -650,7 +689,7 @@ fn explanations_say_why_each_premise_was_admitted_or_excluded() {
     assert!(text.contains("expired"), "{text}");
     assert!(text.contains("EXCLUDED"), "{text}");
     assert!(text.contains("no_supported_derivation"), "{text}");
-    assert!(text.contains("(a premise is not admitted)"), "{text}");
+    assert!(text.contains("(derivation not admitted)"), "{text}");
     assert_eq!(text, r.explain(&g, &ig).unwrap().render(), "deterministic");
     assert!(matches!(
         r.explain(&g, &FactId::new("fact1:nope")),
@@ -665,7 +704,7 @@ fn explanation_names_inherited_assumptions() {
     let a = nn("a");
     let ia = g.assume(a.clone()).unwrap();
     e.attach_to(&a, Evidence::declared("contract")).unwrap();
-    let id = g.derive(nn("d"), "rule", [ia]).unwrap();
+    let id = g.derive(conjunction(&["a"]), "rule", [ia]).unwrap();
     let r = run(
         &g,
         &e,
@@ -685,7 +724,10 @@ fn many_alternatives_are_capped_without_losing_soundness() {
     let mut e = EvidenceTable::new();
     let mut mids = Vec::new();
     for k in 0..6 {
-        let (p, q) = (nn(&format!("p{k}")), nn(&format!("q{k}")));
+        let (p, q) = (
+            conjunction(&[&format!("p{k}"), &format!("m{k}")]),
+            conjunction(&[&format!("q{k}"), &format!("m{k}")]),
+        );
         let ip = g.assume(p.clone()).unwrap();
         let iq = g.assume(q.clone()).unwrap();
         e.attach_to(&p, Evidence::declared("c")).unwrap();
@@ -695,7 +737,13 @@ fn many_alternatives_are_capped_without_losing_soundness() {
         g.derive(m, "via_q", [iq]).unwrap();
         mids.push(im);
     }
-    let top = g.derive(nn("top"), "all", mids).unwrap();
+    let top = g
+        .derive(
+            conjunction(&["m0", "m1", "m2", "m3", "m4", "m5"]),
+            "all",
+            mids,
+        )
+        .unwrap();
     let r = run(
         &g,
         &e,
@@ -739,7 +787,7 @@ fn report_round_trips_and_is_deterministic() {
     let a = nn("a");
     let ia = g.assume(a.clone()).unwrap();
     e.attach_to(&a, Evidence::declared("contract")).unwrap();
-    g.derive(nn("d"), "rule", [ia]).unwrap();
+    g.derive(conjunction(&["a"]), "rule", [ia]).unwrap();
     let ctx = AdmissionContext::new();
     let r1 = run(&g, &e, SelectionPolicy::contractual(), &ctx);
     let r2 = run(&g, &e, SelectionPolicy::contractual(), &ctx);
