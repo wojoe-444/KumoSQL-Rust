@@ -153,6 +153,18 @@ struct Source {
     qualifier: String,
 }
 
+/// The child and parent key columns an inclusion matches, and how it compares them.
+struct KeyMatch {
+    pairs: Vec<(Column, Column)>,
+    matching: Matching,
+}
+
+/// The `WHERE` conjuncts that restrict the child side, and the columns they may name.
+struct ChildScope<'a, 'e> {
+    conjuncts: &'a [&'e Expr],
+    cols: Columns<'a>,
+}
+
 struct Reader<'a> {
     resolve: &'a dyn Fn(&str) -> Option<String>,
 }
@@ -208,6 +220,34 @@ fn projection_ok(sel: &Select) -> Result<(), Decline> {
     Ok(())
 }
 
+// A global aggregate can manufacture a parent row from no matches. Under NOT EXISTS
+// that hides a violation. Even an unfamiliar function could be an aggregate, so
+// accept only simple expressions, including inside wildcards and ORDER BY.
+fn simple_exists_expr(expr: &Expr) -> bool {
+    match expr.unnested() {
+        Expr::Literal(Literal::Interval(interval)) => simple_exists_expr(&interval.value),
+        Expr::Literal(_)
+        | Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::Parameter(_) => true,
+        _ => false,
+    }
+}
+
+fn simple_exists_item(item: &SelectItem) -> bool {
+    let options = match item {
+        SelectItem::Expr { expr, .. } => return simple_exists_expr(expr),
+        SelectItem::Wildcard(options) => options,
+        SelectItem::QualifiedWildcard { qualifier, options } => {
+            if !simple_exists_expr(qualifier) {
+                return false;
+            }
+            options
+        }
+    };
+    options.replace.iter().all(|r| simple_exists_expr(&r.expr))
+}
+
 fn is_int(e: &Expr, text: &str) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Int(t)) if t == text)
 }
@@ -237,6 +277,44 @@ fn threshold_operand(e: &Expr) -> Option<&Expr> {
         } if is_int(left, "2") => Some(right),
         _ => None,
     }
+}
+
+/// For `x > 0`, `x >= 1`, `0 < x` and `1 <= x`, the `x`: "at least one".
+fn existence_operand(e: &Expr) -> Option<&Expr> {
+    match e.unnested() {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Gt,
+            right,
+        } if is_int(right, "0") => Some(left),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::GtEq,
+            right,
+        } if is_int(right, "1") => Some(left),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Lt,
+            right,
+        } if is_int(left, "0") => Some(right),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::LtEq,
+            right,
+        } if is_int(left, "1") => Some(right),
+        _ => None,
+    }
+}
+
+/// `COUNT(*)` or `COUNT(1)`, plain: the number of rows in the group.
+fn is_row_count(e: &Expr) -> bool {
+    matches!(count_kind(e, ""), Ok(CountKind::Rows))
+}
+
+/// `COUNT(*) > 0` (and its spellings): true for every group that exists. `COUNT(col)` is not
+/// this test: it is zero for a group whose `col` is all `NULL`, so it drops groups.
+fn is_existence_test(e: &Expr) -> bool {
+    existence_operand(e).is_some_and(is_row_count)
 }
 
 enum CountKind {
@@ -401,7 +479,14 @@ impl Reader<'_> {
                 .iter()
                 .any(|item| matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr)));
         if grouped {
-            return vec![self.duplicate_key(sel)];
+            // "More than one row in the group" is the duplicate-key shape. Any other grouped
+            // select is read only as a wrapper that lists a row exactly when its input has one.
+            return match &sel.having {
+                Some(having) if threshold_operand(having).is_some() => {
+                    vec![self.duplicate_key(sel)]
+                }
+                _ => self.counting_wrapper(sel),
+            };
         }
         if let Err(d) = projection_ok(sel) {
             return vec![Err(d)];
@@ -423,6 +508,70 @@ impl Reader<'_> {
                 "more than one join is not read",
             )],
         }
+    }
+
+    // ------------------------------------------------------------------ counting wrappers
+
+    /// A select that only counts what another shape lists:
+    /// `SELECT k, COUNT(*) AS n FROM t WHERE w GROUP BY k [HAVING COUNT(*) > 0]` or the global
+    /// `SELECT COUNT(*) AS n FROM t WHERE w HAVING COUNT(*) > 0`. It returns a row exactly when
+    /// `WHERE w` selects one, so it is read as the plain `SELECT .. FROM t WHERE w`.
+    ///
+    /// Anything that can drop or add an output row is declined: a global aggregate without the
+    /// protective `HAVING` (it returns one row even over no input), `GROUPING SETS`, `ROLLUP`,
+    /// `CUBE` and the empty set (a grand-total row over no input), a threshold or any other
+    /// `HAVING`, `COUNT(col)` (which skips `NULL`s) and a select list of anything but the grouped
+    /// columns and row counts.
+    fn counting_wrapper(&self, sel: &Select) -> Vec<Outcome> {
+        match self.check_counting_wrapper(sel) {
+            Ok(()) => self.single_table(sel),
+            Err(d) => vec![Err(d)],
+        }
+    }
+
+    fn check_counting_wrapper(&self, sel: &Select) -> Result<(), Decline> {
+        let source = self.single_source(sel)?;
+        let keys = match &sel.group_by {
+            Some(_) => Some(self.key_columns(sel, &source)?),
+            None => None,
+        };
+        match (&keys, &sel.having) {
+            (_, Some(having)) if !is_existence_test(having) => {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "HAVING is not \"the group has a row\"; a threshold or another test drops groups",
+                )
+            }
+            (None, None) => {
+                return no(
+                    UnminedCode::UnsupportedGrouping,
+                    "an aggregate with no GROUP BY returns a row even when no row is listed, and nothing protects it with HAVING COUNT(*) > 0",
+                )
+            }
+            _ => {}
+        }
+        let cols = Columns::single(Some(&source.qualifier));
+        for item in &sel.projection {
+            let SelectItem::Expr { expr, .. } = item else {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "`*` in a grouped select lists columns the query does not name",
+                );
+            };
+            if is_row_count(expr) {
+                continue;
+            }
+            match (&keys, column_name(expr, &cols)) {
+                (Some(keys), Ok(column)) if keys.contains(&column) => {}
+                _ => {
+                    return no(
+                        UnminedCode::UnsupportedProjection,
+                        "the select list of a grouped query holds something but a grouped column or a row count",
+                    )
+                }
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------ duplicate keys
@@ -720,37 +869,65 @@ impl Reader<'_> {
 
     // ---------------------------------------------------------------------- anti-joins
 
+    /// The facts of "no child row in `child_conjuncts` lacks a `matching` parent".
+    ///
+    /// * `Matching::NullSafe` (`IS NOT DISTINCT FROM`): a `NULL` child key matches a `NULL` parent
+    ///   key, so a child row is listed only when no parent agrees. The inclusion is the whole
+    ///   fact, over exactly the child filter written. A `c.k IS NOT NULL` there is a real filter.
+    /// * `Matching::Sql` (`=`): a child row with a `NULL` key matches nothing and is listed, so
+    ///   each key column is also non-null, in the child scope. A `c.k IS NOT NULL` conjunct on a
+    ///   key column is the generator's `MATCH SIMPLE` guard: such a row is exempt from an `Sql`
+    ///   inclusion anyway, so the guard is dropped from the inclusion's scope, and the guarded
+    ///   column gets no not-null fact (it would be vacuous in the scope that guards it). A guard
+    ///   on one column of a composite key does not exempt the others, so those keep theirs. Every
+    ///   other child conjunct stays in the scope.
     fn inclusion_facts(
         &self,
         child: &Source,
         parent: &Source,
-        pairs: &[(Column, Column)],
-        filters: (Predicate, Predicate),
+        keys: &KeyMatch,
+        child_scope: &ChildScope<'_, '_>,
+        parent_filter: Predicate,
         shape: Shape,
-    ) -> Vec<Outcome> {
-        let (child_filter, parent_filter) = filters;
+    ) -> Result<Vec<Outcome>, Decline> {
+        let KeyMatch { pairs, matching } = keys;
+        let matching = *matching;
+        let ChildScope {
+            conjuncts: child_conjuncts,
+            cols: child_cols,
+        } = child_scope;
         let child_columns: Vec<Column> = pairs.iter().map(|(c, _)| c.clone()).collect();
         let parent_columns: Vec<Column> = pairs.iter().map(|(_, p)| p.clone()).collect();
+        let child_filter = conjunction(child_conjuncts, child_cols)?;
+        let (inclusion_filter, guarded) = if matching == Matching::Sql {
+            let (guarded, rest) = split_guards(child_conjuncts, &child_columns, child_cols);
+            (conjunction(&rest, child_cols)?, guarded)
+        } else {
+            (child_filter.clone(), Vec::new())
+        };
         let mut out = vec![recognized(
             Fact::inclusion(child.relation.as_str(), child_columns.clone())
                 .references(parent.relation.as_str(), parent_columns)
-                .child_filter(child_filter.clone())
+                .child_filter(inclusion_filter)
                 .parent_filter(parent_filter)
-                .matching(Matching::Sql)
+                .matching(matching)
                 .build(),
             shape,
         )];
-        // `=` never matches a NULL, so a child row with a NULL key is listed as unmatched: the
-        // check also demands every key column non-null.
-        for column in dedupe(child_columns) {
-            out.push(recognized(
-                Fact::not_null(child.relation.as_str(), column)
-                    .filter(child_filter.clone())
-                    .build(),
-                shape,
-            ));
+        if matching == Matching::Sql {
+            for column in dedupe(child_columns) {
+                if guarded.contains(&column) {
+                    continue;
+                }
+                out.push(recognized(
+                    Fact::not_null(child.relation.as_str(), column)
+                        .filter(child_filter.clone())
+                        .build(),
+                    shape,
+                ));
+            }
         }
-        out
+        Ok(out)
     }
 
     /// `child LEFT JOIN parent ON child.k = parent.k [AND parent filter] WHERE parent.k IS NULL
@@ -847,15 +1024,20 @@ impl Reader<'_> {
                     "there is no `joined.key IS NULL` test, so matched rows are listed too",
                 );
             }
-            let child_filter =
-                conjunction(&child_conjuncts, &Columns::qualified(&child.qualifier))?;
-            Ok(self.inclusion_facts(
+            self.inclusion_facts(
                 &child,
                 &parent,
-                &pairs,
-                (child_filter, parent_filter),
+                &KeyMatch {
+                    pairs,
+                    matching: Matching::Sql,
+                },
+                &ChildScope {
+                    conjuncts: &child_conjuncts,
+                    cols: Columns::qualified(&child.qualifier),
+                },
+                parent_filter,
                 Shape::AntiJoin,
-            ))
+            )
         })();
         result.unwrap_or_else(|d| vec![Err(d)])
     }
@@ -876,7 +1058,16 @@ impl Reader<'_> {
                     "the NOT EXISTS subquery groups its rows",
                 );
             }
-            projection_ok(inner)?;
+            if !inner.projection.iter().all(simple_exists_item)
+                || !subquery.order_by.iter().all(|o| {
+                    simple_exists_expr(&o.expr) && o.collate.as_ref().is_none_or(simple_exists_expr)
+                })
+            {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "the NOT EXISTS select list or ordering may aggregate empty input",
+                );
+            }
             let parent = self.single_source(inner)?;
             if parent.qualifier == child.qualifier {
                 return no(
@@ -891,17 +1082,29 @@ impl Reader<'_> {
                 );
             };
             let mut pairs: Vec<(Column, Column)> = Vec::new();
+            let mut matchings: Vec<Matching> = Vec::new();
             let mut residual: Vec<&Expr> = Vec::new();
             for conjunct in split_and(w) {
-                match key_pair(conjunct, &child.qualifier, &parent.qualifier) {
-                    Some(pair) => pairs.push(pair),
+                match correlation(conjunct, &child.qualifier, &parent.qualifier) {
+                    Some((child_column, parent_column, matching)) => {
+                        pairs.push((child_column, parent_column));
+                        matchings.push(matching);
+                    }
                     None => residual.push(conjunct),
                 }
             }
-            if pairs.is_empty() {
+            let Some(&matching) = matchings.first() else {
                 return no(
                     UnminedCode::NonKeyJoinCondition,
                     "the subquery is correlated by no plain column equality",
+                );
+            };
+            // `=` and `IS NOT DISTINCT FROM` differ on NULL, and an inclusion has one matching
+            // for all its columns: a mixture is not a fact, so it is not approximated by either.
+            if matchings.iter().any(|m| *m != matching) {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the subquery matches some key columns with = and others with IS NOT DISTINCT FROM, which one inclusion cannot state",
                 );
             }
             let parent_filter =
@@ -912,14 +1115,17 @@ impl Reader<'_> {
                         "the subquery holds a condition that is neither a column equality with the outer table nor a filter on its own table alone",
                     )
                 })?;
-            let child_filter = conjunction(others, &Columns::single(Some(&child.qualifier)))?;
-            Ok(self.inclusion_facts(
+            self.inclusion_facts(
                 child,
                 &parent,
-                &pairs,
-                (child_filter, parent_filter),
+                &KeyMatch { pairs, matching },
+                &ChildScope {
+                    conjuncts: others,
+                    cols: Columns::single(Some(&child.qualifier)),
+                },
+                parent_filter,
                 Shape::NotExists,
-            ))
+            )
         })();
         result.unwrap_or_else(|d| vec![Err(d)])
     }
@@ -1080,23 +1286,77 @@ fn qualified_column(e: &Expr) -> Option<(String, Column)> {
 
 /// `child.a = parent.b` (either way round): `(a, b)`.
 fn key_pair(e: &Expr, child: &str, parent: &str) -> Option<(Column, Column)> {
-    let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::Eq,
-        right,
-    } = e.unnested()
-    else {
-        return None;
+    match correlation(e, child, parent)? {
+        (c, p, Matching::Sql) => Some((c, p)),
+        _ => None,
+    }
+}
+
+/// `child.a = parent.b` ([`Matching::Sql`]) or `child.a IS NOT DISTINCT FROM parent.b`
+/// ([`Matching::NullSafe`]), either way round: `(a, b, matching)`. `IS DISTINCT FROM` and every
+/// other operator are not a match.
+fn correlation(e: &Expr, child: &str, parent: &str) -> Option<(Column, Column, Matching)> {
+    let (left, right, matching) = match e.unnested() {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => (left, right, Matching::Sql),
+        Expr::IsDistinctFrom {
+            left,
+            right,
+            negated: true,
+        } => (left, right, Matching::NullSafe),
+        _ => return None,
     };
     let (lq, lc) = qualified_column(left)?;
     let (rq, rc) = qualified_column(right)?;
     if lq == child && rq == parent {
-        Some((lc, rc))
+        Some((lc, rc, matching))
     } else if lq == parent && rq == child {
-        Some((rc, lc))
+        Some((rc, lc, matching))
     } else {
         None
     }
+}
+
+/// `column IS NOT NULL` (or `NOT (column IS NULL)`): the column.
+fn not_null_test_column(e: &Expr, cols: &Columns<'_>) -> Option<Column> {
+    match e.unnested() {
+        Expr::IsNull {
+            expr,
+            negated: true,
+        } => column_name(expr, cols).ok(),
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => match expr.unnested() {
+            Expr::IsNull {
+                expr,
+                negated: false,
+            } => column_name(expr, cols).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Splits child conjuncts into the `key IS NOT NULL` guards on columns of `keys` (the columns
+/// they guard) and everything else.
+fn split_guards<'e>(
+    conjuncts: &[&'e Expr],
+    keys: &[Column],
+    cols: &Columns<'_>,
+) -> (Vec<Column>, Vec<&'e Expr>) {
+    let mut guarded = Vec::new();
+    let mut rest = Vec::new();
+    for conjunct in conjuncts {
+        match not_null_test_column(conjunct, cols) {
+            Some(column) if keys.contains(&column) => guarded.push(column),
+            _ => rest.push(*conjunct),
+        }
+    }
+    (guarded, rest)
 }
 
 /// `parent.column IS NULL`: the column.
