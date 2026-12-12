@@ -21,6 +21,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
+use crate::sqlutil::{date_part_position, is_date_part};
 use crate::types::{ColumnRef, FilterKind, Transform};
 
 // ------------------------------------------------------------------------ limits
@@ -346,11 +347,19 @@ struct Opaque {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum RelationKind {
+    #[default]
+    Table,
+    Value,
+    /// Named fields of a struct element, if known. The element itself remains one column.
+    Unnest(Option<Vec<String>>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Relation {
     columns: Vec<RelCol>,
     opaque: Option<Opaque>,
-    /// An `UNNEST` alias or `SELECT AS VALUE`: the alias itself is the single column.
-    value_table: bool,
+    kind: RelationKind,
     node: Option<NodeId>,
 }
 
@@ -739,7 +748,7 @@ impl<'c> Tracer<'c> {
                 Ok(Relation {
                     columns,
                     opaque,
-                    value_table: false,
+                    kind: RelationKind::Table,
                     node: Some(node),
                 })
             }
@@ -816,7 +825,7 @@ impl<'c> Tracer<'c> {
             }
         }
         result.node = Some(node);
-        result.value_table = false;
+        result.kind = RelationKind::Table;
         Ok(result)
     }
 
@@ -933,7 +942,7 @@ impl<'c> Tracer<'c> {
         Relation {
             columns,
             opaque: left.opaque.or_else(|| right.opaque.clone()),
-            value_table: false,
+            kind: RelationKind::Table,
             node: None,
         }
     }
@@ -1003,7 +1012,11 @@ impl<'c> Tracer<'c> {
         Ok(Relation {
             columns,
             opaque,
-            value_table,
+            kind: if value_table {
+                RelationKind::Value
+            } else {
+                RelationKind::Table
+            },
             node: Some(node),
         })
     }
@@ -1313,7 +1326,7 @@ impl<'c> Tracer<'c> {
                             unknown: info.unknown,
                         }],
                         opaque: None,
-                        value_table: true,
+                        kind: RelationKind::Unnest(unnest_fields(array)),
                         node: None,
                     },
                     base: None,
@@ -1333,7 +1346,7 @@ impl<'c> Tracer<'c> {
                                 unknown: None,
                             }],
                             opaque: None,
-                            value_table: true,
+                            kind: RelationKind::Value,
                             node: None,
                         },
                         base: None,
@@ -1393,7 +1406,7 @@ impl<'c> Tracer<'c> {
                             relation: Relation {
                                 columns,
                                 opaque,
-                                value_table: false,
+                                kind: RelationKind::Table,
                                 node: Some(inner_id),
                             },
                             base: None,
@@ -1486,7 +1499,7 @@ impl<'c> Tracer<'c> {
                     relation: Relation {
                         columns,
                         opaque: input.opaque.clone(),
-                        value_table: false,
+                        kind: RelationKind::Table,
                         node: Some(inner_id),
                     },
                     base: None,
@@ -1557,7 +1570,7 @@ impl<'c> Tracer<'c> {
                     relation: Relation {
                         columns,
                         opaque: input.opaque.clone(),
-                        value_table: false,
+                        kind: RelationKind::Table,
                         node: Some(inner_id),
                     },
                     base: None,
@@ -1658,7 +1671,7 @@ impl<'c> Tracer<'c> {
                     relation: Relation {
                         columns,
                         opaque: input.opaque.clone(),
-                        value_table: false,
+                        kind: RelationKind::Table,
                         node: Some(inner_id),
                     },
                     base: None,
@@ -1735,7 +1748,7 @@ impl<'c> Tracer<'c> {
                     relation: Relation {
                         columns,
                         opaque: input.opaque.clone(),
-                        value_table: false,
+                        kind: RelationKind::Table,
                         node: Some(inner_id),
                     },
                     base: None,
@@ -2226,10 +2239,15 @@ impl<'c> Tracer<'c> {
             return Resolved::default();
         }
         let mut current = Some(scope);
+        let mut crossed_unnest = false;
         while let Some(s) = current {
-            if let Some(found) = self.resolve_in(s, parts) {
+            if let Some(found) = self.resolve_in(s, parts, crossed_unnest) {
                 return found;
             }
+            crossed_unnest |= s
+                .items
+                .iter()
+                .any(|i| matches!(i.relation.kind, RelationKind::Unnest(_)));
             current = s.parent;
         }
         if PSEUDO_COLUMNS.iter().any(|p| p.eq_ignore_ascii_case(first)) {
@@ -2238,12 +2256,22 @@ impl<'c> Tracer<'c> {
         Resolved::unknown("unresolved_column")
     }
 
-    fn resolve_in(&self, scope: &Scope, parts: &[String]) -> Option<Resolved> {
+    fn resolve_in(
+        &self,
+        scope: &Scope,
+        parts: &[String],
+        crossed_unnest: bool,
+    ) -> Option<Resolved> {
         let first = &parts[0];
         if parts.len() >= 2 {
             if let Some(item) = scope.item_by_alias(first) {
-                if item.relation.value_table {
+                if item.relation.kind != RelationKind::Table {
                     let column = item.relation.columns.first()?;
+                    if let RelationKind::Unnest(Some(fields)) = &item.relation.kind {
+                        if !fields.iter().any(|f| f.eq_ignore_ascii_case(&parts[1])) {
+                            return Some(Resolved::unknown("unknown_column"));
+                        }
+                    }
                     return Some(narrow(column, &parts[1..], item.relation.node));
                 }
                 return Some(match column_of(&item.relation, &parts[1]) {
@@ -2284,11 +2312,14 @@ impl<'c> Tracer<'c> {
         }
         let mut hits: Vec<(&RelCol, Option<NodeId>)> = Vec::new();
         for item in &scope.items {
-            if item.relation.value_table {
-                if item
-                    .alias
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(first))
+            if item.relation.kind != RelationKind::Table {
+                let field = matches!(&item.relation.kind, RelationKind::Unnest(Some(fields))
+                    if fields.iter().any(|f| f.eq_ignore_ascii_case(first)));
+                if field
+                    || item
+                        .alias
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(first))
                 {
                     if let Some(column) = item.relation.columns.first() {
                         hits.push((column, item.relation.node));
@@ -2317,9 +2348,14 @@ impl<'c> Tracer<'c> {
         let opaque: Vec<&Item> = scope
             .items
             .iter()
-            .filter(|i| i.relation.opaque.is_some() && !i.relation.value_table)
+            .filter(|i| i.relation.opaque.is_some() && i.relation.kind == RelationKind::Table)
             .collect();
         if !opaque.is_empty() {
+            // An unknown outer schema cannot confirm a correlated column. Guessing
+            // here would turn a missing or unknown element field into an outer read.
+            if crossed_unnest {
+                return Some(Resolved::unknown("unresolved_column"));
+            }
             let mut out = Resolved::default();
             let mut tables = 0;
             let mut untraceable = false;
@@ -2650,8 +2686,10 @@ impl<'c> Tracer<'c> {
 
     fn eval_function(&mut self, scope: &Scope, function: &Function) -> R<ExprInfo> {
         let mut info = ExprInfo::default();
-        for arg in &function.args {
+        let date_part = date_part_position(&function.upper_name());
+        for (index, arg) in function.args.iter().enumerate() {
             match arg {
+                FunctionArg::Expr(expr) if date_part == Some(index) && is_date_part(expr) => {}
                 FunctionArg::Expr(expr) => {
                     let inner = self.eval_expr(scope, expr)?;
                     info.merge(inner);
@@ -2706,6 +2744,45 @@ impl<'c> Tracer<'c> {
 }
 
 // ------------------------------------------------------------------------ helpers
+
+/// Array literals take their field names from the declared element type or
+/// the first struct constructor. Later elements contribute values by position.
+fn unnest_fields(array: &Expr) -> Option<Vec<String>> {
+    let Expr::Array {
+        elements,
+        element_type,
+        ..
+    } = array.unnested()
+    else {
+        return None;
+    };
+    let names = |fields: &[StructField]| {
+        fields
+            .iter()
+            .filter_map(|f| f.name.as_ref().map(|n| n.value.clone()))
+            .collect()
+    };
+    if let Some(DataType::Struct(fields)) = element_type.as_deref() {
+        return Some(names(fields));
+    }
+    let Expr::Struct { fields, typed } = elements.first()?.unnested() else {
+        return None;
+    };
+    if let Some(fields) = typed {
+        return Some(names(fields));
+    }
+    Some(
+        fields
+            .iter()
+            .filter_map(|f| {
+                f.alias
+                    .as_ref()
+                    .map(|a| a.value.clone())
+                    .or_else(|| f.expr.implicit_name())
+            })
+            .collect(),
+    )
+}
 
 fn column_from(name: String, implicit: Option<&str>, info: ExprInfo) -> RelCol {
     let transform = if info.window {
@@ -3040,6 +3117,34 @@ mod tests {
         );
         assert_eq!(refs(col(&t, "uid")), ["e.payload.user.id"]);
         assert_eq!(refs(col(&t, "sku")), ["e.items.sku"]);
+    }
+
+    #[test]
+    fn unnest_fields_resolve_locally_or_require_a_known_outer_column() {
+        let cat = catalog(&[]);
+        for array in [
+            "[STRUCT(e.flag)]",
+            "[STRUCT<flag BOOL>(e.flag)]",
+            "ARRAY<STRUCT<flag BOOL>>[STRUCT(e.flag)]",
+        ] {
+            let sql = format!("SELECT ARRAY(SELECT FLAG FROM UNNEST({array})) AS a FROM events e");
+            let t = trace(&sql, &cat);
+            assert_eq!(refs(col(&t, "a")), ["events.flag"]);
+            assert!(t.unresolved.is_empty());
+        }
+        let sql = "SELECT ARRAY(SELECT other FROM UNNEST([STRUCT(e.flag AS enabled)]) x) AS a FROM events e";
+        let t = trace(sql, &cat);
+        assert!(refs(col(&t, "a")).is_empty());
+        assert_eq!(col(&t, "a").unknown.as_deref(), Some("unresolved_column"));
+        let t = trace(sql, &catalog(&[("events", &["flag", "other"])]));
+        assert_eq!(refs(col(&t, "a")), ["events.other"]);
+        assert!(t.unresolved.is_empty());
+
+        let t = trace(
+            "SELECT line FROM UNNEST([STRUCT(1 AS line)]) a, UNNEST([STRUCT(2 AS line)]) b",
+            &cat,
+        );
+        assert_eq!(col(&t, "line").unknown.as_deref(), Some("ambiguous_column"));
     }
 
     #[test]

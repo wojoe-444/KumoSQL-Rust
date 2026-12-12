@@ -5,7 +5,7 @@ Use Rust 1.90 or newer and create a project outside the KumoSQL workspace. For a
 ```sh
 cargo new kumo-demo
 cd kumo-demo
-cargo add kumosql@0.3
+cargo add kumosql@=0.3.0
 ```
 
 ## Prove a SQL change
@@ -23,6 +23,10 @@ fn main() {
 ```
 
 This prints `Proven`. By default, column names and duplicate counts matter, but row order does not. For your own queries, inspect `status`, `reason` and `assumptions` instead of asserting success. For `NotEquivalent`, look for a `counterexample`. Treat `Unknown` as inconclusive. See [proofs and rewrites](rewrite-rules.md) and the [limits of a verdict](equivalence-contract.md).
+
+To try a proof that needs a unique key or a non-null column, use the
+[inline assumptions example for 0.3.0](contracts.md#trying-a-proof-with-inline-assumptions).
+The shorter `ProveOptions` builders require an unreleased checkout.
 
 Try each remaining snippet separately inside an empty `fn main() { ... }`.
 
@@ -43,8 +47,6 @@ This only prints SQL. If you run it, zero rows means the checked data satisfies 
 
 ## Evaluate a query locally
 
-Replace `path/to/dataform` with your local project directory. The report can contain project details, so choose where to send its output.
-
 ```rust
 use kumosql::eval::{evaluate, Database, EvalOptions, Value};
 
@@ -56,6 +58,8 @@ assert_eq!(result.rows, vec![vec![Value::Int64(3)]]);
 See [GoogleSQL evaluation and types](gsql-eval.md) to add tables.
 
 ## Load a Dataform project
+
+Replace `path/to/dataform` with your local project directory. The report can contain project details, so choose where to send its output.
 
 ```rust
 use std::path::Path;

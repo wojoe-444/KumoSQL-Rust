@@ -4,21 +4,26 @@
 
 It reads only the loaded project. It runs no query, touches no file and makes no network call, and its diagnostics name kinds of constructs, never SQL text or literals.
 
+For a self-contained example, [generate and reload an assertion in memory](violation-sql.md#recover-a-fact-from-a-generated-assertion).
+To inspect a local project, run this program from its root.
+
 ```rust
 use kumosql::analysis::assertion_facts::{mine_pipeline, UnminedCode};
 use kumosql::facts::{admit, AdmissionContext, SelectionPolicy};
 
-let pipeline = kumosql::pipeline::load_sqlx_project(std::path::Path::new("."), None)?;
-let report = mine_pipeline(&pipeline);
-for m in &report.mined {
-    println!("{}  <- {}", m.fact, m.origin.label());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pipeline = kumosql::pipeline::load_sqlx_project(std::path::Path::new("."), None)?;
+    let report = mine_pipeline(&pipeline);
+    for m in &report.mined {
+        println!("{}  <- {}", m.fact, m.origin.label());
+    }
+    for u in report.unmined_with(UnminedCode::NotInNullSemantics) {
+        println!("{}: {}", u.model, u.detail);
+    }
+    let (graph, evidence) = report.graph()?;
+    let _admitted = admit(&graph, &evidence, SelectionPolicy::contractual(), &AdmissionContext::new());
+    Ok(())
 }
-for u in report.unmined_with(UnminedCode::NotInNullSemantics) {
-    println!("{}: {}", u.model, u.detail);
-}
-let (graph, evidence) = report.graph()?;
-let admitted = admit(&graph, &evidence, SelectionPolicy::contractual(), &AdmissionContext::new());
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Where it lives

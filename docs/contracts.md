@@ -19,25 +19,41 @@ manifest or builders ──▶ ContractSet (FactGraph + EvidenceTable)
 
 ## Trying a proof with inline assumptions
 
-For a local what-if check, supply the facts directly. No manifest, authorization,
-snapshot or clock is needed.
+With `kumosql = "=0.3.0"` from crates.io, declare each assumption on a
+`TableSchema`. This program checks two rewrites independently. The first needs
+a unique key and the second needs a non-null column.
 
 ```rust
-use kumosql::prover::{prove_equivalent, ProveOptions};
+use kumosql::prover::{prove_equivalent, ProveOptions, ProverSchema, TableSchema};
 
-let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
-let proof = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
-assert!(proof.proven());
-assert!(proof.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+fn options(orders: TableSchema) -> ProveOptions {
+    let mut schema = ProverSchema::new();
+    schema.add_table("orders", orders);
+    ProveOptions { schema: Some(schema), ..Default::default() }
+}
 
-let opts = ProveOptions::default().with_not_null("orders", ["id"]);
-let proof = prove_equivalent("SELECT COUNT(id) AS n FROM orders", "SELECT COUNT(*) AS n FROM orders", &opts);
-assert!(proof.assumptions.iter().any(|a| a.contains("orders.id is NOT NULL")));
+fn main() {
+    let opts = options(TableSchema::new(["id"]).with_unique_key(["id"]));
+    let proof = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
+    assert!(proof.proven());
+    assert!(proof.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+
+    let opts = options(TableSchema::new(["id"]).with_not_null(["id"]));
+    let proof = prove_equivalent("SELECT COUNT(id) AS n FROM orders", "SELECT COUNT(*) AS n FROM orders", &opts);
+    assert!(proof.proven());
+    assert!(proof.assumptions.iter().any(|a| a.contains("orders.id is NOT NULL")));
+}
 ```
 
-Both builders also work on `ProverSchema::new()` and can be chained. A key
-such as `["tenant", "id"]` is unique as a tuple, with NULLs compared as equal.
-Declare non-nullness separately. Neither builder supplies a full column list.
+**Unreleased shorthand on `main`** (since [e73a2e7](https://github.com/wojoe-444/KumoSQL-Rust/commit/e73a2e7)).
+With a source checkout you can replace the two `options(...)` calls with
+`ProveOptions::default().with_unique_key("orders", ["id"])` and
+`ProveOptions::default().with_not_null("orders", ["id"])`, respectively.
+These chainable methods also work on `ProverSchema::new()` and leave the
+full column list unspecified. Neither shorthand is in 0.3.0.
+
+A key such as `["tenant", "id"]` is unique as a tuple, with NULLs compared
+as equal. Declare non-nullness separately.
 
 **A proof that uses an inline fact is conditional on that fact holding.** Read
 `assumptions` even for `Proven` results. The separate `conditions` field reports
