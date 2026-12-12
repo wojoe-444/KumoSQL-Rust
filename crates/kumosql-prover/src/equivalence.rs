@@ -29,10 +29,11 @@ use serde::Serialize;
 
 use crate::schema::ProverSchema;
 use crate::search::SearchConfig;
-use crate::smt::{prove_queries_for_fallback, Condition, Counterexample, SmtOptions, SmtStatus};
+use crate::smt::{prove_queries_with_keys, Condition, Counterexample, SmtOptions, SmtStatus};
 use crate::synthetic::{
     check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
 };
+use crate::tie_determinism::{sqlx_keys, SqlxKey};
 use crate::util::fingerprint;
 
 /// Outcomes of the prover.
@@ -232,23 +233,7 @@ fn statement_parser(extended: bool) -> fn(&str) -> kumosql_sql::Result<Vec<State
 
 /// Prove two queries equivalent.
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    let (l_sql, r_sql, dynamic) = match masked_pair(left, right) {
-        Ok(x) => x,
-        Err(reason) => return EquivalenceResult::unknown(reason),
-    };
-    let l = match single_query(&l_sql, "left", opts.extended_syntax) {
-        Ok(q) => q,
-        Err(e) => return EquivalenceResult::unknown(e),
-    };
-    let r = match single_query(&r_sql, "right", opts.extended_syntax) {
-        Ok(q) => q,
-        Err(e) => return EquivalenceResult::unknown(e),
-    };
-    let mut result = prove_parsed(&l, &r, opts, dynamic);
-    if !dynamic && !left.contains("${") && !right.contains("${") {
-        result.verifier_sql = build_bag_verifier_sql(left, right);
-    }
-    result
+    prove_statements_inner(left, right, opts, true)
 }
 
 /// Prove two parsed queries equivalent. `dynamic`: they hold masked SQLX expressions that can
@@ -258,6 +243,7 @@ pub(crate) fn prove_parsed(
     r: &Query,
     opts: &ProveOptions,
     dynamic: bool,
+    keys: &[SqlxKey],
 ) -> EquivalenceResult {
     if dynamic {
         let mut out = if l == r {
@@ -287,7 +273,7 @@ pub(crate) fn prove_parsed(
         out.diagnostics.push("masked SQLX expression".into());
         return out;
     }
-    let (smt, allow_fallback) = prove_queries_for_fallback(l, r, &opts.smt());
+    let (smt, allow_fallback) = prove_queries_with_keys(l, r, &opts.smt(), keys);
     let mut out = EquivalenceResult {
         status: match smt.status {
             SmtStatus::Proven => EquivalenceStatus::Proven,
@@ -402,7 +388,7 @@ fn statement_pair(
     dynamic: bool,
 ) -> EquivalenceResult {
     match (l, r) {
-        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic),
+        (Statement::Query(a), Statement::Query(b)) => prove_parsed(a, b, opts, dynamic, &[]),
         _ => match (header(l), header(r)) {
             (Some((lh, lq)), Some((rh, rq))) => {
                 if lh != rh {
@@ -410,7 +396,7 @@ fn statement_pair(
                         "the statements write different objects, or the same object with different options",
                     );
                 }
-                let mut inner = prove_parsed(&lq, &rq, opts, dynamic);
+                let mut inner = prove_parsed(&lq, &rq, opts, dynamic, &[]);
                 if inner.proven() {
                     inner.reason = format!(
                         "both statements write the same object with the same options; {}",
@@ -437,7 +423,17 @@ fn statement_pair(
 
 /// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+    prove_statements_inner(left, right, opts, false)
+}
+
+fn prove_statements_inner(
+    left: &str,
+    right: &str,
+    opts: &ProveOptions,
+    query_only: bool,
+) -> EquivalenceResult {
     let sqlx = kumosql_sql::looks_like_sqlx(left) || kumosql_sql::looks_like_sqlx(right);
+    let mut keys = Vec::new();
     let (l_sql, r_sql) = if sqlx {
         let (ls, rs) = match (split_sqlx_sections(left), split_sqlx_sections(right)) {
             (Ok(a), Ok(b)) => (a, b),
@@ -454,6 +450,7 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
                 "the SQLX files differ outside their SQL (config, js, pre/post operations)",
             );
         }
+        keys = sqlx_keys(&ls);
         let sql = |s: &[kumosql_sql::SqlxSection]| -> String {
             s.iter()
                 .filter(|x| !x.is_block())
@@ -469,6 +466,21 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         Ok(x) => x,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
+    if query_only {
+        let l = match single_query(&l_sql, "left", opts.extended_syntax) {
+            Ok(q) => q,
+            Err(e) => return EquivalenceResult::unknown(e),
+        };
+        let r = match single_query(&r_sql, "right", opts.extended_syntax) {
+            Ok(q) => q,
+            Err(e) => return EquivalenceResult::unknown(e),
+        };
+        let mut result = prove_parsed(&l, &r, opts, dynamic, &keys);
+        if !dynamic && !sqlx {
+            result.verifier_sql = build_bag_verifier_sql(left, right);
+        }
+        return result;
+    }
     let parse = statement_parser(opts.extended_syntax);
     let ls = match parse(&l_sql) {
         Ok(s) => s,
@@ -489,6 +501,11 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         return EquivalenceResult::unknown("no statements");
     }
     if ls.len() == 1 {
+        if let (Statement::Query(a), Statement::Query(b)) = (&ls[0], &rs[0]) {
+            if !keys.is_empty() {
+                return prove_parsed(a, b, opts, dynamic, &keys);
+            }
+        }
         let mut out = statement_pair(&ls[0], &rs[0], opts, dynamic);
         if !dynamic
             && !sqlx

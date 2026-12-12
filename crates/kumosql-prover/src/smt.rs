@@ -520,6 +520,15 @@ pub(crate) fn nondeterminism(
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
+    nondeterminism_with_keys(q, schema, same_tie_breaking, &[])
+}
+
+fn nondeterminism_with_keys(
+    q: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
+) -> (Vec<String>, Vec<String>) {
     let scan = crate::volatile::scan_query(q);
     let mut blocking = scan.hard_blocking();
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
@@ -553,7 +562,7 @@ pub(crate) fn nondeterminism(
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
         let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        let report = crate::tie_determinism::check_query_ties_with_keys(q, &facts, keys);
         for f in report
             .findings
             .iter()
@@ -593,6 +602,15 @@ pub(crate) fn prove_queries_for_fallback(
     r: &Query,
     opts: &SmtOptions,
 ) -> (SmtEquivalenceResult, bool) {
+    prove_queries_with_keys(l, r, opts, &[])
+}
+
+pub(crate) fn prove_queries_with_keys(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+    keys: &[crate::tie_determinism::SqlxKey],
+) -> (SmtEquivalenceResult, bool) {
     let _limit = crate::deadline::scope(opts.timeout);
     if crate::deadline::expired() {
         return (
@@ -600,15 +618,23 @@ pub(crate) fn prove_queries_for_fallback(
             false,
         );
     }
-    let (assumptions, fd) = match checked_forms(l, r, opts, true) {
+    let (assumptions, fd) = match checked_forms(l, r, opts, true, keys) {
         Ok(assumptions) => assumptions,
         Err(result) => return (settle_deadline(*result, opts), false),
+    };
+    // Synthetic databases do not enforce SQLX output constraints. A witness
+    // violating one cannot refute a proof under that premise.
+    let relies_on_output = keys.iter().any(|k| assumptions.contains(&k.premise()));
+    let opts = &SmtOptions {
+        counterexamples: opts.counterexamples && !relies_on_output,
+        ..*opts
     };
     let result = settle_deadline(
         prove_queries_within(l, r, opts, assumptions, fd.as_ref()),
         opts,
     );
-    let allow_fallback = !result.timed_out
+    let allow_fallback = !relies_on_output
+        && !result.timed_out
         && matches!(
             result.status,
             SmtStatus::Unknown | SmtStatus::ProvenConditionally
@@ -709,7 +735,7 @@ pub(crate) fn check_inputs(
     r: &Query,
     opts: &SmtOptions,
 ) -> Result<Vec<String>, Box<SmtEquivalenceResult>> {
-    checked_forms(l, r, opts, false).map(|(assumptions, _)| assumptions)
+    checked_forms(l, r, opts, false, &[]).map(|(assumptions, _)| assumptions)
 }
 
 fn checked_forms(
@@ -717,6 +743,7 @@ fn checked_forms(
     r: &Query,
     opts: &SmtOptions,
     simplify: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
 ) -> Result<(Vec<String>, Option<FdForms>), Box<SmtEquivalenceResult>> {
     // Validate the original inputs before any rewrite can hide an invalid reference.
     for (query, side) in [(l, "left"), (r, "right")] {
@@ -726,8 +753,16 @@ fn checked_forms(
     }
     let fd = if simplify { fd_forms(l, r, opts) } else { None };
     let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
-    let (lb, la) = nondeterminism(pl, opts.schema, opts.same_tie_breaking);
-    let (rb, ra) = nondeterminism(pr, opts.schema, opts.same_tie_breaking);
+    let ((lb, la), (rb, ra)) = if keys.is_empty() {
+        let (lb, la) = nondeterminism(pl, opts.schema, opts.same_tie_breaking);
+        let (rb, ra) = nondeterminism(pr, opts.schema, opts.same_tie_breaking);
+        ((lb, la), (rb, ra))
+    } else {
+        (
+            nondeterminism_with_keys(pl, opts.schema, opts.same_tie_breaking, keys),
+            nondeterminism_with_keys(pr, opts.schema, opts.same_tie_breaking, keys),
+        )
+    };
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
         let mut out = SmtEquivalenceResult::unknown(
