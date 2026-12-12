@@ -150,6 +150,7 @@ fn static_refs_drive_filter_advice_and_synthetic_evidence() {
     let reader = "js { const x = 1; }\nSELECT id FROM ${ref('events')} WHERE id > 0";
     let models = [("d.events", base), ("d.reader", reader)];
     let pipeline = Pipeline::from_queries(models, None);
+    let prepared = pipeline.models["d.reader"].sql.clone();
     let _ = pipeline.all_diagnostics(); // previously cached analysis must not be reused
     let script = "config { type: 'operations' }\nCREATE TABLE d.events AS SELECT id FROM ${ref('raw')}; CREATE VIEW d.reader AS SELECT id FROM ${ref('d', 'events')} WHERE id > 0;";
     for advice in [
@@ -161,7 +162,8 @@ fn static_refs_drive_filter_advice_and_synthetic_evidence() {
         assert_eq!(advice.proposals[0].predicate, "id > 0");
         assert_eq!(advice.proposals[0].model, "table:d.events");
     }
-    assert_eq!(pipeline.models["d.reader"].sql, reader);
+    assert_eq!(pipeline.models["d.reader"].raw_text, reader);
+    assert_eq!(pipeline.models["d.reader"].sql, prepared);
     let sql = "config { name: 'current_rows' }\njs { const unused = 1; }\nSELECT id FROM ${ref('events')} WHERE 1=1";
     assert_eq!(synthetic(sql, &sql.replace(" WHERE 1=1", "")), "passed");
     assert_eq!(synthetic(sql, &sql.replace("1=1", "1=0")), "failed");

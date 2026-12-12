@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod proofs;
+
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
 #[path = "commands/local.rs"]
@@ -545,12 +547,12 @@ fn containment_reads_profiles() {
 
 #[test]
 fn every_schema_prints_with_its_id() {
-    // Exercise every shipped file through the binary. Linking the analysis stack
-    // into this JSON Schema test runner too can break startup on Windows GNU.
+    // Exercise the shipped files independently of the command registry. This also keeps
+    // the binary test harness from linking the entire CLI alongside the schema validator.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let file = entry.unwrap().file_name();
-        let Some(command) = file.to_str().unwrap().strip_suffix(".schema.json") else {
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name();
+        let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
             continue;
         };
         let schema = schema_of(command);

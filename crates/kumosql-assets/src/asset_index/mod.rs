@@ -34,7 +34,10 @@ pub mod reports;
 pub mod store;
 
 pub use answers::{parse_since, Asker};
-pub use ingest::{ingest_queries, ingest_sql, rescan_references_in_memory, IngestError};
+pub use ingest::{
+    ingest_boundary_spec, ingest_job_records, ingest_notebooks_in_memory, ingest_queries,
+    ingest_sql, ingest_workbooks_in_memory, rescan_references_in_memory, IngestError,
+};
 pub use references::scan_files_in_memory;
 pub use rename::{CheckOptions, PlanOptions, RenameError};
 pub use store::{table_name, table_name_with, AssetIndex, AssetIndexError, NameOptions, TableName};

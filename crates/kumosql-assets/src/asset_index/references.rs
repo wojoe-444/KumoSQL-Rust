@@ -1404,7 +1404,7 @@ pub fn decode_text(data: &[u8]) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
 }
 
-fn normalize_in_memory_path(raw: &str) -> String {
+pub(super) fn normalize_in_memory_path(raw: &str) -> String {
     let slash = raw.replace('\\', "/");
     let mut trimmed = slash.as_str();
     loop {
@@ -1419,7 +1419,7 @@ fn normalize_in_memory_path(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn in_skipped_dir(path: &str) -> bool {
+pub(super) fn in_skipped_dir(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let Some((_, folders)) = parts.split_last() else {
         return false;

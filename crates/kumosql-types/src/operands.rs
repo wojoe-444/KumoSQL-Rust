@@ -74,7 +74,8 @@ pub fn check_operands_sql(
     sql: &str,
     catalog: &TypeCatalog,
 ) -> Result<(TypeInferenceResult, OperandReport), String> {
-    let statement = kumosql_sql::parse_statement(sql).map_err(|e| e.message())?;
+    let input = crate::sqlx::prepare(sql).map_err(|e| e.message())?;
+    let statement = kumosql_sql::parse_statement(&input.sql).map_err(|e| e.message())?;
     let query = statement.query().ok_or_else(|| "not a query".to_string())?;
     let typed = infer_ast(query, catalog);
     let report = check_operands(query, &typed);

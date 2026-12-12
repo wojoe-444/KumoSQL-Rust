@@ -718,12 +718,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-checks"
+version = "0.3.0"
+dependencies = [
+ "kumosql-facts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-cli"
 version = "0.3.0"
 dependencies = [
  "clap",
  "kumosql-analysis",
  "kumosql-assets",
+ "kumosql-checks",
+ "kumosql-contracts",
+ "kumosql-facts",
  "kumosql-mcp",
  "kumosql-pipeline",
  "kumosql-prover",

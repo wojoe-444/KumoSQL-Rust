@@ -8,6 +8,8 @@
 //!
 //! The analysis runs without the GIL. Nothing here opens a network connection or writes a file.
 
+mod malloy_text;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -94,7 +96,8 @@ fn transforms(
 
 /// `kumosql serve`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None))]
+#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, target_sql=None))]
+#[allow(clippy::too_many_arguments)]
 fn serve(
     py: Python<'_>,
     run_file: PathBuf,
@@ -103,7 +106,26 @@ fn serve(
     equivalence: bool,
     synthetic: bool,
     schema: Option<PathBuf>,
+    target_sql: Option<String>,
 ) -> (i32, String) {
+    if let Some(target_sql) = target_sql {
+        if project.is_some() {
+            let error = CliError::new(ErrorKind::BadArguments, "give either project or target_sql");
+            let output = Output::error(&error, false);
+            return (output.exit_code, output.stdout);
+        }
+        return run(
+            py,
+            Request::ServeSql {
+                run_file,
+                target,
+                target_sql,
+                equivalence,
+                synthetic,
+                schema,
+            },
+        );
+    }
     run(
         py,
         Request::Serve {
@@ -149,10 +171,38 @@ fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
 }
 
 #[pyfunction]
-fn prove(py: Python<'_>, left: String, right: String, same_tie_breaking: bool) -> (i32, String) {
+#[pyo3(signature = (project_dir, schema=None))]
+fn facts(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
     run(
         py,
-        Request::Prove {
+        Request::Facts {
+            project_dir,
+            schema,
+        },
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (contracts, schema=None))]
+fn checks(py: Python<'_>, contracts: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
+    run(py, Request::Checks { contracts, schema })
+}
+
+#[pyfunction]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None))]
+fn prove(
+    py: Python<'_>,
+    left: String,
+    right: String,
+    same_tie_breaking: bool,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ProveWithContracts {
+            contracts,
+            schema,
             left,
             right,
             same_tie_breaking,
@@ -225,6 +275,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_cli::VERSION)?;
     local::register(m)?;
+    malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
@@ -233,6 +284,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(containment, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
+    m.add_function(wrap_pyfunction!(facts, m)?)?;
+    m.add_function(wrap_pyfunction!(checks, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;

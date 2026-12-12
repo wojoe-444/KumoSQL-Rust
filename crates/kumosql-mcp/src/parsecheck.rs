@@ -13,6 +13,9 @@
 //! A misread is reported, never repaired: the fix is to add parentheses.
 
 use kumosql_sql::ast::{BinaryOperator, Expr, Query};
+use kumosql_sql::error::line_column;
+use kumosql_sql::sqlx::mask_sqlx_with_spans;
+use kumosql_sql::{looks_like_sqlx, parse_query_with_spans, split_sqlx_sections, SqlError};
 
 use crate::answer::clip;
 
@@ -73,10 +76,14 @@ pub struct ParseCheck {
 
 /// Check one parsed query.
 pub fn check(query: &Query) -> ParseCheck {
+    check_with(query, |expr| clip(&kumosql_sql::expr_to_sql(expr), 80))
+}
+
+fn check_with(query: &Query, describe: impl Fn(&Expr) -> String) -> ParseCheck {
     let mut out = ParseCheck::default();
     query.walk_exprs(|expr| {
         if chained(expr) && out.misreads.len() < 3 {
-            let text = clip(&kumosql_sql::expr_to_sql(expr), 80);
+            let text = describe(expr);
             out.misreads.push(format!(
                 "{text} chains comparison operators without parentheses: GoogleSQL comparisons do not associate, so BigQuery rejects it, while KumoSQL reads one grouping of it"
             ));
@@ -93,10 +100,19 @@ pub fn check(query: &Query) -> ParseCheck {
     out
 }
 
-/// Check SQL text (one query).
+/// Check a single GoogleSQL query or the main query of a Dataform SQLX file.
+/// SQLX blocks are skipped and interpolations are opaque. This checks the surrounding
+/// SQL without running JavaScript or claiming to validate the compiled query.
 pub fn check_sql(sql: &str) -> ParseCheck {
-    match kumosql_sql::parse_query(sql) {
-        Ok(query) => check(&query),
+    // Try SQL first so block-like text and template syntax in ordinary SQL literals
+    // and comments retain their original meaning.
+    let result = match kumosql_sql::parse_query(sql) {
+        Ok(query) => return check(&query),
+        Err(_) if looks_like_sqlx(sql.trim_start_matches('\u{feff}')) => check_sqlx(sql),
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(report) => report,
         Err(e) => ParseCheck {
             misreads: Vec::new(),
             unchecked: Some(format!(
@@ -105,6 +121,49 @@ pub fn check_sql(sql: &str) -> ParseCheck {
             )),
         },
     }
+}
+
+fn check_sqlx(source: &str) -> Result<ParseCheck, SqlError> {
+    // Pad each block in characters so both SQLX and SQL diagnostics see the file's
+    // line and column numbers even after a block with non-ASCII text on the same line.
+    let input = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let mut body = String::with_capacity(input.len());
+    for section in split_sqlx_sections(input)? {
+        if section.is_block() {
+            body.extend(
+                section
+                    .text
+                    .chars()
+                    .map(|ch| if ch == '\n' { '\n' } else { ' ' }),
+            );
+        } else {
+            body.push_str(&section.text);
+        }
+    }
+    let (masked, map) = mask_sqlx_with_spans(&body)?;
+    let parsed = parse_query_with_spans(&masked.masked).map_err(|error| {
+        let Some(span) = error.span() else {
+            return error;
+        };
+        let (line, column) = line_column(&body, map.original_offset(span.start));
+        // The parser can name the unexpected word, including a generated sentinel.
+        let message = error.message();
+        let reason = message
+            .split_once(", found ")
+            .map_or(message.as_str(), |(reason, _)| reason);
+        SqlError::Sqlx(format!("{reason} at line {line}, column {column}"))
+    })?;
+    let spans = parsed.spans.bind_query(&parsed.value);
+    Ok(check_with(&parsed.value, |expr| {
+        // Do not put synthetic identifiers or JavaScript in a diagnostic.
+        match spans.expr_span(expr) {
+            Ok(span) => {
+                let (line, column) = line_column(&body, map.original_offset(span.start));
+                format!("the expression at line {line}, column {column}")
+            }
+            Err(_) => "the expression".to_string(),
+        }
+    }))
 }
 
 #[cfg(test)]

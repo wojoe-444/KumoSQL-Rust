@@ -21,10 +21,19 @@
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
+mod proofs;
+pub use proofs::{
+    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+};
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::malloy_serving::{check_serving_path, ServingOptions, ServingReport};
+pub mod malloy_input;
+
+use kumosql_analysis::malloy_serving::{
+    check_serving_path_with_sql, ServingOptions, ServingReport,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -72,12 +81,14 @@ pub enum Command {
     ChangeReport,
     McpTools,
     McpCall,
+    Facts,
+    Checks,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 17] = [
+    pub const ALL: [Command; 19] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -94,6 +105,8 @@ impl Command {
         Command::ChangeReport,
         Command::McpTools,
         Command::McpCall,
+        Command::Facts,
+        Command::Checks,
         Command::Error,
     ];
 
@@ -116,6 +129,8 @@ impl Command {
             Command::ChangeReport => "change-report",
             Command::McpTools => "mcp-tools",
             Command::McpCall => "mcp-call",
+            Command::Facts => "facts",
+            Command::Checks => "checks",
             Command::Error => "error",
         }
     }
@@ -144,6 +159,8 @@ impl Command {
             Command::ChangeReport => "kumosql/change-report/v1",
             Command::McpTools => "kumosql/mcp-tools/v1",
             Command::McpCall => "kumosql/mcp-call/v1",
+            Command::Facts => "kumosql/facts/v1",
+            Command::Checks => "kumosql/checks/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -169,6 +186,8 @@ impl Command {
             Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
             Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
             Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
+            Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
+            Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -476,14 +495,22 @@ pub fn malloy_resolve(
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
     let schema = load_schema(schema)?;
     require_dir(models_dir, "models folder")?;
+    resolve_model(read_malloy_dir(models_dir), source, paths, schema.as_ref())
+}
+
+fn resolve_model(
+    model: MalloyModel,
+    source: &str,
+    paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
     if paths.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "give at least one field path to resolve",
         ));
     }
-    let model = read_malloy_dir(models_dir);
-    let report = resolve_fields(&model, source, paths, schema.as_ref());
+    let report = resolve_fields(&model, source, paths, schema);
     Ok(Envelope::new(
         Command::MalloyResolve,
         MalloyResolveReport {
@@ -530,6 +557,26 @@ pub fn serve(
     synthetic: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
+    serve_file(
+        run_file,
+        target,
+        project,
+        equivalence,
+        synthetic,
+        schema,
+        None,
+    )
+}
+
+fn serve_file(
+    run_file: &Path,
+    target: &str,
+    project: Option<&Path>,
+    equivalence: bool,
+    synthetic: bool,
+    schema: Option<&Path>,
+    target_sql: Option<&str>,
+) -> Result<Envelope<ServeOutput>, CliError> {
     let schema = load_schema(schema)?;
     require_file(run_file, "run file")?;
     if !run_file
@@ -544,12 +591,7 @@ pub fn serve(
             ),
         ));
     }
-    if target.trim().is_empty() {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "--target names no table",
-        ));
-    }
+    malloy_input::validate_target(target, target_sql)?;
     let pipeline = match project {
         Some(dir) => Some(load_project(dir, schema.as_ref())?),
         None => None,
@@ -559,12 +601,13 @@ pub fn serve(
         synthetic,
         ..ServingOptions::default()
     };
-    let report = check_serving_path(
+    let report = check_serving_path_with_sql(
         run_file,
         target,
         pipeline.as_ref(),
         schema.as_ref(),
         options,
+        target_sql,
     )
     .map_err(|_| {
         CliError::new(
@@ -637,6 +680,21 @@ pub fn json_schema(command: Command) -> &'static str {
 /// One invocation, independent of how its arguments were parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Analyze explicitly supplied Malloy buffers, without a filesystem import loader.
+    MalloyText {
+        input: malloy_input::MalloyText,
+        operation: malloy_input::Operation,
+        schema: Option<PathBuf>,
+    },
+    /// Serve a file against an explicit query without a Dataform project.
+    ServeSql {
+        run_file: PathBuf,
+        target: String,
+        target_sql: String,
+        equivalence: bool,
+        synthetic: bool,
+        schema: Option<PathBuf>,
+    },
     Actions {
         project_dir: PathBuf,
         schema: Option<PathBuf>,
@@ -708,6 +766,21 @@ pub enum Request {
         project_dir: PathBuf,
         tool: String,
         arguments: ToolArguments,
+        schema: Option<PathBuf>,
+    },
+    Facts {
+        project_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    ProveWithContracts {
+        left: String,
+        right: String,
+        same_tie_breaking: bool,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
+    Checks {
+        contracts: PathBuf,
         schema: Option<PathBuf>,
     },
     /// Print a command's JSON Schema.
@@ -782,6 +855,30 @@ pub fn run(request: &Request, pretty: bool) -> Output {
 
 fn run_inner(request: &Request, pretty: bool) -> Output {
     match request {
+        Request::MalloyText {
+            input,
+            operation,
+            schema,
+        } => input.run(operation, schema.as_deref(), pretty),
+        Request::ServeSql {
+            run_file,
+            target,
+            target_sql,
+            equivalence,
+            synthetic,
+            schema,
+        } => Output::document(
+            serve_file(
+                run_file,
+                target,
+                None,
+                *equivalence,
+                *synthetic,
+                schema.as_deref(),
+                Some(target_sql),
+            ),
+            pretty,
+        ),
         Request::Actions {
             project_dir,
             schema,
@@ -862,6 +959,29 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             mcp_call(project_dir, tool, arguments, schema.as_deref()),
             pretty,
         ),
+        Request::Facts {
+            project_dir,
+            schema,
+        } => Output::document(facts(project_dir, schema.as_deref()), pretty),
+        Request::ProveWithContracts {
+            left,
+            right,
+            same_tie_breaking,
+            contracts,
+            schema,
+        } => Output::document(
+            prove_with_contracts(
+                left,
+                right,
+                *same_tie_breaking,
+                contracts.as_deref(),
+                schema.as_deref(),
+            ),
+            pretty,
+        ),
+        Request::Checks { contracts, schema } => {
+            Output::document(checks(contracts, schema.as_deref()), pretty)
+        }
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

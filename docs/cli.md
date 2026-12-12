@@ -6,7 +6,7 @@
 | --- | --- |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -21,6 +21,8 @@
 | `kumosql change-report <base> <head>` | Model changes between two local Dataform folders |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
+| `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
+| `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
 
 ## Inline queries
@@ -86,7 +88,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
-`--schema` supplies record paths to `malloy resolve`, declared columns to `transforms`, `change-report` and `mcp call`, and column types to `serve`. The `actions`, `malloy` and `containment` commands validate it without changing their reports. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## The envelope
 
@@ -139,6 +141,25 @@ kumosql actions my_dataform_project
 ```json
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
+
+### Malloy from text or stdin
+
+For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
+
+```sh
+model="source: orders is bigquery.table('demo.ds.orders')"
+kumosql malloy --text "$model"
+kumosql malloy resolve --text "$model" orders amount
+printf '%s\n' 'import "shared/orders.malloy"' 'run: orders -> { aggregate: n is count() }' |
+  kumosql serve --stdin --buffer "shared/orders.malloy=$model" --target order_counts \
+    --target-sql 'SELECT COUNT(*) AS n FROM demo.ds.orders' --equivalence
+```
+
+Use unique relative `.malloy` names with `/` separators. Imports resolve relative to the importing buffer and never read disk. Model reports include all supplied buffers. Serving follows imports from the main document only. Missing imports appear in `unknown`. Without a schema, a table column can remain `unverified`. Without target SQL, a requested proof can remain `unknown`. The same v1 documents and `--schema FILE` option apply in both modes.
+
+Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply up to 500 documents for models or 200 for serving, including the main one. Command-line arguments can appear in shell history or process listings. Prefer stdin for sensitive Malloy text.
+
+`--target-sql` also works with a run file. Give a logical target name with `--target`. The SQL is analyzed locally. `--project` requires file mode and cannot be combined with `--target-sql`.
 
 ### `kumosql malloy <models-dir>`
 
@@ -221,9 +242,13 @@ The `result` object contains the tool's answer, with tool-specific fields, count
 
 Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable.
 
+### Facts, proofs and checks
+
+The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
 ### `kumosql schema <command>`
 
-Prints the JSON Schema for `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, `format`, `rewrite`, `prove`, `check`, `lineage`, `query-containment`, `assets`, `change-report`, `mcp-tools`, `mcp-call` or `error` exactly as shipped.
+Prints the JSON Schema for the selected command or `error` exactly as shipped.
 
 ## Schema versioning
 

@@ -98,10 +98,17 @@ impl<'a> Plan<'a> {
             outer,
             blocked,
         };
-        let mut input = match select.from.as_slice() {
-            [] => self.node(scope, Op::Unit, vec![], false),
-            [from] => self.lower_from(from, &mut ctx)?,
-            _ => return Err(Barrier::Join),
+        let mut input = if let Some((first, rest)) = select.from.split_first() {
+            let mut input = self.lower_from(first, &mut ctx)?;
+            for from in rest {
+                if !from.joins.is_empty() || !matches!(from.relation, TableFactor::Unnest { .. }) {
+                    return Err(Barrier::Join);
+                }
+                input = self.unnest(input, &from.relation, JoinKind::Cross, None, &mut ctx)?;
+            }
+            input
+        } else {
+            self.node(scope, Op::Unit, vec![], false)
         };
         if let Some(predicate) = &select.where_clause {
             let filter = self.expr(predicate, &ctx)?;
@@ -131,6 +138,12 @@ impl<'a> Plan<'a> {
                         .iter()
                         .find(|r| name.matches(&self.bindings[r.binding.0].alias))
                         .ok_or(Barrier::Unresolved)?;
+                    if matches!(
+                        self.bindings[range.binding.0].factor,
+                        TableFactor::Unnest { .. }
+                    ) {
+                        return Err(Barrier::StarModifier);
+                    }
                     self.star(
                         item,
                         options,
@@ -174,8 +187,24 @@ impl<'a> Plan<'a> {
 
     fn lower_from(&mut self, from: &'a TableWithJoins, ctx: &mut Context) -> Result<NodeId> {
         let scope = ctx.frame.scope;
-        let mut left = self.factor(&from.relation, ctx)?;
+        let mut left = if matches!(from.relation, TableFactor::Unnest { .. }) {
+            let unit = self.node(scope, Op::Unit, vec![], false);
+            self.unnest(unit, &from.relation, JoinKind::Cross, None, ctx)?
+        } else {
+            self.factor(&from.relation, ctx)?
+        };
         for join in &from.joins {
+            if !join.natural && matches!(join.relation, TableFactor::Unnest { .. }) {
+                let on = match (&join.constraint, join.kind) {
+                    (JoinConstraint::On(e), JoinKind::Inner | JoinKind::Left) => Some(e),
+                    (JoinConstraint::None, JoinKind::Cross | JoinKind::Inner | JoinKind::Left) => {
+                        None
+                    }
+                    _ => return Err(Barrier::Join),
+                };
+                left = self.unnest(left, &join.relation, join.kind, on, ctx)?;
+                continue;
+            }
             let JoinConstraint::On(predicate) = &join.constraint else {
                 return Err(Barrier::Join);
             };
@@ -214,6 +243,93 @@ impl<'a> Plan<'a> {
             );
         }
         Ok(left)
+    }
+
+    fn unnest(
+        &mut self,
+        input: NodeId,
+        factor: &'a TableFactor,
+        kind: JoinKind,
+        predicate: Option<&'a Expr>,
+        ctx: &mut Context,
+    ) -> Result<NodeId> {
+        let TableFactor::Unnest {
+            array,
+            alias: Some(alias),
+            with_offset,
+        } = factor
+        else {
+            return Err(Barrier::Factor);
+        };
+        let scope = ctx.frame.scope;
+        let array = self.expr(array, ctx)?;
+        let Type::Known(Domain::Array(inner)) = &self.expressions[array.0].ty else {
+            return Err(Barrier::Factor);
+        };
+        let ty = Type::Known((**inner).clone());
+        let offset_name = with_offset
+            .as_ref()
+            .map(|id| id.as_ref().map_or("offset", |n| n.value.as_str()));
+        if offset_name.is_some_and(|n| alias.matches(n))
+            || ctx.frame.ranges.iter().any(|r| {
+                let other = &self.bindings[r.binding.0].alias;
+                alias.matches(other) || offset_name.is_some_and(|n| other.eq_ignore_ascii_case(n))
+            })
+        {
+            return Err(Barrier::Duplicate);
+        }
+        let binding = BindingId(self.bindings.len());
+        self.bindings.push(Binding {
+            scope,
+            alias: alias.value.clone(),
+            factor,
+        });
+        let element = self.slot(Slot {
+            name: Some(alias.value.clone()),
+            ty,
+            nulls: Nullability::MaybeNull,
+            origin: Lineage::Element(binding),
+        });
+        let offset = offset_name.map(|name| {
+            self.slot(Slot {
+                name: Some(name.into()),
+                ty: Type::Known(Domain::Int64),
+                nulls: Nullability::NonNull,
+                origin: Lineage::Offset(binding),
+            })
+        });
+        ctx.frame.ranges.push(Range {
+            binding,
+            slots: std::iter::once(element).chain(offset).collect(),
+            open: None,
+            extended: false,
+        });
+        let on = predicate.map(|e| self.expr(e, ctx)).transpose()?;
+        if kind == JoinKind::Left {
+            let range = ctx.frame.ranges.last_mut().expect("element range");
+            range.extended = true;
+            for id in &mut range.slots {
+                *id = self.slot(Slot {
+                    nulls: Nullability::Extended,
+                    origin: Lineage::Copy(*id),
+                    ..self.slots[id.0].clone()
+                });
+            }
+        }
+        Ok(self.node(
+            scope,
+            Op::Unnest {
+                input,
+                array,
+                binding,
+                element,
+                offset,
+                kind,
+                on,
+            },
+            ctx.frame.slots(),
+            ctx.frame.open(),
+        ))
     }
 
     fn factor(&mut self, factor: &'a TableFactor, ctx: &mut Context) -> Result<NodeId> {
@@ -459,6 +575,10 @@ impl<'a> Plan<'a> {
             Scalar::CountStar => true,
             Scalar::Nested(i) | Scalar::Cast(i, _) => self.contains_count(i),
             Scalar::Binary(l, _, r, _) => self.contains_count(l) || self.contains_count(r),
+            Scalar::Array(ref values) => values.iter().any(|&id| self.contains_count(id)),
+            Scalar::InUnnest { probe, array, .. } => {
+                self.contains_count(probe) || self.contains_count(array)
+            }
             _ => false,
         }
     }
@@ -505,12 +625,19 @@ impl<'a> Plan<'a> {
             let mut qualified = false;
             for r in &frame.ranges {
                 let alias = &self.bindings[r.binding.0].alias;
+                let value = matches!(
+                    self.bindings[r.binding.0].factor,
+                    TableFactor::Unnest { .. }
+                );
                 if let Some(q) = qualifier {
                     if !q.matches(alias) {
                         continue;
                     }
+                    if value {
+                        return Err(Barrier::Unresolved);
+                    }
                     qualified = true;
-                } else if name.matches(alias) {
+                } else if !value && name.matches(alias) {
                     // Range variables can themselves be struct-valued expressions.
                     return Err(Barrier::Ambiguous);
                 }
@@ -593,6 +720,58 @@ impl<'a> Plan<'a> {
         use Nullability::*;
         let mut hazards = Hazards::default();
         let (kind, ty, nulls) = match expr {
+            Expr::Array {
+                elements,
+                element_type,
+                ..
+            } => {
+                let values = elements
+                    .iter()
+                    .map(|e| self.expr(e, ctx))
+                    .collect::<Result<Vec<_>>>()?;
+                let domain = match element_type.as_deref() {
+                    Some(DataType::Int64) => Int64,
+                    Some(DataType::Bool) => Bool,
+                    None => match values.first().map(|id| &self.expressions[id.0].ty) {
+                        Some(Type::Known(d @ (Int64 | Bool | Float64))) => d.clone(),
+                        _ => return Err(Barrier::Expression),
+                    },
+                    _ => return Err(Barrier::Expression),
+                };
+                if !values
+                    .iter()
+                    .all(|i| matches!(&self.expressions[i.0].ty, Type::Known(d) if d == &domain))
+                {
+                    return Err(Barrier::Expression);
+                }
+                (
+                    Scalar::Array(values),
+                    Type::Known(Array(Box::new(domain))),
+                    NonNull,
+                )
+            }
+            Expr::InUnnest {
+                expr,
+                array,
+                negated,
+            } => {
+                let probe = self.expr(expr, ctx)?;
+                let array = self.expr(array, ctx)?;
+                let Type::Known(Array(d)) = &self.expressions[array.0].ty else {
+                    return Err(Barrier::Expression);
+                };
+                hazards.unresolved = !matches!(&self.expressions[probe.0].ty,
+                    Type::Known(t) if t == &**d && !matches!(t, String(_)));
+                (
+                    Scalar::InUnnest {
+                        probe,
+                        array,
+                        negated: *negated,
+                    },
+                    Type::Known(Bool),
+                    MaybeNull,
+                )
+            }
             Expr::Identifier(name) => return self.resolve(expr, None, name, ctx),
             Expr::CompoundIdentifier(parts) => {
                 let [q, name] = parts.as_slice() else {

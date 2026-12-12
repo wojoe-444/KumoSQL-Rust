@@ -85,6 +85,9 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `change_report(base, head, schema=None)` | `kumosql change-report` | Model changes between two Dataform folders |
 | `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |
+| `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
+| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
+| `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
 `schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes any name listed in `kumosql.COMMANDS`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
