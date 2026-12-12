@@ -32,12 +32,15 @@ struct Context<'c> {
     definitions: &'c Definitions,
     frame: Frame,
     outer: &'c [&'c Frame],
+    // Aliases of FROM siblings, at this or an enclosing level, whose columns a derived
+    // table cannot reference. A path starting with one may be an implicit UNNEST.
+    blocked: &'c [String],
 }
 
 impl<'a> Plan<'a> {
     pub(crate) fn lower(query: &'a Query, catalog: &Catalog) -> Result<(Self, NodeId)> {
         let mut plan = Self::default();
-        let root = plan.query(query, catalog, &BTreeMap::new(), &[])?;
+        let root = plan.query(query, catalog, &BTreeMap::new(), &[], &[])?;
         Ok((plan, root))
     }
 
@@ -47,6 +50,7 @@ impl<'a> Plan<'a> {
         catalog: &Catalog,
         inherited: &Definitions,
         outer: &[&Frame],
+        blocked: &[String],
     ) -> Result<NodeId> {
         let scope = ScopeId(self.scopes.len());
         self.scopes.push(Scope {
@@ -70,7 +74,7 @@ impl<'a> Plan<'a> {
                 if !names.insert(name.clone()) {
                     return Err(Barrier::Duplicate);
                 }
-                let definition = self.query(&cte.query, catalog, &definitions, &[])?;
+                let definition = self.query(&cte.query, catalog, &definitions, &[], &[])?;
                 definitions.insert(name, definition);
             }
         }
@@ -92,6 +96,7 @@ impl<'a> Plan<'a> {
                 ranges: vec![],
             },
             outer,
+            blocked,
         };
         let mut input = match select.from.as_slice() {
             [] => self.node(scope, Op::Unit, vec![], false),
@@ -218,10 +223,22 @@ impl<'a> Plan<'a> {
                 subquery,
                 alias: Some(alias),
                 sample: None,
-            } => (
-                alias.value.clone(),
-                Ok(self.query(subquery, ctx.catalog, ctx.definitions, &[])?),
-            ),
+            } => (alias.value.clone(), {
+                // A derived table sees enclosing expression-subquery scopes, never its
+                // own FROM siblings. Paths through a sibling are declined, not guessed.
+                let blocked: Vec<String> = ctx
+                    .blocked
+                    .iter()
+                    .cloned()
+                    .chain(
+                        ctx.frame
+                            .ranges
+                            .iter()
+                            .map(|r| self.bindings[r.binding.0].alias.clone()),
+                    )
+                    .collect();
+                Ok(self.query(subquery, ctx.catalog, ctx.definitions, ctx.outer, &blocked)?)
+            }),
             TableFactor::Table {
                 name,
                 alias,
@@ -250,6 +267,10 @@ impl<'a> Plan<'a> {
                                 .alias
                                 .eq_ignore_ascii_case(&parts[0])
                         })
+                    || ctx
+                        .blocked
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&parts[0]))
                 {
                     return Err(Barrier::Factor);
                 }
@@ -597,7 +618,8 @@ impl<'a> Plan<'a> {
             Expr::Exists(query) => {
                 let mut outer = vec![&ctx.frame];
                 outer.extend_from_slice(ctx.outer);
-                let subquery = self.query(query, ctx.catalog, ctx.definitions, &outer)?;
+                let subquery =
+                    self.query(query, ctx.catalog, ctx.definitions, &outer, ctx.blocked)?;
                 (Scalar::Exists(subquery), Type::Known(Bool), NonNull)
             }
             Expr::BinaryOp { left, op, right }

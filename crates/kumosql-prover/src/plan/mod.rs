@@ -80,7 +80,8 @@ struct Binding<'a> {
 
 struct Scope<'a> {
     query: &'a Query,
-    // Only expression subqueries inherit range variables.
+    // Expression subqueries inherit the enclosing frame; derived tables skip their own
+    // FROM level and inherit only the enclosing expression-subquery frames.
     correlated_parent: Option<ScopeId>,
 }
 

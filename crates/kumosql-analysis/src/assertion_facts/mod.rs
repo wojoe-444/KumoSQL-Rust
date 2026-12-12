@@ -23,6 +23,8 @@
 //! | `c LEFT JOIN p ON c.k = p.k WHERE p.k IS NULL` and `WHERE NOT EXISTS (..)` | child rows with no `=` match | inclusion ([`Matching::Sql`]) **and** `NOT NULL` on each child key |
 //! | `SELECT k FROM c EXCEPT DISTINCT SELECT k FROM p` | child tuples with no null-safe equal | inclusion ([`Matching::NullSafe`]) |
 //! | `.. EXCEPT ALL ..` | tuples the child has more often than the parent | bag inclusion, [`Matching::NullSafe`] |
+//! | `FROM child WHERE NOT EXISTS (.. WHERE p.k IS NOT DISTINCT FROM c.k)` | child rows with no null-safe equal | inclusion ([`Matching::NullSafe`]), no `NOT NULL` |
+//! | any of the above under `SELECT k, COUNT(*) .. GROUP BY k [HAVING COUNT(*) > 0]` or `SELECT COUNT(*) .. HAVING COUNT(*) > 0` | a row exactly when the plain query lists one | the plain query's facts |
 //!
 //! Three details carry the soundness of that table:
 //!
@@ -36,6 +38,13 @@
 //!   `HAVING COUNT(col) > 1` counts only non-null keys, so it is declined unless the key is that one
 //!   column, and then it is a [`Matching::Sql`] fact. `COUNT(DISTINCT v) > 1` misses a group mixing
 //!   `NULL` and a value, so it is not a functional dependency and is declined.
+//! * **Generated guards and wrappers are read, not trusted.** A `c.k IS NOT NULL` conjunct beside an
+//!   `=` inclusion narrows nothing (a `NULL` key needs no parent under SQL matching), so it is not
+//!   kept as a scope and its column gets no vacuous `NOT NULL`. It is dropped under SQL matching
+//!   only: beside `IS NOT DISTINCT FROM` it is a real filter. A `GROUP BY`/`COUNT(*)` select is read
+//!   as the query it counts only when it returns a row exactly when that query does: a global
+//!   aggregate needs `HAVING COUNT(*) > 0`, and grouping sets, thresholds and `COUNT(col)` are
+//!   declined.
 //! * **Disabled is data.** A model or action that is disabled, or whose `disabled` is computed, is
 //!   still mined, with its [`DisabledState`] on the fact and its evidence marked disabled, so
 //!   admission ignores it ([`MiningReport::graph`]) and a proof that rested on it can be reported
@@ -253,9 +262,10 @@ pub enum UnminedCode {
     /// `NOT IN (subquery)`: a `NULL` in the subquery makes it return nothing, so a passing check
     /// proves nothing about inclusion.
     NotInNullSemantics,
-    /// `GROUP BY` that is not a list of plain columns, or whose names a select alias shadows.
+    /// `GROUP BY` that is not a list of plain columns, or whose names a select alias shadows, or an
+    /// aggregate with no `GROUP BY` and no `HAVING COUNT(*) > 0` (it returns a row over no input).
     UnsupportedGrouping,
-    /// A `HAVING` that is not "more than one row in the group".
+    /// A `HAVING` that is neither "more than one row in the group" nor "the group has a row".
     UnsupportedHaving,
     /// `COUNT(col)` over a key of several columns: rows with a `NULL` part are not counted in the
     /// way any [`Matching`](kumosql_facts::Matching) of a fact can express.

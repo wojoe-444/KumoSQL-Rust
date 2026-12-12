@@ -233,6 +233,8 @@ fn reserved_re() -> &'static Regex {
 
 struct Precheck {
     problems: Vec<String>,
+    /// How many positional `?` the query holds, subqueries included.
+    positional: usize,
 }
 
 impl Visitor for Precheck {
@@ -255,6 +257,7 @@ impl Visitor for Precheck {
         match e {
             Expr::Lambda { .. } => self.problems.push("lambda expressions".into()),
             Expr::ScalarWith { .. } => self.problems.push("WITH expressions".into()),
+            Expr::Parameter(Parameter::Positional) => self.positional += 1,
             Expr::Function(f) => {
                 if f.args
                     .iter()
@@ -287,10 +290,20 @@ impl Visitor for Precheck {
 fn precheck(q: &Query) -> CResult<()> {
     let mut check = Precheck {
         problems: Vec::new(),
+        positional: 0,
     };
     walk_query(q, &mut check);
     if let Some(p) = check.problems.first() {
         return unsupported(p.clone());
+    }
+    // A `?` carries no index and every `?` compares equal, so sorting, merging or dropping
+    // conjuncts and `IN` items would change which supplied value each `?` receives. One `?`
+    // has a single binding. A named parameter is its own binding identity and stays supported.
+    if check.positional > 1 {
+        return unsupported(
+            "more than one positional ? parameter (canonical forms reorder and merge them, \
+             so the supplied values would bind differently); use named @parameters",
+        );
     }
     if reserved_re().is_match(&query_to_sql_compact(q)) {
         return unsupported(
@@ -3201,6 +3214,16 @@ impl<'a> Canon<'a> {
                 low,
                 high,
             } => {
+                // Preserve shared coercion and collation unless both bounds
+                // give the same comparison domain in isolation.
+                if !self.can_prune_results([low.as_ref(), high.as_ref()].into_iter()) {
+                    return Ok(Expr::Between {
+                        expr: Box::new(self.norm_expr(*expr)?),
+                        negated,
+                        low: Box::new(self.norm_expr(*low)?),
+                        high: Box::new(self.norm_expr(*high)?),
+                    });
+                }
                 let x = *expr;
                 let range = Expr::binary(
                     Expr::binary(x.clone(), BinaryOperator::GtEq, *low),
@@ -3884,6 +3907,16 @@ fn ordinal(text: &str, projection: &[SelectItem]) -> CResult<Expr> {
     let n: usize = text
         .parse()
         .map_err(|_| CanonError::Unsupported("a non-decimal ordinal".into()))?;
+    // An ordinal counts output columns and a star expands to several of them (later, in
+    // `norm_select`, and only when the schema lists them), so a select item after a star sits
+    // at a position the item list does not give.
+    if projection
+        .iter()
+        .take(n.saturating_sub(1))
+        .any(|i| !matches!(i, SelectItem::Expr { .. }))
+    {
+        return unsupported("an ordinal after a star, which expands to several output columns");
+    }
     match projection.get(n.wrapping_sub(1)) {
         Some(SelectItem::Expr { expr, .. }) => Ok(expr.clone()),
         _ => unsupported("an ordinal that does not name a select expression"),
@@ -4867,6 +4900,120 @@ mod tests {
         same(
             "SELECT a AS k, COUNT(*) AS cnt FROM t GROUP BY a HAVING cnt > 1",
             "SELECT a AS k, COUNT(*) AS cnt FROM t GROUP BY 1 HAVING COUNT(*) > 1",
+        );
+    }
+
+    fn ordered(sql: &str) -> CResult<String> {
+        let opts = CanonOptions {
+            ignore_row_order: false,
+            ..CanonOptions::default()
+        };
+        canonicalize_sql(sql, &opts).map(|c| c.text)
+    }
+
+    fn refused(sql: &str, needle: &str) {
+        match canonicalize_sql(sql, &CanonOptions::default()) {
+            Err(CanonError::Unsupported(why)) => {
+                assert!(why.contains(needle), "{sql}: refused for {why:?}")
+            }
+            other => panic!("{sql}: expected a refusal, got {other:?}"),
+        }
+    }
+
+    // N-14: a `?` carries no index, so sorting or merging conjuncts moved the supplied values.
+    #[test]
+    fn positional_parameters_are_not_reordered_or_merged() {
+        // minimal witness: the same canonical text for two queries that bind (1, 2) differently
+        for sql in [
+            "SELECT a FROM t WHERE b = ? AND a = ?",
+            "SELECT a FROM t WHERE a = ? AND b = ?",
+            "SELECT a FROM t WHERE b = ? OR a = ?",
+            // merged into one `?`: the second value would never be read
+            "SELECT a FROM t WHERE a = ? AND a = ?",
+            "SELECT a FROM t WHERE a IN (?, ?)",
+            // anywhere in the query, not only in one conjunction
+            "SELECT ? AS x, a FROM t WHERE b = ?",
+            "SELECT a FROM t WHERE a > ? LIMIT ?",
+            "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.a AND u.v = ?) AND b = ?",
+        ] {
+            refused(sql, "positional");
+        }
+    }
+
+    #[test]
+    fn single_positional_and_named_parameters_stay_supported() {
+        same(
+            "SELECT a FROM t WHERE b = ? AND a = 1",
+            "SELECT a FROM t WHERE 1 = a AND b = ?",
+        );
+        // a name is its binding identity: reordering and merging equal names is sound
+        same(
+            "SELECT a FROM t WHERE b = @q AND a = @p",
+            "SELECT a FROM t WHERE a = @p AND b = @q",
+        );
+        same(
+            "SELECT a FROM t WHERE a = @p AND a = @p",
+            "SELECT a FROM t WHERE a = @p",
+        );
+        differ(
+            "SELECT a FROM t WHERE a = @p AND b = @q",
+            "SELECT a FROM t WHERE a = @q AND b = @p",
+        );
+    }
+
+    // N-07: an ordinal counts output columns, and a star expands to several of them.
+    #[test]
+    fn ordinals_after_a_star_are_refused() {
+        // minimal witness: the second output column of `SELECT *, c` is the star's second
+        // column, but the ordinal read the second select item, c
+        for sql in [
+            "SELECT *, c FROM t ORDER BY 2 LIMIT 1",
+            "SELECT t.*, c FROM t ORDER BY 2 LIMIT 1",
+            "SELECT * EXCEPT (a), c FROM t ORDER BY 2 LIMIT 1",
+            "SELECT * REPLACE (1 AS a), c FROM t ORDER BY 2 LIMIT 1",
+            "SELECT x, *, c FROM t ORDER BY 3 LIMIT 1",
+            "SELECT *, c FROM t GROUP BY 2",
+            "SELECT x, *, c, COUNT(*) FROM t GROUP BY ROLLUP (3)",
+        ] {
+            let opts = CanonOptions {
+                ignore_row_order: false,
+                ..CanonOptions::default()
+            };
+            match canonicalize_sql(sql, &opts) {
+                Err(CanonError::Unsupported(why)) => {
+                    assert!(why.contains("star"), "{sql}: refused for {why:?}")
+                }
+                other => panic!("{sql}: expected a refusal, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn ordinals_before_a_star_and_over_explicit_columns_stay_supported() {
+        // the ordinal names a select expression no star precedes: its position is exact
+        assert_eq!(
+            ordered("SELECT c, * FROM t ORDER BY 1 LIMIT 1").unwrap(),
+            ordered("SELECT c, * FROM t ORDER BY c LIMIT 1").unwrap()
+        );
+        assert_eq!(
+            ordered("SELECT x, c, * FROM t ORDER BY 2 DESC LIMIT 1").unwrap(),
+            ordered("SELECT x, c, * FROM t ORDER BY c DESC LIMIT 1").unwrap()
+        );
+        assert_eq!(
+            ordered("SELECT a, b, c FROM t ORDER BY 2 LIMIT 1").unwrap(),
+            ordered("SELECT a, b, c FROM t ORDER BY b LIMIT 1").unwrap()
+        );
+        assert_eq!(
+            ordered("SELECT a, b, COUNT(*) AS n FROM t GROUP BY 1, 2").unwrap(),
+            ordered("SELECT a, b, COUNT(*) AS n FROM t GROUP BY a, b").unwrap()
+        );
+        // a name after a star is not an ordinal
+        assert!(ordered("SELECT *, c FROM t ORDER BY c LIMIT 1").is_ok());
+        // an ordinal that a star hides is still refused with the star alone
+        assert!(ordered("SELECT * FROM t ORDER BY 1 LIMIT 1").is_err());
+        // a root ORDER BY dropped for a bag comparison never reads the ordinal's column
+        assert!(
+            canonicalize_sql("SELECT *, c FROM t ORDER BY 2", &CanonOptions::default()).is_ok()
         );
     }
 
