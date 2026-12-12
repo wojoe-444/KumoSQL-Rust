@@ -2,7 +2,9 @@
 //!
 //! * [`manifest`]: a versioned, framework-neutral JSON manifest (`kumosql/contracts/v1`) and a
 //!   Rust builder path ([`Contract`], [`ContractSet`]) that load into the shared fact model of
-//!   `kumosql-facts` with origin, enforcement, expiry and observations.
+//!   `kumosql-facts` with origin, enforcement, expiry and observations. What a manifest says about
+//!   its own enforcement and passing checks stays a **claim** until the calling program
+//!   authorizes it ([`Authorization`], [`authorization`]).
 //! * [`bridge`]: [`ProverBridge`] admits those facts under a [`kumosql_facts::SelectionPolicy`]
 //!   and hands the prover only what the policy admits, as `not_null`, `unique_keys` and
 //!   `foreign_keys` of a [`kumosql_prover::ProverSchema`]. Facts the schema cannot express are
@@ -12,9 +14,13 @@
 //! `kumosql-facts` stays free of the prover, and the prover stays usable without contracts.
 //! See `docs/contracts.md`.
 
+pub mod authorization;
 pub mod bridge;
 pub mod manifest;
 
+pub use authorization::{
+    Authorization, AuthorizationError, ClaimKind, ClaimNote, ClaimOutcome, Target,
+};
 pub use bridge::{
     AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
     ProverBridge, ProverFact, Support, UnresolvedFact,

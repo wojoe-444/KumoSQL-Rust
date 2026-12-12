@@ -43,10 +43,10 @@ A JSON document, conventionally `kumosql.facts.json` ([example](../crates/kumosq
 | `fact` | required, see below |
 | `id` | the evidence label echoed in explanations; unique; default `<source>#<index>` |
 | `origin` | `declared` (default), `asserted`, `warehouse`, `hypothesis` |
-| `enforcement` | `none` (default), `detective`, `enforced`. `enforced` is accepted only with origin `warehouse`: a person cannot make the warehouse enforce a fact |
+| `enforcement` | `none` (default), `detective`, `enforced`. `enforced` is accepted only with origin `warehouse`: a person cannot make the warehouse enforce a fact. It is a **claim** until the caller authorizes it (see [Claims and authorization](#claims-and-authorization)) |
 | `disabled` | `true` makes admission ignore it and say so |
 | `expires_at` | Unix seconds; at or after it the source is expired |
-| `observations` | recorded verification runs: `result` (`passed`, `failed`, `inconclusive`), `observed_at`, optional `snapshot`, `population` (`unknown`, `empty`, `non_empty`) and `checked` (the id of the fact the run actually checked, default this contract's fact) |
+| `observations` | recorded verification runs: `result` (`passed`, `failed`, `inconclusive`), `observed_at`, optional `snapshot`, `population` (`unknown`, `empty`, `non_empty`) and `checked` (the id of the fact the run actually checked: `fact1:` and 32 hex digits, `ContractSet::fact_id(label)`). A `passed` run is a **claim** until authorized, and counts only with `checked` and `population: non_empty` |
 
 | Fact `kind` | Fields (every `where` is a predicate, default always true) |
 | --- | --- |
@@ -82,7 +82,41 @@ set.add(
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Contract::declared`, `asserted`, `warehouse_enforced` and `hypothesis` pick the origin; `.label`, `.expiring_at`, `.disabled` and `.observed(Observation)` refine it. `ContractSet::graph()` and `evidence()` are the inputs of `kumosql_facts::admit`; `into_parts` hands them over to callers that add derivations of their own.
+`Contract::declared`, `asserted`, `warehouse_enforced` and `hypothesis` pick the origin; `.label`, `.expiring_at`, `.disabled` and `.observed(Observation)` refine it. `ContractSet::graph()` and `evidence()` are the inputs of `kumosql_facts::admit`; `into_parts` hands them over to callers that add derivations of their own. `evidence()` holds what the authorization lets through, so `Contract::warehouse_enforced` and `.observed(..)` are claims here exactly as in a manifest.
+
+## Claims and authorization
+
+A manifest vouches for itself, so two of its statements would otherwise let a proof rest on a fact with **no assumption** under the strict policy: `enforcement: enforced` ("the warehouse rejects violating writes") and a `passed` observation ("a check of exactly this fact found nothing"). Nothing in this crate can see the warehouse or run the check, so by default both stay **claims**:
+
+| In the manifest | Default | Authorized by the caller |
+| --- | --- | --- |
+| `origin`, `declared`/`asserted` | admitted as a live claim by the contractual policy, with its assumption | unchanged |
+| `enforcement: enforced` | read as `none`: strict excludes the fact, contractual admits it as an assumption | evidence of enforcement (strict admits it) |
+| a `passed` observation | left out of the evidence | evidence of verification, if it also states `checked` = the contract's fact id, `population: non_empty`, and is dated no later than the authorization's moment |
+| a `failed` observation | **always kept**: the fact is excluded. One without `checked` counts against this contract's fact | unchanged |
+| an `inconclusive` observation | kept, verifies nothing | unchanged |
+
+The caller promotes claims in Rust, never in the manifest (a manifest key that tries is an unknown field):
+
+```rust
+use kumosql_contracts::{Authorization, Target};
+use kumosql_facts::Timestamp;
+
+let mut set = ContractSet::from_json_named("kumosql.facts.json", text)?;
+set.authorize(
+    Authorization::none()
+        // the warehouse really enforces this (the caller read the table DDL)
+        .trust_enforcement(Target::label("orders_pk"))
+        // check results produced by this caller's job, which ran no later than this moment
+        .trust_observations(Target::label("customers_key"), Timestamp::from_unix_seconds(1_700_000_000)),
+)?;
+let bridge = ProverBridge::from_contracts(&set, SelectionPolicy::strict(), &AdmissionContext::new());
+```
+
+* `Target` is a label, a fact id (the grant ends when the fact is edited) or `Target::all()` (only for a manifest your own program produced). A target the set does not have is an error, not a silent no-op. Authorizations replace each other; `Authorization::none()` revokes everything.
+* Every claim and what became of it is in `ContractSet::claims()` (`Authorized`, `NotAuthorized`, `CheckedNotStated`, `PopulationNotStated`, `DatedAfterAuthorization`). `ProverBridge::from_contracts` puts ignored claims in `notes().exclusions` and the authorized claims a proof used in `notes().assumptions` ("authorized by the caller; not checked by KumoSQL").
+* Authorization is only an input to admission. A hypothesis, a disabled or expired source, a failed check, a check of another fact, scope or snapshot and a stale check are still handled by the policy.
+* `checked` is the point: a pass that names the exact fact id stops covering the contract the moment its fact is edited, instead of silently vouching for the new text. Compute ids with `ContractSet::fact_id(label)`.
 
 ## Admission and the bridge
 
@@ -90,7 +124,7 @@ set.add(
 use kumosql_contracts::ProverBridge;
 use kumosql_facts::{AdmissionContext, SelectionPolicy};
 
-let bridge = ProverBridge::build(set.graph(), set.evidence(), SelectionPolicy::contractual(), &AdmissionContext::new());
+let bridge = ProverBridge::from_contracts(&set, SelectionPolicy::contractual(), &AdmissionContext::new());
 let (schema, report) = bridge.to_schema();      // or bridge.apply(&mut existing_schema)
 let notes = bridge.notes(&report);              // residual assumptions and exclusions, as text
 ```
@@ -130,7 +164,10 @@ The pipeline's own facts (assertions, declarations, schema snapshot) enter as be
 ## Unsupported
 
 * Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.
-* A manifest's `observations` and `origin` are its author's statements. The bridge trusts them exactly as far as the policy does; nothing here runs a check. Produce evidence with your own checks.
+* A manifest's `observations`, `enforcement` and `origin` are its author's statements. Enforcement and passing checks count only when the caller authorizes them; nothing here queries the warehouse or runs a check, and an authorization is the caller's word. `origin: warehouse` is provenance only: it grants nothing. Produce evidence with your own checks.
+* An authorization is judged with the moment the caller passes (`as_of`), not a clock: a wrong `as_of` lets a future-dated pass through. The admission context's `now` is still used by the policy for expiry and age limits.
+* A passing observation with `population` omitted or `unknown` never counts, even when authorized. Admission itself treats an unknown population as non-vacuous; this adapter is stricter because a manifest cannot be audited.
+* `ProverBridge::build(graph, evidence, ..)` trusts the evidence table it is given. Fed from `ContractSet::evidence()` it is safe, but only `from_contracts` carries the claim notes.
 * Implication between facts: a scoped fact never substitutes for an unscoped one and a stronger check never covers a weaker claim. A contract is used only when exactly its own fact is admitted.
 * Facts the schema cannot express (scoped facts, functional dependencies, row predicates, SQL-matching keys) are carried but not yet used by any prover rule.
 * Consistency checking is the bounded one described in [facts.md](facts.md).

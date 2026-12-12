@@ -38,10 +38,19 @@
 //! assumption list. Under the [exploratory](kumosql_facts::PolicyKind::Exploratory) policy
 //! nothing is authorized: every note says so.
 //!
+//! # Claims
+//!
+//! A manifest's own statements of warehouse enforcement and passing checks are claims, not
+//! evidence (see [`crate::authorization`]). [`ProverBridge::from_contracts`] admits only what
+//! the set's [`Authorization`](crate::Authorization) let through, and [`ProverBridge::notes`]
+//! lists every claim that was ignored and every authorized claim the proof relies on.
+//!
 //! No clock, file or network is touched.
 
 use std::collections::BTreeSet;
 
+use crate::authorization::ClaimNote;
+use crate::manifest::ContractSet;
 use kumosql_facts::{
     admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
     FactGraph, FactId, Matching, PolicyKind, Reason, ReasonCode, SelectionPolicy, Status,
@@ -228,10 +237,30 @@ pub struct ProverBridge {
     converted: Vec<ConvertedFact>,
     carried: Vec<CarriedFact>,
     excluded: Vec<ExcludedFact>,
+    claims: Vec<ClaimNote>,
 }
 
 impl ProverBridge {
+    /// Admits a [`ContractSet`] under `policy` and sorts every fact, keeping what the manifest
+    /// claimed about itself next to the verdict: [`notes`](Self::notes) lists every claim of
+    /// enforcement or success that was ignored (not authorized, no stated check, unknown
+    /// population, future date) and every one the caller authorized and the proof now relies on.
+    /// This is the constructor to use for a loaded manifest.
+    pub fn from_contracts(
+        contracts: &ContractSet,
+        policy: SelectionPolicy,
+        ctx: &AdmissionContext,
+    ) -> Self {
+        let mut bridge = Self::build(contracts.graph(), contracts.evidence(), policy, ctx);
+        bridge.claims = contracts.claims().to_vec();
+        bridge
+    }
+
     /// Admits `graph` under `policy` and sorts every fact. Pure and deterministic.
+    ///
+    /// `evidence` is trusted as given. Take it from [`ContractSet::evidence`] (which never
+    /// contains a manifest's unauthorized claims); a table assembled by hand is the caller's
+    /// statement, and no claim notes are kept.
     pub fn build(
         graph: &FactGraph,
         evidence: &EvidenceTable,
@@ -288,6 +317,7 @@ impl ProverBridge {
             converted,
             carried,
             excluded,
+            claims: Vec::new(),
         }
     }
 
@@ -390,6 +420,23 @@ impl ProverBridge {
             {
                 notes.assumptions.push(line);
             }
+        }
+        // Claims the caller authorized are evidence now, but the proof still rests on the
+        // caller's word for them; say so for every fact the proof used.
+        for claim in self
+            .claims
+            .iter()
+            .filter(|c| c.outcome.accepted() && used.contains(&c.fact))
+        {
+            notes.assumptions.push(format!(
+                "{} (authorized by the caller; not checked by KumoSQL)",
+                claim.summary()
+            ));
+        }
+        // Claims that were not evidence: explain, so a manifest that says "enforced" or
+        // "verified" is never silently read as less (or more) than it is.
+        for claim in self.claims.iter().filter(|c| !c.outcome.accepted()) {
+            notes.exclusions.push(claim.summary());
         }
         for e in &self.excluded {
             notes
