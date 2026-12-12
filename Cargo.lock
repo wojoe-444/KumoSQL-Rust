@@ -1231,6 +1231,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-googlesql-fixtures"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "kumosql-mcp"
 version = "0.3.0"
 dependencies = [

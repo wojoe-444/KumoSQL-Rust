@@ -1,0 +1,12 @@
+The *.test files in this directory are copied unmodified from
+googlesql/compliance/testdata/ in https://github.com/google/googlesql (formerly ZetaSQL)
+at commit d82db99a923a46571f543a13899dc791a7b6f743.
+
+Copyright Google LLC. Licensed under the Apache License, Version 2.0 (LICENSE in this
+directory, copied from the same commit). The upstream repository has no NOTICE file at
+that commit.
+
+Each file's SHA-256 is listed in ../../manifest/testdata.sha256, the manifest recovered from
+the archived KumoSQL Python repository; the test suite refuses a file that differs. The
+files are kept byte for byte (see ../.gitattributes) so that the hashes hold on every
+platform. They are test data for development only and are not part of any published crate.

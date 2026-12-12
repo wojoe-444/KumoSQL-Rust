@@ -18,6 +18,15 @@ cargo test -p kumosql-prover --test prover_canary -- --nocapture
 
 The canary covers shared Python proof cases and negative controls under both BigQuery parsing and optional extended syntax. See [the architecture notes](../ARCHITECTURE.md#python-reference) for the reference revision and what the canary measures. The [archived scoreboard](upstream/docs/scoreboard.md) and [eval inventory](upstream/docs/evals/README.md) give the Python project's historical results and corpus provenance.
 
+## GoogleSQL compliance fixtures
+
+```sh
+cargo test -p kumosql-googlesql-fixtures
+cargo run -p kumosql-googlesql-fixtures --example inventory -- /path/to/googlesql --json inventory.json
+```
+
+The development-only [`kumosql-googlesql-fixtures`](../crates/kumosql-googlesql-fixtures/README.md) crate reads the GoogleSQL compliance tests at the archived pin for the type, evaluator and translation scorers. The default tests use a small checked-in sample of unmodified upstream files. The full inventory reads an explicit local checkout that you fetch separately, refuses any file whose hash differs from the recovered manifest, and counts cases by file, historical split and exclusion reason. Neither command uses the network.
+
 ## Four-mode proof harness
 
 ```sh

@@ -1,0 +1,18 @@
+[package]
+name = "kumosql-googlesql-fixtures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Development-only reader, manifest and inventory for the pinned GoogleSQL compliance fixtures used by KumoSQL-Rust's type, evaluator and translation scorers. Not published."
+# Test support only: never a dependency of a shipped crate, never published, no network access.
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
