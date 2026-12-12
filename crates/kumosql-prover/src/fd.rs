@@ -672,8 +672,7 @@ pub fn column_element(e: &Expr, aliases: &[String]) -> Option<String> {
         Expr::CompoundIdentifier(p) if p.len() == 2 => {
             let a = p[0].value.to_lowercase();
             aliases
-                .iter()
-                .any(|x| *x == a)
+                .contains(&a)
                 .then(|| format!("{a}.{}", p[1].value.to_lowercase()))
         }
         _ => None,
@@ -789,17 +788,17 @@ fn non_null_elements(select: &Select, sources: &[SourceFacts]) -> BTreeSet<Strin
                 expr,
                 negated: true,
             } => add(expr),
-            Expr::BinaryOp { left, op, right }
-                if matches!(
-                    op,
+            Expr::BinaryOp {
+                left,
+                op:
                     BinaryOperator::Eq
-                        | BinaryOperator::Lt
-                        | BinaryOperator::LtEq
-                        | BinaryOperator::Gt
-                        | BinaryOperator::GtEq
-                        | BinaryOperator::NotEq
-                ) =>
-            {
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq
+                    | BinaryOperator::NotEq,
+                right,
+            } => {
                 add(left);
                 add(right);
             }

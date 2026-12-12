@@ -216,13 +216,16 @@ struct OutInfo {
     names: Option<Vec<String>>,
 }
 
+/// A CTE's name, output keys and output dependencies.
+type CteEntry = (String, Vec<Key>, Vec<NamedRule>);
+
 struct Analyzer {
     keys: Vec<(String, Vec<Vec<String>>)>,
     not_null: Vec<(String, Vec<String>)>,
     fds: Vec<(String, Vec<FunctionalDependency>)>,
     report: TieReport,
     /// CTE name -> output keys (column names) and dependencies per scope.
-    ctes: Vec<Vec<(String, Vec<Key>, Vec<NamedRule>)>>,
+    ctes: Vec<Vec<CteEntry>>,
     /// The output of the query analysed last.
     last_out: Option<OutInfo>,
 }

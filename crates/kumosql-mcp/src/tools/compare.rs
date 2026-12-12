@@ -374,6 +374,9 @@ fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverB
             ProverFact::UniqueKey { table, columns } => {
                 (table.clone(), "unique".to_string(), columns.clone())
             }
+            // a dependency is never offered as a droppable fact (a proof that uses one lists it
+            // among its own assumptions), so it has no origin entry to keep
+            ProverFact::FunctionalDependency { .. } => continue,
             ProverFact::ForeignKey {
                 table,
                 columns,

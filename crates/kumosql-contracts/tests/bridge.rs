@@ -300,7 +300,9 @@ fn scoped_facts_are_carried_never_widened() {
             .matching(Matching::Sql)
             .build()
             .unwrap(),
+        // a scope with no exact SQL text (a control character in a literal) stays a carried fact
         Fact::functional_dependency("customers", ["id"], ["name"])
+            .filter(Predicate::eq(col("region"), lit("a\u{1}b")))
             .build()
             .unwrap(),
         Fact::row_predicate("orders", Predicate::ge(col("amount"), lit(0)))
@@ -486,4 +488,120 @@ fn explanations_come_from_the_admission_report() {
     let id = set.contracts()[0].fact.id();
     let text = b.admission().explain(set.graph(), &id).unwrap().render();
     assert!(text.contains("test#0"), "{text}");
+}
+
+fn dependency_set(fact: Fact) -> ContractSet {
+    declared([fact])
+}
+
+#[test]
+fn a_functional_dependency_converts_with_its_scope_and_matching() {
+    let set = dependency_set(
+        Fact::functional_dependency("Sales.Orders", ["Order_ID"], ["Customer_ID"])
+            .filter(
+                Predicate::eq(col("status"), lit("it's \"x\""))
+                    .and(Predicate::is_null(col("deleted_at")))
+                    .and(Predicate::in_list(col("kind"), [1, 2])),
+            )
+            .determinant_matching(Matching::Sql)
+            .build()
+            .unwrap(),
+    );
+    let b = bridge(&set, SelectionPolicy::contractual());
+    assert!(b.carried().is_empty(), "{:?}", b.carried());
+    let ProverFact::FunctionalDependency {
+        table,
+        determinant,
+        dependent,
+        scope,
+        null_safe,
+    } = &b.converted()[0].target
+    else {
+        panic!("{:?}", b.converted());
+    };
+    assert_eq!(table, "sales.orders");
+    assert_eq!(determinant, &["order_id"]);
+    assert_eq!(dependent, &["customer_id"]);
+    assert!(!null_safe);
+    // the facts crate keeps conjuncts in its own canonical order
+    let mut scope = scope.clone();
+    scope.sort();
+    assert_eq!(
+        scope,
+        &[
+            "`deleted_at` IS NULL".to_string(),
+            "`kind` IN (1, 2)".to_string(),
+            "`status` = 'it\\'s \"x\"'".to_string(),
+        ]
+    );
+    let (schema, report) = b.to_schema();
+    assert!(report.unresolved.is_empty());
+    let fd = &schema.tables["sales.orders"].functional_dependencies[0];
+    assert_eq!(fd.scope.len(), 3);
+    assert_eq!(
+        fd.determinant_matching,
+        kumosql_prover::DeterminantMatching::Sql
+    );
+    // writing it twice changes nothing
+    let mut again = schema.clone();
+    b.apply(&mut again);
+    assert_eq!(again, schema);
+}
+
+#[test]
+fn an_admitted_dependency_drives_the_group_by_proof_and_is_listed() {
+    let fd = Fact::functional_dependency("t", ["a"], ["b"])
+        .build()
+        .unwrap();
+    let b = bridge(&dependency_set(fd), SelectionPolicy::contractual());
+    let (mut schema, _) = b.to_schema();
+    schema.add_table("t", kumosql_prover::TableSchema::new(["a", "b"]));
+    let left = "SELECT a, b FROM t GROUP BY a, b";
+    let right = "SELECT a, MAX(b) AS b FROM t GROUP BY a";
+    let options = ProveOptions {
+        schema: Some(schema),
+        counterexamples: false,
+        ..ProveOptions::default()
+    };
+    let proof = prove_equivalent(left, right, &options);
+    assert_eq!(proof.status, EquivalenceStatus::Proven, "{}", proof.reason);
+    assert!(
+        proof
+            .assumptions
+            .iter()
+            .any(|a| a.contains("(a) -> (b) in t")),
+        "{:?}",
+        proof.assumptions
+    );
+    // a hypothesis is not admitted, so nothing licenses the rewrite
+    let mut set = ContractSet::named("test");
+    set.add(Contract::hypothesis(
+        Fact::functional_dependency("t", ["a"], ["b"])
+            .build()
+            .unwrap(),
+    ))
+    .unwrap();
+    let (mut schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    schema.add_table("t", kumosql_prover::TableSchema::new(["a", "b"]));
+    assert!(!proven(left, right, &schema));
+}
+
+#[test]
+fn a_scoped_dependency_licenses_only_queries_with_the_same_filter() {
+    let fd = Fact::functional_dependency("t", ["a"], ["b"])
+        .filter(Predicate::eq(col("c"), lit(1)))
+        .build()
+        .unwrap();
+    let (mut schema, _) = bridge(&dependency_set(fd), SelectionPolicy::contractual()).to_schema();
+    schema.add_table("t", kumosql_prover::TableSchema::new(["a", "b", "c"]));
+    assert!(proven(
+        "SELECT a, b FROM t WHERE c = 1 GROUP BY a, b",
+        "SELECT a, MAX(b) AS b FROM t WHERE c = 1 GROUP BY a",
+        &schema
+    ));
+    assert!(!proven(
+        "SELECT a, b FROM t GROUP BY a, b",
+        "SELECT a, MAX(b) AS b FROM t GROUP BY a",
+        &schema
+    ));
 }

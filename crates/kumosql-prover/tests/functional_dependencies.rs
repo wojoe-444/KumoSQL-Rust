@@ -793,18 +793,15 @@ fn float_dependents_are_left_alone() {
 
 /// Every way an engine may break ties: for each order, the latest row (by `updated_at`) is any of
 /// the rows tied on it. Returns the set of possible result bags of the original query.
-fn possible_latest_rows(
-    events: &[(i64, Option<&str>, i64)],
-) -> Vec<BTreeMap<(i64, Option<String>), usize>> {
-    let mut orders: BTreeMap<i64, Vec<&(i64, Option<&str>, i64)>> = BTreeMap::new();
+fn possible_latest_rows(events: &[Event<'_>]) -> Vec<BTreeMap<(i64, Option<String>), usize>> {
+    let mut orders: BTreeMap<i64, Vec<&Event<'_>>> = BTreeMap::new();
     for e in events {
         orders.entry(e.0).or_default().push(e);
     }
     let mut results: Vec<BTreeMap<(i64, Option<String>), usize>> = vec![BTreeMap::new()];
     for (order, rows) in orders {
         let latest = rows.iter().map(|r| r.2).max().unwrap();
-        let candidates: Vec<&&(i64, Option<&str>, i64)> =
-            rows.iter().filter(|r| r.2 == latest).collect();
+        let candidates: Vec<&&Event<'_>> = rows.iter().filter(|r| r.2 == latest).collect();
         let mut next = Vec::new();
         for partial in &results {
             for c in &candidates {
@@ -821,7 +818,7 @@ fn possible_latest_rows(
 }
 
 /// `MAX(customer_id) GROUP BY order_id`, as the proposed query computes it.
-fn max_per_order(events: &[(i64, Option<&str>, i64)]) -> BTreeMap<(i64, Option<String>), usize> {
+fn max_per_order(events: &[Event<'_>]) -> BTreeMap<(i64, Option<String>), usize> {
     let mut by: BTreeMap<i64, Option<&str>> = BTreeMap::new();
     for e in events {
         let slot = by.entry(e.0).or_insert(None);
@@ -870,7 +867,7 @@ fn row_number_latest_row_case_is_verified_by_the_tie_analysis_and_every_tie_brea
         FunctionalDependency::new(["order_id"], ["customer_id"]).violation_sql("events");
     let mut checked = 0;
     let customers: [Option<&str>; 3] = [Some("c1"), Some("c2"), None];
-    let mut pool: Vec<(i64, Option<&str>, i64)> = Vec::new();
+    let mut pool: Vec<Event<'_>> = Vec::new();
     for order in [1, 2] {
         for c in customers {
             for ts in [1, 2] {
@@ -879,7 +876,7 @@ fn row_number_latest_row_case_is_verified_by_the_tie_analysis_and_every_tie_brea
         }
     }
     let n = pool.len();
-    let mut databases: Vec<Vec<(i64, Option<&str>, i64)>> = vec![vec![]];
+    let mut databases: Vec<Vec<Event<'_>>> = vec![vec![]];
     for a in 0..n {
         databases.push(vec![pool[a]]);
         for b in a..n {
@@ -927,7 +924,7 @@ fn row_number_latest_row_case_is_verified_by_the_tie_analysis_and_every_tie_brea
 
     // 3. the case's own instances agree with the model
     for instance in &case.instances {
-        let events: Vec<(i64, Option<&str>, i64)> = instance
+        let events: Vec<Event<'_>> = instance
             .tables
             .get("events")
             .map(|rows| {
@@ -956,3 +953,6 @@ fn executable() -> SimplifyOptions {
         ..SimplifyOptions::default()
     }
 }
+
+/// `(order_id, customer_id, updated_at)`.
+type Event<'a> = (i64, Option<&'a str>, i64);

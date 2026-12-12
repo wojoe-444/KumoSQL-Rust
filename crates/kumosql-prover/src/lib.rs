@@ -15,7 +15,11 @@
 //! * [`smt`]: the query-level prover with conditional proofs (NOT NULL, unique and foreign-key
 //!   conditions with `check_sql`) and checked counterexamples;
 //! * [`difference_surface`]: verified "equivalent except when P" predicates;
-//! * [`tie_determinism`]: results that depend on how ties are broken;
+//! * [`tie_determinism`]: results that depend on how ties are broken (closing dependencies over
+//!   partition and order keys so ROW_NUMBER and ANY_VALUE over determined columns are judged);
+//! * [`fd`], [`fd_rewrite`]: functional dependencies (Armstrong closure, SQL-derived rules, scoped
+//!   and `NULL`-aware premises) and the `GROUP BY` / `PARTITION BY` / `DISTINCT` simplification
+//!   they license;
 //! * [`lift_subqueries`]: inline `FROM` subqueries lifted into CTEs;
 //! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
 //!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,

@@ -21,15 +21,11 @@ fn the_example_manifest_loads_and_proves_what_the_docs_say() {
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
-    // key, NOT NULL and the unfiltered inclusion convert; the filtered inclusion and the
-    // dependency are carried; the hypothesis is excluded
-    assert_eq!(b.converted().len(), 3);
-    assert_eq!(b.carried().len(), 2);
+    // key, NOT NULL, the unfiltered inclusion and the dependency convert; the filtered inclusion
+    // is carried; the hypothesis is excluded
+    assert_eq!(b.converted().len(), 4);
+    assert_eq!(b.carried().len(), 1);
     assert!(b.carried().iter().any(|c| c.reason == CarryReason::Scoped));
-    assert!(b
-        .carried()
-        .iter()
-        .any(|c| c.reason == CarryReason::FunctionalDependency));
     assert_eq!(b.excluded().len(), 1);
     assert!(b.excluded()[0].summary().contains("hypothesis"));
     let (schema, _) = b.to_schema();
