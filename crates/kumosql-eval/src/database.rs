@@ -76,10 +76,10 @@ pub struct TableFunction {
 
 impl TableFunction {
     /// The function a `CREATE [TEMP] TABLE FUNCTION` statement defines, with its name. `ANY TYPE` and `TABLE`
-    /// parameters are declined.
+    /// parameters are declined. SQLX wrappers and literal table references are accepted
+    /// as in [`crate::evaluate`]. Tables are looked up when the function runs.
     pub fn from_sql(sql: &str) -> Result<(String, TableFunction), EvalFailure> {
-        let statement = kumosql_sql::parse_statement(sql)
-            .map_err(|e| unsup(format!("the table function does not parse here: {e}")))?;
+        let statement = crate::sqlx::parse_statement(sql, "table function")?;
         let kumosql_sql::Statement::CreateTableFunction(def) = statement else {
             return Err(unsup("not a CREATE TABLE FUNCTION statement"));
         };
@@ -151,7 +151,7 @@ impl Database {
         self.table_functions.insert(normalize(name), function);
     }
 
-    /// Register the table-valued function a `CREATE TABLE FUNCTION` statement defines.
+    /// Register a GoogleSQL or SQLX definition accepted by [`TableFunction::from_sql`].
     pub fn add_table_function_sql(&mut self, sql: &str) -> Result<(), EvalFailure> {
         let (name, function) = TableFunction::from_sql(sql)?;
         self.add_table_function(&name, function);

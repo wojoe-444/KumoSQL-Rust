@@ -24,7 +24,7 @@ fn strings(answer: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_twenty_four_tools_are_listed_in_order() {
+fn tools_are_listed_in_order() {
     let names: Vec<&str> = kumosql_mcp::tools::all().iter().map(|t| t.name).collect();
     assert_eq!(
         names,
@@ -39,6 +39,8 @@ fn the_twenty_four_tools_are_listed_in_order() {
             "profile_table",
             "list_tables",
             "clean_query",
+            "rewrite_query",
+            "format_query",
             "project_checks",
             "join_profile",
             "rows_filtered",

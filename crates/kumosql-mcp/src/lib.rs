@@ -1,7 +1,8 @@
 //! The agent-facing server of KumoSQL: one stdio [Model Context Protocol] server for an agent that
-//! works on a Dataform project.
+//! works on inline SQL, SQLX or a Dataform project.
 //!
-//! It loads a project once (a Dataform folder, a folder of `.sql` files or the JSON of
+//! With default settings and options a session handles draft SQL without any project.
+//! Optionally it loads a project once (a Dataform folder, a folder of `.sql` files or the JSON of
 //! `dataform compile --json`), keeps it in memory and answers **one question per call** with a
 //! **bounded answer**: about 2 KB by default, with counts, what it could not determine and why, a
 //! next step, and the argument that asks for more. It also serves saved data profiles as read-only
@@ -18,9 +19,9 @@
 //!   [`facts`], [`parsecheck`] and [`types`] add what the prover-style checks infer about a query;
 //!   [`context`] hands the project to the library checks (table profiles, the ratio context,
 //!   partitioning, definition conflicts, an in-memory asset index).
-//! * [`tools`]: the 24 questions (`describe_table`, `trace_column`, `impact`, `find_existing`,
+//! * [`tools`]: the questions (`describe_table`, `trace_column`, `impact`, `find_existing`,
 //!   `find_tables`, `compare_queries`, `check_query`, `profile_table`, `list_tables`,
-//!   `clean_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the
+//!   `clean_query`, `rewrite_query`, `format_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the
 //!   asset-index questions `writers`, `readers`, `freshness`, `owner`, `where_defined` and
 //!   `references`, `check_malloy`, and `crosswalk_lookup`, `rules_list`, `reconcile_summary`).
 //! * [`resources`]: the saved data profiles.

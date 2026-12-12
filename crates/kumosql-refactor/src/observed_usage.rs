@@ -1,4 +1,5 @@
-//! Per-table usage facts read from job history.
+//! Per-table usage facts from [SQL or SQLX](observed_usage_sql), [typed reads](observed_usage_reads)
+//! or [job history](observed_usage).
 //!
 //! Job records that carry query text are reduced to how each known table is read: joined as the
 //! lookup side or the driving side, or not joined; on which columns; and which columns are grouped,
@@ -22,6 +23,7 @@ use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+use crate::query_sources::{is_temporary, query_body, temporary_tables};
 use crate::scopes::{evaluate_rule, Rule, ValueSource};
 use crate::util::{fold, sha256_hex};
 
@@ -159,61 +161,70 @@ impl Reader {
     }
 }
 
-struct Fields {
-    job_id: String,
-    destination: Option<String>,
-    references: Vec<String>,
-    text: Option<String>,
-    truncated: bool,
-    reader: Option<String>,
+/// One input to [`observed_usage_reads`]. Only the available fields need to be set.
+/// Reader identity falls back to destination, then normalized query, then job or row.
+#[derive(Clone, Default)]
+pub struct UsageRecord {
+    pub job_id: String,
+    pub destination: Option<String>,
+    pub referenced_tables: Vec<String>,
+    pub query: Option<String>,
+    pub truncated: bool,
+    pub reader: Option<String>,
+    pub statement_type: Option<String>,
 }
 
-fn fields(raw: &Value) -> Option<(Fields, Map<String, Value>, Option<String>)> {
-    let read = ObservedRead::from_json(raw).ok()?;
-    let attributes = &read.attributes;
-    let text = TEXT_KEYS
-        .iter()
-        .find_map(|k| {
-            attributes
-                .get(*k)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .map(str::to_string);
-    let truncated = TRUNCATED_KEYS
-        .iter()
-        .any(|k| attributes.get(*k).is_some_and(crate::util::truthy));
-    let reader = READER_KEYS
-        .iter()
-        .find_map(|k| crate::util::present(attributes.get(*k)).map(crate::util::py_str));
-    let statement_type = raw
-        .get("statement_type")
-        .and_then(Value::as_str)
-        .or_else(|| attributes.get("statement_type").and_then(Value::as_str))
-        .map(str::to_string);
-    let scope_record: Map<String, Value> = attributes
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    Some((
-        Fields {
+impl From<&str> for UsageRecord {
+    fn from(sql: &str) -> Self {
+        Self {
+            query: Some(sql.to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&ObservedRead> for UsageRecord {
+    fn from(read: &ObservedRead) -> Self {
+        let attributes = &read.attributes;
+        let text = TEXT_KEYS
+            .iter()
+            .find_map(|k| {
+                attributes
+                    .get(*k)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_string);
+        let truncated = TRUNCATED_KEYS
+            .iter()
+            .any(|k| attributes.get(*k).is_some_and(crate::util::truthy));
+        let reader = READER_KEYS
+            .iter()
+            .find_map(|k| crate::util::present(attributes.get(*k)).map(crate::util::py_str));
+        Self {
             job_id: read.job_id.clone(),
             destination: read.destination.clone(),
-            references: read.referenced_tables.clone(),
-            text,
+            referenced_tables: read.referenced_tables.clone(),
+            query: text,
             truncated,
             reader,
-        },
-        scope_record,
-        statement_type,
-    ))
+            statement_type: attributes
+                .get("statement_type")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
 }
 
-fn defines_view(fields: &Fields, statement_type: Option<&str>) -> bool {
-    if statement_type.is_some_and(|s| VIEW_STATEMENT_TYPES.contains(&s.to_uppercase().as_str())) {
+fn defines_view(fields: &UsageRecord) -> bool {
+    if fields
+        .statement_type
+        .as_deref()
+        .is_some_and(|s| VIEW_STATEMENT_TYPES.contains(&s.to_uppercase().as_str()))
+    {
         return true;
     }
-    let Some(text) = &fields.text else {
+    let Some(text) = &fields.query else {
         return false;
     };
     if !view_definition().is_match(text) {
@@ -226,14 +237,14 @@ fn hash_parts(parts: &[&str]) -> String {
     sha256_hex(&parts.join("\0"))
 }
 
-fn reader_key(fields: &Fields, index: usize) -> String {
+fn reader_key(fields: &UsageRecord, index: usize) -> String {
     if let Some(reader) = &fields.reader {
         return hash_parts(&["reader", &fold(reader)]);
     }
     if let Some(destination) = fields.destination.as_deref().filter(|d| !d.is_empty()) {
         return hash_parts(&["destination", destination]);
     }
-    if let Some(text) = &fields.text {
+    if let Some(text) = &fields.query {
         return hash_parts(&[
             "text",
             &text.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -257,31 +268,71 @@ pub fn observed_usage(
     records: &[Value],
     scope: Option<(&Rule, &dyn ValueSource)>,
 ) -> UsageResult {
+    let rows = records.iter().map(|raw| {
+        let read = ObservedRead::from_json(raw).map_err(|_| "invalid_record")?;
+        if let Some((rule, values)) = scope {
+            let attributes = read.attributes.clone().into_iter().collect();
+            if !evaluate_rule(rule, &attributes, values).unwrap_or(false) {
+                return Err("out_of_scope");
+            }
+        }
+        Ok(UsageRecord::from(&read))
+    });
+    analyse(Some(pipeline), rows)
+}
+
+/// Analyse [`UsageRecord`] values, borrowed [`ObservedRead`]s or SQL/SQLX strings without a catalog.
+/// Table names are taken as written, with no suffix matching or shard folding.
+/// A read without text still contributes an unexamined reader to its reported tables.
+pub fn observed_usage_reads(
+    records: impl IntoIterator<Item = impl Into<UsageRecord>>,
+) -> UsageResult {
+    analyse(None, records.into_iter().map(|row| Ok(row.into())))
+}
+
+/// Analyse one SQL script or the full-refresh query body of a SQLX snippet as one reader.
+/// No project, job metadata or table declarations are needed.
+///
+/// ```
+/// use kumosql_refactor::observed_usage::observed_usage_sql;
+/// let usage = observed_usage_sql("SELECT SUM(amount) FROM orders");
+/// assert_eq!(usage.tables["orders"].columns_aggregated, [("amount".into(), 1)]);
+/// ```
+pub fn observed_usage_sql(sql: &str) -> UsageResult {
+    observed_usage_reads([sql])
+}
+
+fn analyse(
+    pipeline: Option<&Pipeline>,
+    rows: impl Iterator<Item = Result<UsageRecord, &'static str>>,
+) -> UsageResult {
+    let mut records_total = 0;
     let mut readers: BTreeMap<String, Reader> = BTreeMap::new();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut examined_records = 0;
     let mut temporary = 0;
     let mut folded = 0;
-    for (index, raw) in records.iter().enumerate() {
-        let Some((fields, scope_record, statement_type)) = fields(raw) else {
-            *totals.entry("invalid_record".into()).or_default() += 1;
-            continue;
-        };
-        if let Some((rule, values)) = scope {
-            if !evaluate_rule(rule, &scope_record, values).unwrap_or(false) {
-                *totals.entry("out_of_scope".into()).or_default() += 1;
+    for (index, row) in rows.enumerate() {
+        records_total += 1;
+        let fields = match row {
+            Ok(fields) => fields,
+            Err(reason) => {
+                *totals.entry(reason.into()).or_default() += 1;
                 continue;
             }
-        }
-        if defines_view(&fields, statement_type.as_deref()) {
+        };
+        if defines_view(&fields) {
             *totals.entry("view_definition".into()).or_default() += 1;
             continue;
         }
         let key = reader_key(&fields, index);
         let refs: BTreeSet<String> = fields
-            .references
+            .referenced_tables
             .iter()
-            .filter_map(|r| pipeline.resolve(r))
+            .filter_map(|r| match pipeline {
+                Some(p) => p.resolve(r),
+                None => (!r.trim().is_empty()).then(|| r.clone()),
+            })
             .collect();
         let reader = readers.entry(key).or_default();
         match examine(pipeline, &fields) {
@@ -304,7 +355,7 @@ pub fn observed_usage(
     let examined_readers = readers.values().filter(|r| r.examined).count();
     UsageResult {
         tables,
-        records_total: records.len(),
+        records_total,
         records_examined: examined_records,
         records_unexamined: REASONS
             .iter()
@@ -347,24 +398,21 @@ impl Visitor for CteCollector {
     }
 }
 
-fn examine(pipeline: &Pipeline, fields: &Fields) -> Result<Outcome, &'static str> {
-    let Some(text) = fields.text.as_deref().filter(|t| !t.trim().is_empty()) else {
+fn examine(pipeline: Option<&Pipeline>, fields: &UsageRecord) -> Result<Outcome, &'static str> {
+    let Some(text) = fields.query.as_deref().filter(|t| !t.trim().is_empty()) else {
         return Err("no_query_text");
     };
     if fields.truncated {
         return Err("truncated");
     }
-    let statements = parse_text(text);
+    let statements = match pipeline {
+        Some(_) => parse_text(text),
+        None => parse_text(&query_body(text)?),
+    };
     if statements.is_empty() {
         return Err("parse_error");
     }
-    let temp_names: BTreeSet<String> = statements
-        .iter()
-        .filter_map(|s| match s {
-            Statement::CreateTable(c) if c.temporary => Some(c.name.base_name().to_lowercase()),
-            _ => None,
-        })
-        .collect();
+    let temp_names = temporary_tables(&statements);
     let mut outcome = Outcome::default();
     for statement in &statements {
         let mut ctes = CteCollector(BTreeSet::new());
@@ -393,15 +441,6 @@ fn own_factors(select: &Select) -> Vec<(&TableFactor, Option<JoinKind>, bool)> {
         }
     }
     out
-}
-
-fn is_temporary(name: &TableName, temp_names: &BTreeSet<String>) -> bool {
-    match &name.dataset {
-        Some(d) => {
-            d.starts_with('_') || matches!(d.to_lowercase().as_str(), "_session" | "_script")
-        }
-        None => temp_names.contains(&name.name.to_lowercase()),
-    }
 }
 
 fn resolve_table(pipeline: &Pipeline, name: &TableName) -> (Option<String>, bool) {
@@ -443,7 +482,7 @@ fn walk_columns(e: &Expr, in_agg: bool, f: &mut dyn FnMut(&[String], bool)) {
 }
 
 fn scan_select(
-    pipeline: &Pipeline,
+    pipeline: Option<&Pipeline>,
     select: &Select,
     outcome: &mut Outcome,
     temp_names: &BTreeSet<String>,
@@ -467,7 +506,10 @@ fn scan_select(
             outcome.temporary += 1;
             continue;
         }
-        let (key, sharded) = resolve_table(pipeline, &table);
+        let (key, sharded) = match pipeline {
+            Some(p) => resolve_table(p, &table),
+            None => (Some(table.dotted()), false),
+        };
         let Some(key) = key else {
             continue;
         };

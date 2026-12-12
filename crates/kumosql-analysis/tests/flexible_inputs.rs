@@ -110,14 +110,20 @@ fn malloy_serving_works_with_target_sql_and_ddl_without_pipeline() {
 }
 
 #[test]
-fn malloy_serving_does_not_prove_float_sum_despite_synthetic_agreement() {
+fn malloy_serving_discloses_float_sum_assumption() {
     let eq = malloy_revenue_equivalence(DDL);
-    assert_eq!(eq.status, EquivalenceLevel::Unknown, "{eq:?}");
+    assert_eq!(eq.status, EquivalenceLevel::Proved, "{eq:?}");
     let stacked = eq.stacked.expect("stacked comparison");
-    assert_eq!(stacked.status, EquivalenceLevel::Unknown);
+    assert_eq!(stacked.status, EquivalenceLevel::Proved);
     let prover = stacked.prover.expect("prover outcome");
-    assert_eq!(prover.status, EquivalenceLevel::Unknown);
-    assert!(prover.reason.contains("aggregation order"), "{prover:?}");
+    assert_eq!(prover.status, EquivalenceLevel::Proved);
+    assert!(
+        prover
+            .assumptions
+            .iter()
+            .any(|a| a.contains("aggregation order")),
+        "{prover:?}"
+    );
     let syn = stacked.synthetic.expect("synthetic outcome");
     assert_eq!(syn.status, "equivalent", "{syn:?}");
 }

@@ -69,7 +69,7 @@ fn tools_list_describes_read_only_tools_with_common_arguments() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     );
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 26);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -338,6 +338,199 @@ fn a_server_without_a_project_says_so() {
         .as_str()
         .unwrap()
         .contains("no project is loaded"));
+}
+
+// Exercise the public protocol with only inline text, including argument checking
+// and final answer rendering. No project fixture, settings file or snapshot.
+fn draft_call(server: &Server, name: &str, args: Value, error: bool) -> Value {
+    let reply = rpc(
+        server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}
+        }),
+    );
+    assert_eq!(reply["result"]["isError"], error, "{reply}");
+    let body = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        body.len() <= args["max_bytes"].as_u64().unwrap_or(2000) as usize,
+        "{body}"
+    );
+    serde_json::from_str(body).unwrap()
+}
+
+#[test]
+fn drafts_need_no_project_and_do_not_unlock_project_tools() {
+    let session = Session::new(Default::default(), Default::default());
+    let server = Server::new(session.clone());
+    let checked = draft_call(
+        &server,
+        "check_query",
+        json!({"sql": "SELECT 1 AS n"}),
+        false,
+    );
+    assert_eq!(checked["verdict"], "no_problems_found", "{checked}");
+    assert!(checked["columns"][0].as_str().unwrap().starts_with("n "));
+    let issue = draft_call(
+        &server,
+        "check_query",
+        json!({"sql": "SELECT 1 AS new"}),
+        false,
+    );
+    assert_eq!(issue["findings"][0]["check"], "reserved_alias", "{issue}");
+    let same = draft_call(
+        &server,
+        "compare_queries",
+        json!({"left":"SELECT 1 AS n", "right":"SELECT 1 AS n WHERE 1=1"}),
+        false,
+    );
+    assert_eq!(same["verdict"], "equivalent", "{same}");
+    for (name, args) in [
+        ("list_tables", json!({})),
+        ("clean_query", json!({"table": "orders"})),
+    ] {
+        let refused = draft_call(&server, name, args, true);
+        assert!(refused["error"].as_str().unwrap().contains("no project"));
+    }
+    let dry = draft_call(
+        &server,
+        "check_query",
+        json!({"sql":"SELECT 1","dry_run":true}),
+        true,
+    );
+    assert!(dry["error"].as_str().unwrap().contains("explicit project"));
+    assert_eq!(session.counters.lock().unwrap().builds, 0);
+    assert!(session.cache_path().is_none());
+}
+
+#[test]
+fn drafts_use_sqlx_query_bodies_and_literal_references_only() {
+    let server = Server::new(Session::new(Default::default(), Default::default()));
+    let sqlx = "config { type: 'table' }\njs { throw Error('never run') }\nSELECT id FROM ${ref('sales', 'orders')}\npost_operations { SELECT 2 }";
+    let checked = draft_call(&server, "check_query", json!({"sql":sqlx}), false);
+    assert_eq!(
+        checked["refs_read_as"][0], "ref(sales.orders) = sales.orders",
+        "{checked}"
+    );
+    assert!(checked["checked"].is_array(), "{checked}");
+    let same = draft_call(
+        &server,
+        "compare_queries",
+        json!({
+            "left":sqlx, "right":"SELECT id FROM sales.orders"
+        }),
+        false,
+    );
+    assert_eq!(same["verdict"], "equivalent", "{same}");
+    assert!(same["sqlx_scope"].is_string());
+    let with_self = draft_call(
+        &server,
+        "compare_queries",
+        json!({
+            "left":"SELECT id FROM ${resolve('orders')}", "right":"SELECT id FROM ${self()}", "self_table":"orders"
+        }),
+        false,
+    );
+    assert_eq!(with_self["verdict"], "equivalent", "{with_self}");
+    let dynamic = "SELECT id FROM ${ref(tableName)}";
+    let refused = draft_call(
+        &server,
+        "compare_queries",
+        json!({"left":dynamic, "right":dynamic}),
+        false,
+    );
+    assert_eq!(refused["verdict"], "unknown");
+    let refused = draft_call(&server, "check_query", json!({"sql":dynamic}), false);
+    assert_eq!(refused["verdict"], "cannot_check");
+    draft_call(
+        &server,
+        "check_query",
+        json!({"sql":"SELECT * FROM ${ref('t; SELECT 2')}"}),
+        true,
+    );
+}
+
+#[test]
+fn drafts_keep_sqlx_blocks_and_offer_only_verified_edits() {
+    let server = Server::new(Session::new(Default::default(), Default::default()));
+    for (prefix, table) in [
+        ("", "orders"),
+        ("config { type: 'view' }\n", "${ref('orders')}"),
+    ] {
+        let sql = format!("{prefix}SELECT id FROM {table} WHERE 1 = 1 AND id > 2");
+        let expected = format!("{prefix}SELECT id FROM {table} WHERE id > 2");
+        let cleaned = draft_call(&server, "clean_query", json!({"sql":sql}), false);
+        assert_eq!(cleaned["cleaned_sql"], expected, "{cleaned}");
+        let rewritten = draft_call(
+            &server,
+            "rewrite_query",
+            json!({"sql":sql,"rules":["remove_trivial_predicates"]}),
+            false,
+        );
+        assert_eq!(rewritten["rewritten_sql"], expected, "{rewritten}");
+        let messy = format!("{prefix}select   id,  x from {table} where id>2");
+        let formatted = draft_call(&server, "format_query", json!({"sql":messy}), false);
+        assert_eq!(formatted["verdict"], "formatted", "{formatted}");
+        let output = formatted["formatted_sql"].as_str().unwrap();
+        assert!(
+            output.starts_with(prefix) && output.contains(table),
+            "{output}"
+        );
+        assert!(!output.contains("__sqlx_token_"));
+        let again = draft_call(&server, "format_query", json!({"sql":output}), false);
+        assert_eq!(again["formatted_sql"], output, "{again}");
+    }
+    draft_call(
+        &server,
+        "rewrite_query",
+        json!({"sql":"SELECT 1", "rules":["unknown"]}),
+        true,
+    );
+    let dynamic = draft_call(
+        &server,
+        "format_query",
+        json!({"sql":"SELECT ${expr} AS n"}),
+        false,
+    );
+    assert_eq!(dynamic["verdict"], "cannot_format");
+    assert!(dynamic.get("formatted_sql").is_none());
+}
+
+#[test]
+fn drafts_require_opt_in_and_keep_the_tie_assumption_visible() {
+    let server = Server::new(Session::new(Default::default(), Default::default()));
+    let mut pair = json!({
+        "left":"SELECT id, ROW_NUMBER() OVER (PARTITION BY k ORDER BY x) AS rn FROM a WHERE x > 1 AND y = 2",
+        "right":"SELECT id, ROW_NUMBER() OVER (PARTITION BY k ORDER BY x) AS rn FROM a WHERE y = 2 AND x > 1",
+        "max_bytes":1000
+    });
+    let strict = draft_call(&server, "compare_queries", pair.clone(), false);
+    assert_ne!(strict["verdict"], "equivalent", "{strict}");
+    pair["same_tie_breaking"] = json!(true);
+    let opted_in = draft_call(&server, "compare_queries", pair.clone(), false);
+    assert_eq!(opted_in["verdict"], "equivalent", "{opted_in}");
+    assert_ne!(opted_in["proof"], "unconditional");
+    assert!(
+        opted_in["assumptions"][0]
+            .as_str()
+            .unwrap()
+            .contains("same_tie_breaking"),
+        "{opted_in}"
+    );
+    pair["same_tie_breaking"] = json!("true");
+    draft_call(&server, "compare_queries", pair, true);
+}
+
+#[test]
+fn an_embedded_project_still_resolves_draft_references_strictly() {
+    let project = kumosql_mcp::Project::new(Default::default(), Default::default());
+    let server = Server::new(Session::with_project(project));
+    draft_call(
+        &server,
+        "check_query",
+        json!({"sql":"SELECT * FROM ${ref('missing')}"}),
+        true,
+    );
 }
 
 #[test]
