@@ -40,9 +40,21 @@ pub enum DropReason {
     /// The fact kind is unknown to the propagator (a custom fact or a later kind). Unknown
     /// kinds are never forwarded.
     UnknownFactKind,
-    /// A join step. Joins are modeled by issue #62; until a rule for them is registered every
-    /// fact on both inputs stops here.
+    /// A join step no rule models: a join kind this crate does not know, or the conservative
+    /// [`JoinPlaceholderRule`](crate::propagation::JoinPlaceholderRule), which drops every fact.
     JoinNotModeled,
+    /// A join can match one row of this input to several rows of the other (the other side is
+    /// not provably unique on the join key), so uniqueness of this input does not carry and a
+    /// bag containment weakens to a set.
+    JoinFanout,
+    /// A join can drop rows of this input (they may have no match), which can break an
+    /// inclusion *into* it.
+    JoinMayDropRows,
+    /// A join can null-extend this input, and no visible join-key column tells matched rows from
+    /// null-extended ones, so the fact cannot be guarded.
+    JoinNullExtension,
+    /// The input contributes no columns to the output (the right side of a semi or anti join).
+    JoinInputAbsent,
     /// An incremental model: facts about the inputs do not describe a table built over many
     /// runs.
     IncrementalBoundary,
@@ -71,6 +83,10 @@ impl DropReason {
             DropReason::NotCarriedByStep => "not_carried_by_step",
             DropReason::UnknownFactKind => "unknown_fact_kind",
             DropReason::JoinNotModeled => "join_not_modeled",
+            DropReason::JoinFanout => "join_fanout",
+            DropReason::JoinMayDropRows => "join_may_drop_rows",
+            DropReason::JoinNullExtension => "join_null_extension",
+            DropReason::JoinInputAbsent => "join_input_absent",
             DropReason::IncrementalBoundary => "incremental_boundary",
             DropReason::UnmodeledStep => "unmodeled_step",
             DropReason::InvalidStep => "invalid_step",

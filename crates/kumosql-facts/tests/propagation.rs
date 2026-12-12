@@ -1018,13 +1018,18 @@ fn a_one_branch_union_is_a_renaming() {
 // ------------------------------------------------------------------ joins, opaque, cycles
 
 #[test]
-fn a_join_drops_everything_until_a_join_rule_is_registered() {
+fn the_conservative_join_placeholder_drops_everything_and_a_registered_rule_wins() {
     let mut g = graph_with([unique("l", &["k"]), unique("r", &["k"])]);
     let join = JoinStep::new("j", JoinKind::Inner, "l", "r")
         .on("k", "k")
         .left_column("k", "k")
         .right_column("rk", "k");
-    let r = run(&mut g, vec![join.clone().into()]);
+    // The conservative placeholder is no longer a default; it can still be registered.
+    let mut plan0 = PropagationPlan::new();
+    plan0.push(join.clone());
+    let r = Propagator::new()
+        .with_rule(JoinPlaceholderRule)
+        .run(&plan0, &mut g);
     assert_eq!(reasons(&r), vec![DropReason::JoinNotModeled; 2]);
 
     // A registered rule runs ahead of the default.

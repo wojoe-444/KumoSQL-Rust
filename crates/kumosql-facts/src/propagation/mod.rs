@@ -44,6 +44,7 @@
 //! Propagation performs no I/O, reads no clock and never sees row values.
 
 mod driver;
+mod join;
 mod nullability;
 mod remap;
 mod rule;
@@ -54,6 +55,10 @@ mod union;
 pub use driver::{
     DerivationRecord, PropagationPlan, PropagationReport, Propagator, Refusal, SkipReason,
     SkippedStep, StepReport,
+};
+pub use join::{
+    Cardinality, Conclusions, Extension, Finding, JoinAnalysis, JoinRule, KeyGrain, LowerBound,
+    MatchBounds, Missing, MissingKind, OutputKey, Side, SideAnalysis, UpperBound,
 };
 pub use rule::{
     DerivedFact, DropReason, Dropped, DroppedFact, InputFact, Outcome, PropagationRule,

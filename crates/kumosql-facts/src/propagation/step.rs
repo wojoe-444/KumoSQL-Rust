@@ -337,9 +337,10 @@ impl UnionStep {
     }
 }
 
-/// The kind of join. Join semantics are the business of issue #62.
+/// The kind of join. `#[non_exhaustive]`: later releases may add kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum JoinKind {
     /// `INNER JOIN`.
     Inner,
@@ -351,6 +352,29 @@ pub enum JoinKind {
     Full,
     /// `CROSS JOIN` and comma joins.
     Cross,
+    /// A semi join: the left rows that have **at least one** match, each exactly once
+    /// (`WHERE EXISTS (...)`, a top-level `IN (subquery)`). The output has only left columns;
+    /// [`JoinStep::right`] supplies none.
+    Semi,
+    /// An anti join: the left rows that have **no** match (`WHERE NOT EXISTS (...)`). Only left
+    /// columns. `NOT IN (subquery)` is **not** an anti join: it is `UNKNOWN` when the subquery
+    /// returns a `NULL`, so a loader must leave it out of the step.
+    Anti,
+}
+
+impl JoinKind {
+    /// A stable snake_case name.
+    pub fn name(self) -> &'static str {
+        match self {
+            JoinKind::Inner => "inner",
+            JoinKind::Left => "left",
+            JoinKind::Right => "right",
+            JoinKind::Full => "full",
+            JoinKind::Cross => "cross",
+            JoinKind::Semi => "semi",
+            JoinKind::Anti => "anti",
+        }
+    }
 }
 
 /// One side of a [`JoinStep`].
@@ -362,14 +386,38 @@ pub struct JoinSide {
     pub columns: Vec<ColumnBinding>,
 }
 
-/// A join of two relations: the **hook** for issue #62.
+fn always() -> Predicate {
+    Predicate::True
+}
+
+fn is_always(p: &Predicate) -> bool {
+    p.is_always()
+}
+
+/// A join of two relations. Facts cross it through
+/// [`JoinRule`](crate::propagation::JoinRule), and
+/// [`JoinAnalysis`](crate::propagation::JoinAnalysis) answers coverage, multiplicity and grain
+/// questions about it.
 ///
-/// This crate only describes joins. The default rule drops every fact on both inputs and says
-/// why ([`DropReason::JoinNotModeled`](crate::propagation::DropReason::JoinNotModeled)).
-/// Join coverage, multiplicity and null-extension rules register a
-/// [`PropagationRule`](crate::propagation::PropagationRule) that handles `Step::Join` ahead of
-/// the default with [`Propagator::with_rule`](crate::propagation::Propagator::with_rule). The
-/// struct is `#[non_exhaustive]`: new fields are additive.
+/// # The join condition
+///
+/// The real `ON` condition is the **conjunction** of
+///
+/// * `equi_keys`: pairs the condition equates with `=` (a `NULL` on either side matches
+///   nothing),
+/// * [`left_condition`](Self::left_condition): conjuncts that read only left columns,
+/// * [`right_condition`](Self::right_condition): conjuncts that read only right columns,
+/// * [`residual`](Self::residual): everything the loader could not express as the above, which
+///   may read both sides.
+///
+/// A `None` residual means the condition is **exactly** the first three. Every name in
+/// `equi_keys` and in the two conditions is a column of the **input relation** of its side, not
+/// of the output. `USING` is the equi keys.
+///
+/// What a rule may conclude is bounded by the unmodeled part: a residual can only make matches
+/// rarer, so it never breaks an *at most one match* guarantee but always defeats an *at least one
+/// match* guarantee. Semi and anti joins supply no right columns. The struct is
+/// `#[non_exhaustive]`: new fields are additive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct JoinStep {
@@ -383,9 +431,17 @@ pub struct JoinStep {
     pub right: JoinSide,
     /// Pairs of (left column, right column) the `ON`/`USING` condition equates with `=`.
     pub equi_keys: Vec<(Column, Column)>,
+    /// `ON` conjuncts over left columns only (`ON ... AND o.status = 'open'`). A left row that
+    /// does not make this `TRUE` matches nothing; in a left join it is still kept.
+    #[serde(default = "always", skip_serializing_if = "is_always")]
+    pub left_condition: Predicate,
+    /// `ON` conjuncts over right columns only (`ON ... AND c.active`). Only right rows that make
+    /// it `TRUE` can match.
+    #[serde(default = "always", skip_serializing_if = "is_always")]
+    pub right_condition: Predicate,
     /// Anything else in the join condition, as text for diagnostics. `None` means the condition
-    /// is exactly the equi keys. A `Some` residual changes which rows match and must be
-    /// respected by any rule that reasons about coverage.
+    /// is exactly the equi keys and the two side conditions. A `Some` residual changes which rows
+    /// match and must be respected by any rule that reasons about coverage.
     pub residual: Option<String>,
 }
 
@@ -409,6 +465,8 @@ impl JoinStep {
                 columns: Vec::new(),
             },
             equi_keys: Vec::new(),
+            left_condition: Predicate::True,
+            right_condition: Predicate::True,
             residual: None,
         }
     }
@@ -438,7 +496,21 @@ impl JoinStep {
         self
     }
 
-    /// Records a condition beyond the equi keys.
+    /// Adds `ON` conjuncts over left columns only. Repeated calls add conjuncts.
+    #[must_use]
+    pub fn with_left_condition(mut self, condition: Predicate) -> Self {
+        self.left_condition = Predicate::all([self.left_condition, condition]).normalized();
+        self
+    }
+
+    /// Adds `ON` conjuncts over right columns only. Repeated calls add conjuncts.
+    #[must_use]
+    pub fn with_right_condition(mut self, condition: Predicate) -> Self {
+        self.right_condition = Predicate::all([self.right_condition, condition]).normalized();
+        self
+    }
+
+    /// Records a condition beyond the equi keys and the side conditions.
     #[must_use]
     pub fn with_residual(mut self, residual: impl Into<String>) -> Self {
         self.residual = Some(residual.into());
