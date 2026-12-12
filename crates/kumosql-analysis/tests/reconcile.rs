@@ -326,6 +326,66 @@ fn crosswalk_missing_links_and_unmapped_renames() {
 }
 
 #[test]
+fn commented_queries_use_readonly_validation_before_table_or_file_lookup() {
+    let mut ex = LocalExecutor::new();
+    let options = ReconcileOptions::default();
+    let left = "-- sample\nSELECT 1 AS id";
+    let right = "/* label */ WITH t AS (SELECT 1 AS id) SELECT * FROM t";
+    let plan = plan_reconcile(left, right, &["id"], &mut ex, &options).unwrap();
+    assert_eq!(plan.left.kind, "query");
+    assert_eq!(plan.right.kind, "query");
+    assert!(plan.left.source.contains(left));
+    assert!(plan.right.source.contains(right));
+    for sql in [
+        "-- sample\nDELETE FROM demo.ds.sql",
+        "/* sample */ SELECT 1 AS id; SELECT 2",
+        "SELECT 'unterminated.sql",
+    ] {
+        let err = plan_reconcile(sql, right, &["id"], &mut ex, &options).unwrap_err();
+        assert!(
+            err.to_string().contains("--left: the query must be"),
+            "{err}"
+        );
+    }
+    let too_long = format!("-- {}\nSELECT 1 AS id", "x".repeat(20_000));
+    for input in [
+        InputSpec::Query(&too_long),
+        InputSpec::from_legacy(&too_long),
+    ] {
+        assert!(input.resolve(&ex, "--left").is_err());
+    }
+}
+
+#[test]
+fn explicit_inputs_only_read_a_file_when_requested() {
+    let mut ex = LocalExecutor::new();
+    add(&mut ex, "demo.ds.sql", &["id"], &[vec![json!(1)]]);
+    let options = ReconcileOptions::default();
+    let table = InputSpec::Table("demo.ds.sql");
+    let query = InputSpec::Query("/* inline */ SELECT 1 AS id");
+    let plan = plan_reconcile_inputs(table, query, &["id"], &mut ex, &options).unwrap();
+    assert_eq!(plan.left.table.as_deref(), Some("demo.ds.sql"));
+    assert_eq!(plan.left.source, "`demo.ds.sql`");
+    assert_eq!(plan.right.kind, "query");
+    let result = reconcile_inputs(query, table, &["id"], &mut ex, &options).unwrap();
+    assert_eq!(result.matched_rows, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("query.SQL");
+    std::fs::write(&path, "\u{feff}-- sample\nSELECT 1 AS id;").unwrap();
+    let file = InputSpec::File(&path);
+    let plan = plan_reconcile_inputs(file, table, &["id"], &mut ex, &options).unwrap();
+    assert_eq!(plan.left.kind, "file");
+    let name = path.to_str().unwrap();
+    assert_eq!(InputSpec::from_legacy(name), file);
+    let err = InputSpec::Query(name).resolve(&ex, "--left").unwrap_err();
+    assert!(err.to_string().contains("read-only SELECT"), "{err}");
+    assert!(InputSpec::Table(name).resolve(&ex, "--left").is_err());
+    std::fs::write(&path, "/* comment */ DELETE FROM t").unwrap();
+    assert!(file.resolve(&ex, "--left").is_err());
+}
+
+#[test]
 fn inputs_are_tables_queries_or_files_and_nothing_else() {
     let mut ex = orders();
     let dir = tempfile::tempdir().unwrap();

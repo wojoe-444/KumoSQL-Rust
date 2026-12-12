@@ -666,11 +666,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-checks"
+version = "0.3.0"
+dependencies = [
+ "kumosql-facts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-cli"
 version = "0.3.0"
 dependencies = [
  "clap",
  "kumosql-analysis",
+ "kumosql-checks",
+ "kumosql-contracts",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-rewrite",
@@ -678,6 +691,17 @@ dependencies = [
  "kumosql-types",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kumosql-contracts"
+version = "0.3.0"
+dependencies = [
+ "kumosql-facts",
+ "kumosql-prover",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -746,6 +770,7 @@ dependencies = [
  "kumosql-bq",
  "kumosql-core",
  "kumosql-facts",
+ "kumosql-prover",
  "kumosql-sql",
  "kumosql-types",
  "regex",

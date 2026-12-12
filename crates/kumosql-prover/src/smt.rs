@@ -554,6 +554,22 @@ pub(crate) fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEq
     out
 }
 
+#[derive(Default)]
+struct ArrayUse {
+    expansion: bool,
+    constructed: bool,
+}
+
+impl Visitor for ArrayUse {
+    fn visit_table_factor(&mut self, factor: &TableFactor) {
+        self.expansion |= matches!(factor, TableFactor::Unnest { .. });
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        self.constructed |= matches!(expr, Expr::ArraySubquery(_));
+    }
+}
+
 /// Nondeterminism of a query: what blocks a proof, and what a proof must assume.
 pub(crate) fn nondeterminism(
     q: &Query,
@@ -574,6 +590,22 @@ fn nondeterminism_with_keys(
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
     let mut ties = scan.tie_dependent();
     let mut assumptions = Vec::new();
+    // WITH OFFSET observes element order even across a derived table or CTE.
+    let mut arrays = ArrayUse::default();
+    walk_query(q, &mut arrays);
+    if arrays.expansion && arrays.constructed {
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        if report.unsupported.is_some() {
+            blocking.push("UNNEST over an array whose ordering could not be checked".into());
+        }
+        for finding in report.findings {
+            if finding.kind == crate::tie_determinism::TieKind::Array {
+                ties.push(format!("tie-dependent array order: {}", finding.detail));
+            }
+        }
+        assumptions.extend(report.judged_assuming);
+    }
     if !scan.stable.is_empty() {
         assumptions.push(
             "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"

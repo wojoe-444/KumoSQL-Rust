@@ -20,6 +20,7 @@
 //! as `DATE` vs `STRING`), but cannot check declared column schemas on empty or all-`NULL`
 //! results.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::sqlx::Input;
@@ -433,6 +434,35 @@ fn statement_pair(
     }
 }
 
+/// Check script-local routine identity before extracting queries for standalone proofs.
+/// Use folded names only to find potential references, including a changed call that
+/// would otherwise be resolved as a built-in. Compare the actual spellings exactly.
+pub fn script_routine_calls_match(left: &[Statement], right: &[Statement]) -> bool {
+    let created: HashSet<_> = left
+        .iter()
+        .chain(right)
+        .filter_map(|s| match s {
+            Statement::CreateFunction(f) => Some(f.name.dotted().to_ascii_uppercase()),
+            _ => None,
+        })
+        .collect();
+    if created.is_empty() {
+        return true;
+    }
+    let calls = |s: &Statement| {
+        let mut names = Vec::new();
+        s.walk_exprs(|e| {
+            if let Expr::Function(f) = e {
+                if created.contains(&f.upper_name()) {
+                    names.push(f.name.dotted());
+                }
+            }
+        });
+        names
+    };
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| calls(a) == calls(b))
+}
+
 /// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
@@ -460,6 +490,9 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     }
     if ls.is_empty() {
         return EquivalenceResult::unknown("no statements");
+    }
+    if !script_routine_calls_match(&ls, &rs) {
+        return EquivalenceResult::unknown("a call to a case-sensitive script function changed");
     }
     if ls.len() == 1 {
         let mut out = match (&ls[0], &rs[0]) {

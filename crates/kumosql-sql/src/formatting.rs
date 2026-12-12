@@ -597,6 +597,12 @@ pub fn format_with_diagnostics(sql: &str, prefs: &FormatPreferences) -> FormatOu
 
 // ------------------------------------------------------------------------ casing
 
+/// Whether an unqualified name is a known built-in. Callers must still check for
+/// script-local definitions that shadow the built-in.
+pub fn is_builtin_function(name: &str) -> bool {
+    builtin_functions().contains(name.to_ascii_uppercase().as_str())
+}
+
 fn builtin_functions() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| {

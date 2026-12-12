@@ -121,6 +121,14 @@ fn pick(t: ColType, rng: &mut StdRng) -> Value {
         ColType::Date => Value::Date(
             days_from_civil(2024, 1, 1) as i32 + DAY_OFFSETS[rng.gen_range(0..DAY_OFFSETS.len())],
         ),
+        array => {
+            let element = array.element().expect("array type");
+            Value::Array(
+                (0..rng.gen_range(0..=3))
+                    .map(|_| pick(element, rng))
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -213,7 +221,11 @@ pub fn generate_synthetic_dataset_with(
                     cols.iter()
                         .map(|(c, _, t)| {
                             if !not_null.contains(c) && rng.gen_bool(opts.null_rate) {
-                                Value::Null
+                                if t.element().is_some() {
+                                    Value::Array(Vec::new())
+                                } else {
+                                    Value::Null
+                                }
                             } else {
                                 pick(*t, &mut rng)
                             }

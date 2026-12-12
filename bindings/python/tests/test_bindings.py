@@ -32,6 +32,11 @@ SCHEMA = FIXTURES / "schema.json"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
 PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
+PROOFS = FIXTURES / "proofs"
+GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
+REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
+VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
+FD = PROOFS / "fd.json"
 
 
 # ---------------------------------------------------------------------------- the binary
@@ -125,6 +130,18 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "query-containment-set-ties",
         lambda: kumosql.query_containment(TIED, TIED, set=True, same_tie_breaking=True),
         ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
+    ),
+    ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
+    ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
+    (
+        "prove-fd",
+        lambda: kumosql.prove(GROUPED, REPRESENTATIVE, contracts=FD, schema=PROOFS / "schema.json"),
+        ["prove", GROUPED, REPRESENTATIVE, "--contracts", FD, "--schema", PROOFS / "schema.json"],
+    ),
+    (
+        "prove-unknown",
+        lambda: kumosql.prove(VOLATILE, VOLATILE),
+        ["prove", VOLATILE, VOLATILE],
     ),
     ("actions", lambda: kumosql.load_actions(DATAFORM), ["actions", DATAFORM]),
     (
@@ -243,6 +260,13 @@ def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -
 # ---------------------------------------------------------------------------- errors
 
 ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    ("bad-contracts", "bad_input", lambda: kumosql.checks(SCHEMA), ["checks", SCHEMA]),
+    (
+        "prove-missing",
+        "not_found",
+        lambda: kumosql.prove(GROUPED, GROUPED, contracts=PROOFS / "missing.json"),
+        ["prove", GROUPED, GROUPED, "--contracts", PROOFS / "missing.json"],
+    ),
     (
         "missing-project",
         "not_found",
@@ -317,6 +341,48 @@ def test_errors_match_the_binary_error_document(
     with pytest.raises(kumosql.KumoSQLError) as caught:
         call()
     assert (caught.value.kind, caught.value.message) == (expected["kind"], expected["message"])
+
+
+def test_saved_facts_supply_proofs_and_assertions(tmp_path: Path) -> None:
+    report = kumosql.facts(PROOFS / "project")
+    path = tmp_path / "facts.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    checks = kumosql.checks(path)["checks"]
+    assert [c["fact"] for c in checks] == [f["id"] for f in report["mined"]]
+    assert all(c["dataform_assertion"]["status"] == "generated" for c in checks)
+    assert any("demo.mart.orders" in c["dataform_assertion"]["source"] for c in checks)
+    left = "SELECT DISTINCT id FROM `demo.mart.orders`"
+    right = "SELECT id FROM `demo.mart.orders`"
+    proof = kumosql.prove(left, right, contracts=path)
+    assert proof["status"] == "proven"
+    assert proof["contract_assumptions"] and proof["excluded_contracts"]
+    assert {c["fact"] for c in checks if c["disabled"]}.isdisjoint(proof["applied_facts"])
+    assert set(tmp_path.iterdir()) == {path}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"origin": "hypothesis"},
+        {"observations": [{"result": "failed", "observed_at": 100}]},
+        {"expires_at": 200},
+    ],
+)
+def test_untrusted_contracts_cannot_prove_grouping(tmp_path: Path, claim: dict[str, Any]) -> None:
+    manifest = json.loads(FD.read_text(encoding="utf-8"))
+    manifest["contracts"][0].update(claim)
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    proof = kumosql.prove(GROUPED, REPRESENTATIVE, contracts=path)
+    assert proof["status"] != "proven"
+    assert not proof["applied_facts"] and proof["excluded_contracts"]
+
+
+def test_query_diagnostics_do_not_repeat_input() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as error:
+        kumosql.prove("SELECT 'private_literal", GROUPED, contracts=FD)
+    assert error.value.kind == "bad_input"
+    assert "private_literal" not in str(error.value)
 
 
 def test_resolve_fields_needs_a_path() -> None:
@@ -421,6 +487,8 @@ def test_json_schema_returns_dicts() -> None:
         "check",
         "lineage",
         "query-containment",
+        "facts",
+        "checks",
         "error",
     )
     for command in kumosql.COMMANDS:

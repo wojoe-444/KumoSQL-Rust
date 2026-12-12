@@ -37,5 +37,6 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+kumosql-checks.workspace = true
 kumosql-facts.workspace = true
 indexmap.workspace = true

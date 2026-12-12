@@ -3,7 +3,7 @@
 //! It exists to check counterexamples: a database on which two queries return different bags is
 //! a refutation only if both results are right, so the evaluator refuses ([`EvalError::Unsupported`])
 //! everything it does not model exactly rather than guessing: `LIMIT`, window functions,
-//! `QUALIFY`, `UNNEST`, struct paths, nondeterministic and unknown functions, a non-grouped column
+//! `QUALIFY`, struct paths, nondeterministic and unknown functions, a non-grouped column
 //! in an aggregate query, an ambiguous column. Runtime failures BigQuery would raise (division by
 //! zero, overflow, a scalar subquery with two rows) are [`EvalError::Runtime`].
 //!
@@ -14,7 +14,10 @@
 //! `IN` and `EXISTS` subqueries (correlated too), three-valued logic, `CASE`, `IF`, `COALESCE`,
 //! `IFNULL`, `NULLIF`, `LIKE`, `BETWEEN`, `IS [NOT] DISTINCT FROM`, casts between INT64, FLOAT64,
 //! NUMERIC, STRING and BOOL, and common scalar functions. Results are bags: `ORDER BY` without
-//! `LIMIT` is ignored.
+//! `LIMIT` is ignored. Scalar arrays support lateral `UNNEST`, `WITH OFFSET` and `IN UNNEST`.
+//! `PIVOT` and `UNPIVOT` reshape named input columns.
+
+mod reshape;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -101,7 +104,18 @@ pub fn evaluate_query(q: &Query, db: &Database) -> R<Relation> {
         ctes: RefCell::new(Vec::new()),
         budget: Cell::new(400_000),
     };
-    ev.query(q, &Vec::new())
+    let result = ev.query(q, &Vec::new())?;
+    // NULL elements are legal inside the query (including UNNEST inputs),
+    // but BigQuery rejects arrays containing them in the final result.
+    if result
+        .rows
+        .iter()
+        .flatten()
+        .any(|v| matches!(v, Value::Array(a) if a.iter().any(Value::is_null)))
+    {
+        return runtime("NULL array element in the query result");
+    }
+    Ok(result)
 }
 
 /// The key of a row for bag comparison.
@@ -178,6 +192,7 @@ struct Frame {
 }
 
 type Env = Vec<Frame>;
+type FromRows = (Vec<Src>, Vec<Vec<Value>>, Vec<(String, usize)>);
 
 struct Evaluator<'d> {
     db: &'d Database,
@@ -526,16 +541,27 @@ impl Evaluator<'_> {
         Ok(keys)
     }
 
-    #[allow(clippy::type_complexity)]
-    fn from(
-        &self,
-        from: &[TableWithJoins],
-        env: &Env,
-    ) -> R<(Vec<Src>, Vec<Vec<Value>>, Vec<(String, usize)>)> {
+    fn from(&self, from: &[TableWithJoins], env: &Env) -> R<FromRows> {
         let mut sources: Vec<Src> = Vec::new();
         let mut rows: Vec<Vec<Value>> = vec![Vec::new()];
         let mut using: Vec<(String, usize)> = Vec::new();
         for (i, t) in from.iter().enumerate() {
+            if i > 0 && matches!(t.relation, TableFactor::Unnest { .. }) {
+                // A comma before UNNEST has the same left-to-right scope as CROSS JOIN.
+                let cross = Join {
+                    kind: JoinKind::Cross,
+                    natural: false,
+                    relation: t.relation.clone(),
+                    constraint: JoinConstraint::None,
+                };
+                (sources, rows, using) = self.joins(
+                    (sources, rows, using),
+                    std::iter::once(&cross).chain(&t.joins),
+                    env,
+                    0,
+                )?;
+                continue;
+            }
             let (s, r, u) = self.twj(t, env, width(&sources))?;
             if i == 0 {
                 sources = s;
@@ -559,20 +585,54 @@ impl Evaluator<'_> {
         Ok((sources, rows, using))
     }
 
-    #[allow(clippy::type_complexity)]
-    fn twj(
+    fn twj(&self, t: &TableWithJoins, env: &Env, offset: usize) -> R<FromRows> {
+        self.joins(
+            self.factor(&t.relation, env, offset)?,
+            &t.joins,
+            env,
+            offset,
+        )
+    }
+
+    fn joins<'a>(
         &self,
-        t: &TableWithJoins,
+        (mut sources, mut rows, mut using): FromRows,
+        joins: impl IntoIterator<Item = &'a Join>,
         env: &Env,
         offset: usize,
-    ) -> R<(Vec<Src>, Vec<Vec<Value>>, Vec<(String, usize)>)> {
-        let (mut sources, mut rows, mut using) = self.factor(&t.relation, env, offset)?;
-        for join in &t.joins {
+    ) -> R<FromRows> {
+        for join in joins {
             if join.natural {
                 return unsupported("NATURAL JOIN");
             }
             let lw = width(&sources) - offset;
-            let (rs, rrows, ru) = self.factor(&join.relation, env, offset + lw)?;
+            // A lateral right side has a fixed shape even when there are no
+            // left rows. Evaluate its array only in the scope of each left row.
+            let mut lateral = None;
+            let (rs, rrows, ru) = match &join.relation {
+                TableFactor::Unnest {
+                    array,
+                    alias,
+                    with_offset,
+                } if matches!(
+                    join.kind,
+                    JoinKind::Inner | JoinKind::Cross | JoinKind::Left
+                ) =>
+                {
+                    lateral = Some((
+                        array,
+                        with_offset.is_some(),
+                        Rc::new(sources.clone()),
+                        Rc::new(using.clone()),
+                    ));
+                    (
+                        vec![unnest_source(alias, with_offset, offset + lw)],
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+                _ => self.factor(&join.relation, env, offset + lw)?,
+            };
             let rw = width(&rs) - offset - lw;
             let mut all_sources = sources.clone();
             all_sources.extend(rs.clone());
@@ -637,31 +697,47 @@ impl Evaluator<'_> {
             let strip = |row: &Vec<Value>| row.clone();
             let mut out = Vec::new();
             match join.kind {
-                JoinKind::Inner | JoinKind::Cross => {
-                    for l in &rows {
-                        for r in &rrows {
-                            if matches(l, r)? {
-                                let mut row = strip(l);
-                                row.extend(r.iter().cloned());
-                                out.push(row);
-                            }
-                        }
-                    }
-                }
-                JoinKind::Left | JoinKind::Full => {
+                JoinKind::Inner | JoinKind::Cross | JoinKind::Left | JoinKind::Full => {
                     let mut right_hit = vec![false; rrows.len()];
                     for l in &rows {
+                        let expanded;
+                        let right = if let Some((array, with_offset, left, left_using)) = &lateral {
+                            let mut padded = vec![Value::Null; offset];
+                            padded.extend_from_slice(l);
+                            let mut e2 = env.clone();
+                            e2.push(Frame {
+                                sources: left.clone(),
+                                using: left_using.clone(),
+                                row: Rc::new(padded),
+                                group: None,
+                            });
+                            expanded = self.unnest_rows(array, *with_offset, &e2)?;
+                            // Bound the cost of copying an array-valued left row for each element.
+                            let weight: usize = l
+                                .iter()
+                                .map(|v| match v {
+                                    Value::Array(a) => a.len(),
+                                    _ => 1,
+                                })
+                                .sum();
+                            self.spend(weight.saturating_mul(expanded.len()))?;
+                            &expanded
+                        } else {
+                            &rrows
+                        };
                         let mut hit = false;
-                        for (j, r) in rrows.iter().enumerate() {
+                        for (j, r) in right.iter().enumerate() {
                             if matches(l, r)? {
                                 hit = true;
-                                right_hit[j] = true;
+                                if join.kind == JoinKind::Full {
+                                    right_hit[j] = true;
+                                }
                                 let mut row = strip(l);
                                 row.extend(r.iter().cloned());
                                 out.push(row);
                             }
                         }
-                        if !hit {
+                        if !hit && matches!(join.kind, JoinKind::Left | JoinKind::Full) {
                             let mut row = strip(l);
                             row.extend(std::iter::repeat_n(Value::Null, rw));
                             out.push(row);
@@ -703,13 +779,7 @@ impl Evaluator<'_> {
         Ok((sources, rows, using))
     }
 
-    #[allow(clippy::type_complexity)]
-    fn factor(
-        &self,
-        f: &TableFactor,
-        env: &Env,
-        offset: usize,
-    ) -> R<(Vec<Src>, Vec<Vec<Value>>, Vec<(String, usize)>)> {
+    fn factor(&self, f: &TableFactor, env: &Env, offset: usize) -> R<FromRows> {
         match f {
             TableFactor::Table {
                 name,
@@ -774,6 +844,47 @@ impl Evaluator<'_> {
                 ))
             }
             TableFactor::NestedJoin { table, alias: None } => self.twj(table, env, offset),
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                let rows = self.unnest_rows(array, with_offset.is_some(), env)?;
+                Ok((
+                    vec![unnest_source(alias, with_offset, offset)],
+                    rows,
+                    Vec::new(),
+                ))
+            }
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                alias,
+            } => {
+                let input = self.factor(table, env, 0)?;
+                let rel = self.pivot(input, aggregates, value_column, values)?;
+                reshape::output(rel, alias, offset)
+            }
+            TableFactor::Unpivot {
+                table,
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
+            } => {
+                let input = self.factor(table, env, 0)?;
+                let rel = self.unpivot(
+                    input,
+                    include_nulls.unwrap_or(false),
+                    value_columns,
+                    name_column,
+                    columns,
+                )?;
+                reshape::output(rel, alias, offset)
+            }
             _ => unsupported("this FROM item"),
         }
     }
@@ -880,7 +991,7 @@ impl Evaluator<'_> {
                 }
                 if let Expr::Function(f) = e {
                     if is_aggregate_call(f) {
-                        return self.aggregate(f, group, env);
+                        return self.aggregate(f, &group.rows, env);
                     }
                 }
                 if matches!(
@@ -984,6 +1095,39 @@ impl Evaluator<'_> {
                     _ => compare(&a, &b)? == std::cmp::Ordering::Equal,
                 };
                 Ok(Value::Bool(same == *negated))
+            }
+            Expr::Array {
+                elements,
+                element_type,
+                ..
+            } => {
+                let mut values = Vec::new();
+                let mut ty = None;
+                for item in elements {
+                    let v = self.eval(item, env)?;
+                    if !v.is_null() {
+                        if matches!(v, Value::Array(_)) || ty.is_some_and(|t| t != v.type_name()) {
+                            return unsupported("nested or mixed-type array");
+                        }
+                        ty = Some(v.type_name());
+                    }
+                    values.push(v);
+                }
+                if let (Some(t), Some(actual)) = (element_type, ty) {
+                    if DataType::from_name(actual).as_ref() != Some(t.as_ref()) {
+                        return unsupported("array element coercion");
+                    }
+                }
+                Ok(Value::Array(values))
+            }
+            Expr::InUnnest {
+                expr,
+                array,
+                negated,
+            } => {
+                let x = self.eval(expr, env)?;
+                let values = self.array_values(array, env)?;
+                Ok(negate_opt(in_values(&x, &values)?, *negated))
             }
             Expr::InList {
                 expr,
@@ -1108,6 +1252,32 @@ impl Evaluator<'_> {
         }
     }
 
+    fn unnest_rows(&self, array: &Expr, with_offset: bool, env: &Env) -> R<Vec<Vec<Value>>> {
+        Ok(self
+            .array_values(array, env)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                if with_offset {
+                    vec![v, Value::Int(i as i64)]
+                } else {
+                    vec![v]
+                }
+            })
+            .collect())
+    }
+
+    fn array_values(&self, array: &Expr, env: &Env) -> R<Vec<Value>> {
+        match self.eval(array, env)? {
+            Value::Array(values) => {
+                self.spend(values.len())?;
+                Ok(values)
+            }
+            Value::Null => Ok(Vec::new()),
+            _ => unsupported("UNNEST of a non-array"),
+        }
+    }
+
     fn args(&self, f: &Function, env: &Env) -> R<Vec<Value>> {
         let mut out = Vec::new();
         for a in &f.args {
@@ -1172,7 +1342,7 @@ impl Evaluator<'_> {
         }
     }
 
-    fn aggregate(&self, f: &Function, group: &Group, env: &Env) -> R<Value> {
+    fn aggregate(&self, f: &Function, rows: &[Rc<Vec<Value>>], env: &Env) -> R<Value> {
         if f.having.is_some()
             || !f.order_by.is_empty()
             || f.limit.is_some()
@@ -1188,7 +1358,7 @@ impl Evaluator<'_> {
             let [FunctionArg::Expr(arg)] = f.args.as_slice() else {
                 return unsupported("aggregate arity");
             };
-            for row in &group.rows {
+            for row in rows {
                 let mut e2: Env = env[..env.len() - 1].to_vec();
                 e2.push(Frame {
                     sources: frame.sources.clone(),
@@ -1207,11 +1377,9 @@ impl Evaluator<'_> {
         }
         let present: Vec<&Value> = values.iter().filter(|v| !v.is_null()).collect();
         match name.as_str() {
-            "COUNT" => Ok(Value::Int(if star {
-                group.rows.len()
-            } else {
-                present.len()
-            } as i64)),
+            "COUNT" => Ok(Value::Int(
+                if star { rows.len() } else { present.len() } as i64
+            )),
             "COUNTIF" => {
                 let mut n = 0;
                 for v in &values {
@@ -1295,6 +1463,22 @@ impl Evaluator<'_> {
             }
             _ => unsupported(format!("the aggregate {name}")),
         }
+    }
+}
+
+fn unnest_source(alias: &Option<Ident>, with_offset: &Option<Option<Ident>>, offset: usize) -> Src {
+    let mut columns = vec![alias.as_ref().map(|a| lower(&a.value)).unwrap_or_default()];
+    if let Some(name) = with_offset {
+        columns.push(
+            name.as_ref()
+                .map(|a| lower(&a.value))
+                .unwrap_or_else(|| "offset".into()),
+        );
+    }
+    Src {
+        alias: None,
+        columns,
+        offset,
     }
 }
 
@@ -1627,6 +1811,7 @@ fn cast(v: Value, t: &DataType) -> R<Value> {
                 .map(Value::Int)
                 .map_err(|_| EvalError::Runtime("bad INT64".into())),
             Value::Date(_) => unsupported("DATE to INT64"),
+            Value::Array(_) => unsupported("ARRAY to INT64"),
             Value::Null => Ok(Value::Null),
         },
         DataType::Float64 => match v {
@@ -1704,6 +1889,13 @@ const SCALARS: &[&str] = &[
 ];
 
 fn scalar(name: &str, args: &[Value]) -> R<Value> {
+    if let ("ARRAY_LENGTH", [value]) = (name, args) {
+        return match value {
+            Value::Null => Ok(Value::Null),
+            Value::Array(a) => Ok(Value::Int(a.len() as i64)),
+            _ => unsupported("ARRAY_LENGTH of a non-array"),
+        };
+    }
     if !SCALARS.contains(&name) {
         return unsupported(format!("the function {name}"));
     }

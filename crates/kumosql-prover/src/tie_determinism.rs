@@ -532,13 +532,31 @@ impl Analyzer {
                     self.factor(&j.relation, out, location);
                 }
             }
-            TableFactor::Unnest { alias, .. } | TableFactor::TableFunction { alias, .. } => out
-                .push(opaque_source(
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                // A direct expansion without positions observes only the bag.
+                // Still inspect the subquery for LIMIT, windows and nested ties.
+                if let (None, Expr::ArraySubquery(q)) = (with_offset, array.unnested()) {
+                    self.query(q, "subquery", &[]);
+                } else {
+                    self.subqueries(array);
+                }
+                out.push(opaque_source(
                     alias
                         .as_ref()
                         .map(|x| x.value.to_lowercase())
                         .unwrap_or_default(),
-                )),
+                ));
+            }
+            TableFactor::TableFunction { alias, .. } => out.push(opaque_source(
+                alias
+                    .as_ref()
+                    .map(|x| x.value.to_lowercase())
+                    .unwrap_or_default(),
+            )),
             TableFactor::Pivot { alias, .. }
             | TableFactor::Unpivot { alias, .. }
             | TableFactor::MatchRecognize { alias, .. }
