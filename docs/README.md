@@ -5,6 +5,7 @@
 | Guide | What you can do |
 | --- | --- |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
+| [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
 | [GoogleSQL evaluation and types](gsql-eval.md) | Parse SQL and evaluate queries on in-memory tables |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
