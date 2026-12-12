@@ -1037,6 +1037,7 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-checks",
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
@@ -1121,6 +1122,17 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "kumosql-checks"
+version = "0.2.1"
+dependencies = [
+ "kumosql-facts",
+ "kumosql-prover",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

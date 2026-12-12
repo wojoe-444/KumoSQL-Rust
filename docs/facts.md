@@ -58,4 +58,4 @@ Serialized graphs use the schema `kumosql/facts/v1`, with facts sorted by id.
 - Uniqueness with an empty key (at most one row) and inclusion with `MATCH FULL` semantics.
 - Cross-relation predicates and aggregate facts such as conservation or cardinality bounds.
 - Implication between facts (for example, that a scoped fact follows from an unscoped one) and any proof search. These belong to the propagation and prover layers.
-- SQL generation: `Display` output is for diagnostics, not SQL.
+- SQL generation: `Display` output is for diagnostics, not SQL. Use [`kumosql-checks`](violation-sql.md) to turn a fact into a zero-row check or a Dataform assertion.
