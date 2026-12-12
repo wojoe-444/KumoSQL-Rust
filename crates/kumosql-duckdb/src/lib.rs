@@ -29,10 +29,16 @@
 //! timestamps as ISO 8601 in UTC, BLOB as base64, non-finite floats as `"NaN"`/`"Infinity"`).
 //!
 //! Local work has no bytes and no cost: nothing here reports either.
+//!
+//! [`translate_sql`] accepts GoogleSQL and static Dataform SQLX query bodies.
+//! Use [`SqlxBindings`] for explicit local `ref`, `resolve` and `self` mappings.
+//! No JS is run. Conditional SQL and operation blocks require compiled SQL.
 
+mod sqlx;
 pub mod translate;
 pub mod types;
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +49,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
+pub use sqlx::{translate_sql, SqlxBindings};
 pub use translate::{translate, translate_generated, Unsupported};
 
 /// Environment variable naming the DuckDB command-line program.
@@ -258,6 +265,18 @@ struct End {
     success: bool,
     code: Option<i32>,
     stderr: String,
+}
+
+// The low-level API normally receives the translator's DuckDB dialect. Never
+// reparse that dialect as GoogleSQL. Direct SQLX must go through the strict path.
+fn duck_sql(sql: &str) -> Result<Cow<'_, str>, DuckDbError> {
+    if kumosql_sql::looks_like_sqlx(sql.trim_start_matches('\u{feff}')) {
+        return translate_sql(sql).map(Cow::Owned).map_err(DuckDbError::sql);
+    }
+    if sqlx::has_placeholder(sql) {
+        return Err(DuckDbError::sql("unresolved SQLX placeholder"));
+    }
+    Ok(Cow::Borrowed(sql))
 }
 
 impl DuckDb {
@@ -572,8 +591,12 @@ impl DuckDb {
 
     // -------------------------------------------------------------------------- plan and run
 
-    /// Bind the query without running it: its columns and their types.
+    /// Bind translated DuckDB SQL or a static SQLX query without running it.
     pub fn describe(&self, sql: &str) -> Result<Vec<Column>, DuckDbError> {
+        self.describe_translated(&duck_sql(sql)?)
+    }
+
+    fn describe_translated(&self, sql: &str) -> Result<Vec<Column>, DuckDbError> {
         let mut columns = Vec::new();
         self.session(&format!("DESCRIBE {sql};"), &mut |row| {
             let name = row.get("column_name").and_then(Value::as_str);
@@ -601,6 +624,15 @@ impl DuckDb {
     /// Run the query whose columns [`DuckDb::describe`] returned: the first `max_rows` rows are
     /// kept, the rest are counted.
     pub fn run_described(
+        &self,
+        sql: &str,
+        columns: &[Column],
+        max_rows: usize,
+    ) -> Result<Rows, DuckDbError> {
+        self.run_translated(&duck_sql(sql)?, columns, max_rows)
+    }
+
+    fn run_translated(
         &self,
         sql: &str,
         columns: &[Column],
@@ -643,10 +675,12 @@ impl DuckDb {
         })
     }
 
-    /// Bind and run a query (already translated for DuckDB).
+    /// Bind and run translated DuckDB SQL or a static SQLX query. For GoogleSQL
+    /// or SQLX with local bindings, use [`SqlxBindings::translate`] first.
     pub fn run(&self, sql: &str, max_rows: usize) -> Result<Rows, DuckDbError> {
-        let columns = self.describe(sql)?;
-        self.run_described(sql, &columns, max_rows)
+        let sql = duck_sql(sql)?;
+        let columns = self.describe_translated(&sql)?;
+        self.run_translated(&sql, &columns, max_rows)
     }
 }
 

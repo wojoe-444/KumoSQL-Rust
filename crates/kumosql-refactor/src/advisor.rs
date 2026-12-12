@@ -1,4 +1,8 @@
-//! Recommend materializations for a Dataform project from its job history.
+//! Recommend materializations from model definitions and job history.
+//!
+//! Use [`advise_sql`] for named queries, [`advise_script`] for a SQL string, or
+//! [`advise_sqlx`] and [`advise_sqlx_models`] for SQLX. Pass job records directly
+//! as JSON values. No project, files or warehouse access are required.
 //!
 //! [`advise`] answers: which views should be stored as tables, which tables could be views again,
 //! and what each change saves a day, using only what was measured plus a column-level estimate of
@@ -21,14 +25,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Duration;
-use kumosql_pipeline::{ColumnRef, ModelKind, Pipeline};
+use kumosql_pipeline::{ColumnRef, ModelKind, Pipeline, PipelineError, Target};
 use kumosql_sql::ast::*;
 use serde_json::{json, Map, Value};
 
 use crate::cost_model::{error_summary, Pricing, MIN_BYTES_PER_TABLE};
 use crate::costs::ObservedJob;
 use crate::materialization::{select, Candidate, Evidence, Problem, Selection, Work};
-use crate::sqltools::{run_dependent, single_query};
+use crate::sqltools::{parse_single, physical_reads, run_dependent, single_query};
 use crate::workload::{runs_per_day, workload, Workload};
 
 pub const STORED_KINDS: &[ModelKind] = &[ModelKind::Table, ModelKind::Incremental];
@@ -794,6 +798,139 @@ pub struct AdviseOptions {
     pub days: Option<f64>,
     pub budget_bytes: Option<f64>,
     pub exact_limit: Option<usize>,
+}
+
+/// Advise on `(name, sql)` queries as views, using job-history rows or API job resources.
+/// Jobs must name the models they read and include billed bytes to contribute to the estimate.
+/// Use [`advise_sql_with_options`] to supply sizes, pricing, schedules or a schema.
+///
+/// ```
+/// use kumosql_refactor::advisor::advise_sql;
+/// use serde_json::json;
+/// let jobs = [json!({"referenced_tables": ["daily"], "total_bytes_billed": 15000000})];
+/// let report = advise_sql([("daily", "SELECT id FROM events")], &jobs).unwrap();
+/// assert_eq!(report.candidates[0]["id"], "store:daily");
+/// assert_eq!(report.candidates[0]["evidence"]["label"], "conditional");
+/// ```
+pub fn advise_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    records: &[Value],
+) -> kumosql_pipeline::Result<Advice> {
+    advise_sql_with_options(models, records, None, &AdviseOptions::default())
+}
+
+/// [`advise_sql`] with source columns and advisor options.
+pub fn advise_sql_with_options(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    records: &[Value],
+    source_schema: Option<kumosql_pipeline::SourceSchema>,
+    options: &AdviseOptions,
+) -> kumosql_pipeline::Result<Advice> {
+    advise_inline(
+        Pipeline::from_queries(models, source_schema),
+        records,
+        options,
+    )
+}
+
+/// Advise on one query (a view named `query`) or a script. Use `CREATE VIEW`
+/// and `CREATE TABLE ... AS SELECT` to give models explicit names and kinds.
+pub fn advise_script(sql: &str, records: &[Value]) -> kumosql_pipeline::Result<Advice> {
+    advise_inline(Pipeline::from_sql(sql), records, &AdviseOptions::default())
+}
+
+/// Advise on one SQLX action, named `query` unless its config sets a name.
+pub fn advise_sqlx(sqlx: &str, records: &[Value]) -> kumosql_pipeline::Result<Advice> {
+    advise_sqlx_models([("query", sqlx)], records)
+}
+
+/// Advise on inline `(name, sqlx)` actions, resolving references between them.
+pub fn advise_sqlx_models(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    records: &[Value],
+) -> kumosql_pipeline::Result<Advice> {
+    advise_sqlx_with_options(models, records, &AdviseOptions::default())
+}
+
+/// [`advise_sqlx_models`] with sizes, pricing and other advisor options.
+pub fn advise_sqlx_with_options(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    records: &[Value],
+    options: &AdviseOptions,
+) -> kumosql_pipeline::Result<Advice> {
+    advise_inline(
+        crate::advisor_inputs::sqlx_models(models)?,
+        records,
+        options,
+    )
+}
+
+fn advise_inline(
+    mut pipeline: Pipeline,
+    records: &[Value],
+    options: &AdviseOptions,
+) -> kumosql_pipeline::Result<Advice> {
+    // Freshness and column pricing both inspect the query body. Preserve the
+    // script's target and kind while removing the DDL surrounding the query.
+    let mut reads = Vec::new();
+    for (key, model) in &mut pipeline.models {
+        if !model.masked_tokens.is_empty() {
+            return Err(PipelineError::Invalid("unresolved SQLX expression".into()));
+        }
+        if model.kind == ModelKind::Sql {
+            model.kind = ModelKind::View;
+        }
+        let query = match parse_single(&model.sql) {
+            Ok(Statement::Query(q)) => q,
+            Ok(Statement::CreateTable(ct)) if model.kind == ModelKind::Table => {
+                let Some(q) = ct.query else { continue };
+                model.sql = kumosql_sql::query_to_sql(&q);
+                q
+            }
+            Ok(Statement::CreateView(cv)) if model.kind == ModelKind::View => {
+                model.sql = kumosql_sql::query_to_sql(&cv.query);
+                cv.query
+            }
+            _ => continue,
+        };
+        reads.push((key.clone(), physical_reads(&query)));
+    }
+    // Missing declarations are common for snippets. Keep these reads as
+    // external sources so freshness never treats them as input-free views.
+    let mut sources = BTreeMap::new();
+    for (key, tables) in reads {
+        for name in tables {
+            // A qualified external read (raw.events) must not resolve to a
+            // less qualified local model (events) just by matching its suffix.
+            if let Some(target) = pipeline
+                .resolve(&name)
+                .filter(|t| t.split('.').count() >= name.split('.').count())
+            {
+                if target == key && pipeline.models[&key].kind != ModelKind::Incremental {
+                    return Err(PipelineError::Invalid(
+                        "self-referencing advisor input".into(),
+                    ));
+                }
+            } else if pipeline.is_ambiguous(&name) {
+                return Err(PipelineError::Invalid("ambiguous input table".into()));
+            } else {
+                sources.insert(name.clone(), Target::from_key(&name));
+            }
+        }
+    }
+    pipeline.sources.extend(sources);
+    pipeline.invalidate();
+    // Adding external inputs can make a previously unique short name ambiguous.
+    if let Some(d) = pipeline.all_diagnostics().iter().find(|d| {
+        matches!(
+            d.code.as_str(),
+            "cycle" | "ambiguous_reference" | "unresolved_template"
+        )
+    }) {
+        return Err(PipelineError::Invalid(format!("advisor input: {}", d.code)));
+    }
+    let jobs: Vec<_> = records.iter().map(ObservedJob::from_record).collect();
+    Ok(advise(&pipeline, &jobs, options))
 }
 
 fn stored_size(

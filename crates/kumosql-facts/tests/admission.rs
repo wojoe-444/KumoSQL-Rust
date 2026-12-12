@@ -324,6 +324,60 @@ fn a_mismatched_check_is_reported_and_leaves_a_declaration_conditional() {
 }
 
 #[test]
+fn analysis_only_relaxes_age_and_never_authorizes_a_stale_pass() {
+    let pass = Observation::passed(nn("a").id(), t(100))
+        .with_population(Population::NonEmpty)
+        .on_snapshot("s");
+    let record = Evidence::asserted("check").observed(pass.clone());
+    let policy = SelectionPolicy::default();
+    let ctx = AdmissionContext::new().on_snapshot("s").at(t(86_501));
+    let (g, e, id) = one(vec![record.clone()]);
+    let stale = run(&g, &e, policy, &ctx);
+    assert_eq!(stale.decision(&id).unwrap().status, Status::Admitted);
+    assert!(!stale.authorizes(&id));
+    assert!(codes(&stale, &id).contains(&ReasonCode::StaleObservation));
+    assert!(stale.conditions(&id).unwrap()[0].assumptions[0]
+        .kinds
+        .contains(&AssumptionKind::StaleObservation));
+    assert!(run(&g, &e, policy, &ctx.clone().at(t(86_500))).authorizes(&id));
+    for invalid in [
+        AdmissionContext::new(),
+        ctx.clone().at(t(99)),
+        ctx.clone().on_snapshot("different"),
+    ] {
+        assert!(run(&g, &e, policy, &invalid).excluded().contains(&id));
+    }
+    for invalid in [
+        record.clone().disabled(),
+        record.clone().expiring_at(t(200)),
+        Evidence::hypothesis("guess").observed(pass.clone()),
+        Evidence::declared("unchecked"),
+        Evidence::asserted("empty").observed(pass.clone().with_population(Population::Empty)),
+        Evidence::asserted("unknown").observed(pass.clone().with_population(Population::Unknown)),
+        Evidence::asserted("other").observed(
+            Observation::passed(nn("b").id(), t(100))
+                .with_population(Population::NonEmpty)
+                .on_snapshot("s"),
+        ),
+        record
+            .clone()
+            .observed(Observation::failed(id.clone(), t(101))),
+    ] {
+        let (g, e, id) = one(vec![invalid]);
+        assert!(run(&g, &e, policy, &ctx).excluded().contains(&id));
+    }
+    let (g, e, id) = one(vec![
+        record,
+        Evidence::asserted("new").observed(
+            Observation::passed(id.clone(), t(86_500))
+                .with_population(Population::NonEmpty)
+                .on_snapshot("s"),
+        ),
+    ]);
+    assert!(run(&g, &e, policy, &ctx).authorizes(&id));
+}
+
+#[test]
 fn stale_evidence_and_missing_clock() {
     let f = nn("a");
     let (g, e, id) = one(vec![Evidence::asserted("assertion").observed(

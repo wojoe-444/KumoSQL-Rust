@@ -24,6 +24,7 @@ use serde_json::{json, Value as Json};
 
 use crate::evidence_summary::SYNTHETIC_KIND;
 use crate::rewrite::{AttachEvidence, Verification, VerificationCheck, VerificationStatus};
+use crate::sqlx::{resolver, Input};
 
 /// The seeds checked by default.
 pub const DEFAULT_SEEDS: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -112,6 +113,17 @@ pub fn dataset_database(dataset: &SyntheticDataset) -> Result<Database, RunnerEr
 
 impl QueryRunner for EvalRunner {
     fn run(&self, sql: &str, dataset: &SyntheticDataset) -> Result<QueryOutput, RunnerError> {
+        let body;
+        let sql = if kumosql_sql::looks_like_sqlx(sql) {
+            body = Input::new(sql)
+                .and_then(|input| input.static_sql(&resolver(dataset.tables.keys()), None))
+                .ok_or_else(|| {
+                    RunnerError::Unsupported("SQLX could not be resolved statically".into())
+                })?;
+            &body
+        } else {
+            sql
+        };
         let db = dataset_database(dataset)?;
         let options = EvalOptions {
             now_micros: Some(FIXED_NOW_MICROS),
@@ -357,8 +369,10 @@ fn record(outcome: &ResultEquivalence, options: &SyntheticCheckOptions) -> Verif
 /// check: `passed` (the outputs matched on every seed; the label and trust are unchanged),
 /// `failed` (a counterexample; the result drops to `unproven`), `inconclusive` (a query returned
 /// different results on two runs over identical data) or `not_run` (nothing was compared: the
-/// result is unchanged, a rule failed, SQLX is not compiled, the schema is unusable, or a query
+/// result is unchanged, a rule failed, SQLX cannot be resolved, the schema is unusable, or a query
 /// could not be executed). Every outcome carries the seeds and generation parameters.
+/// SQLX with matching blocks and literal table references uses the supplied synthetic schema.
+/// Dynamic SQLX is never sent to a runner.
 ///
 /// Errors only when no seed is given.
 pub fn attach_synthetic_check<T: AttachEvidence>(
@@ -387,13 +401,31 @@ pub fn attach_synthetic_check<T: AttachEvidence>(
             "Synthetic check was skipped because the output did not change.",
         ));
     }
-    if kumosql_sql::looks_like_sqlx(result.input_sql())
-        || kumosql_sql::looks_like_sqlx(result.output_sql())
-    {
-        return Ok(finish(
-            "not_run",
-            "Synthetic check was skipped because SQLX must be compiled first.",
-        ));
+    let (mut before, mut after) = (result.input_sql(), result.output_sql());
+    let bodies;
+    if kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after) {
+        let prepare = || {
+            let left = Input::new(before)?;
+            let right = Input::new(after)?;
+            if !left.same_blocks(&right) {
+                return None;
+            }
+            let resolver = resolver(schema.keys());
+            let query = |input: Input<'_>| {
+                let sql = input.static_sql(&resolver, None)?;
+                kumosql_sql::validate_readonly_query_with_max(&sql, usize::MAX).ok()?;
+                Some(sql)
+            };
+            Some((query(left)?, query(right)?))
+        };
+        let Some(pair) = prepare() else {
+            return Ok(finish(
+                "not_run",
+                "Synthetic check was skipped because SQLX could not be resolved to comparable queries.",
+            ));
+        };
+        bodies = pair;
+        (before, after) = (&bodies.0, &bodies.1);
     }
     if schema.is_empty() {
         return Ok(finish(
@@ -402,8 +434,8 @@ pub fn attach_synthetic_check<T: AttachEvidence>(
         ));
     }
     let outcome = check_result_equivalence_with_runner(
-        result.input_sql(),
-        result.output_sql(),
+        before,
+        after,
         schema,
         options.facts.as_ref(),
         &options.seeds,
