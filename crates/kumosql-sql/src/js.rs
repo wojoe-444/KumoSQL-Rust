@@ -107,64 +107,139 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// The end (exclusive) of the JS string or template starting at `start` (a quote), or `None`
-/// when it never closes. A template's `${...}` parts are skipped as code.
-pub(crate) fn skip_js_string(text: &str, start: usize) -> Option<usize> {
+/// A small lexical cursor shared by SQLX delimiters, argument parsing and call discovery.
+/// Track whether a slash can start an operand so division doesn't swallow the next delimiter.
+pub(crate) struct JsScanner<'a> {
+    text: &'a str,
+    pub pos: usize,
+    operand: bool,
+    template_depth: usize,
+}
+
+impl<'a> JsScanner<'a> {
+    pub fn new(text: &'a str, pos: usize) -> Self {
+        Self {
+            text,
+            pos,
+            operand: true,
+            template_depth: 0,
+        }
+    }
+
+    /// Next non-trivia token. Strings, templates and regexes are single tokens.
+    pub fn next(&mut self) -> Option<&'a str> {
+        let text = self.text;
+        loop {
+            let rest = text[self.pos..].trim_start();
+            self.pos = text.len() - rest.len();
+            if rest.starts_with("//") {
+                self.pos += rest
+                    .find(['\r', '\n', '\u{2028}', '\u{2029}'])
+                    .unwrap_or(rest.len());
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                self.pos += comment.find("*/")? + 4;
+            } else {
+                break;
+            }
+        }
+        let start = self.pos;
+        let rest = &text[start..];
+        let c = rest.chars().next()?;
+        self.pos = match c {
+            '\'' | '"' | '`' => string_end(text, start, self.template_depth)?,
+            '/' if self.operand => regex_end(text, start)?,
+            '+' | '-' if rest.as_bytes().get(1) == Some(&(c as u8)) => start + 2,
+            _ if is_ident_char(c) => {
+                start + rest.find(|ch| !is_ident_char(ch)).unwrap_or(rest.len())
+            }
+            _ => start + c.len_utf8(),
+        };
+        let token = &text[start..self.pos];
+        self.operand = match token {
+            "return" | "throw" | "case" | "yield" | "await" | "delete" | "typeof" | "void"
+            | "in" | "of" | "instanceof" | "new" | "else" | "do" => true,
+            ")" | "]" | "}" | "." => false,
+            "++" | "--" => self.operand,
+            _ => {
+                !(is_ident_char(c)
+                    || matches!(c, '\'' | '"' | '`')
+                    || token.starts_with('/') && token.len() > 1)
+            }
+        };
+        Some(token)
+    }
+}
+
+fn regex_end(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let quote = bytes[start];
     let mut i = start + 1;
+    let mut class = false;
     while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'\\' {
-            i += 2;
-            continue;
-        }
-        if quote == b'`' && c == b'$' && bytes.get(i + 1) == Some(&b'{') {
-            i = skip_js_braces(text, i + 1)?;
-            continue;
-        }
-        if c == quote {
-            return Some(i + 1);
-        }
-        if quote != b'`' && c == b'\n' {
-            return None;
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'\r' | b'\n' => return None,
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => {
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => {}
         }
         i += 1;
     }
     None
 }
 
-/// The end (exclusive) of the balanced `{...}`, `[...]` or `(...)` opening at `start`.
-pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
+fn string_end(text: &str, start: usize, depth: usize) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut depth = 0i32;
-    let mut i = start;
+    let quote = bytes[start];
+    let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                i = skip_js_string(text, i)?;
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
+            b'\\' if bytes[i..].starts_with(b"\\\r\n") => i += 3,
+            b'\\' => i += 2,
+            b'$' if quote == b'`' && bytes.get(i + 1) == Some(&b'{') => {
+                if depth >= MAX_LITERAL_DEPTH {
+                    return None;
                 }
-                continue;
+                i = group_end(text, i + 1, depth + 1)?;
             }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = text[i + 2..].find("*/").map(|e| i + 2 + e + 2)?;
-                continue;
-            }
-            b'{' | b'[' | b'(' => depth += 1,
-            b'}' | b']' | b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i + 1);
+            c if c == quote => return Some(i + 1),
+            b'\r' | b'\n' if quote != b'`' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The end (exclusive) of the balanced group opening at `start`.
+pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
+    group_end(text, start, 0)
+}
+
+fn group_end(text: &str, start: usize, depth: usize) -> Option<usize> {
+    let mut scanner = JsScanner::new(text, start);
+    scanner.template_depth = depth;
+    let mut expected = Vec::new();
+    while let Some(token) = scanner.next() {
+        match token {
+            "{" => expected.push("}"),
+            "[" => expected.push("]"),
+            "(" => expected.push(")"),
+            "}" | "]" | ")" => {
+                if expected.pop()? != token {
+                    return None;
+                }
+                if expected.is_empty() {
+                    return Some(scanner.pos);
                 }
             }
             _ => {}
         }
-        i += 1;
     }
     None
 }
@@ -296,31 +371,18 @@ impl<'a> JsParser<'a> {
     /// outside brackets, strings and comments.
     fn expression(&mut self) -> Option<JsValue> {
         let start = self.pos;
-        let bytes = self.text.as_bytes();
-        let mut i = self.pos;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\'' | b'"' | b'`' => {
-                    i = skip_js_string(self.text, i)?;
-                    continue;
+        let mut scanner = JsScanner::new(self.text, start);
+        let mut i = start;
+        while let Some(token) = scanner.next() {
+            match token {
+                "{" | "[" | "(" => {
+                    scanner.pos = skip_js_braces(self.text, scanner.pos - 1)?;
+                    scanner.operand = false;
                 }
-                b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                    continue;
-                }
-                b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                    i = self.text[i + 2..].find("*/").map(|e| i + 2 + e + 2)?;
-                    continue;
-                }
-                b'{' | b'[' | b'(' => {
-                    i = skip_js_braces(self.text, i)?;
-                    continue;
-                }
-                b',' | b'}' | b']' | b')' => break,
-                _ => i += 1,
+                "," | "}" | "]" | ")" => break,
+                _ => {}
             }
+            i = scanner.pos;
         }
         let expr = strip_comments(&self.text[start..i]).trim().to_string();
         if expr.is_empty() {
