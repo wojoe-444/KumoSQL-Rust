@@ -373,14 +373,75 @@ fn format_sql_is_proven_by_the_layout_check() {
 }
 
 #[test]
-fn format_sql_leaves_sqlx_alone() {
-    let source = "config { type: \"table\" }\nselect 1 as x";
+fn format_sql_verifies_sqlx_layout() {
+    let source = "config { type: \"table\" }\nselect id from ${ref('items')}";
     let result = apply_rule("format_sql", source).unwrap();
-    assert_eq!(result.sql, source);
+    assert_ne!(result.sql, source);
+    assert!(result.sql.starts_with("config { type: \"table\" }\nSELECT"));
+    assert!(result.sql.ends_with("${ref('items')}"));
+    assert!(result.diagnostics.is_empty());
+    assert_eq!(result.verification.status, VerificationStatus::Proven);
     assert!(result
-        .diagnostics
+        .verification
+        .checks
         .iter()
-        .any(|d| d.code == "unsupported_sqlx"));
+        .any(|c| c.kind == "independent_check" && c.outcome == "passed"));
+}
+
+#[test]
+fn sqlx_layout_check_refuses_changes_to_the_template_or_sql() {
+    use kumosql_rewrite::format::layout_only_change;
+    let source = concat!(
+        "config { type: 'view' }\njs { const n = 1; }\n",
+        "select a, ${value} as v /* keep */ from ${ref('src')} ${when(ok, 'WHERE a > 0')}\n",
+        "input \"x\" { select 1 }",
+    );
+    let result = apply_rule("format_sql", source).unwrap();
+    assert_ne!(source, result.sql, "{:?}", result.diagnostics);
+    assert!(layout_only_change(source, &result.sql));
+    assert!(result
+        .verification
+        .checks
+        .iter()
+        .any(|c| c.kind == "independent_check" && c.outcome == "passed"));
+    // Passing a source layout check cannot certify the expansion of arbitrary JS.
+    assert_eq!(result.verification.status, VerificationStatus::Unproven);
+    for (old, new) in [
+        ("'view'", "'table'"),
+        ("n = 1", "n =  1"),
+        ("\"x\"", "\"y\""),
+        ("select a", "select b"),
+        ("keep", "changed"),
+        ("${value}", "${ value }"),
+        ("${value}", "${value}, ${value}"),
+        ("${value}", "__sqlx_token_000__"),
+        ("${ref('src')}", "${ref('other')}"),
+        ("${when", "WHERE ${when"),
+        ("${when", "${ when"),
+        ("${when(ok, 'WHERE a > 0')}", ""),
+    ] {
+        assert!(
+            !layout_only_change(source, &source.replace(old, new)),
+            "{old} -> {new}"
+        );
+    }
+    assert!(!layout_only_change("select ${a},${b}", "SELECT ${b},${a}"));
+    assert!(!layout_only_change("select ${a}", "SELECT ${a"));
+}
+
+#[test]
+fn sqlx_keeps_jinja_guards_outside_of_javascript() {
+    let sql = "select ${{value: 1}.value} as n from ${self()}";
+    let result = apply_rule("format_sql", sql).unwrap();
+    assert!(result.sql.starts_with("SELECT"), "{result:?}");
+    assert!(result.diagnostics.is_empty());
+    let again = apply_rule("format_sql", &result.sql).unwrap();
+    assert_eq!(again.sql, result.sql);
+    assert_eq!(again.changes, 0);
+    let jinja = "config {}\nselect {{ value }} from ${self()}";
+    let result = apply_rule("format_sql", jinja).unwrap();
+    assert_eq!(result.sql, jinja);
+    assert_eq!(result.diagnostics[0].code, "templated_sql_kept");
 }
 
 #[test]
