@@ -8,6 +8,8 @@
 //! * `x IS NULL` for a column or other opaque term;
 //! * `a < b`, `a <= b`, `a = b` between linear terms and constants (numbers, strings by rank,
 //!   booleans, dates);
+//! * symmetric equality atoms for term pairs without a known common exact numeric domain.
+//!   These preserve NULL guards and negation but do not imply transitivity across pairs;
 //! * a boolean term being TRUE;
 //! * opaque predicates (`LIKE`, subqueries, calls the procedure does not read), TRUE or FALSE
 //!   but never both.
@@ -271,6 +273,7 @@ enum Op {
 enum Atom {
     Null(usize),
     Cmp(Lin, Op, Lin),
+    PairEq(Lin, Lin),
     BoolTrue(usize),
     Opaque(String, bool),
 }
@@ -544,6 +547,22 @@ impl<'f> Solver<'f> {
             .collect())
     }
 
+    fn equality(&mut self, a: &Lin, b: &Lin) -> F {
+        if let (Lin::Var(i, _), Lin::Var(j, _)) = (a, b) {
+            // A sort inferred from a neighbor says nothing about the comparison
+            // domain. FLOAT64 coercion or und:ci can collapse distinct keys.
+            let exact = |id: usize| {
+                let term = &self.terms[id];
+                term.integer || self.facts.exact.contains(&term.key)
+            };
+            if i != j && !(exact(*i) && exact(*j)) {
+                let (l, r) = if i < j { (a, b) } else { (b, a) };
+                return self.atom(Atom::PairEq(l.clone(), r.clone()));
+            }
+        }
+        self.atom(Atom::Cmp(a.clone(), Op::Eq, b.clone()))
+    }
+
     fn compare(&mut self, a: &Val, op: BinaryOperator, b: &Val) -> (F, F) {
         let mut t = Vec::new();
         let mut f = Vec::new();
@@ -572,10 +591,8 @@ impl<'f> Solver<'f> {
                     self.strings.push(s.clone());
                 }
                 let cmp = match op {
-                    BinaryOperator::Eq => self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())),
-                    BinaryOperator::NotEq => {
-                        not(self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())))
-                    }
+                    BinaryOperator::Eq => self.equality(la, lb),
+                    BinaryOperator::NotEq => not(self.equality(la, lb)),
                     BinaryOperator::Lt => self.atom(Atom::Cmp(la.clone(), Op::Lt, lb.clone())),
                     BinaryOperator::LtEq => self.atom(Atom::Cmp(la.clone(), Op::Le, lb.clone())),
                     BinaryOperator::Gt => self.atom(Atom::Cmp(lb.clone(), Op::Lt, la.clone())),
@@ -879,6 +896,15 @@ impl<'f> Solver<'f> {
             }
             Err(()) => Decision::Unknown("the search budget ran out".into()),
             Ok(None) => Decision::Holds,
+            Ok(Some(model))
+                if self
+                    .atoms
+                    .iter()
+                    .zip(&model)
+                    .any(|(atom, value)| matches!(atom, Atom::PairEq(..)) && value.is_some()) =>
+            {
+                Decision::Unknown("equality depends on the comparison domain".into())
+            }
             Ok(Some(model)) => Decision::Fails(self.witness(&model)),
         }
     }

@@ -194,3 +194,30 @@ exercise public results, local evaluation and tie analysis. The two
 comparison collisions are hand-built witnesses, independent of rule
 eligibility. They do not test an implementation of Unicode collation.
 No warehouse, external solver or credentials are needed.
+
+### Equality across comparison domains
+
+For `SELECT x FROM t WHERE f=x AND f=y`, adding `AND x=y` can remove a row.
+The [GoogleSQL analyzer fixture](https://github.com/google/googlesql/blob/2222014a4f44d99f2e2029f7fc315329ba451efd/googlesql/analyzer/testdata/comparisons_exhaustive.test#L519-L534)
+resolves INT64 column equality with DOUBLE as DOUBLE equality after casting
+the integer. With FLOAT64 `f` and INT64 `x,y`, take `f=x=2^53` and `y=x+1`.
+Under binary64 round-to-nearest ties-to-even both comparisons pass, while
+the integer comparison fails. At 2^54 the same example avoids a rounding tie.
+For uncollated STRING columns, use `COLLATE(f,'und:ci')` in both comparisons
+and `(f,x,y)=('a','A','a')`. Each comparison inherits the probe's
+[case-insensitive collation](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/collation-concepts).
+The final comparison remains binary. Each original bag contains one row
+and each strengthened bag is empty.
+
+The predicate solver uses transitive equality between distinct symbolic
+terms when both have declared exact numeric facts. Otherwise each pair
+has its own symmetric equality atom, still subject to NULL guards.
+Dropping a conjunct remains valid. Missing facts can cost proofs even for
+uniform STRING or FLOAT64 columns. This guard does not model comparisons
+with literals, ordering, lossy arithmetic, NaN or general collation semantics.
+
+Run `cargo test --offline -j 1 -p kumosql-prover --test equality_domains --test prover_canary`.
+The [regressions](../crates/kumosql-prover/tests/equality_domains.rs) isolate
+static reasoning with conditional proofs and counterexample search disabled.
+The existing canary requires the pinned 37 of 49 pairs in standard mode
+and 43 of 49 with extended syntax.
