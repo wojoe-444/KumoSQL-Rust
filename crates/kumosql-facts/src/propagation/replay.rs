@@ -15,12 +15,12 @@ use crate::{
 impl PropagationPlan {
     pub(super) fn fingerprint(&self) -> Option<String> {
         let mut digest = Sha256::new();
-        digest.update(b"kumosql-facts/filter-project/v2\0");
+        digest.update(b"kumosql-facts/filter-project/v3\0");
         digest.update(serde_json::to_vec(self).ok()?);
         Some(hex::encode(digest.finalize()))
     }
 
-    // Reconstruct the row guarantees relevant to joint failures independently
+    // Reconstruct row guarantees for consistency and joint failures independently
     // of both serialized artifacts. These claims can only veto support.
     pub(crate) fn conflict_exports(
         &self,
@@ -40,7 +40,17 @@ impl PropagationPlan {
                 if !p.is_always() {
                     if let Ok(f) = Fact::row_predicate(t.output.relation.clone(), p.clone()).build()
                     {
-                        accept(f);
+                        if accept(f) {
+                            // A same-scope edge can extract a non-null test
+                            // exposed by normalization of the WHERE fact.
+                            let normalized = p.normalized();
+                            columns.extend(
+                                normalized
+                                    .columns()
+                                    .into_iter()
+                                    .filter(|c| rejects_null(&normalized, c)),
+                            );
+                        }
                     }
                 }
                 columns.extend(p.columns().into_iter().filter(|c| rejects_null(p, c)));

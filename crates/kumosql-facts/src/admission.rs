@@ -1397,14 +1397,7 @@ pub(crate) fn admit_replayed(
     let no_extra = BTreeMap::new();
     let first = propagate(&checked, graph, &order, &given_ok, &blocked, &no_extra);
 
-    // 3. Contradictions and vacuities among those facts.
-    let consistency = check_consistency(
-        first
-            .alternatives
-            .keys()
-            .filter_map(|id| graph.fact(id).map(|f| (id, f))),
-        &nonempty,
-    );
+    // 3. Reconstruct possible vetoes even when no check has failed.
     let mut removed = blocked;
     let mut partners: BTreeMap<FactId, Vec<(String, Vec<FactId>)>> = BTreeMap::new();
     let sources = order.iter().filter(|id| {
@@ -1415,11 +1408,13 @@ pub(crate) fn admit_replayed(
                     .iter()
                     .any(|d| replayed.contains(&d.id) && first.supports(d)))
     });
-    if let Some(plan) = plan.filter(|_| !failures.is_empty()) {
+    if let Some(plan) = plan {
         let mut known = BTreeMap::<Scope, BTreeSet<_>>::new();
-        for fact in first
-            .alternatives
+        // Same-scope derivations can only rearrange existing conjuncts.
+        // Seed from evidence so removing a replay record cannot shrink this set.
+        for fact in given_ok
             .keys()
+            .filter(|id| !removed.contains(*id))
             .filter_map(|id| graph.fact(id))
             .chain(potential.values())
         {
@@ -1451,6 +1446,28 @@ pub(crate) fn admit_replayed(
             true
         });
     }
+    // Keep these constraints separate from positive support. An omitted
+    // export can also feed a checked same-scope conjunction that conflicts
+    // with another claim. Follow those edges in graph order.
+    let mut constraints: BTreeMap<_, _> = first
+        .alternatives
+        .keys()
+        .filter_map(|id| Some((id, graph.fact(id)?)))
+        .collect();
+    if plan.is_some() {
+        constraints.extend(&potential);
+        for id in &order {
+            if removed.contains(id) || constraints.contains_key(id) {
+                continue;
+            }
+            if graph.derivations(id).iter().any(|d| {
+                checked.contains(&d.id) && d.premises.iter().all(|p| constraints.contains_key(p))
+            }) {
+                constraints.insert(id, graph.fact(id).expect("ordered fact"));
+            }
+        }
+    }
+    let consistency = check_consistency(constraints, &nonempty);
     let claims = sources
         .filter_map(|id| Some((id, graph.fact(id)?)))
         .chain(&potential);

@@ -444,3 +444,137 @@ fn omitted_filter_guarantee_still_counts_after_projection() {
     assert!(report.authorizes(&nn("u", "c").id()));
     assert!(report.decision(&nn("u", "b").id()).is_none());
 }
+
+fn omitted_where(nonempty: bool) {
+    let plan = PropagationPlan::new().with_step(FilterStep::where_clause(
+        "t",
+        "u",
+        Predicate::is_null(col("x")),
+    ));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let source = enforce(&mut g, &mut e, nn("t", "x"));
+    let mut missing = g.clone();
+    missing
+        .derive(nn("u", "x"), "filter/not_null", [source])
+        .unwrap();
+    let mut trace = Propagator::new().run(&plan, &mut g);
+    let goal = nn("u", "x").id();
+    let mut ctx = AdmissionContext::new();
+    if nonempty {
+        ctx = ctx.with_nonempty(Scope::all("u"));
+    }
+    let check = |trace: &PropagationReport, graph: &FactGraph| {
+        let r = trace.admit_with_plan(&plan, graph, &e, SelectionPolicy::strict(), &ctx);
+        assert!(!r.authorizes(&goal), "nonempty={nonempty}");
+        if nonempty {
+            assert!(!r.consistency.conflicts.is_empty());
+        } else {
+            assert!(r.decision(&goal).unwrap().conditions.iter().any(|c| c
+                .assumptions
+                .iter()
+                .any(|a| a.kinds.contains(&AssumptionKind::VacuousPopulation))));
+        }
+    };
+    check(&trace, &g);
+    check(&trace, &missing);
+    trace.steps[0].derived.retain(|d| d.rule != "filter/where");
+    check(&trace, &g);
+    check(&trace, &missing);
+}
+
+#[test]
+fn omitted_where_preserves_conflict() {
+    omitted_where(true);
+}
+
+#[test]
+fn omitted_where_preserves_vacuity() {
+    omitted_where(false);
+}
+
+#[test]
+fn omitted_projection_cannot_release_an_independent_constraint() {
+    let plan = PropagationPlan::new()
+        .with_step(FilterStep::where_clause(
+            "t",
+            "f",
+            Predicate::gt(col("x"), lit(0)),
+        ))
+        .with_step(ProjectStep::new("f", "u").column("k", "x").column("a", "y"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let y = enforce(&mut g, &mut e, nn("t", "y"));
+    let null = enforce(
+        &mut g,
+        &mut e,
+        Fact::row_predicate("u", Predicate::is_null(col("k")))
+            .build()
+            .unwrap(),
+    );
+    let mut missing = g.clone();
+    let mid = missing
+        .derive(nn("f", "y"), "filter/not_null", [y])
+        .unwrap();
+    missing
+        .derive(nn("u", "a"), "project/not_null", [mid])
+        .unwrap();
+    let mut trace = Propagator::new().run(&plan, &mut g);
+    let k = nn("u", "k").id();
+    let check = |trace: &PropagationReport, graph: &FactGraph| {
+        let r = strict(trace, &plan, graph, &e);
+        assert!(!r.authorizes(&null));
+        assert!(r.authorizes(&nn("u", "a").id()));
+        assert!(!r.authorizes(&k));
+    };
+    check(&trace, &g);
+    check(&trace, &missing);
+    trace.steps[1].derived.retain(|d| d.fact != k);
+    check(&trace, &g);
+    check(&trace, &missing);
+    assert!(strict(&trace, &plan, &missing, &e).decision(&k).is_none());
+    assert_eq!(
+        strict(&trace, &plan, &g, &e).decision(&k).unwrap().status,
+        Status::Excluded
+    );
+}
+
+#[test]
+fn deleting_projection_records_cannot_hide_a_checked_conjunction() {
+    let plan = PropagationPlan::new()
+        .with_step(ProjectStep::new("t", "u").column("a", "x").column("b", "y"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    for c in ["x", "y"] {
+        enforce(&mut g, &mut e, nn("t", c));
+    }
+    let trace = Propagator::new().run(&plan, &mut g);
+    let row = |p| Fact::row_predicate("u", p).build().unwrap();
+    let either_null = enforce(
+        &mut g,
+        &mut e,
+        row(Predicate::is_null(col("a")).or(Predicate::is_null(col("b")))),
+    );
+    g.derive(
+        row(Predicate::is_not_null(col("a")).and(Predicate::is_not_null(col("b")))),
+        "and",
+        [nn("u", "a").id(), nn("u", "b").id()],
+    )
+    .unwrap();
+    assert_eq!(trace.steps[0].derived.len(), 2);
+    for mask in 0..4 {
+        let mut partial = trace.clone();
+        partial.steps[0].derived = trace.steps[0]
+            .derived
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, d)| d.clone())
+            .collect();
+        let r = strict(&partial, &plan, &g, &e);
+        assert!(!r.authorizes(&either_null));
+        for (i, d) in trace.steps[0].derived.iter().enumerate() {
+            assert_eq!(r.authorizes(&d.fact), mask & (1 << i) != 0);
+        }
+    }
+}
