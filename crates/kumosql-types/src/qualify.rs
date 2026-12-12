@@ -88,8 +88,13 @@ pub fn qualify_statement(statement: &mut Statement, catalog: &TypeCatalog) -> Qu
     }
 }
 
-/// Parse, qualify and print one statement.
+/// Parse, qualify and print one statement. For SQLX, insert qualifiers directly into the
+/// original source so all blocks, comments and interpolations survive verbatim.
 pub fn qualify_sql(sql: &str, catalog: &TypeCatalog) -> Result<QualifyOutcome, SqlError> {
+    let input = crate::sqlx::prepare(sql)?;
+    if matches!(input.sql, std::borrow::Cow::Owned(_)) {
+        return qualify_sqlx(sql, input, catalog);
+    }
     let mut statement = kumosql_sql::parse_statement(sql)?;
     let report = qualify_statement(&mut statement, catalog);
     let sql = if report.qualified.is_empty() {
@@ -97,6 +102,46 @@ pub fn qualify_sql(sql: &str, catalog: &TypeCatalog) -> Result<QualifyOutcome, S
     } else {
         kumosql_sql::to_sql(&statement)
     };
+    Ok(QualifyOutcome { sql, report })
+}
+
+fn qualify_sqlx(
+    source: &str,
+    input: crate::sqlx::Input<'_>,
+    catalog: &TypeCatalog,
+) -> Result<QualifyOutcome, SqlError> {
+    let mut parsed = kumosql_sql::parse_statement_with_spans(&input.sql)?;
+    // Qualification only turns identifier leaves into two-part paths. The expression
+    // traversal order is unchanged, including repeated occurrences of the same column.
+    let bound = parsed.spans.bind_statement(&parsed.value);
+    let mut positions = Vec::new();
+    parsed.value.walk_exprs(|expr| {
+        positions.push(match expr {
+            Expr::Identifier(_) => bound
+                .expr_span(expr)
+                .ok()
+                .and_then(|s| input.source_offset(s.start)),
+            _ => None,
+        });
+    });
+    let report = qualify_statement(&mut parsed.value, catalog);
+    let mut edits = Vec::new();
+    let mut positions = positions.into_iter();
+    parsed.value.walk_exprs(|expr| {
+        if let (Some(Some(at)), Expr::CompoundIdentifier(parts)) = (positions.next(), expr) {
+            edits.push((at, kumosql_sql::printer::ident_to_sql(&parts[0])));
+        }
+    });
+    if edits.len() != report.qualified.len() {
+        return Err(SqlError::SqlxRestoration(
+            "cannot locate the qualified column in SQLX".into(),
+        ));
+    }
+    edits.sort_unstable_by_key(|(at, _)| *at);
+    let mut sql = source.to_string();
+    for (at, qualifier) in edits.into_iter().rev() {
+        sql.insert_str(at, &format!("{qualifier}."));
+    }
     Ok(QualifyOutcome { sql, report })
 }
 
@@ -677,7 +722,7 @@ impl Qualifier<'_> {
         in_function: bool,
     ) -> Option<Ident> {
         let name = ident.value.to_lowercase();
-        if ctx.skip.contains(&name) {
+        if ctx.skip.contains(&name) || crate::sqlx::dynamic(&ident.value) {
             return None;
         }
         if place.clause == Clause::Alias && ctx.blocked.contains(&name) {
@@ -711,7 +756,10 @@ impl Qualifier<'_> {
         if owners.len() != 1 || owners[0] >= place.readable {
             return None;
         }
-        ctx.sources[owners[0]].qualifier.clone()
+        ctx.sources[owners[0]]
+            .qualifier
+            .clone()
+            .filter(|q| !crate::sqlx::dynamic(&q.value))
     }
 }
 
