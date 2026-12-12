@@ -125,8 +125,12 @@ impl SqlScanner {
         let c = rest[0];
         self.pos += 1;
         if rest.starts_with(b"${") {
-            self.pos = skip_js_braces(text, i + 1)
-                .ok_or_else(|| SqlError::Sqlx("unterminated SQLX interpolation".into()))?;
+            self.pos = skip_js_braces(text, i + 1).ok_or_else(|| {
+                let (line, column) = crate::error::line_column(text, i);
+                SqlError::Sqlx(format!(
+                    "unterminated SQLX interpolation at line {line}, column {column}"
+                ))
+            })?;
             return Ok(SqlPart::Interpolation);
         }
         if self.hash {
@@ -193,7 +197,10 @@ impl SqlScanner {
                 }
             }
         }
-        Err(SqlError::Sqlx("unterminated SQLX block".into()))
+        let (line, column) = crate::error::line_column(text, opening);
+        Err(SqlError::Sqlx(format!(
+            "unterminated SQLX block at line {line}, column {column}"
+        )))
     }
 }
 
@@ -470,6 +477,43 @@ fn clause_keywords(body: &str, prefix: &str) -> Option<(String, bool)> {
 /// (`${when(incremental(), "WHERE x > 1")}`) is masked with the clause keyword beside it so the
 /// masked text still parses.
 pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
+    mask_recording(sql, |_, _| {})
+}
+
+/// Mapping from byte offsets in masked SQL to the unmasked input.
+#[derive(Debug, Clone, Default)]
+pub struct SqlxSourceMap {
+    replacements: Vec<(Span, Span)>,
+}
+
+impl SqlxSourceMap {
+    /// Map a position in the masked text back to the source. A position inside a
+    /// replacement (including a synthetic clause keyword) points at the opening `${`.
+    pub fn original_offset(&self, offset: usize) -> usize {
+        let count = self
+            .replacements
+            .partition_point(|(masked, _)| masked.start <= offset);
+        let Some((masked, original)) = self.replacements[..count].last() else {
+            return offset;
+        };
+        if offset < masked.end {
+            original.start
+        } else {
+            original.end.saturating_add(offset - masked.end)
+        }
+    }
+}
+
+/// Like [`mask_sqlx`], retaining source locations for diagnostics on the masked text.
+pub fn mask_sqlx_with_spans(sql: &str) -> Result<(MaskedSqlx, SqlxSourceMap)> {
+    let mut map = SqlxSourceMap::default();
+    let masked = mask_recording(sql, |masked, original| {
+        map.replacements.push((masked, original))
+    })?;
+    Ok((masked, map))
+}
+
+fn mask_recording(sql: &str, mut record: impl FnMut(Span, Span)) -> Result<MaskedSqlx> {
     let mut scanner = SqlScanner::default();
     let mut output = String::with_capacity(sql.len());
     let mut restorations = Vec::new();
@@ -517,6 +561,7 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
         // A fragment can carry its own separating whitespace, e.g.
         // t${" WHERE x"}. Keep any spaces we insert inside its pattern.
         let word = |c: char| c.is_alphanumeric() || c == '_';
+        let start = output.len();
         let separate_left = whole && output.ends_with(word);
         if separate_left {
             output.push(' ');
@@ -543,13 +588,15 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
             output.push(' ');
             pattern.push_str(r"\s+");
         }
+        let span = Span::new(opening, scanner.pos);
+        record(Span::new(start, output.len()), span);
         scan_calls(body, &token, false, &mut refs);
         restorations.push(SqlxRestoration {
             token,
             original: original.to_string(),
             pattern,
             whole,
-            span: Span::new(opening, scanner.pos),
+            span,
         });
         cursor = scanner.pos;
         last_code = cursor;
@@ -1595,6 +1642,42 @@ mod tests {
             .masked
             .replace("__sqlx_token_002__ AND", "__sqlx_token_002__ OR");
         assert!(restore_sqlx(&masked, &separated).is_err());
+    }
+
+    #[test]
+    fn masked_locations_include_synthetic_separators() {
+        let sql = "SELECT * FROM t${' WHERE x'}${' AND y'}LIMIT 1";
+        let (masked, map) = mask_sqlx_with_spans(sql).unwrap();
+        let start = masked.masked.find(" WHERE").unwrap();
+        let limit = masked.masked.find("LIMIT").unwrap();
+        assert_eq!(map.original_offset(start), sql.find("${").unwrap());
+        assert_eq!(map.original_offset(limit - 1), sql.rfind("${").unwrap());
+        assert_eq!(map.original_offset(limit), sql.find("LIMIT").unwrap());
+    }
+
+    #[test]
+    fn masked_locations_cover_whole_replacements_and_original_gaps() {
+        let sql = r#"SELECT 'λ', ${x} FROM ${ref(
+            "a_long_table_name")} ${when(flag, 'WHERE n > 0')} LIMIT 3"#;
+        let (masked, map) = mask_sqlx_with_spans(sql).unwrap();
+        assert_eq!(masked, mask_sqlx(sql).unwrap());
+        for text in ["SELECT", "λ", "FROM", " LIMIT", "3"] {
+            assert_eq!(
+                map.original_offset(masked.masked.find(text).unwrap()),
+                sql.find(text).unwrap()
+            );
+        }
+        for r in &masked.restorations {
+            let start = masked.masked.find(&r.token).unwrap();
+            assert_eq!(map.original_offset(start), r.span.start);
+            assert_eq!(map.original_offset(start + r.token.len() - 1), r.span.start);
+            assert_eq!(map.original_offset(start + r.token.len()), r.span.end);
+        }
+        assert_eq!(
+            map.original_offset(masked.masked.find("WHERE").unwrap()),
+            sql.find("${when").unwrap()
+        );
+        assert_eq!(map.original_offset(masked.masked.len()), sql.len());
     }
 
     #[test]

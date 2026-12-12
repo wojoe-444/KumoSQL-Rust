@@ -17,6 +17,8 @@ pub enum Value {
     Str(String),
     /// Days since 1970-01-01.
     Date(i32),
+    /// Ordered scalar elements, including NULLs in intermediate arrays.
+    Array(Vec<Value>),
 }
 
 impl Value {
@@ -34,6 +36,7 @@ impl Value {
             Value::Numeric(_) => "NUMERIC",
             Value::Str(_) => "STRING",
             Value::Date(_) => "DATE",
+            Value::Array(_) => "ARRAY",
         }
     }
 
@@ -95,6 +98,7 @@ impl Value {
             }
             Value::Str(s) => format!("S{s:?}"),
             Value::Date(d) => format!("D{d}"),
+            Value::Array(a) => format!("A{:?}", a.iter().map(Value::group_key).collect::<Vec<_>>()),
         }
     }
 
@@ -121,6 +125,10 @@ impl Value {
             Value::Numeric(d) => format!("NUMERIC '{d}'"),
             Value::Str(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
             Value::Date(d) => format!("DATE '{}'", format_date(*d)),
+            Value::Array(a) => format!(
+                "[{}]",
+                a.iter().map(Value::to_sql).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 
@@ -135,6 +143,7 @@ impl Value {
             Value::Numeric(d) => serde_json::Value::String(d.to_string()),
             Value::Str(s) => serde_json::Value::String(s.clone()),
             Value::Date(d) => serde_json::Value::String(format_date(*d)),
+            Value::Array(a) => serde_json::Value::Array(a.iter().map(Value::to_json).collect()),
         }
     }
 }
