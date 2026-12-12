@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/format.schema.json",
+  "title": "kumosql format",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "sql", "changed"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/format/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "sql": {"type": "string"},
+    "changed": {"type": "boolean"}
+  }
+}

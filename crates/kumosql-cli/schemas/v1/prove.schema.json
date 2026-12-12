@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/prove.schema.json",
+  "title": "kumosql prove",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "status", "reason", "method", "assumptions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/prove/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "status": {"enum": ["proven", "not_equivalent", "unknown"]},
+    "reason": {"type": "string"},
+    "method": {"type": ["string", "null"]},
+    "assumptions": {"type": "array", "items": {"type": "string"}}
+  }
+}
