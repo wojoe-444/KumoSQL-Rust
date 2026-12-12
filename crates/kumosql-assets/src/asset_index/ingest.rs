@@ -1773,7 +1773,7 @@ fn files_with(paths: &[PathBuf], suffixes: &[&str]) -> Result<Vec<PathBuf>, Inge
     let mut files = Vec::new();
     for path in paths {
         if path.is_dir() {
-            let mut found: Vec<PathBuf> = super::references::files_under(path)
+            let mut found: Vec<PathBuf> = super::references::walk_files(path, false)
                 .into_iter()
                 .map(|(p, _)| p)
                 .filter(|p| {

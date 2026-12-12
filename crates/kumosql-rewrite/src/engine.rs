@@ -581,6 +581,38 @@ fn apply_script<R: RewriteRule + ?Sized>(rule: &R, sql: &str, opaque: &[String])
     }
 }
 
+/// Equal relation calls must compare equal in the AST (e.g. when merging
+/// duplicate CTEs). Keep the public mask positional and share names only
+/// for complete, bare identifiers in the SQL given to the rule.
+fn share_relation_names(masked: &mut kumosql_sql::MaskedSqlx) {
+    if masked.restorations.len() < 2 {
+        return;
+    }
+    let relations: IndexMap<_, _> = masked
+        .restorations
+        .iter()
+        .filter(|item| kumosql_sql::sqlx::is_table_reference(&item.original))
+        .map(|item| (item.token.as_str(), item.original.as_str()))
+        .collect();
+    if relations.len() < 2 {
+        return;
+    }
+    let Ok(tokens) = kumosql_sql::tokenize(&masked.masked) else {
+        return;
+    };
+    let mut names = IndexMap::new();
+    for token in tokens.iter().rev().filter(|t| t.is_word()) {
+        if let Some(original) = relations.get(token.text.as_str()) {
+            let name = names.entry(*original).or_insert(token.text.as_str());
+            if *name != token.text {
+                masked
+                    .masked
+                    .replace_range(token.span.start..token.span.end, name);
+            }
+        }
+    }
+}
+
 fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
     let sections = match kumosql_sql::split_sqlx_sections(sql) {
         Ok(s) => s,
@@ -601,7 +633,7 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
             rendered.push_str(&section.text);
             continue;
         }
-        let masked = match kumosql_sql::mask_sqlx(&section.text) {
+        let mut masked = match kumosql_sql::mask_sqlx(&section.text) {
             Ok(m) => m,
             Err(e) => {
                 rendered.push_str(&section.text);
@@ -609,6 +641,7 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
                 continue;
             }
         };
+        share_relation_names(&mut masked);
         let opaque = if rule.keep_sqlx_expressions() {
             masked.opaque_tokens()
         } else {
@@ -622,7 +655,7 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
             rendered.push_str(&section.text);
             continue;
         }
-        match kumosql_sql::restore_sqlx(&masked, &result.sql) {
+        match kumosql_sql::sqlx::restore_sqlx_after_rewrite(&masked, &result.sql) {
             Ok(restored) => {
                 rendered.push_str(&kumosql_sql::sqlx::with_preserved_whitespace(
                     &section.text,

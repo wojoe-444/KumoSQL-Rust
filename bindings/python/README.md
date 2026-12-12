@@ -82,6 +82,11 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
+| `scan_tableau(path)` | `kumosql assets tableau` | Table reads in local Tableau workbooks |
+| `scan_notebook(path)` | `kumosql assets notebook` | Reads and writes in notebook SQL magic cells |
+| `change_report(base, head, schema=None)` | `kumosql change-report` | Model changes between two Dataform folders |
+| `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
+| `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |
 | `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
 | `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |

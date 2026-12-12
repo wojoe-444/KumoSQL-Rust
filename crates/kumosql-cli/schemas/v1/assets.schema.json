@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/assets.schema.json",
+  "title": "kumosql assets",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "kind", "files", "references", "unknown"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/assets/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "kind": { "enum": ["tableau", "notebook"] },
+    "files": { "type": "integer", "minimum": 0 },
+    "references": { "type": "array", "items": { "$ref": "#/$defs/reference" } },
+    "unknown": { "type": "array", "items": { "$ref": "#/$defs/gap" } }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "required": ["table", "relation", "file", "actor", "origin", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "relation": { "enum": ["reads", "writes"] },
+        "file": { "type": "string" },
+        "actor": { "type": "string" },
+        "origin": { "enum": ["parsed", "declared"] },
+        "confidence": { "enum": ["low", "medium", "high"] }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "required": ["file", "what"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "what": { "type": "string" }
+      }
+    }
+  }
+}
