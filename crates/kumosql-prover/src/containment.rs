@@ -116,15 +116,21 @@ pub fn check_containment_with(
     semantics: ContainmentSemantics,
     search: &SearchConfig,
 ) -> ContainmentResult {
+    let (narrow, broad) = match crate::sqlx::Input::pair(narrow, broad) {
+        Ok(pair) => pair,
+        Err(reason) => return ContainmentResult::unknown(semantics, reason),
+    };
     let (n, b) = match (
-        kumosql_sql::parse_query(narrow),
-        kumosql_sql::parse_query(broad),
+        kumosql_sql::parse_query(&narrow.sql),
+        kumosql_sql::parse_query(&broad.sql),
     ) {
         (Ok(n), Ok(b)) => (n, b),
         (Err(e), _) | (_, Err(e)) => {
             return ContainmentResult::unknown(semantics, format!("parse error: {e}"))
         }
     };
+    let bound = schema.and_then(|s| narrow.schema(s));
+    let schema = bound.as_ref().or(schema);
     let opts = SmtOptions {
         schema,
         ignore_row_order: true,
@@ -134,6 +140,14 @@ pub fn check_containment_with(
         search: *search,
         ..SmtOptions::default()
     };
+    if narrow.dynamic {
+        let proof = crate::smt::dynamic_identity(&n, &b, &opts);
+        return if proof.proven() {
+            ContainmentResult::contained_by(semantics, "identical", proof.assumptions)
+        } else {
+            ContainmentResult::unknown(semantics, proof.reason)
+        };
+    }
     if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0) {
         return r;
     }
@@ -148,7 +162,7 @@ pub fn check_containment_with(
             reason: "a database on which the narrow query returns a row the broad one does not (as often) was found and checked".into(),
             method: Some("bounded counterexample search".into()),
             assumptions: Vec::new(),
-            counterexample: Some(Counterexample::from_found(&found)),
+            counterexample: Some(narrow.restore_witness(Counterexample::from_found(&found))),
         };
     }
     ContainmentResult::unknown(semantics, "no proof and no counterexample was found")

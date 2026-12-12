@@ -85,7 +85,11 @@ fn runtime<T>(m: impl Into<String>) -> R<T> {
 
 /// Evaluate one query given as SQL.
 pub fn evaluate_sql(sql: &str, db: &Database) -> R<Relation> {
-    let q = kumosql_sql::parse_query(sql)
+    let input = crate::sqlx::Input::new(sql).map_err(EvalError::Unsupported)?;
+    let sql = input
+        .concrete(|t| db.tables.contains_key(t))
+        .map_err(EvalError::Unsupported)?;
+    let q = kumosql_sql::parse_query(&sql)
         .map_err(|e| EvalError::Unsupported(format!("parse error: {e}")))?;
     evaluate_query(&q, db)
 }

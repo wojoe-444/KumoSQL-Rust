@@ -1,0 +1,305 @@
+//! SQLX at the text boundary. Never evaluate JavaScript or compare masks by position.
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use kumosql_sql::sqlx::{
+    content_sentinel, is_relation_reference, mask_sqlx, masked_template_problem,
+    split_sqlx_sections, with_preserved_whitespace,
+};
+
+pub(crate) const DYNAMIC: &str =
+    "dynamic SQLX expressions can expand to arbitrary SQL; compile the SQLX for this operation";
+
+pub(crate) struct Input<'a> {
+    pub sql: Cow<'a, str>,
+    pub dynamic: bool,
+    original: &'a str,
+    body_start: usize,
+    body: &'a str,
+    blocks: Vec<String>,
+    // One entry per distinct interpolation, including repeated uses of the same relation.
+    names: BTreeMap<String, String>,
+    targets: BTreeMap<String, String>,
+}
+
+impl<'a> Input<'a> {
+    pub fn new(original: &'a str) -> Result<Self, String> {
+        let mut body = original;
+        let mut body_start = 0;
+        let mut blocks = Vec::new();
+        if kumosql_sql::looks_like_sqlx(original) {
+            let sections = split_sqlx_sections(original).map_err(|e| format!("SQLX: {e}"))?;
+            // Keep the exact surrounding text for source-producing operations. Never silently
+            // discard a second SQL section, including one separated by a block inside a literal.
+            let mut found = false;
+            for section in sections {
+                if section.is_block() {
+                    blocks.push(section.text.trim().to_owned());
+                } else if !section.text.trim().is_empty()
+                    && !kumosql_sql::tokenize(&section.text).is_ok_and(|t| t.is_empty())
+                {
+                    if found {
+                        return Err("SQLX: multiple SQL sections around a block".into());
+                    }
+                    body_start = section.span.start;
+                    body = &original[body_start..section.span.end];
+                    found = true;
+                }
+            }
+            if !found {
+                return Err("SQLX: no SQL body".into());
+            }
+        }
+        let mut input = Self {
+            sql: Cow::Borrowed(body),
+            dynamic: false,
+            original,
+            body_start,
+            body,
+            blocks,
+            names: BTreeMap::new(),
+            targets: BTreeMap::new(),
+        };
+        if body.contains("${") {
+            let masked = mask_sqlx(body).map_err(|e| format!("SQLX: {e}"))?;
+            let mut sql = masked.masked;
+            let lower = body.to_ascii_lowercase();
+            for item in masked.restorations {
+                let key = content_sentinel(&item.original);
+                input.dynamic |= !is_relation_reference(&item.original);
+                if let Some(target) = masked
+                    .refs
+                    .iter()
+                    .find(|r| r.token == item.token && !r.nested)
+                    .and_then(|r| r.target())
+                {
+                    let path = [target.database, target.schema, Some(target.name)]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    input.targets.insert(key.clone(), path);
+                }
+                sql = sql.replace(&item.token, &key);
+                if input
+                    .names
+                    .get(&key)
+                    .is_some_and(|prev| prev != &item.original)
+                    || lower.contains(&key)
+                {
+                    return Err("SQLX: ambiguous interpolation placeholder".into());
+                }
+                input.names.insert(key, item.original);
+            }
+            input.sql = Cow::Owned(sql);
+        }
+        if let Some(problem) = masked_template_problem(&[&input.sql]) {
+            return Err(problem.into());
+        }
+        if input.interpolated() && !input.dynamic {
+            // A reference embedded in an identifier or expression is not a table factor.
+            // Computed arguments can also evaluate differently at each occurrence.
+            let tables = physical_reads(&input.sql);
+            input.dynamic = input.names.iter().any(|(key, original)| {
+                (!input.targets.contains_key(key)
+                    && !kumosql_sql::sqlx::is_table_reference(original))
+                    || tables.get(key).copied().unwrap_or_default()
+                        != input.sql.matches(key).count()
+            });
+        }
+        Ok(input)
+    }
+
+    pub fn pair(left: &'a str, right: &'a str) -> Result<(Self, Self), String> {
+        let l = Self::new(left)?;
+        let r = Self::new(right)?;
+        if l.blocks != r.blocks {
+            return Err(
+                "the SQLX files differ outside their SQL (config, js, pre/post operations)".into(),
+            );
+        }
+        // A generated WHERE next to a token and a literal WHERE preceding it can mask to
+        // identical SQL. Even AST equality is insufficient for arbitrary fragments.
+        if (l.dynamic || r.dynamic) && l.body != r.body {
+            return Err(DYNAMIC.into());
+        }
+        if l.names != r.names {
+            return Err(
+                "SQLX references differ; their compiled table identities are unknown".into(),
+            );
+        }
+        Ok((l, r))
+    }
+
+    pub fn is_sqlx(&self) -> bool {
+        !self.blocks.is_empty() || !self.names.is_empty()
+    }
+
+    pub fn interpolated(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    /// Concrete consumers need a caller-supplied relation. Only bind exact, simple literal
+    /// targets, never infer a physical name for self() or a computed reference.
+    pub fn concrete(&self, known: impl Fn(&str) -> bool) -> Result<Cow<'_, str>, String> {
+        if self.dynamic {
+            return Err(DYNAMIC.into());
+        }
+        let mut sql = Cow::Borrowed(self.sql.as_ref());
+        let mut bound = BTreeMap::new();
+        for key in self.names.keys() {
+            if known(key) {
+                continue;
+            }
+            let target = self
+                .targets
+                .get(key)
+                .filter(|t| {
+                    known(t)
+                        && t.split('.').all(|part| {
+                            !part.is_empty()
+                                && part
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                        })
+                })
+                .ok_or("SQLX: a relation has no exact binding in the supplied tables")?;
+            if bound
+                .insert(target, self.sql.matches(key).count())
+                .is_some()
+            {
+                return Err("SQLX: distinct references would share one binding".into());
+            }
+            sql = Cow::Owned(sql.replace(key, &format!("`{target}`")));
+        }
+        if !bound.is_empty() {
+            // A CTE can capture a short target, or an existing plain table can collapse
+            // two unrelated inputs. Neither is an exact binding.
+            let reads = physical_reads(&sql);
+            if bound
+                .into_iter()
+                .any(|(target, count)| reads.get(target) != Some(&count))
+            {
+                return Err("SQLX: ambiguous or shadowed table binding".into());
+            }
+        }
+        Ok(sql)
+    }
+
+    /// Only for relation references. A dynamic mask can include a generated connective,
+    /// so operations on such inputs keep the original text untouched instead.
+    pub fn restore(&self, mut text: String) -> String {
+        for (key, original) in &self.names {
+            text = text
+                .replace(&format!("`{key}`"), original)
+                .replace(key, original);
+        }
+        text
+    }
+
+    pub fn document(&self, text: String) -> String {
+        if self.dynamic {
+            return self.original.into();
+        }
+        let restored = self.restore(text);
+        if self.blocks.is_empty() {
+            return restored;
+        }
+        let mut out = self.original.to_owned();
+        out.replace_range(
+            self.body_start..self.body_start + self.body.len(),
+            &with_preserved_whitespace(self.body, &restored),
+        );
+        out
+    }
+
+    /// Preserve opaque identities while looking up declared columns for literal refs.
+    pub fn bindings<T: Clone>(
+        &self,
+        tables: &indexmap::IndexMap<String, T>,
+    ) -> Option<indexmap::IndexMap<String, T>> {
+        let mut out = None;
+        for (key, target) in &self.targets {
+            if let Some(columns) = tables.get(target) {
+                if !tables.contains_key(key) {
+                    out.get_or_insert_with(|| tables.clone())
+                        .insert(key.clone(), columns.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn schema(&self, schema: &crate::ProverSchema) -> Option<crate::ProverSchema> {
+        self.bindings(&schema.tables)
+            .map(|tables| crate::ProverSchema { tables })
+    }
+
+    pub fn restore_witness(
+        &self,
+        mut witness: crate::smt::Counterexample,
+    ) -> crate::smt::Counterexample {
+        if self.interpolated() {
+            witness.tables = witness
+                .tables
+                .into_iter()
+                .map(|(k, v)| (self.restore(k), v))
+                .collect();
+            witness.columns = witness
+                .columns
+                .into_iter()
+                .map(|(k, v)| (self.restore(k), v))
+                .collect();
+            witness.description = self.restore(witness.description);
+        }
+        witness
+    }
+
+    fn restore_conditions(&self, conditions: &mut [crate::smt::Condition]) {
+        for condition in conditions {
+            condition.table = self.restore(std::mem::take(&mut condition.table));
+            condition.parent = condition.parent.take().map(|p| self.restore(p));
+            condition.text = self.restore(std::mem::take(&mut condition.text));
+            condition.check_sql = self.restore(std::mem::take(&mut condition.check_sql));
+        }
+    }
+
+    pub fn restore_smt(&self, out: &mut crate::SmtEquivalenceResult) {
+        if self.interpolated() {
+            out.normalized_left = out.normalized_left.take().map(|s| self.restore(s));
+            out.normalized_right = out.normalized_right.take().map(|s| self.restore(s));
+            out.counterexample = out.counterexample.take().map(|w| self.restore_witness(w));
+            self.restore_conditions(&mut out.conditions);
+        }
+    }
+
+    pub fn restore_equivalence(&self, out: &mut crate::EquivalenceResult) {
+        if self.interpolated() {
+            out.normalized_left = out.normalized_left.take().map(|s| self.restore(s));
+            out.normalized_right = out.normalized_right.take().map(|s| self.restore(s));
+            out.left_fingerprint = out.normalized_left.as_deref().map(crate::util::fingerprint);
+            out.right_fingerprint = out
+                .normalized_right
+                .as_deref()
+                .map(crate::util::fingerprint);
+            out.counterexample = out.counterexample.take().map(|w| self.restore_witness(w));
+            self.restore_conditions(&mut out.conditions);
+        }
+    }
+}
+
+fn physical_reads(sql: &str) -> BTreeMap<String, usize> {
+    let mut reads = BTreeMap::new();
+    if let Ok(mut statements) = kumosql_sql::parse_statements_extended(sql) {
+        for statement in &mut statements {
+            statement.visit_tables_mut(&mut |factor, cte| {
+                if let kumosql_sql::ast::TableFactor::Table { name, .. } = factor {
+                    if !cte {
+                        *reads.entry(name.dotted()).or_default() += 1;
+                    }
+                }
+            });
+        }
+    }
+    reads
+}

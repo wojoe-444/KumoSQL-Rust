@@ -122,7 +122,8 @@ pub struct AliasInfo {
 #[derive(Debug, Clone)]
 pub struct Canonical {
     pub query: Query,
-    /// The canonical query on one line.
+    /// The canonical query, including the original blocks for SQLX. Templates containing
+    /// dynamic SQL are returned unchanged because renaming aliases can break injected SQL.
     pub text: String,
     /// The rewrite steps that fired.
     pub steps: Vec<String>,
@@ -189,9 +190,30 @@ pub fn canonicalize_query(query: &Query, opts: &CanonOptions) -> CResult<Canonic
 
 /// Parse and canonicalize one query.
 pub fn canonicalize_sql(sql: &str, opts: &CanonOptions) -> CResult<Canonical> {
-    let query = kumosql_sql::parse_query(sql)
+    let input = crate::sqlx::Input::new(sql).map_err(CanonError::Unsupported)?;
+    let query = kumosql_sql::parse_query(&input.sql)
         .map_err(|e| CanonError::Unsupported(format!("parse error: {e}")))?;
-    canonicalize_query(&query, opts)
+    if input.dynamic {
+        // Reordering predicates or renaming aliases can break SQL injected at compile time.
+        return Ok(Canonical {
+            query,
+            text: sql.to_owned(),
+            steps: vec![],
+            assumptions: vec![crate::sqlx::DYNAMIC.into()],
+            aliases: IndexMap::new(),
+            unresolved: vec![],
+        });
+    }
+    let bound = opts.schema.and_then(|s| input.schema(s));
+    let mut result = canonicalize_query(
+        &query,
+        &CanonOptions {
+            schema: bound.as_ref().or(opts.schema),
+            ..*opts
+        },
+    )?;
+    result.text = input.document(result.text);
+    Ok(result)
 }
 
 /// Normalize one stand-alone expression (no name resolution): what the predicate prover and
