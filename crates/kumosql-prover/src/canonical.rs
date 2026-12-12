@@ -1143,7 +1143,7 @@ impl<'a> Canon<'a> {
                     .as_ref()
                     .map(|a| a.value.to_lowercase())
                     .unwrap_or_else(|| name.base_name().to_lowercase());
-                let dotted = name.table_name().key();
+                let dotted = crate::schema::normalize_table_key(&name.dotted());
                 let (columns, key) = match self.opts.schema {
                     Some(schema) => match schema.resolve_key(&dotted) {
                         Some(key) => {

@@ -215,7 +215,8 @@ impl Infer {
                 return None;
             }
         }
-        Some(name.table_name().key())
+        // table names are case-sensitive: `Orders` and `orders` are two tables
+        Some(crate::schema::normalize_table_key(&name.dotted()))
     }
 
     fn add_column(&mut self, table: &str, col: &str) {
@@ -838,15 +839,14 @@ pub(crate) fn generate(
     db
 }
 
+/// The spec a declared foreign key's parent (a registered key) names: the spec of that very
+/// table, or the one spec spelled as a suffix of it (the queries left out leading parts). A spec
+/// spelled with more parts than the key is another table's.
 fn resolve_spec<'s>(specs: &'s [TableSpec], name: &str) -> Option<&'s TableSpec> {
     let key = crate::schema::normalize_table_key(name);
     let hits: Vec<&TableSpec> = specs
         .iter()
-        .filter(|s| {
-            s.name == key
-                || s.name.ends_with(&format!(".{key}"))
-                || key.ends_with(&format!(".{}", s.name))
-        })
+        .filter(|s| s.name == key || key.ends_with(&format!(".{}", s.name)))
         .collect();
     (hits.len() == 1).then(|| hits[0])
 }

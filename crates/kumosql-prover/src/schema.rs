@@ -5,9 +5,16 @@
 //! the result's assumptions (BigQuery does not enforce primary or foreign keys, and Dataform
 //! assertions are only checked when they run).
 //!
-//! Tables are registered by their lower-cased dotted name. A lookup accepts any suffix of that
-//! name (`orders`, `sales.orders`, `p.sales.orders`) as long as it names exactly one table: a
-//! spelling shared by two tables says nothing about either.
+//! Tables are registered by their dotted name, backticks removed and letter case kept: BigQuery
+//! projects, datasets and tables are case-sensitive, so `sales.Customers` and `sales.customers`
+//! are two tables, as are `p1.sales.customers` and `p2.sales.customers`. (Column names and
+//! aliases are the case-insensitive ones, and are lower-cased.)
+//!
+//! A lookup finds the table registered under exactly that name. Failing that, a spelling that
+//! leaves out leading parts (`sales.orders` for `p.sales.orders`) names the one registered table
+//! it is a suffix of, and nothing when two tables share it: such a spelling says nothing about
+//! either. A spelling never names a table registered under a *shorter* name: `other.sales.orders`
+//! is not `sales.orders` with a project added, it is a table the facts say nothing about.
 //!
 //! A unique key means "no two different rows agree on every key column", with NULLs compared as
 //! equal (primary-key semantics). Declare the key columns NOT NULL as well when they are.
@@ -27,7 +34,8 @@ pub struct ForeignKey {
     pub parent_columns: Vec<String>,
 }
 
-/// Declared facts about one table. Names are lower-case.
+/// Declared facts about one table. Column names are lower-case; the table's own name is kept as
+/// registered (see the module notes).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
     /// The columns in order, when known.
@@ -167,9 +175,41 @@ pub fn base_type(name: &str) -> String {
     }
 }
 
-/// Lower-cased dotted table key without backticks.
+/// The dotted table key a name is registered and compared by: backticks removed, letter case kept
+/// (BigQuery table, dataset and project names are case-sensitive).
 pub fn normalize_table_key(name: &str) -> String {
-    kumosql_sql::TableName::parse(name).key()
+    kumosql_sql::TableName::parse(name).dotted()
+}
+
+/// The key among `keys` that the spelling `name` names: the one equal to it, or else the one
+/// whose trailing parts it is, when exactly one is. A spelling longer than a key never names that
+/// key, and parts are compared case-sensitively. `keys` are registered keys (see
+/// [`normalize_table_key`]).
+pub(crate) fn resolve_among<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    name: &str,
+) -> Option<&'a str> {
+    let wanted = normalize_table_key(name);
+    let wanted_parts: Vec<&str> = wanted.split('.').collect();
+    let mut suffix_of: Option<&'a str> = None;
+    let mut ambiguous = false;
+    for key in keys {
+        if key == wanted {
+            return Some(key);
+        }
+        let parts: Vec<&str> = key.split('.').collect();
+        if wanted_parts.len() < parts.len()
+            && parts[parts.len() - wanted_parts.len()..] == wanted_parts[..]
+        {
+            ambiguous |= suffix_of.is_some();
+            suffix_of = Some(key);
+        }
+    }
+    if ambiguous {
+        None
+    } else {
+        suffix_of
+    }
 }
 
 /// Columns, types and constraints per table, ready for the prover.
@@ -230,29 +270,11 @@ impl ProverSchema {
         self.tables.is_empty()
     }
 
-    /// The registered key a spelling names, when exactly one table has it as a suffix.
+    /// The registered key a spelling names: the table registered under exactly that name, else
+    /// the one table whose name ends with it. Never a table registered under a shorter name, and
+    /// nothing when two tables end with it. Case-sensitive.
     pub fn resolve_key(&self, name: &str) -> Option<String> {
-        let wanted = normalize_table_key(name);
-        if self.tables.contains_key(&wanted) {
-            return Some(wanted);
-        }
-        let wanted_parts: Vec<&str> = wanted.split('.').collect();
-        let mut found: Option<&String> = None;
-        for key in self.tables.keys() {
-            let parts: Vec<&str> = key.split('.').collect();
-            let matches = if wanted_parts.len() <= parts.len() {
-                parts[parts.len() - wanted_parts.len()..] == wanted_parts[..]
-            } else {
-                wanted_parts[wanted_parts.len() - parts.len()..] == parts[..]
-            };
-            if matches {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(key);
-            }
-        }
-        found.cloned()
+        resolve_among(self.tables.keys().map(String::as_str), name).map(str::to_string)
     }
 
     pub fn table(&self, name: &str) -> Option<&TableSchema> {
@@ -360,7 +382,7 @@ impl ProverSchema {
                 if !parent.is_empty() && !cols.is_empty() && cols.len() == parent_cols.len() {
                     table.foreign_keys.push(ForeignKey {
                         columns: cols,
-                        parent: parent.join(".").to_lowercase(),
+                        parent: normalize_table_key(&parent.join(".")),
                         parent_columns: parent_cols,
                     });
                 }

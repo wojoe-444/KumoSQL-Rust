@@ -358,9 +358,12 @@ impl Condition {
             ConditionKind::NotNull => table.is_not_null(&self.columns[0]),
             ConditionKind::Unique => table.key_within(&self.columns).is_some(),
             ConditionKind::ForeignKey => table.foreign_keys.iter().any(|fk| {
+                // two parents that name no registered table are not the same table
+                let declared_parent = schema.and_then(|s| s.resolve_key(&fk.parent));
                 fk.columns == self.columns
                     && fk.parent_columns == self.parent_columns
-                    && schema.and_then(|s| s.resolve_key(&fk.parent))
+                    && declared_parent.is_some()
+                    && declared_parent
                         == schema
                             .and_then(|s| s.resolve_key(self.parent.as_deref().unwrap_or_default()))
             }),

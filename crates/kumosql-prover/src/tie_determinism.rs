@@ -136,19 +136,13 @@ struct Analyzer {
 
 impl Analyzer {
     fn table_keys(&self, name: &TableName) -> Vec<Vec<String>> {
-        let key = name.key();
-        if let Some((_, k)) = self.keys.iter().find(|(n, _)| *n == key) {
-            return k.clone();
-        }
-        let hits: Vec<&(String, Vec<Vec<String>>)> = self
-            .keys
-            .iter()
-            .filter(|(n, _)| n.ends_with(&format!(".{key}")) || key.ends_with(&format!(".{n}")))
-            .collect();
-        if hits.len() == 1 {
-            hits[0].1.clone()
-        } else {
-            Vec::new()
+        // the same identity rule as the schema: exact (case-sensitive), else the one longer key
+        // this spelling ends; a key declared for a shorter name is not this table's
+        let found =
+            crate::schema::resolve_among(self.keys.iter().map(|(n, _)| n.as_str()), &name.dotted());
+        match found.and_then(|f| self.keys.iter().find(|(n, _)| n == f)) {
+            Some((_, k)) => k.clone(),
+            None => Vec::new(),
         }
     }
 

@@ -42,6 +42,24 @@ fn canary() -> Value {
     serde_json::from_str(include_str!("fixtures/prover_canary.json")).unwrap()
 }
 
+/// The fixture's name for a table and every other case-spelling of it in the family's pairs.
+fn spellings(family: &Value, table: &str) -> Vec<String> {
+    let word = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(table))).unwrap();
+    let mut out = vec![table.to_string()];
+    for list in ["proven", "must_not_prove"] {
+        for case in pairs(family, list) {
+            for side in ["left", "right"] {
+                for found in word.find_iter(case[side].as_str().unwrap()) {
+                    if !out.iter().any(|s| s == found.as_str()) {
+                        out.push(found.as_str().to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The family's tables as declared facts: columns with their types, NOT NULL columns, the primary key and every
 /// unique key (as the reference passes them).
 fn options(family: &Value, extended: bool) -> ProveOptions {
@@ -72,7 +90,12 @@ fn options(family: &Value, extended: bool) -> ProveOptions {
         for key in table["unique"].as_array().unwrap() {
             t = t.with_unique_key(key.as_array().unwrap().iter().filter_map(Value::as_str));
         }
-        schema.add_table(name, t);
+        // The suites' table names are case-insensitive (MySQL, Spark, Calcite: `DEPT` is `dept`).
+        // BigQuery's are not, and the prover keeps a table's facts to the spelling they were
+        // declared for. So the fixture's facts are declared once per spelling its pairs use.
+        for spelling in spellings(family, name) {
+            schema.add_table(&spelling, t.clone());
+        }
     }
     let mut options = ProveOptions::default().with_schema(schema);
     // the suites compare result bags, not output column names
