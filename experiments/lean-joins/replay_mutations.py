@@ -4,7 +4,9 @@ Replay each tuple with trusted default options, never options from the wire.
 Require rejection, not a crash. Log only the case name. ``invalid`` means a
 binding or proof mismatch, ``unsupported`` means outside the v1 fragment (even
 if equivalent), and ``false`` marks rewrites with a specific counterexample.
-These labels describe test intent, not expected decoder error codes.
+``digest`` marks a claimed fingerprint that no longer matches unchanged,
+valid inputs. These labels describe test intent, not expected decoder error
+codes.
 """
 
 import json
@@ -112,3 +114,28 @@ def mutations(before: str, after: str, schema: dict, certificate: dict):
         yield case("unsupported-reversed", source=before.replace("> 10 AND k > 5", "> 5 AND k > 10"),
                    rehash=True)
         yield case("unsupported-equal", source=before.replace("> 5", "> 10"), rehash=True)
+
+
+DIGESTS = ("before_sha256", "after_sha256", "schema_sha256")
+
+
+def digest_mutations(before: str, after: str, schema: dict, certificate: dict):
+    """Yield (case_name, before, after, schema, certificate) with one claimed fingerprint changed.
+
+    Kept apart from ``mutations`` so its documented corpus stays unchanged.
+    Sources, schema, options and steps remain the valid originals, so only
+    fingerprint binding can reject. Each replacement is well-formed lowercase
+    hex: a one-digit change, and the correct fingerprint of another bound
+    input. Rejection therefore cannot rest on digest syntax alone.
+    """
+    prefix = "join" if "LEFT JOIN" in before else "filter"
+    for index, field in enumerate(DIGESTS):
+        claimed = certificate[field]
+        flipped = claimed[:-1] + ("1" if claimed[-1] == "0" else "0")
+        other = certificate[DIGESTS[(index + 1) % len(DIGESTS)]]
+        for kind, value in (("flip", flipped), ("swap", other)):
+            if value == claimed:
+                raise ValueError("expected distinct synthetic fingerprints")
+            proof = {**deepcopy(certificate), field: value}
+            yield (f"{prefix}-digest-{kind}-{field.removesuffix('_sha256')}",
+                   before, after, deepcopy(schema), proof)
