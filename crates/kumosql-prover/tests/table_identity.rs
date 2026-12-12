@@ -3,19 +3,27 @@
 //! `sales.customers` must not be applied to `other-proj.sales.customers` or `sales.Customers`.
 //! Column and alias spellings are a separate matter and stay case-insensitive.
 //!
-//! Every pair is the same shape: the right side drops a join (or a `DISTINCT`) that only a declared
+//! The key-removal tests share the same shape: the right side drops a join (or a `DISTINCT`) that only a declared
 //! unique key makes redundant, so `Proven` here means "the prover used the key".
 
 use kumosql_prover::*;
 
-fn schema_for(customers: &str) -> ProverSchema {
-    ProverSchema::new().with_table(
-        customers,
-        TableSchema::new(["id", "name"])
-            .with_types([("id", "INT64"), ("name", "STRING")])
-            .with_not_null(["id"])
-            .with_unique_key(["id"]),
-    )
+// Join elimination also requires a compatible comparison domain on both sides.
+fn orders() -> TableSchema {
+    TableSchema::new(["id", "cust"]).with_types([("id", "INT64"), ("cust", "INT64")])
+}
+
+fn customers() -> TableSchema {
+    TableSchema::new(["id", "name"]).with_types([("id", "INT64"), ("name", "STRING")])
+}
+
+fn schema_for(name: &str) -> ProverSchema {
+    ProverSchema::new()
+        .with_table("sales.orders", orders())
+        .with_table(
+            name,
+            customers().with_not_null(["id"]).with_unique_key(["id"]),
+        )
 }
 
 fn options(schema: ProverSchema) -> ProveOptions {
@@ -127,7 +135,7 @@ fn exact_dataset_qualified_name_uses_the_key() {
 
 #[test]
 fn exact_project_qualified_name_uses_the_key() {
-    let schema = schema_for("my-proj.sales.customers");
+    let schema = schema_for("my-proj.sales.customers").with_table("my-proj.sales.orders", orders());
     for spelling in [
         "`my-proj.sales.customers`",
         "`my-proj`.sales.customers",
@@ -174,14 +182,10 @@ fn a_shorter_spelling_may_name_the_one_registered_table() {
 #[test]
 fn ambiguous_suffixes_say_nothing() {
     let schema = ProverSchema::new()
-        .with_table(
-            "p1.sales.customers",
-            TableSchema::new(["id", "name"]).with_unique_key(["id"]),
-        )
-        .with_table(
-            "p2.sales.customers",
-            TableSchema::new(["id", "name"]).with_unique_key(["id"]),
-        );
+        .with_table("p1.sales.orders", orders())
+        .with_table("sales.orders", orders())
+        .with_table("p1.sales.customers", customers().with_unique_key(["id"]))
+        .with_table("p2.sales.customers", customers().with_unique_key(["id"]));
     for spelling in ["sales.customers", "customers"] {
         let pair = join_pair("sales.orders", spelling);
         assert_key_not_used(&proven(&schema, &pair), &pair);
@@ -194,11 +198,10 @@ fn ambiguous_suffixes_say_nothing() {
 fn a_key_declared_for_one_of_two_conflicting_tables_stays_with_it() {
     // only the project-less table has the key; the project-qualified one has none
     let schema = ProverSchema::new()
-        .with_table(
-            "sales.customers",
-            TableSchema::new(["id", "name"]).with_unique_key(["id"]),
-        )
-        .with_table("p.sales.customers", TableSchema::new(["id", "name"]));
+        .with_table("sales.orders", orders())
+        .with_table("sales.customers", customers().with_unique_key(["id"]))
+        .with_table("p.sales.orders", orders())
+        .with_table("p.sales.customers", customers());
     let pair = join_pair("sales.orders", "sales.customers");
     assert_uses_declared_key(&proven(&schema, &pair), "is unique in sales.customers");
     let pair = join_pair("`p.sales.orders`", "`p.sales.customers`");
@@ -211,12 +214,10 @@ fn a_key_declared_for_one_of_two_conflicting_tables_stays_with_it() {
 #[test]
 fn tables_differing_only_in_case_are_registered_apart() {
     let schema = ProverSchema::new()
-        .with_table(
-            "sales.Customers",
-            TableSchema::new(["id", "name"]).with_unique_key(["id"]),
-        )
-        .with_table("sales.customers", TableSchema::new(["id", "name"]));
+        .with_table("sales.Customers", customers().with_unique_key(["id"]))
+        .with_table("sales.customers", customers());
     assert_eq!(schema.tables.len(), 2);
+    let schema = schema.with_table("sales.orders", orders());
     let pair = join_pair("sales.orders", "sales.Customers");
     assert_uses_declared_key(&proven(&schema, &pair), "is unique in sales.Customers");
     let pair = join_pair("sales.orders", "sales.customers");
@@ -230,15 +231,14 @@ fn fk_schema(child: &str, parent: &str) -> ProverSchema {
         .with_table(
             child,
             TableSchema::new(["id", "customer_id"])
+                .with_types([("id", "INT64"), ("customer_id", "INT64")])
                 .with_not_null(["id", "customer_id"])
                 .with_unique_key(["id"])
                 .with_foreign_key(["customer_id"], parent, ["id"]),
         )
         .with_table(
             parent,
-            TableSchema::new(["id", "name"])
-                .with_not_null(["id"])
-                .with_unique_key(["id"]),
+            customers().with_not_null(["id"]).with_unique_key(["id"]),
         )
 }
 
@@ -289,14 +289,13 @@ fn a_foreign_key_names_its_parent_exactly() {
         .with_table(
             "sales.orders",
             TableSchema::new(["id", "customer_id"])
+                .with_types([("id", "INT64"), ("customer_id", "INT64")])
                 .with_not_null(["id", "customer_id"])
                 .with_foreign_key(["customer_id"], "other-proj.sales.customers", ["id"]),
         )
         .with_table(
             "sales.customers",
-            TableSchema::new(["id", "name"])
-                .with_not_null(["id"])
-                .with_unique_key(["id"]),
+            customers().with_not_null(["id"]).with_unique_key(["id"]),
         );
     let pair = fk_pair("sales.orders", "sales.customers");
     let r = proven(&schema, &pair);
@@ -413,10 +412,13 @@ fn column_and_alias_spellings_stay_case_insensitive() {
 
 #[test]
 fn conditional_proofs_check_the_table_with_its_own_case() {
-    // no declared facts: the join is removable only if (id) is unique, and the check SQL has to
+    // With types alone: the join is removable only if (id) is unique, and the check SQL has to
     // read the table the query reads, not a lower-cased spelling of it
     let pair = join_pair("`my-proj.Sales.Orders`", "`my-proj.Sales.Customers`");
-    let r = prove_equivalent(&pair.0, &pair.1, &options(ProverSchema::new()));
+    let schema = ProverSchema::new()
+        .with_table("my-proj.Sales.Orders", orders())
+        .with_table("my-proj.Sales.Customers", customers());
+    let r = prove_equivalent(&pair.0, &pair.1, &options(schema));
     assert_ne!(r.status, EquivalenceStatus::Proven, "{r:#?}");
     let unique = r
         .conditions
@@ -526,4 +528,138 @@ fn evaluator_reads_the_table_named_not_a_lookalike() {
             .len(),
         1
     );
+}
+
+#[test]
+fn search_respects_shortened_fk_parent() {
+    let schema = ProverSchema::new()
+        .with_table(
+            "orders",
+            TableSchema::new(["cid"])
+                .with_not_null(["cid"])
+                .with_foreign_key(["cid"], "sales.customers", ["id"]),
+        )
+        .with_table(
+            "p.sales.customers",
+            TableSchema::new(["id"]).with_unique_key(["id"]),
+        );
+    let r = prove_equivalent(
+        "SELECT o.cid FROM orders o LEFT JOIN p.sales.customers c ON o.cid = c.id WHERE c.id IS NULL",
+        "SELECT cid FROM orders WHERE FALSE", &options(schema));
+    assert!(r.counterexample.is_none(), "{r:#?}");
+}
+
+#[test]
+fn search_keeps_not_null_on_the_registered_table() {
+    let schema = ProverSchema::new().with_table(
+        "sales.orders",
+        TableSchema::new(["id"]).with_not_null(["id"]),
+    );
+    let r = prove_equivalent(
+        "SELECT id FROM sales.orders WHERE id IS NULL",
+        "SELECT id FROM other.sales.orders WHERE FALSE",
+        &options(schema),
+    );
+    assert!(r.counterexample.is_none(), "{r:#?}");
+}
+
+#[test]
+fn search_and_evaluator_agree_on_independent_spellings() {
+    let schema = ProverSchema::new()
+        .with_table(
+            "p.sales.orders",
+            TableSchema::new(["id"]).with_not_null(["id"]),
+        )
+        .with_table("q.sales.orders", TableSchema::new(["id"]));
+    for (a, b, facts) in [
+        ("sales.orders", "other.sales.orders", None),
+        ("p.sales.orders", "p.sales.Orders", Some(&schema)),
+        ("sales.orders", "p.sales.orders", Some(&schema)),
+        ("p.sales.orders", "q.sales.orders", Some(&schema)),
+    ] {
+        let left = format!("SELECT id FROM {a}");
+        let right = format!("SELECT id FROM {b}");
+        let found = search::find_counterexample(
+            &kumosql_sql::parse_query(&left).unwrap(),
+            &kumosql_sql::parse_query(&right).unwrap(),
+            facts,
+            &SearchConfig::default(),
+            Comparison::Equal,
+        )
+        .unwrap_or_else(|| panic!("expected independent data for {a} and {b}"));
+        assert_eq!(found.database.tables.len(), 2);
+        for (name, sql, result) in [(a, left, found.left), (b, right, found.right)] {
+            assert_eq!(found.database.tables[name].rows, result.rows);
+            assert_eq!(evaluate_sql(&sql, &found.database).unwrap(), result);
+        }
+    }
+}
+
+#[test]
+fn search_resolves_both_fk_endpoints_before_generation() {
+    for (declared, queried) in [
+        ("sales.customers", "p.sales.customers"),
+        ("p.sales.customers", "sales.customers"),
+        ("p.sales.customers", "p.sales.customers"),
+    ] {
+        let schema = ProverSchema::new()
+            .with_table(
+                "p.sales.orders",
+                TableSchema::new(["cid"])
+                    .with_not_null(["cid"])
+                    .with_foreign_key(["cid"], declared, ["id"]),
+            )
+            .with_table(
+                "p.sales.customers",
+                TableSchema::new(["id"]).with_unique_key(["id"]),
+            );
+        let left = kumosql_sql::parse_query(&format!(
+            "SELECT o.cid FROM sales.orders o JOIN {queried} c ON o.cid = c.id"
+        ))
+        .unwrap();
+        let right = kumosql_sql::parse_query("SELECT cid FROM p.sales.orders WHERE FALSE").unwrap();
+        let (specs, inferred) = search::infer_specs(&[&left, &right], Some(&schema)).unwrap();
+        assert!(!inferred);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].foreign_keys[0].parent, "p.sales.customers");
+        let mut db = search::search(
+            &left,
+            &right,
+            &specs,
+            inferred,
+            &SearchConfig::default(),
+            Comparison::Equal,
+        )
+        .unwrap()
+        .database;
+        assert!(search::satisfies(&db, &specs));
+        db.tables["p.sales.customers"].rows.clear();
+        assert!(!search::satisfies(&db, &specs));
+    }
+}
+
+#[test]
+fn search_declines_uncheckable_foreign_keys() {
+    for parent in [
+        "sales.customers",
+        "p.sales.Customers",
+        "missing",
+        "q.sales.customers",
+    ] {
+        let schema = ProverSchema::new()
+            .with_table(
+                "orders",
+                TableSchema::new(["cid"])
+                    .with_not_null(["cid"])
+                    .with_foreign_key(["cid"], parent, ["id"]),
+            )
+            .with_table("p.sales.customers", TableSchema::new(["id"]))
+            .with_table("q.sales.customers", TableSchema::new(["id"]));
+        let r = prove_equivalent(
+            "SELECT cid FROM orders",
+            "SELECT id FROM p.sales.customers WHERE FALSE",
+            &options(schema),
+        );
+        assert!(r.counterexample.is_none(), "{r:#?}");
+    }
 }

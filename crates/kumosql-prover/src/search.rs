@@ -197,7 +197,8 @@ impl Literals {
 // ------------------------------------------------------------------ inference
 
 #[derive(Default)]
-struct Infer {
+struct Infer<'a> {
+    schema: Option<&'a ProverSchema>,
     scopes: Vec<Vec<(String, Option<String>)>>,
     ctes: Vec<Vec<String>>,
     columns: IndexMap<String, Vec<String>>,
@@ -206,7 +207,7 @@ struct Infer {
     star: bool,
 }
 
-impl Infer {
+impl Infer<'_> {
     fn table_key(&self, name: &ObjectName) -> Option<String> {
         let parts = name.parts();
         if parts.len() == 1 {
@@ -215,8 +216,10 @@ impl Infer {
                 return None;
             }
         }
-        // table names are case-sensitive: `Orders` and `orders` are two tables
-        Some(crate::schema::normalize_table_key(&name.dotted()))
+        // Only the registered schema can establish that two query spellings
+        // name one table. Unresolved spellings retain their own exact identity.
+        let key = crate::schema::normalize_table_key(&name.dotted());
+        Some(self.schema.and_then(|s| s.resolve_key(&key)).unwrap_or(key))
     }
 
     fn add_column(&mut self, table: &str, col: &str) {
@@ -556,61 +559,22 @@ impl Infer {
     }
 }
 
-/// Merge table spellings: a key that is a suffix of another names the same table.
-fn canonical_names(keys: &[String]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for k in keys {
-        let mut best = k.clone();
-        let candidates: Vec<&String> = keys
-            .iter()
-            .filter(|o| *o != k && (o.ends_with(&format!(".{k}"))))
-            .collect();
-        if candidates.len() == 1 {
-            best = candidates[0].clone();
-        }
-        out.insert(k.clone(), best);
-    }
-    out
-}
-
 /// The tables two (or more) queries read, with their columns and constraints.
 pub fn infer_specs(
     queries: &[&Query],
     schema: Option<&ProverSchema>,
 ) -> Result<(Vec<TableSpec>, bool), String> {
-    let mut infer = Infer::default();
+    let mut infer = Infer {
+        schema,
+        ..Infer::default()
+    };
     for q in queries {
         infer.query(q);
     }
-    let keys: Vec<String> = infer.columns.keys().cloned().collect();
-    let names = canonical_names(&keys);
-    let mut merged: IndexMap<String, Vec<String>> = IndexMap::new();
-    for (k, cols) in &infer.columns {
-        let entry = merged.entry(names[k].clone()).or_default();
-        for c in cols {
-            if !entry.contains(c) {
-                entry.push(c.clone());
-            }
-        }
-    }
-    // propagate types across column = column comparisons
-    let mut votes: HashMap<(String, String), ColType> = infer
-        .votes
-        .iter()
-        .map(|((t, c), v)| ((names.get(t).cloned().unwrap_or(t.clone()), c.clone()), *v))
-        .collect();
-    let pairs: Vec<((String, String), (String, String))> = infer
-        .pairs
-        .iter()
-        .map(|((a, b), (c, d))| {
-            (
-                (names.get(a).cloned().unwrap_or(a.clone()), b.clone()),
-                (names.get(c).cloned().unwrap_or(c.clone()), d.clone()),
-            )
-        })
-        .collect();
+    // Propagate types across column = column comparisons.
+    let mut votes = infer.votes;
     for _ in 0..4 {
-        for (x, y) in &pairs {
+        for (x, y) in &infer.pairs {
             match (votes.get(x).copied(), votes.get(y).copied()) {
                 (Some(t), None) => {
                     votes.insert(y.clone(), t);
@@ -624,9 +588,9 @@ pub fn infer_specs(
     }
     let mut inferred = false;
     let mut specs = Vec::new();
-    for (name, cols) in merged {
+    for (name, cols) in infer.columns {
         let declared = schema.and_then(|s| s.table(&name));
-        let spec = match declared {
+        let mut spec = match declared {
             Some(t) if !t.columns.is_empty() => {
                 let mut columns = Vec::new();
                 for c in &t.columns {
@@ -671,6 +635,13 @@ pub fn infer_specs(
                 }
             }
         };
+        // Resolve once against the entire schema. The subset of tables read
+        // by a query cannot disambiguate a foreign key.
+        for fk in &mut spec.foreign_keys {
+            fk.parent = schema
+                .and_then(|s| s.resolve_key(&fk.parent))
+                .ok_or("the foreign key parent is unknown or ambiguous")?;
+        }
         specs.push(spec);
     }
     Ok((specs, inferred))
@@ -839,16 +810,9 @@ pub(crate) fn generate(
     db
 }
 
-/// The spec a declared foreign key's parent (a registered key) names: the spec of that very
-/// table, or the one spec spelled as a suffix of it (the queries left out leading parts). A spec
-/// spelled with more parts than the key is another table's.
+/// Inferred specs and their foreign keys already use registered identities.
 fn resolve_spec<'s>(specs: &'s [TableSpec], name: &str) -> Option<&'s TableSpec> {
-    let key = crate::schema::normalize_table_key(name);
-    let hits: Vec<&TableSpec> = specs
-        .iter()
-        .filter(|s| s.name == key || key.ends_with(&format!(".{}", s.name)))
-        .collect();
-    (hits.len() == 1).then(|| hits[0])
+    specs.iter().find(|s| s.name == name)
 }
 
 fn differs(l: &Relation, r: &Relation, cmp: Comparison) -> bool {
@@ -930,6 +894,11 @@ pub fn search(
         );
         match compare_on(left, right, &db, cmp) {
             Outcome::Differ(l, r) => {
+                // Generation is best effort for cycles and overlapping keys.
+                // Shrinking may leave the original database untouched.
+                if !satisfies(&db, specs) {
+                    continue;
+                }
                 let (database, l, r) = shrink(left, right, db, l, r, cmp, specs);
                 return Some(Found {
                     database,
@@ -1023,11 +992,14 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
             }
         }
         for fk in &spec.foreign_keys {
-            let Some(parent) = resolve_spec(specs, &fk.parent) else {
+            if t.rows.is_empty() {
                 continue;
+            }
+            let Some(parent) = resolve_spec(specs, &fk.parent) else {
+                return false;
             };
             let Some(pt) = db.tables.get(&parent.name) else {
-                continue;
+                return false;
             };
             let ci: Option<Vec<usize>> = fk
                 .columns
@@ -1040,8 +1012,11 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
                 .map(|c| pt.columns.iter().position(|x| x == c))
                 .collect();
             let (Some(ci), Some(pi)) = (ci, pi) else {
-                continue;
+                return false;
             };
+            if ci.is_empty() || ci.len() != pi.len() {
+                return false;
+            }
             let parents: HashSet<String> = pt.rows.iter().map(|r| key_of(r, &pi)).collect();
             for r in &t.rows {
                 if ci.iter().any(|i| r[*i].is_null()) {
