@@ -1,0 +1,2 @@
+smoke_not_null_filter_is_redundant@1/successful-bags-v1|conditional|orders.customer_id:NOT_NULL
+remove|smoke_not_null_filter_is_redundant@1/successful-bags-v1|nonnull/orders:id|orders:id|order_id:INT64?|orders.customer_id:NOT_NULL
