@@ -112,14 +112,36 @@ Stops at time_limit seconds.",
 // ------------------------------------------------------------------ the project's facts
 
 /// One fact the prover may assume about a table: `(table, kind, columns)`, the table lower case
-/// as the prover's schema names it, `kind` `not_null` or `unique`.
+/// as the prover's schema names it, `kind` `not_null`, `unique` or `foreign_key`. A foreign key's
+/// columns are `child columns, "->", parent table, parent columns` (see [`foreign_key_fact`]).
 pub type FactKey = (String, String, Vec<String>);
+
+const FK_ARROW: &str = "->";
+
+/// The [`FactKey`] of a foreign key of `table`.
+pub fn foreign_key_fact(table: &str, fk: &kumosql_prover::ForeignKey) -> FactKey {
+    let mut columns: Vec<String> = fk.columns.iter().map(|c| c.to_lowercase()).collect();
+    columns.push(FK_ARROW.to_string());
+    columns.push(fk.parent.clone());
+    columns.extend(fk.parent_columns.iter().map(|c| c.to_lowercase()));
+    (table.to_string(), "foreign_key".to_string(), columns)
+}
+
+/// `(child columns, parent table, parent columns)` of a `foreign_key` fact's columns.
+fn foreign_key_parts(columns: &[String]) -> Option<(&[String], &str, &[String])> {
+    let arrow = columns.iter().position(|c| c == FK_ARROW)?;
+    let parent = columns.get(arrow + 1)?;
+    Some((&columns[..arrow], parent.as_str(), &columns[arrow + 2..]))
+}
 
 /// The facts handed to the prover, and where each came from.
 pub struct ProjectFacts {
     pub schema: ProverSchema,
     /// fact -> `(origin, status)` in the order they were found.
     pub origins: BTreeMap<FactKey, Vec<(String, &'static str)>>,
+    /// What the standalone contracts of [`crate::project::Inputs::contracts`] left out of the
+    /// schema, and the assumptions of the ones written to it. `None` without contracts.
+    pub contracts: Option<kumosql_contracts::ContractNotes>,
 }
 
 impl ProjectFacts {
@@ -146,7 +168,16 @@ impl ProjectFacts {
     /// from, its status, and (when nothing checks it) the query that counts the rows breaking it.
     pub fn describe(&self, fact: &FactKey) -> J {
         let (table, kind, columns) = fact;
-        let text = if kind == "not_null" {
+        let fk = (kind == "foreign_key")
+            .then(|| foreign_key_parts(columns))
+            .flatten();
+        let text = if let Some((child, parent, parent_columns)) = fk {
+            format!(
+                "{table}({}) references {parent}({}) (every non-NULL value occurs in the parent; not that the parent is unique)",
+                child.join(", "),
+                parent_columns.join(", ")
+            )
+        } else if kind == "not_null" {
             format!(
                 "{table}.{} is NOT NULL",
                 columns.first().cloned().unwrap_or_default()
@@ -183,7 +214,9 @@ impl ProjectFacts {
             "status" => status,
         };
         if status == NOT_CHECKED || status == CHECKED_BY_USER {
-            let check = if kind == "not_null" {
+            let check = if let Some((child, parent, parent_columns)) = fk {
+                Condition::foreign_key(table, child, parent, parent_columns).check_sql
+            } else if kind == "not_null" {
                 Condition::not_null(table, columns.first().map(String::as_str).unwrap_or(""))
                     .check_sql
             } else {
@@ -204,6 +237,7 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
         let mut facts = ProjectFacts {
             schema: ProverSchema::new(),
             origins: BTreeMap::new(),
+            contracts: None,
         };
         let types = p.column_types();
         for key in p.tables() {
@@ -304,8 +338,62 @@ pub fn project_facts(p: &Project) -> Arc<ProjectFacts> {
             }
             facts.schema.add_table(&name, table);
         }
+        if let Some(bridge) = &p.inputs.contracts {
+            apply_contracts(&mut facts, bridge);
+        }
         facts
     })
+}
+
+/// Writes the facts of `bridge` that its policy admitted and a schema states exactly into
+/// `facts.schema` (the same [`kumosql_contracts::ProverBridge::apply`] the pipeline prover
+/// calls), records where each came from, and keeps what was left out.
+fn apply_contracts(facts: &mut ProjectFacts, bridge: &kumosql_contracts::ProverBridge) {
+    use kumosql_contracts::{ProverFact, Support};
+    let applied = bridge.apply(&mut facts.schema);
+    let policy = format!("{:?}", bridge.policy().kind).to_lowercase();
+    for a in &applied.applied {
+        let Some(c) = bridge.converted().iter().find(|c| c.fact == a.fact) else {
+            continue;
+        };
+        let status = match c.support {
+            Support::Enforced => ENFORCED,
+            Support::Verified => CHECKED_BY_USER,
+            Support::Contract | Support::Derived => NOT_CHECKED,
+        };
+        let labels = if c.labels.is_empty() {
+            "derived".to_string()
+        } else {
+            c.labels.join(", ")
+        };
+        let origin = format!("standalone contract `{labels}` (admitted under the {policy} policy)");
+        let key = match &a.target {
+            ProverFact::NotNull { table, column } => {
+                (table.clone(), "not_null".to_string(), vec![column.clone()])
+            }
+            ProverFact::UniqueKey { table, columns } => {
+                (table.clone(), "unique".to_string(), columns.clone())
+            }
+            ProverFact::ForeignKey {
+                table,
+                columns,
+                parent,
+                parent_columns,
+            } => foreign_key_fact(
+                table,
+                &kumosql_prover::ForeignKey {
+                    columns: columns.clone(),
+                    parent: parent.clone(),
+                    parent_columns: parent_columns.clone(),
+                },
+            ),
+        };
+        let found = facts.origins.entry(key).or_default();
+        if !found.iter().any(|(o, _)| *o == origin) {
+            found.push((origin, status));
+        }
+    }
+    facts.contracts = Some(bridge.notes(&applied));
 }
 
 /// The columns, types, NOT NULL columns and unique keys the project declares or derives, for the prover.
@@ -367,6 +455,12 @@ fn offered_facts(schema: &ProverSchema, left: &str, right: &str) -> Vec<FactKey>
                 out.push(fact);
             }
         }
+        for fk in &table.foreign_keys {
+            let fact = foreign_key_fact(&key, fk);
+            if !out.contains(&fact) {
+                out.push(fact);
+            }
+        }
     }
     out
 }
@@ -387,6 +481,9 @@ fn schema_with(schema: &ProverSchema, all: &[FactKey], kept: &[FactKey]) -> Prov
                     u.iter().map(|c| c.to_lowercase()).collect(),
                 ))
             });
+            table
+                .foreign_keys
+                .retain(|fk| kept.contains(&foreign_key_fact(key, fk)));
         }
     }
     out
@@ -777,6 +874,18 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     answer.count("seconds", round1(began.elapsed().as_secs_f64()));
     answer.count("time_limit", seconds);
+    // Standalone contract facts the prover was not given as schema facts, and why. The facts it
+    // was given are named, with where each came from, by the needed-facts search below.
+    if let Some(notes) = facts
+        .contracts
+        .as_ref()
+        .filter(|n| !n.exclusions.is_empty())
+    {
+        answer.list(
+            "contract_facts_not_used",
+            Listing::new(notes.exclusions.iter().map(|e| clip(e, 240)).collect()),
+        );
+    }
 
     let mut assumptions: Vec<String> = Vec::new();
     for a in &result.assumptions {

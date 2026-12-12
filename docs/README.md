@@ -7,6 +7,7 @@
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
 | [GoogleSQL evaluation and types](gsql-eval.md) | Parse SQL and evaluate queries on in-memory tables |
 | [Facts and derivations](facts.md) | Declare scoped contracts with explicit SQL semantics and explain what follows from them |
+| [Standalone contracts and the prover](contracts.md) | Load a manifest of contracts, admit them under a policy and hand the prover only what is admitted |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |

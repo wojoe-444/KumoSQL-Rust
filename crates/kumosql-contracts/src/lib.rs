@@ -1,0 +1,25 @@
+//! Standalone warehouse contracts and the bridge from admitted facts to the equivalence prover.
+//!
+//! * [`manifest`]: a versioned, framework-neutral JSON manifest (`kumosql/contracts/v1`) and a
+//!   Rust builder path ([`Contract`], [`ContractSet`]) that load into the shared fact model of
+//!   `kumosql-facts` with origin, enforcement, expiry and observations.
+//! * [`bridge`]: [`ProverBridge`] admits those facts under a [`kumosql_facts::SelectionPolicy`]
+//!   and hands the prover only what the policy admits, as `not_null`, `unique_keys` and
+//!   `foreign_keys` of a [`kumosql_prover::ProverSchema`]. Facts the schema cannot express are
+//!   carried with their conditions; everything else is reported as excluded, with the reason.
+//!
+//! The crate reads no file, clock or network: callers pass text and (for freshness) a context.
+//! `kumosql-facts` stays free of the prover, and the prover stays usable without contracts.
+//! See `docs/contracts.md`.
+
+pub mod bridge;
+pub mod manifest;
+
+pub use bridge::{
+    AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
+    ProverBridge, ProverFact, Support, UnresolvedFact,
+};
+pub use manifest::{
+    Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,
+    MAX_MANIFEST_BYTES,
+};

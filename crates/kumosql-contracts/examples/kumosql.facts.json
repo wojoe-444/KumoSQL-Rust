@@ -1,0 +1,53 @@
+{
+  "schema": "kumosql/contracts/v1",
+  "contracts": [
+    {
+      "id": "customers_key",
+      "origin": "asserted",
+      "enforcement": "detective",
+      "fact": { "kind": "unique", "relation": "sales.customers", "columns": ["customer_id"] }
+    },
+    {
+      "id": "orders_have_customer_id",
+      "fact": { "kind": "not_null", "relation": "sales.orders", "column": "customer_id" }
+    },
+    {
+      "id": "orders_reference_customers",
+      "fact": {
+        "kind": "inclusion",
+        "child": { "relation": "sales.orders", "columns": ["customer_id"] },
+        "parent": { "relation": "sales.customers", "columns": ["customer_id"] }
+      }
+    },
+    {
+      "id": "orders_reference_active_customers",
+      "fact": {
+        "kind": "inclusion",
+        "child": { "relation": "sales.orders", "columns": ["customer_id"] },
+        "parent": {
+          "relation": "sales.customers",
+          "columns": ["customer_id"],
+          "where": {
+            "op": "compare", "cmp": "eq",
+            "left": { "term": "column", "name": "is_active" },
+            "right": { "term": "value", "value": { "type": "bool", "value": true } }
+          }
+        }
+      }
+    },
+    {
+      "id": "region_follows_customer",
+      "fact": {
+        "kind": "functional_dependency",
+        "relation": "sales.customers",
+        "determinant": ["customer_id"],
+        "dependent": ["region"]
+      }
+    },
+    {
+      "id": "maybe_orders_unique_per_day",
+      "origin": "hypothesis",
+      "fact": { "kind": "unique", "relation": "sales.orders", "columns": ["customer_id", "order_date"] }
+    }
+  ]
+}

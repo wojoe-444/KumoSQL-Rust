@@ -1037,6 +1037,7 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-contracts",
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
@@ -1136,6 +1137,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-contracts"
+version = "0.2.1"
+dependencies = [
+ "kumosql-facts",
+ "kumosql-prover",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-core"
 version = "0.2.1"
 dependencies = [
@@ -1201,10 +1213,13 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-contracts",
  "kumosql-core",
  "kumosql-duckdb",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
+ "kumosql-refactor",
  "kumosql-rewrite",
  "kumosql-sql",
  "kumosql-types",
@@ -1269,6 +1284,7 @@ dependencies = [
  "indexmap",
  "kumosql-analysis",
  "kumosql-bq",
+ "kumosql-contracts",
  "kumosql-core",
  "kumosql-pipeline",
  "kumosql-prover",

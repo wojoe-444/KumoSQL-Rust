@@ -53,6 +53,10 @@ pub struct PipelineResult {
     /// Some proof attempt reached [`ProveModelsOptions::timeout`] and counted as not proven, so
     /// an `unknown` or `conditional` verdict may only mean "not decided in time".
     pub timed_out: bool,
+    /// Contract facts ([`ProveModelsOptions::contracts`]) that did not reach the prover as schema
+    /// facts, each with the reason: not admitted under the policy, admitted but not expressible
+    /// in a schema, or not applicable to this project. Empty without contracts.
+    pub excluded_contracts: Vec<String>,
 }
 
 impl PipelineResult {
@@ -67,6 +71,7 @@ impl PipelineResult {
             bounded: None,
             conditions: Vec::new(),
             timed_out: false,
+            excluded_contracts: Vec::new(),
         }
     }
 
@@ -131,6 +136,13 @@ pub struct ProveModelsOptions {
     /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
     /// cut short counts as not proven, and the verdict then reports `timed_out`.
     pub timeout: Option<Duration>,
+    /// Admitted contract facts to give the prover besides what the pipeline declares (see
+    /// [`kumosql_contracts::ProverBridge`]). They are written into the schema (the pipeline's, or
+    /// [`schema`](Self::schema) when set) by [`kumosql_contracts::ProverBridge::apply`], so only
+    /// facts the bridge's policy admitted take part. A proof that rests on a fact the policy left
+    /// conditional lists it in `assumptions`; what was left out is in
+    /// [`PipelineResult::excluded_contracts`].
+    pub contracts: Option<std::sync::Arc<kumosql_contracts::ProverBridge>>,
 }
 
 /// The text is not one query the prover can read.
@@ -205,6 +217,20 @@ pub fn prover_schema(pipeline: &Pipeline) -> ProverSchema {
         }
     }
     schema
+}
+
+/// [`prover_schema`] plus the facts of `contracts` that the bridge's policy admitted and a schema
+/// can state exactly (`not_null`, `unique_keys`, `foreign_keys`), written by
+/// [`kumosql_contracts::ProverBridge::apply`]. The report says what was written and what could
+/// not be; [`kumosql_contracts::ProverBridge::notes`] turns it into proof text. The pipeline's
+/// own facts are unchanged and are not subject to the bridge's policy.
+pub fn prover_schema_with_contracts(
+    pipeline: &Pipeline,
+    contracts: &kumosql_contracts::ProverBridge,
+) -> (ProverSchema, kumosql_contracts::ApplyReport) {
+    let mut schema = prover_schema(pipeline);
+    let report = contracts.apply(&mut schema);
+    (schema, report)
 }
 
 /// One prover call: columns compared by position, no counterexample search.
@@ -316,10 +342,19 @@ pub fn prove_models(
             }
         }
     }
-    let schema = options
+    let mut schema = options
         .schema
         .clone()
         .unwrap_or_else(|| prover_schema(pipeline));
+    // Only facts the bridge's policy admitted, and only those a schema states exactly.
+    let contract_notes = options
+        .contracts
+        .as_ref()
+        .map(|bridge| {
+            let applied = bridge.apply(&mut schema);
+            bridge.notes(&applied)
+        })
+        .unwrap_or_default();
     let mut calls = 0usize;
     // whether some prover call was cut short by `options.timeout`
     let mut timed_out = false;
@@ -435,6 +470,7 @@ pub fn prove_models(
                     .join("; ")
             ));
         }
+        extra.extend(contract_notes.assumptions.iter().cloned());
         extra.extend(result.assumptions.iter().cloned());
         PipelineResult {
             status: "equivalent".into(),
@@ -446,6 +482,7 @@ pub fn prove_models(
             bounded: None,
             conditions: Vec::new(),
             timed_out: false,
+            excluded_contracts: contract_notes.exclusions.clone(),
         }
     };
 
@@ -483,6 +520,7 @@ pub fn prove_models(
             timed_out |= attempt.timed_out;
             if attempt.status == EquivalenceStatus::Unknown && !attempt.conditions.is_empty() {
                 let mut extra = schema.notes();
+                extra.extend(contract_notes.assumptions.iter().cloned());
                 extra.extend(attempt.assumptions.iter().cloned());
                 return Ok(PipelineResult {
                     status: "conditional".into(),
@@ -502,6 +540,7 @@ pub fn prove_models(
                         .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
                         .collect(),
                     timed_out,
+                    excluded_contracts: contract_notes.exclusions.clone(),
                 });
             }
         }
@@ -517,6 +556,7 @@ pub fn prove_models(
     }
     let mut outcome = PipelineResult::unknown(reason);
     outcome.timed_out = timed_out;
+    outcome.excluded_contracts = contract_notes.exclusions.clone();
     outcome.lemmas = notes;
     if let Some(check) = &options.bounded_check {
         let (left, right) = match (&flat_a, &flat_b) {

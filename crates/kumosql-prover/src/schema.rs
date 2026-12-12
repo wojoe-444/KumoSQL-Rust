@@ -20,6 +20,11 @@ pub const DECLARED_FACTS_NOTE: &str = "declared keys and NOT NULL columns hold i
 
 /// `columns` of this table reference `parent_columns` of `parent`: every row whose columns are
 /// all non-NULL has a matching row in the parent.
+///
+/// This is set inclusion into the **whole** parent table (`MATCH SIMPLE`). It does not say the
+/// parent columns are unique: join elimination reads uniqueness only from the parent's
+/// `unique_keys`, so a rule must never infer a unique parent from a foreign key.
+/// `kumosql-contracts` writes a foreign key only from an unfiltered inclusion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ForeignKey {
     pub columns: Vec<String>,
