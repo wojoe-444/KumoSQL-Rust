@@ -1,5 +1,8 @@
 //! Turn a CTE repeated across Dataform models into one shared model, as a reviewable patch.
 //!
+//! For inline pairs use [`repeated_ctes_sql`] and [`extract_shared_cte_sql`] for plain SQL, or
+//! [`repeated_ctes_sqlx`] and [`extract_shared_model_sqlx`] for SQLX source patches.
+//!
 //! [`repeated_ctes`] lists the exact-duplicate groups whose copies are WITH tables of `.sqlx` models.
 //! [`extract_shared_model`] writes the patch for one group: a new `.sqlx` file holding the CTE body
 //! (refs and all, copied from the first copy's text) and, in every model that held a copy, the CTE
@@ -412,6 +415,7 @@ fn site_problem(
     model: &kumosql_pipeline::Model,
     text: Option<&String>,
     cte: &str,
+    allow_bare_reads: bool,
 ) -> (String, Vec<String>) {
     let fail = |m: String| (m, Vec::new());
     if !model
@@ -432,7 +436,7 @@ fn site_problem(
     if !problem.is_empty() {
         return fail(problem);
     }
-    cte_ast_problem(&model.sql, cte, false)
+    cte_ast_problem(&model.sql, cte, allow_bare_reads)
 }
 
 fn site_problem_sql(model: &kumosql_pipeline::Model, cte: &str) -> (String, Vec<String>) {
@@ -522,10 +526,30 @@ pub fn repeated_ctes(
     files: &BTreeMap<String, String>,
     min_nodes: usize,
 ) -> Vec<RepeatedCte> {
+    repeated_in_files(pipeline, files, min_nodes, false)
+}
+
+fn repeated_in_files(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    min_nodes: usize,
+    inline: bool,
+) -> Vec<RepeatedCte> {
     collect_repeated_ctes(pipeline, min_nodes, |model, cte| {
         let path = model.path.as_deref().unwrap_or("");
-        site_problem(model, files.get(path), cte)
+        // Inline refs resolve to one-part names when there is no default dataset.
+        site_problem(model, files.get(path), cte, inline)
     })
+}
+
+/// Find repeated CTEs in inline `(name, sqlx)` pairs. Each name supplies the file stem
+/// under `definitions/`. Plain SQL bodies and SQLX declarations are accepted too.
+pub fn repeated_ctes_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    min_nodes: usize,
+) -> Result<Vec<RepeatedCte>, SharedModelError> {
+    let (files, pipeline) = crate::sqltools::named_sqlx(models).map_err(SharedModelError)?;
+    Ok(repeated_in_files(&pipeline, &files, min_nodes, true))
 }
 
 /// Exact-duplicate CTE groups in a [`Pipeline`] without requiring `.sqlx` file maps.
@@ -1045,12 +1069,41 @@ pub fn extract_shared_cte_sql(
     })
 }
 
+/// Extract a group from [`repeated_ctes_sqlx`] into a checked, in-memory SQLX patch.
+/// The supplied pairs always determine the pipeline, even if `options.pipeline` is set.
+pub fn extract_shared_model_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    group_id: &str,
+    options: &ExtractOptions<'_>,
+) -> Result<SharedModelPatch, SharedModelError> {
+    let (files, pipeline) = crate::sqltools::named_sqlx(models).map_err(SharedModelError)?;
+    extract_from_files(&files, &pipeline, group_id, options, true)
+}
+
 /// The patch that moves repeated CTE `group_id` into a new model, checked by the prover. `files` is
 /// the project as `{relative path: text}`; it is never written.
 pub fn extract_shared_model(
     files: &BTreeMap<String, String>,
     group_id: &str,
     options: &ExtractOptions<'_>,
+) -> Result<SharedModelPatch, SharedModelError> {
+    let loaded;
+    let before = match options.pipeline {
+        Some(p) => p,
+        None => {
+            loaded = load_from_files(files, None).map_err(|e| SharedModelError(e.to_string()))?;
+            &loaded
+        }
+    };
+    extract_from_files(files, before, group_id, options, false)
+}
+
+fn extract_from_files(
+    files: &BTreeMap<String, String>,
+    before: &Pipeline,
+    group_id: &str,
+    options: &ExtractOptions<'_>,
+    inline: bool,
 ) -> Result<SharedModelPatch, SharedModelError> {
     let kind = options.kind.clone().unwrap_or_else(|| "view".into());
     if !KINDS.contains(&kind.as_str()) {
@@ -1066,15 +1119,7 @@ pub fn extract_shared_model(
             ));
         }
     }
-    let loaded;
-    let before = match options.pipeline {
-        Some(p) => p,
-        None => {
-            loaded = load_from_files(files, None).map_err(|e| SharedModelError(e.to_string()))?;
-            &loaded
-        }
-    };
-    let group = repeated_ctes(before, files, options.min_nodes.unwrap_or(12))
+    let group = repeated_in_files(before, files, options.min_nodes.unwrap_or(12), inline)
         .into_iter()
         .find(|g| g.id == group_id)
         .ok_or_else(|| {
@@ -1089,7 +1134,7 @@ pub fn extract_shared_model(
     }
     let first = &group.sites[0];
     let folder = folder_of(&first.path);
-    let taken = model_names(before);
+    let mut taken = model_names(before);
     let wanted = options
         .name
         .clone()
@@ -1099,6 +1144,15 @@ pub fn extract_shared_model(
             return Err(SharedModelError(format!(
                 "a table named {name} already exists in the project"
             )));
+        }
+    }
+    if inline {
+        // A one-part ref to the new model must not bind to a local CTE or shadow a source.
+        for model in before.models.values() {
+            if let Ok(tree) = query_or_error(&model.sql) {
+                taken.extend(cte_names(&tree));
+                taken.extend(bare_reads(&tree));
+            }
         }
     }
     let paths: BTreeSet<String> = files.keys().cloned().collect();

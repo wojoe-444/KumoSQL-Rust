@@ -166,6 +166,36 @@ fn a_stale_pass_is_authorized_but_not_relied_on() {
 }
 
 #[test]
+fn analysis_names_age_without_claiming_verification_or_bypassing_authorization() {
+    let mut set = ContractSet::named("example");
+    set.add(
+        Contract::declared(orders_key())
+            .label("ck")
+            .observed(pass(NOW - 86_401)),
+    )
+    .unwrap();
+    let unauthorized = ProverBridge::for_analysis(&set, &ctx());
+    assert!(unauthorized.converted().is_empty());
+    set.authorize(everything()).unwrap();
+    let b = ProverBridge::for_analysis(&set, &ctx());
+    assert_eq!(b.converted()[0].support, Support::Contract);
+    assert!(!b.admission().authorizes(&orders_key().id()));
+    assert_eq!(role(&b, "ck", passing), ClaimRole::NotApplicable);
+    assert!(!b.rests_on_caller_claim(&orders_key().id()));
+    let notes = notes_of(&b);
+    assert!(notes
+        .assumptions
+        .iter()
+        .any(|s| s.contains("stale_observation")));
+    assert!(relied_lines(&notes).is_empty());
+    let strict = bridge(
+        &set,
+        SelectionPolicy::strict().with_max_observation_age(86_400),
+    );
+    assert!(strict.converted().is_empty());
+}
+
+#[test]
 fn a_pass_over_no_rows_is_authorized_but_not_relied_on() {
     let empty =
         Observation::passed(orders_key().id(), at(NOW - 60)).with_population(Population::Empty);

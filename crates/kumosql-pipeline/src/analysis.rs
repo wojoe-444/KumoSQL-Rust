@@ -1407,13 +1407,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .iter()
             .filter(|t| !schema.contains_key(&t.to_lowercase()))
             .collect();
-        let templated: Vec<&&String> = unknown
-            .iter()
-            .filter(|t| t.contains("__sqlx_token_"))
-            .collect();
+        let is_template = |t: &str| t.contains("__sqlx_token_") || t.contains("${");
         let plain: Vec<&str> = unknown
             .iter()
-            .filter(|t| !t.contains("__sqlx_token_"))
+            .filter(|t| !is_template(t))
             .map(|t| t.as_str())
             .collect();
         if !plain.is_empty() {
@@ -1423,7 +1420,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 format!("reads tables outside the pipeline: {}", plain.join(", ")),
             ));
         }
-        if !templated.is_empty() {
+        if plain.len() != unknown.len() {
             templated_models.insert(key.clone());
             a.diagnostics.push(PipelineDiagnostic::new(
                 key.clone(),

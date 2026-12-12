@@ -279,6 +279,27 @@ impl ProverSchema {
         self
     }
 
+    /// Assume the columns together form a unique key, comparing NULLs as equal.
+    /// This does not imply [`Self::with_not_null`] or declare a complete column list.
+    /// Proofs using the key list it in their assumptions. No data or evidence is checked.
+    pub fn with_unique_key<I: AsRef<str>>(
+        self,
+        table: &str,
+        key: impl IntoIterator<Item = I>,
+    ) -> Self {
+        self.with_table(table, TableSchema::default().with_unique_key(key))
+    }
+
+    /// Assume each named column is NOT NULL without declaring a complete column list.
+    /// Proofs using these facts list them in their assumptions. No data or evidence is checked.
+    pub fn with_not_null<I: AsRef<str>>(
+        self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        self.with_table(table, TableSchema::default().with_not_null(columns))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
     }
@@ -330,7 +351,14 @@ impl ProverSchema {
                     "BOOLEAN" => "BOOL".to_string(),
                     other => other.to_string(),
                 };
-                table.types.insert(column.clone(), t);
+                let repeated = field
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.eq_ignore_ascii_case("REPEATED"));
+                table.types.insert(
+                    column.clone(),
+                    if repeated { format!("ARRAY<{t}>") } else { t },
+                );
             }
             if field
                 .get("mode")

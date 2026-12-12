@@ -1,9 +1,9 @@
 //! Reading sources into the asset index: code (Dataform projects, compiled graphs, folders of
 //! scheduled-job SQL), job history, BI workbooks, notebooks, boundary files and docs.
 //!
-//! Every function here takes an index opened for writing, reads local files only and records the
-//! source with the options that read it, so [`refresh`] can read every source again on demand.
-//! Nothing here reaches a network; job history comes from an exported file
+//! Every function here takes an index opened for writing. [`refresh`] rereads local file sources.
+//! To replace an in-memory source, supply its contents again under the same source name.
+//! Nothing here reaches a network; job history comes from supplied records or an exported file
 //! (`INFORMATION_SCHEMA.JOBS` rows or API job resources, as JSON, JSON lines or CSV).
 //!
 //! Edges and their evidence:
@@ -40,7 +40,9 @@ use super::store::{
     iso, now_iso, parse_time, AssetIndex, AssetIndexError, ColumnRow, DefinitionRow, EdgeKey,
     EdgeRow, FileRow, JobRef, JobRow, Keyed, NameOptions, RefRow, TableName,
 };
+use crate::bi_workbook::{Workbook, WorkbookError};
 use crate::fsutil::{absolute, posix, relative_to};
+use crate::notebook_text::{Notebook, NotebookError};
 
 pub const JOB_MANIFEST_NAMES: &[&str] = &["jobs.yml", "jobs.yaml", "jobs.json"];
 pub const CODEOWNERS_PLACES: &[&str] = &[
@@ -1381,16 +1383,66 @@ pub fn ingest_jobs(
     unavailable: &BTreeMap<String, String>,
 ) -> Result<Summary, IngestError> {
     index.writable()?;
-    let location = path
-        .map(posix)
-        .unwrap_or_else(|| "coverage:declared".into());
+    let Some(path) = path else {
+        return index_jobs(
+            index,
+            None,
+            project,
+            covers,
+            unavailable,
+            "coverage:declared",
+        );
+    };
+    let records = kumosql_refactor::costs::read_job_records(path).map_err(|e| {
+        IngestError(format!(
+            "{} cannot be read as job history ({})",
+            file_label(path),
+            clip200(&e)
+        ))
+    })?;
+    index_jobs(
+        index,
+        Some(&records),
+        project,
+        covers,
+        unavailable,
+        &absolute_text(Some(path)),
+    )
+}
+
+/// Index supplied BigQuery job resources or JOBS rows under a logical source name.
+/// Uses the same deduplication, coverage and principal storage policy as [`ingest_jobs`].
+/// Only the index is committed, and only when opened with a backing file.
+pub fn ingest_job_records(
+    index: &mut AssetIndex,
+    records: &[Value],
+    project: &str,
+    covers: &[String],
+    unavailable: &BTreeMap<String, String>,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    index_jobs(
+        index,
+        Some(records),
+        project,
+        covers,
+        unavailable,
+        &memory_location(source_name, "jobs"),
+    )
+}
+
+fn index_jobs(
+    index: &mut AssetIndex,
+    records: Option<&[Value]>,
+    project: &str,
+    covers: &[String],
+    unavailable: &BTreeMap<String, String>,
+    location: &str,
+) -> Result<Summary, IngestError> {
     let opts = options(json!({"project": project, "covers": covers, "unavailable": unavailable}));
-    let sid = source_id("job_history", &location);
+    let sid = source_id("job_history", location);
     let when = now_iso();
-    let shown = path
-        .map(|p| posix(&absolute(p)))
-        .unwrap_or_else(|| location.clone());
-    index.upsert_source(&sid, "job_history", &shown, opts, project, &when)?;
+    index.upsert_source(&sid, "job_history", location, opts, project, &when)?;
     index.data.gaps.retain(|_, g| g.source != sid);
     for (name, reason) in unavailable {
         let reason = if reason.is_empty() {
@@ -1405,20 +1457,13 @@ pub fn ingest_jobs(
             reason,
         )?;
     }
-    let Some(path) = path else {
+    let Some(records) = records else {
         let summary =
             options(json!({"declared_unavailable": unavailable.keys().collect::<Vec<_>>()}));
         index.finish_source(&sid, "ok", summary.clone())?;
         index.commit()?;
         return Ok(summary);
     };
-    let records = kumosql_refactor::costs::read_job_records(path).map_err(|e| {
-        IngestError(format!(
-            "{} cannot be read as job history ({})",
-            file_label(path),
-            clip200(&e)
-        ))
-    })?;
     let storage = index.meta().principal_storage.clone();
     let salt = index.salt().to_string();
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
@@ -1426,7 +1471,7 @@ pub fn ingest_jobs(
         *counts.entry(key.to_string()).or_default() += by;
     };
     let mut flats: Vec<Map<String, Value>> = Vec::new();
-    for raw in &records {
+    for raw in records {
         let Some(map) = raw.as_object() else {
             bump(&mut counts, "invalid_record", 1);
             continue;
@@ -1761,15 +1806,56 @@ pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Sum
     };
     let opts =
         options(json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>()}));
-    let mut code = start(index, "workbook", &posix(&location), opts, "", None)?;
+    let code = start(
+        index,
+        "workbook",
+        &absolute_text(Some(&location)),
+        opts,
+        "",
+        None,
+    )?;
     let base = if location.is_dir() {
         location.clone()
     } else {
         location.parent().map(Path::to_path_buf).unwrap_or_default()
     };
-    for file in &files {
+    let books = files.iter().map(|file| {
         let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
-        let view = match crate::bi_workbook::open_workbook(file) {
+        (label, crate::bi_workbook::open_workbook(file))
+    });
+    index_workbooks(code, books)
+}
+
+/// Index named Tableau workbooks from `(label, bytes)` pairs. The label's suffix selects
+/// `.twb` or `.twbx`. Labels are provenance only, never files to open or patch.
+/// Reusing `source_name` replaces the whole batch, including references and gaps.
+pub fn ingest_workbooks_in_memory(
+    index: &mut AssetIndex,
+    books: impl IntoIterator<Item = (impl Into<String>, impl AsRef<[u8]>)>,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    let mut books = books.into_iter().peekable();
+    if books.peek().is_none() {
+        return Err(IngestError("no workbook given".into()));
+    }
+    let location = memory_location(source_name, "workbooks");
+    let code = start(index, "workbook", &location, Map::new(), "", None)?;
+    let books = books.map(|(label, bytes)| {
+        let label = label.into();
+        let book = crate::bi_workbook::read_workbook(bytes.as_ref(), &label);
+        (label, book)
+    });
+    index_workbooks(code, books)
+}
+
+fn index_workbooks(
+    mut code: Code<'_>,
+    books: impl Iterator<Item = (String, Result<Workbook, WorkbookError>)>,
+) -> Result<Summary, IngestError> {
+    let mut count = 0;
+    for (label, book) in books {
+        count += 1;
+        let view = match book {
             Ok(book) => book.view(),
             Err(e) => {
                 code.gap(&format!("file:{label}"), "workbook", &clip200(&e.0));
@@ -1863,22 +1949,21 @@ pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Sum
             }
         }
     }
-    let extra = options(json!({"workbooks": files.len()}));
+    let extra = options(json!({"workbooks": count}));
     code.finish(None, false, "ok", extra)
 }
 
 // --------------------------------------------------------------------------------------- notebooks
 
-/// The SQL of a notebook cell run through a SQL magic (`%%bigquery`, `%%sql`), and the project the
-/// magic names (`--project P`).
-/// The SQL of a notebook's `%%bigquery` code cells.
-fn sql_cells(json: &Map<String, Value>) -> Vec<String> {
+/// Original cell index, SQL and optional magic project, without retaining outputs or other code.
+fn sql_cells(json: &Map<String, Value>) -> Vec<(usize, String, String)> {
     json.get("cells")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|cell| cell.get("cell_type").and_then(Value::as_str) == Some("code"))
-        .filter_map(|cell| {
+        .enumerate()
+        .filter(|(_, cell)| cell.get("cell_type").and_then(Value::as_str) == Some("code"))
+        .filter_map(|(number, cell)| {
             let source = match cell.get("source") {
                 Some(Value::Array(parts)) => parts
                     .iter()
@@ -1886,7 +1971,7 @@ fn sql_cells(json: &Map<String, Value>) -> Vec<String> {
                     .collect::<String>(),
                 other => value_text(other),
             };
-            magic_sql(&source).map(|(sql, _)| sql)
+            magic_sql(&source).map(|(sql, project)| (number, sql, project))
         })
         .collect()
 }
@@ -1949,49 +2034,78 @@ pub fn ingest_notebooks(
         json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>(),
                               "project": project, "dataset": dataset}),
     );
-    let mut code = start(index, "notebooks", &posix(&location), opts, project, None)?;
-    code.dataset = dataset.to_string();
+    let code = start(
+        index,
+        "notebooks",
+        &absolute_text(Some(&location)),
+        opts,
+        project,
+        None,
+    )?;
     let base = if location.is_dir() {
         location.clone()
     } else {
         location.parent().map(Path::to_path_buf).unwrap_or_default()
     };
-    let mut cells = 0;
-    let cell_texts: Vec<String> = files
-        .iter()
-        .filter_map(|f| crate::notebook_text::read_notebook(f).ok())
-        .flat_map(|n| sql_cells(&n.json))
-        .collect();
-    let routines = Routines::of(cell_texts.iter().map(String::as_str));
-    for file in &files {
+    let notebooks = files.iter().map(|file| {
         let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
-        let notebook = match crate::notebook_text::read_notebook(file) {
-            Ok(n) => n,
-            Err(e) => {
-                code.gap(&format!("file:{label}"), "notebook", &clip200(&e.0));
-                continue;
-            }
-        };
-        let raw = notebook
-            .json
-            .get("cells")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        for (number, cell) in raw.iter().enumerate() {
-            if cell.get("cell_type").and_then(Value::as_str) != Some("code") {
-                continue;
-            }
-            let source = match cell.get("source") {
-                Some(Value::Array(parts)) => parts
-                    .iter()
-                    .map(|p| value_text(Some(p)))
-                    .collect::<String>(),
-                other => value_text(other),
+        (label, crate::notebook_text::read_notebook(file))
+    });
+    index_notebooks(code, notebooks, project, dataset)
+}
+
+/// Index `(label, notebook JSON)` pairs without executing code or opening the labels as paths.
+/// SQL cells share routine definitions across the batch. A magic's `--project` overrides
+/// `project`. Reusing `source_name` replaces the whole batch, including gaps.
+pub fn ingest_notebooks_in_memory(
+    index: &mut AssetIndex,
+    notebooks: impl IntoIterator<Item = (impl Into<String>, impl AsRef<str>)>,
+    project: &str,
+    dataset: &str,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    let mut notebooks = notebooks.into_iter().peekable();
+    if notebooks.peek().is_none() {
+        return Err(IngestError("no notebook given".into()));
+    }
+    let location = memory_location(source_name, "notebooks");
+    let opts = options(json!({"project": project, "dataset": dataset}));
+    let code = start(index, "notebooks", &location, opts, project, None)?;
+    let notebooks = notebooks.map(|(label, text)| {
+        let label = label.into();
+        let notebook = crate::notebook_text::parse_notebook(text.as_ref(), &label);
+        (label, notebook)
+    });
+    index_notebooks(code, notebooks, project, dataset)
+}
+
+fn index_notebooks(
+    mut code: Code<'_>,
+    notebooks: impl Iterator<Item = (String, Result<Notebook, NotebookError>)>,
+    project: &str,
+    dataset: &str,
+) -> Result<Summary, IngestError> {
+    let notebooks: Vec<_> = notebooks
+        .map(|(label, notebook)| {
+            let cells = match notebook {
+                Ok(n) => sql_cells(&n.json),
+                Err(e) => {
+                    code.gap(&format!("file:{label}"), "notebook", &clip200(&e.0));
+                    Vec::new()
+                }
             };
-            let Some((sql, magic_project)) = magic_sql(&source) else {
-                continue;
-            };
+            (label, cells)
+        })
+        .collect();
+    let count = notebooks.len();
+    let routines = Routines::of(
+        notebooks
+            .iter()
+            .flat_map(|(_, cells)| cells.iter().map(|(_, sql, _)| sql.as_str())),
+    );
+    let mut cells = 0;
+    for (label, sql_cells) in notebooks {
+        for (number, sql, magic_project) in sql_cells {
             cells += 1;
             let cell_project = if magic_project.is_empty() {
                 project.to_string()
@@ -2049,7 +2163,7 @@ pub fn ingest_notebooks(
             }
         }
     }
-    let extra = options(json!({"notebooks": files.len(), "sql_cells": cells}));
+    let extra = options(json!({"notebooks": count, "sql_cells": cells}));
     code.finish(None, false, "ok", extra)
 }
 
@@ -2059,7 +2173,25 @@ pub fn ingest_notebooks(
 pub fn ingest_boundary(index: &mut AssetIndex, path: &Path) -> Result<Summary, IngestError> {
     let spec =
         kumosql_pipeline::read_boundary_file(path).map_err(|e| IngestError(e.to_string()))?;
-    let mut code = start(index, "boundary", &posix(path), Map::new(), "", None)?;
+    index_boundary(index, &spec, &absolute_text(Some(path)))
+}
+
+/// Index an already parsed boundary, using each SQL file's text directly. The spec's base
+/// and SQL labels are never resolved on disk. Reuse the source name to replace its rows.
+pub fn ingest_boundary_spec(
+    index: &mut AssetIndex,
+    spec: &kumosql_pipeline::boundary::BoundarySpec,
+    source_name: &str,
+) -> Result<Summary, IngestError> {
+    index_boundary(index, spec, &memory_location(source_name, "boundary"))
+}
+
+fn index_boundary(
+    index: &mut AssetIndex,
+    spec: &kumosql_pipeline::boundary::BoundarySpec,
+    location: &str,
+) -> Result<Summary, IngestError> {
+    let mut code = start(index, "boundary", location, Map::new(), "", None)?;
     for producer in &spec.producers {
         let Some(name) = super::store::table_name(&producer.table) else {
             continue;
@@ -2409,8 +2541,7 @@ pub fn source_roots(source: &super::store::SourceRow) -> Option<(Vec<PathBuf>, O
         return None;
     }
     let scan = option_paths(source, "scan");
-    let virtual_location =
-        source.location.starts_with("memory:") || source.location.starts_with("coverage:");
+    let virtual_location = source.is_in_memory() || source.location.starts_with("coverage:");
     if virtual_location && scan.is_empty() {
         return None;
     }
@@ -2428,7 +2559,8 @@ pub fn source_roots(source: &super::store::SourceRow) -> Option<(Vec<PathBuf>, O
     }
     roots.extend(scan);
     roots.retain(|r| !r.as_os_str().is_empty());
-    let main = (location.is_dir() && roots.first() == Some(&location)).then(|| location.clone());
+    let main = (!virtual_location && roots.first() == Some(&location) && location.is_dir())
+        .then_some(location);
     Some((roots, main))
 }
 
@@ -2510,13 +2642,16 @@ fn option_bool(source: &super::store::SourceRow, key: &str, default: bool) -> bo
         .unwrap_or(default)
 }
 
-/// Read every recorded source again, then rescan references. A source that cannot be read keeps
-/// its rows and says why.
+/// Read file sources again, then rescan references. A source that cannot be read keeps
+/// its rows and says why. In-memory batches are left in place until supplied again.
 pub fn refresh(index: &mut AssetIndex) -> Result<Vec<RefreshResult>, IngestError> {
     index.writable()?;
     let mut results = Vec::new();
     let sources: Vec<super::store::SourceRow> = index.sources().into_iter().cloned().collect();
     for source in sources {
+        if source.is_in_memory() {
+            continue;
+        }
         let location = PathBuf::from(&source.location);
         let scan = option_paths(&source, "scan");
         let outcome = match source.kind.as_str() {

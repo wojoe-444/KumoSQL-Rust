@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use kumosql_rewrite::{
     apply_rule, apply_rule_in, apply_rule_instance, apply_rules, available_rules, default_registry,
-    get_rule, FormatSqlRule, RewriteRule, RuleRegistry, StatementRewrite, VerificationStatus,
+    get_rule, layout_only_change, verify_rewrite, FormatSqlRule, RewriteRule, RuleRegistry,
+    StatementRewrite, VerificationStatus,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::formatting::{CommaPosition, FormatPreferences};
@@ -360,6 +361,73 @@ fn failed_rule_overrides_unchanged_text() {
 
 // --- format_sql ---------------------------------------------------------------
 
+fn assert_layout_refused(left: &str, right: &str) {
+    for (a, b) in [(left, right), (right, left)] {
+        assert!(!layout_only_change(a, b), "{a} -> {b}");
+        let result = verify_rewrite(a, b, None);
+        assert_eq!(
+            result.status,
+            VerificationStatus::Unproven,
+            "{a} -> {b}: {result:?}"
+        );
+        assert!(!result.trusted());
+    }
+}
+
+#[test]
+fn layout_preserves_case_sensitive_routines() {
+    assert_layout_refused("SELECT d.f(1) AS x", "SELECT d.F(1) AS x");
+    assert_layout_refused("SELECT d.abs(1)", "SELECT d.ABS(1)");
+    assert_layout_refused("SELECT f(1)", "SELECT F(1)");
+    let script = "CREATE TEMP FUNCTION f(x INT64) AS (x); CREATE TEMP FUNCTION F(x INT64) AS (x+1); SELECT f(1)";
+    assert_layout_refused(script, &script.replace("SELECT f", "SELECT F"));
+    let shadow = "CREATE TEMP FUNCTION abs(x INT64) AS (x); SELECT abs(-1)";
+    assert_layout_refused(shadow, &shadow.replace("SELECT abs", "SELECT ABS"));
+    assert_layout_refused(shadow, &shadow.replace("FUNCTION abs", "FUNCTION ABS"));
+    assert!(layout_only_change(
+        script,
+        &script.replace("SELECT f", "select  f")
+    ));
+    let sqlx = "config { type: 'view' }\nselect d.f(x) from ${ref('src')}";
+    assert_layout_refused(sqlx, &sqlx.replace("d.f", "d.F"));
+}
+
+#[test]
+fn layout_preserves_dashed_paths_and_allows_arithmetic_spacing() {
+    // Both parse, but the gap turns the suffix of the table name into an alias.
+    let joined = "SELECT * FROM a-1x";
+    let split = "SELECT * FROM a-1 x";
+    assert_ne!(
+        kumosql_sql::parse_statements(joined).unwrap(),
+        kumosql_sql::parse_statements(split).unwrap()
+    );
+    assert!(!layout_only_change(joined, split));
+    assert!(!layout_only_change(split, joined));
+
+    let valid = "SELECT * FROM a-b.d.t";
+    assert!(kumosql_sql::parse_statements(valid).is_ok());
+    for invalid in [
+        "SELECT * FROM a - b.d.t",
+        "SELECT * FROM a- b.d.t",
+        "SELECT * FROM a -b.d.t",
+    ] {
+        assert!(kumosql_sql::parse_statements(invalid).is_err());
+        assert_layout_refused(valid, invalid);
+    }
+    for (a, b) in [
+        (valid, "select *\nfrom a-b.d.t"),
+        ("SELECT * FROM `a-b.d.t`", "select *  from `a-b.d.t`"),
+        ("SELECT a-b FROM t", "SELECT a - b FROM t"),
+        ("SELECT abs(-1)", "SELECT ABS(-1)"),
+    ] {
+        assert!(layout_only_change(a, b), "{a} -> {b}");
+        assert_eq!(
+            verify_rewrite(a, b, None).status,
+            VerificationStatus::Proven
+        );
+    }
+}
+
 #[test]
 fn format_sql_is_proven_by_the_layout_check() {
     let result = apply_rule("format_sql", "select id from `p.d.t` where id > 1").unwrap();
@@ -373,14 +441,74 @@ fn format_sql_is_proven_by_the_layout_check() {
 }
 
 #[test]
-fn format_sql_leaves_sqlx_alone() {
-    let source = "config { type: \"table\" }\nselect 1 as x";
+fn format_sql_verifies_sqlx_layout() {
+    let source = "config { type: \"table\" }\nselect id from ${ref('items')}";
     let result = apply_rule("format_sql", source).unwrap();
-    assert_eq!(result.sql, source);
+    assert_ne!(result.sql, source);
+    assert!(result.sql.starts_with("config { type: \"table\" }\nSELECT"));
+    assert!(result.sql.ends_with("${ref('items')}"));
+    assert!(result.diagnostics.is_empty());
+    assert_eq!(result.verification.status, VerificationStatus::Proven);
     assert!(result
-        .diagnostics
+        .verification
+        .checks
         .iter()
-        .any(|d| d.code == "unsupported_sqlx"));
+        .any(|c| c.kind == "independent_check" && c.outcome == "passed"));
+}
+
+#[test]
+fn sqlx_layout_check_refuses_changes_to_the_template_or_sql() {
+    let source = concat!(
+        "config { type: 'view' }\njs { const n = 1; }\n",
+        "select a, ${value} as v /* keep */ from ${ref('src')} ${when(ok, 'WHERE a > 0')}\n",
+        "input \"x\" { select 1 }",
+    );
+    let result = apply_rule("format_sql", source).unwrap();
+    assert_ne!(source, result.sql, "{:?}", result.diagnostics);
+    assert!(layout_only_change(source, &result.sql));
+    assert!(result
+        .verification
+        .checks
+        .iter()
+        .any(|c| c.kind == "independent_check" && c.outcome == "passed"));
+    // Passing a source layout check cannot certify the expansion of arbitrary JS.
+    assert_eq!(result.verification.status, VerificationStatus::Unproven);
+    for (old, new) in [
+        ("'view'", "'table'"),
+        ("n = 1", "n =  1"),
+        ("\"x\"", "\"y\""),
+        ("select a", "select b"),
+        ("keep", "changed"),
+        ("${value}", "${ value }"),
+        ("${value}", "${value}, ${value}"),
+        ("${value}", "__sqlx_token_000__"),
+        ("${ref('src')}", "${ref('other')}"),
+        ("${when", "WHERE ${when"),
+        ("${when", "${ when"),
+        ("${when(ok, 'WHERE a > 0')}", ""),
+    ] {
+        assert!(
+            !layout_only_change(source, &source.replace(old, new)),
+            "{old} -> {new}"
+        );
+    }
+    assert!(!layout_only_change("select ${a},${b}", "SELECT ${b},${a}"));
+    assert!(!layout_only_change("select ${a}", "SELECT ${a"));
+}
+
+#[test]
+fn sqlx_keeps_jinja_guards_outside_of_javascript() {
+    let sql = "select ${{value: 1}.value} as n from ${self()}";
+    let result = apply_rule("format_sql", sql).unwrap();
+    assert!(result.sql.starts_with("SELECT"), "{result:?}");
+    assert!(result.diagnostics.is_empty());
+    let again = apply_rule("format_sql", &result.sql).unwrap();
+    assert_eq!(again.sql, result.sql);
+    assert_eq!(again.changes, 0);
+    let jinja = "config {}\nselect {{ value }} from ${self()}";
+    let result = apply_rule("format_sql", jinja).unwrap();
+    assert_eq!(result.sql, jinja);
+    assert_eq!(result.diagnostics[0].code, "templated_sql_kept");
 }
 
 #[test]

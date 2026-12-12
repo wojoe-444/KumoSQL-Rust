@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Agent-facing stdio MCP server for KumoSQL: 24 bounded analyst tools over one loaded Dataform project (lineage hop by hop, checks, proofs, the asset index, Malloy, crosswalk and reconcile records), plus saved data profiles as resources"
+description = "Agent-facing stdio MCP server for KumoSQL with bounded tools for inline SQL and SQLX, optional Dataform projects, and saved data profiles as resources"
 
 [features]
 default = ["bigquery"]
@@ -37,5 +37,6 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+kumosql-checks.workspace = true
 kumosql-facts.workspace = true
 indexmap.workspace = true

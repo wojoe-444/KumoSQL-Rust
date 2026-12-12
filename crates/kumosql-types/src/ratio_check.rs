@@ -720,6 +720,9 @@ impl<'c> Walker<'c> {
     }
 
     fn resolve(&self, name: &ObjectName) -> Option<String> {
+        if name.0.iter().any(|id| crate::sqlx::dynamic(&id.value)) {
+            return None;
+        }
         self.ctx.resolve(&name.table_name())
     }
 
@@ -1801,6 +1804,13 @@ pub struct DraftCheck {
     pub findings: Vec<RatioFinding>,
     pub notes: Vec<String>,
     pub gaps: Vec<(String, String)>,
+}
+
+/// Run [`check_draft`] directly on GoogleSQL or Dataform SQLX.
+pub fn check_sql(sql: &str, ctx: &dyn RatioContext) -> Result<DraftCheck, String> {
+    let input = crate::sqlx::prepare(sql).map_err(|e| e.to_string())?;
+    let tree = kumosql_sql::parse_query(&input.sql).map_err(|e| e.to_string())?;
+    Ok(check_draft(ctx, &tree))
 }
 
 /// Check a draft query: one finding per re-aggregated ratio, same-grain cases as notes, and the

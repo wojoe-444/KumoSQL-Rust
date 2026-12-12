@@ -20,7 +20,6 @@
 //! supplies) and synthetic-data evidence ([`crate::synthetic_check::attach_synthetic_check`]) are
 //! strictly opt in; ordinary rewriting never leaves the process.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -346,32 +345,6 @@ fn other_type(t: &DataType) -> Option<String> {
     }
 }
 
-/// Calls of functions a script creates, with their exact spelling (routine names are case
-/// sensitive), or `None` when the text does not parse.
-fn created_function_calls(sql: &str) -> Option<Vec<String>> {
-    let statements = kumosql_sql::parse_statements(sql).ok()?;
-    let mut created: BTreeSet<String> = BTreeSet::new();
-    for s in &statements {
-        if let Statement::CreateFunction(f) = s {
-            created.insert(f.name.dotted().to_ascii_uppercase());
-        }
-    }
-    let mut calls = Vec::new();
-    if created.is_empty() {
-        return Some(calls);
-    }
-    for s in &statements {
-        s.walk_exprs(|e| {
-            if let Expr::Function(f) = e {
-                if created.contains(&f.name.dotted().to_ascii_uppercase()) {
-                    calls.push(f.name.dotted());
-                }
-            }
-        });
-    }
-    Some(calls)
-}
-
 fn script_statements(sql: &str) -> Result<(Vec<Statement>, bool), String> {
     match kumosql_sql::scripts::block_statements(sql) {
         Some(Ok(statements)) => Ok((statements, true)),
@@ -392,49 +365,12 @@ struct ProofNotes {
 fn verify_sql(
     before: &str,
     after: &str,
-    dynamic: &[String],
     options: &ProveOptions,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     if layout_only_change(before, after) {
-        if before != after
-            && dynamic
-                .iter()
-                .any(|s| before.contains(s) || after.contains(s))
-        {
-            // layout in the template is not layout in the compiled SQL: an expansion can end in
-            // a line comment, so moving a newline next to it changes what the comment swallows
-            return Err(vec![
-                "the layout changed in a statement holding a Dataform expression other than ref() or self(), \
-                 whose expansion can be a comment; compile the SQLX to prove a change to this statement"
-                    .to_string(),
-            ]);
-        }
         notes.methods.push("layout".to_string());
         return Ok(());
-    }
-    if dynamic
-        .iter()
-        .any(|s| before.matches(s.as_str()).count() != after.matches(s.as_str()).count())
-    {
-        return Err(vec![
-            "a Dataform expression other than ref() or self() was dropped, added or repeated; \
-             compile the SQLX to prove a change to this statement"
-                .to_string(),
-        ]);
-    }
-    match (
-        created_function_calls(before),
-        created_function_calls(after),
-    ) {
-        (Some(a), Some(b)) if a == b => {}
-        (None, _) | (_, None) => {}
-        _ => {
-            return Err(vec![
-            "a call to a function the script creates changed (function names are case sensitive)"
-                .to_string(),
-        ])
-        }
     }
     let (left, left_script) =
         script_statements(before).map_err(|e| vec![format!("strict parse failed: {e}")])?;
@@ -446,6 +382,12 @@ fn verify_sql(
             left.len(),
             right.len()
         )]);
+    }
+    if !kumosql_prover::equivalence::script_routine_calls_match(&left, &right) {
+        return Err(vec![
+            "a call to a function the script creates changed (function names are case sensitive)"
+                .to_string(),
+        ]);
     }
     if (left_script || right_script)
         && kumosql_sql::scripts::script_skeleton(before)
@@ -472,19 +414,6 @@ fn verify_sql(
         }
         let old_sql = kumosql_sql::printer::query_to_sql(&old_query);
         let new_sql = kumosql_sql::printer::query_to_sql(&new_query);
-        if !dynamic.is_empty()
-            && dynamic
-                .iter()
-                .any(|s| old_sql.contains(s.as_str()) || new_sql.contains(s.as_str()))
-        {
-            // a masked expression reads as one name, but it can expand to several operators,
-            // a clause or nothing, and can name a CTE the masked text never mentions
-            problems.push(format!(
-                "statement {index}: it holds a Dataform expression other than ref() or self(), \
-                 which can expand to any SQL; compile the SQLX to prove a change to this statement"
-            ));
-            continue;
-        }
         if let Some(t) = unknown_type(&old_query).or_else(|| unknown_type(&new_query)) {
             problems.push(format!(
                 "statement {index}: the query would not run on BigQuery: unknown type {t}"
@@ -565,14 +494,20 @@ fn verify_sqlx(
             kumosql_sql::sqlx::dynamic_sentinels(&old.text),
             kumosql_sql::sqlx::dynamic_sentinels(&new.text),
         );
-        let (Ok(l), Ok(r), Ok(mut dl), Ok(dr)) = masked else {
+        let (Ok(l), Ok(r), Ok(dl), Ok(dr)) = masked else {
             problems.push("SQLX interpolations could not be masked".to_string());
             continue;
         };
-        dl.extend(dr);
-        dl.sort();
-        dl.dedup();
-        if let Err(p) = verify_sql(&l, &r, &dl, options, notes) {
+        // Masking can turn different programs into equal trees. An expansion
+        // ending in a line comment makes even a single newline significant.
+        // Guard changed sections before either layout or AST comparisons.
+        if !dl.is_empty() || !dr.is_empty() {
+            problems.push(
+                "a dynamic Dataform expression can change how surrounding SQL is parsed".into(),
+            );
+            continue;
+        }
+        if let Err(p) = verify_sql(&l, &r, options, notes) {
             problems.extend(p);
         }
     }
@@ -586,12 +521,11 @@ fn verify_sqlx(
 /// The independent layout check of a formatting step: a token-level comparison that shares no
 /// code with the prover.
 fn layout_check(before: &str, after: &str, rule: &str) -> VerificationCheck {
-    let sqlx = kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after);
-    let accepted = !sqlx && layout_only_change(before, after);
+    let accepted = layout_only_change(before, after);
     let detail = if accepted {
         "only whitespace and the case of keywords and built-in names changed; every comment was kept"
     } else {
-        "the formatting step changed tokens or comments, not only layout"
+        "the formatting step changed tokens, comments, SQLX blocks or interpolations"
     };
     VerificationCheck::new(
         INDEPENDENT_CHECK,
@@ -706,7 +640,7 @@ fn verify_inner(
         {
             verify_sqlx(before, after, options, &mut notes)
         } else {
-            verify_sql(before, after, &[], options, &mut notes)
+            verify_sql(before, after, options, &mut notes)
         };
         if let Err(p) = outcome {
             problems.extend(p);

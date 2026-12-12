@@ -1,7 +1,8 @@
 //! Check a key for duplicate groups, NULLs and, for a proposed join, its fan-out, in
 //! one read-only query.
 //!
-//! Use [`plan_key_check`] to inspect the query or [`key_check`] to execute it.
+//! Use [`plan_key_check`] to inspect the query or [`key_check`] to execute it. To choose the
+//! input kinds explicitly, use [`plan_key_check_inputs`] or [`key_check_inputs`].
 //!
 //! It is `join_profile` plus duplicate groups: the same SQL ([`crate::join_sql`]) groups each side
 //! by its key once (`lg`, `rg`) and reads every number from those groups, so each table is read
@@ -21,7 +22,7 @@ use serde_json::{json, Value as Json};
 
 use crate::join_sql::{self as joins, thousands};
 use crate::reconcile::{
-    json_rows, keys_of, listed, readonly_with, refuse_complex_key, resolve_input_as, Column, Input,
+    json_rows, keys_of, listed, readonly_with, refuse_complex_key, Column, Input, InputSpec,
     ReconcileError, ReconcileExecutor,
 };
 
@@ -48,11 +49,12 @@ fn invalid(text: impl Into<String>) -> ReconcileError {
     ReconcileError::Invalid(text.into())
 }
 
-/// Options of [`plan_key_check`] and [`key_check`].
+/// Options of [`plan_key_check`] and [`key_check`]. For [`plan_key_check_inputs`] and
+/// [`key_check_inputs`], the join is an [`InputSpec`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyCheckOptions {
+pub struct KeyCheckOptions<J = String> {
     /// A proposed join: a table, a `.sql` file or a `SELECT`/`WITH` query.
-    pub join: Option<String>,
+    pub join: Option<J>,
     /// `"a=x,b=y"`: the `--join` columns of the key columns; a key column whose name is the same
     /// in the other table needs no entry.
     pub on: Vec<String>,
@@ -62,13 +64,24 @@ pub struct KeyCheckOptions {
     pub top: usize,
 }
 
-impl Default for KeyCheckOptions {
+impl<J> Default for KeyCheckOptions<J> {
     fn default() -> Self {
         KeyCheckOptions {
             join: None,
             on: Vec::new(),
             include_samples: false,
             top: DEFAULT_TOP,
+        }
+    }
+}
+
+impl KeyCheckOptions {
+    fn as_inputs(&self) -> KeyCheckOptions<InputSpec<'_>> {
+        KeyCheckOptions {
+            join: self.join.as_deref().map(InputSpec::from_legacy),
+            on: self.on.clone(),
+            include_samples: self.include_samples,
+            top: self.top,
         }
     }
 }
@@ -228,6 +241,21 @@ pub fn plan_key_check(
     executor: &mut dyn ReconcileExecutor,
     options: &KeyCheckOptions,
 ) -> Result<KeyCheckPlan, ReconcileError> {
+    plan_key_check_inputs(
+        InputSpec::from_legacy(table),
+        keys,
+        executor,
+        &options.as_inputs(),
+    )
+}
+
+/// Plan a key check with explicit input kinds for the table and optional join.
+pub fn plan_key_check_inputs(
+    table: InputSpec<'_>,
+    keys: &[String],
+    executor: &mut dyn ReconcileExecutor,
+    options: &KeyCheckOptions<InputSpec<'_>>,
+) -> Result<KeyCheckPlan, ReconcileError> {
     if !(1..=MAX_TOP).contains(&options.top) {
         return Err(invalid(format!(
             "--top must be a whole number from 1 to {MAX_TOP}"
@@ -251,7 +279,7 @@ pub fn plan_key_check(
             "--on maps the key to the columns of the --join table; give --join too",
         ));
     }
-    let tin = resolve_input_as(table, executor.as_executor(), "TABLE")?;
+    let tin = table.resolve(executor.as_executor(), "TABLE")?;
     let tcols = executor.columns(&tin.source)?;
     let mut key_cols: Vec<Column> = Vec::new();
     for name in &wanted {
@@ -283,8 +311,8 @@ pub fn plan_key_check(
         notes: Vec::new(),
         sql: String::new(),
     };
-    if let Some(join) = &options.join {
-        let oin = resolve_input_as(join, executor.as_executor(), "--join")?;
+    if let Some(join) = options.join {
+        let oin = join.resolve(executor.as_executor(), "--join")?;
         let ocols = executor.columns(&oin.source)?;
         let mut given: BTreeMap<String, String> = BTreeMap::new();
         for (left, right) in &pairs {
@@ -528,7 +556,22 @@ pub fn key_check(
     executor: &mut dyn ReconcileExecutor,
     options: &KeyCheckOptions,
 ) -> Result<KeyCheckResult, ReconcileError> {
-    let plan = plan_key_check(table, keys, executor, options)?;
+    key_check_inputs(
+        InputSpec::from_legacy(table),
+        keys,
+        executor,
+        &options.as_inputs(),
+    )
+}
+
+/// Run [`key_check`] with explicit input kinds as in [`plan_key_check_inputs`].
+pub fn key_check_inputs(
+    table: InputSpec<'_>,
+    keys: &[String],
+    executor: &mut dyn ReconcileExecutor,
+    options: &KeyCheckOptions<InputSpec<'_>>,
+) -> Result<KeyCheckResult, ReconcileError> {
+    let plan = plan_key_check_inputs(table, keys, executor, options)?;
     readonly_with(&plan.sql, "the key-check query", NARROW)?;
     let rows = executor.run(&plan.sql)?;
     let row = rows.into_iter().next().unwrap_or_default();

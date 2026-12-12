@@ -514,6 +514,22 @@ fn prove_with_parser(
     settle_deadline(result, opts)
 }
 
+#[derive(Default)]
+struct ArrayUse {
+    expansion: bool,
+    constructed: bool,
+}
+
+impl Visitor for ArrayUse {
+    fn visit_table_factor(&mut self, factor: &TableFactor) {
+        self.expansion |= matches!(factor, TableFactor::Unnest { .. });
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        self.constructed |= matches!(expr, Expr::ArraySubquery(_));
+    }
+}
+
 /// Nondeterminism of a query: what blocks a proof, and what a proof must assume.
 pub(crate) fn nondeterminism(
     q: &Query,
@@ -525,6 +541,22 @@ pub(crate) fn nondeterminism(
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
     let mut ties = scan.tie_dependent();
     let mut assumptions = Vec::new();
+    // WITH OFFSET observes element order even across a derived table or CTE.
+    let mut arrays = ArrayUse::default();
+    walk_query(q, &mut arrays);
+    if arrays.expansion && arrays.constructed {
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        if report.unsupported.is_some() {
+            blocking.push("UNNEST over an array whose ordering could not be checked".into());
+        }
+        for finding in report.findings {
+            if finding.kind == crate::tie_determinism::TieKind::Array {
+                ties.push(format!("tie-dependent array order: {}", finding.detail));
+            }
+        }
+        assumptions.extend(report.judged_assuming);
+    }
     if !scan.stable.is_empty() {
         assumptions.push(
             "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"
@@ -600,15 +632,15 @@ pub(crate) fn prove_queries_for_fallback(
             false,
         );
     }
-    let (assumptions, fd) = match checked_forms(l, r, opts, true) {
-        Ok(assumptions) => assumptions,
+    let forms = match checked_forms(l, r, opts, true) {
+        Ok(forms) => forms,
         Err(result) => return (settle_deadline(*result, opts), false),
     };
-    let result = settle_deadline(
-        prove_queries_within(l, r, opts, assumptions, fd.as_ref()),
-        opts,
-    );
-    let allow_fallback = !result.timed_out
+    let structural_only = forms.structural_only;
+    let rewritten = forms.fd.is_some();
+    let result = settle_deadline(prove_queries_within(l, r, opts, forms), opts);
+    let allow_fallback = !structural_only
+        && !result.timed_out
         && matches!(
             result.status,
             SmtStatus::Unknown | SmtStatus::ProvenConditionally
@@ -616,7 +648,7 @@ pub(crate) fn prove_queries_for_fallback(
     // A fallback evaluates the originals and cannot rely on a rewritten tie check.
     (
         result,
-        allow_fallback && (fd.is_none() || check_inputs(l, r, opts).is_ok()),
+        allow_fallback && (!rewritten || check_inputs(l, r, opts).is_ok()),
     )
 }
 
@@ -668,6 +700,14 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
 
 type FdForms = (Query, Query, Vec<String>);
 
+const AGGREGATION_ORDER: &str = "aggregation order may affect a floating-point result";
+
+struct CheckedForms {
+    assumptions: Vec<String>,
+    fd: Option<FdForms>,
+    structural_only: bool,
+}
+
 /// Both queries in the form functional dependencies of the schema allow (see
 /// [`crate::fd_rewrite`]), with the premises of every rewrite, or `None` when nothing applies.
 fn fd_forms(l: &Query, r: &Query, opts: &SmtOptions) -> Option<FdForms> {
@@ -699,7 +739,11 @@ pub(crate) fn external_input_refusal(
         schema,
         ..SmtOptions::default()
     };
-    let mut refusal = *check_inputs(l, r, &opts).err()?;
+    let mut refusal = match checked_forms(l, r, &opts, false) {
+        Ok(forms) if forms.structural_only => SmtEquivalenceResult::unknown(AGGREGATION_ORDER),
+        Ok(_) => return None,
+        Err(result) => *result,
+    };
     refusal.status = SmtStatus::Unknown;
     Some(refusal)
 }
@@ -709,7 +753,7 @@ pub(crate) fn check_inputs(
     r: &Query,
     opts: &SmtOptions,
 ) -> Result<Vec<String>, Box<SmtEquivalenceResult>> {
-    checked_forms(l, r, opts, false).map(|(assumptions, _)| assumptions)
+    checked_forms(l, r, opts, false).map(|forms| forms.assumptions)
 }
 
 fn checked_forms(
@@ -717,12 +761,12 @@ fn checked_forms(
     r: &Query,
     opts: &SmtOptions,
     simplify: bool,
-) -> Result<(Vec<String>, Option<FdForms>), Box<SmtEquivalenceResult>> {
+) -> Result<CheckedForms, Box<SmtEquivalenceResult>> {
     // Validate the original inputs before any rewrite can hide an invalid reference.
+    let mut structural_only = false;
     for (query, side) in [(l, "left"), (r, "right")] {
-        if let Err(reason) = crate::input_checks::check(query, opts.schema, side) {
-            return Err(Box::new(SmtEquivalenceResult::unknown(reason)));
-        }
+        structural_only |= crate::input_checks::check(query, opts.schema, side)
+            .map_err(|reason| Box::new(SmtEquivalenceResult::unknown(reason)))?;
     }
     let fd = if simplify { fd_forms(l, r, opts) } else { None };
     let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
@@ -744,7 +788,10 @@ fn checked_forms(
         return Err(Box::new(out));
     }
     let mut assumptions: Vec<String> = crate::util::dedup(la.into_iter().chain(ra));
-    if opts.exact_arithmetic {
+    if structural_only {
+        assumptions.push(crate::canonical::FLOAT_AGGREGATION_ASSUMPTION.to_string());
+    }
+    if opts.exact_arithmetic && !structural_only {
         assumptions.push(crate::exact::EXACT_ARITHMETIC_ASSUMPTION.to_string());
     }
     // output columns that differ by name or count are different results
@@ -781,16 +828,25 @@ fn checked_forms(
             return Err(Box::new(out));
         }
     }
-    Ok((assumptions, fd))
+    Ok(CheckedForms {
+        assumptions,
+        fd,
+        structural_only,
+    })
 }
 
 fn prove_queries_within(
     l: &Query,
     r: &Query,
     opts: &SmtOptions,
-    mut assumptions: Vec<String>,
-    fd: Option<&FdForms>,
+    forms: CheckedForms,
 ) -> SmtEquivalenceResult {
+    let CheckedForms {
+        mut assumptions,
+        fd,
+        structural_only,
+    } = forms;
+    let fd = fd.as_ref();
     if opts.ignore_row_order {
         if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {
             return SmtEquivalenceResult {
@@ -814,7 +870,13 @@ fn prove_queries_within(
         }
     }
     let (pl, pr) = fd.map_or((l, r), |f| (&f.0, &f.1));
-    let proof = static_proof(pl, pr, opts.schema, opts);
+    // A derived column may hide a FLOAT64 from the arithmetic normalizer.
+    // Never treat an unresolved operand as exact in a guarded reduction.
+    let proof_opts = SmtOptions {
+        exact_arithmetic: opts.exact_arithmetic && !structural_only,
+        ..*opts
+    };
+    let proof = static_proof(pl, pr, opts.schema, &proof_opts);
     if proof.proven {
         assumptions.extend(proof.assumptions);
         if let Some((_, _, premises)) = fd {
@@ -850,6 +912,12 @@ fn prove_queries_within(
     result.diagnostics = proof.diagnostics.clone();
     result.normalized_left = proof.normalized.as_ref().map(|n| n.0.clone());
     result.normalized_right = proof.normalized.as_ref().map(|n| n.1.clone());
+    // A different reduction tree can change rounding. Neither evaluating one
+    // possible order nor inferring extra schema facts settles that difference.
+    if structural_only {
+        result.reason = AGGREGATION_ORDER.into();
+        return result;
+    }
     let found = if opts.counterexamples {
         find_counterexample(l, r, opts.schema, &opts.search, Comparison::Equal)
     } else {
@@ -1236,6 +1304,9 @@ fn slots_select(
         match f {
             TableFactor::Derived { subquery, .. } => {
                 slots_query(subquery, aliases, schema, out, n, rows)
+            }
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                factors(table, aliases, schema, out, n, rows);
             }
             TableFactor::NestedJoin { table, .. } => {
                 factors(&mut table.relation, aliases, schema, out, n, rows);
