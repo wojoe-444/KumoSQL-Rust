@@ -5,6 +5,7 @@
 | Guide | What you can do |
 | --- | --- |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
+| [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
 | [GoogleSQL evaluation and types](gsql-eval.md) | Parse SQL and evaluate queries on in-memory tables |
 | [Facts and derivations](facts.md) | Declare scoped contracts with explicit SQL semantics and explain what follows from them |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
