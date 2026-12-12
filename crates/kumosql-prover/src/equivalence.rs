@@ -29,7 +29,7 @@ use serde::Serialize;
 
 use crate::schema::ProverSchema;
 use crate::search::SearchConfig;
-use crate::smt::{prove_queries, Condition, Counterexample, SmtOptions, SmtStatus};
+use crate::smt::{prove_queries_for_fallback, Condition, Counterexample, SmtOptions, SmtStatus};
 use crate::synthetic::{
     check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
 };
@@ -287,7 +287,7 @@ pub(crate) fn prove_parsed(
         out.diagnostics.push("masked SQLX expression".into());
         return out;
     }
-    let smt = prove_queries(l, r, &opts.smt());
+    let (smt, allow_fallback) = prove_queries_for_fallback(l, r, &opts.smt());
     let mut out = EquivalenceResult {
         status: match smt.status {
             SmtStatus::Proven => EquivalenceStatus::Proven,
@@ -314,7 +314,7 @@ pub(crate) fn prove_parsed(
         );
         out.assumptions.clear();
     }
-    if out.status == EquivalenceStatus::Unknown && !out.timed_out {
+    if allow_fallback {
         if let Some(oracle) = &opts.oracle {
             consult_oracle(l, r, opts, oracle.as_ref(), &mut out);
         }
