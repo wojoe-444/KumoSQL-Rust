@@ -372,6 +372,13 @@ pub struct SourceRow {
     pub summary: Map<String, Value>,
 }
 
+impl SourceRow {
+    /// In-memory sources carry labels, never filesystem locations.
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.location.starts_with("memory:")
+    }
+}
+
 impl Keyed for SourceRow {
     type Key = String;
     fn key(&self) -> String {
