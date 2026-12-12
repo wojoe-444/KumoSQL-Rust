@@ -799,7 +799,15 @@ impl<'a> Canon<'a> {
         self.scopes.push(Scope::default());
         let result = self.resolve_select_inner(s, order_by);
         self.scopes.pop();
-        result
+        result?;
+        // Inspect resolved operands once, before normalization can erase a coercion
+        // (e.g. IF(TRUE, int_key, float_value)) or inline a computed projection.
+        if self.unresolved.is_empty() {
+            self.left_to_inner_by_foreign_key(s);
+            self.eliminate_joins(s, order_by);
+            self.derived_joins_to_exists(s, order_by);
+        }
+        Ok(())
     }
 
     fn resolve_select_inner(
@@ -1907,9 +1915,6 @@ impl<'a> Canon<'a> {
         };
 
         self.left_to_inner_by_rejection(&mut s);
-        self.left_to_inner_by_foreign_key(&mut s);
-        self.derived_joins_to_exists(&mut s, order_by)?;
-        self.eliminate_joins(&mut s, order_by);
         self.flatten_inner_joins(&mut s)?;
         if self.unresolved.is_empty() {
             loop {
@@ -2238,7 +2243,12 @@ impl<'a> Canon<'a> {
 
     /// Pairs `(child alias, child column, parent column)` when `on` is a conjunction of
     /// equalities between preserved base columns and columns of `parent`.
-    fn key_equalities(&self, on: &Expr, parent: &str) -> Option<Vec<(String, String, String)>> {
+    fn key_equalities(
+        &self,
+        on: &Expr,
+        parent: &str,
+        facts: &mut Vec<String>,
+    ) -> Option<Vec<(String, String, String)>> {
         let mut pairs = Vec::new();
         for c in split_conjuncts(on) {
             let Expr::BinaryOp {
@@ -2263,6 +2273,7 @@ impl<'a> Canon<'a> {
             } else {
                 return None;
             };
+            facts.push(self.join_comparison(left, right)?);
             pairs.push((child[0].clone(), child[1].clone(), parent_col));
         }
         (!pairs.is_empty()).then_some(pairs)
@@ -2284,14 +2295,19 @@ impl<'a> Canon<'a> {
             if schema.resolve_key(&fk.parent).as_deref() != Some(parent_key.as_str()) {
                 continue;
             }
-            if fk.columns.len() != pairs.len() {
+            if fk.columns.len() != pairs.len() || fk.parent_columns.len() != pairs.len() {
                 continue;
             }
-            let matches = fk
-                .columns
-                .iter()
-                .zip(&fk.parent_columns)
-                .all(|(c, p)| pairs.iter().any(|(_, cc, pc)| cc == c && pc == p));
+            // Consume each pair once. Repeated FK columns must not hide a
+            // residual ON predicate that could reject the referenced row.
+            let mut remaining: Vec<_> = pairs.iter().collect();
+            let matches = fk.columns.iter().zip(&fk.parent_columns).all(|(c, p)| {
+                let Some(i) = remaining.iter().position(|(_, cc, pc)| cc == c && pc == p) else {
+                    return false;
+                };
+                remaining.swap_remove(i);
+                true
+            });
             if !matches || !fk.columns.iter().all(|c| child_table.is_not_null(c)) {
                 continue;
             }
@@ -2313,23 +2329,27 @@ impl<'a> Canon<'a> {
             return;
         }
         for t in &mut s.from {
-            let mut preserved: Vec<String> = factor_aliases(&t.relation);
+            let mut preserved = preserved_base(&t.relation);
             let mut changes = Vec::new();
             for (i, j) in t.joins.iter().enumerate() {
                 let right = factor_aliases(&j.relation);
                 if j.kind == JoinKind::Left && right.len() == 1 && is_base(&j.relation) {
                     if let JoinConstraint::On(on) = &j.constraint {
-                        if let Some(pairs) = self.key_equalities(on, &right[0]) {
+                        let mut types = Vec::new();
+                        if let Some(pairs) = self.key_equalities(on, &right[0], &mut types) {
                             if preserved.contains(&pairs[0].0) {
                                 if let Some(facts) = self.foreign_key_match(&pairs, &right[0]) {
-                                    changes.push((i, facts));
+                                    types.extend(facts);
+                                    changes.push((i, types));
                                 }
                             }
                         }
                     }
                 }
                 match j.kind {
-                    JoinKind::Inner | JoinKind::Cross => preserved.extend(right),
+                    JoinKind::Inner | JoinKind::Cross => {
+                        preserved.extend(preserved_base(&j.relation))
+                    }
                     JoinKind::Right | JoinKind::Full => preserved.clear(),
                     JoinKind::Left => {}
                 }
@@ -2345,7 +2365,7 @@ impl<'a> Canon<'a> {
     }
 
     fn eliminate_joins(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {
-        if self.opts.schema.is_none() || !self.unresolved.is_empty() {
+        if self.opts.schema.is_none() {
             return;
         }
         if s.projection
@@ -2357,7 +2377,7 @@ impl<'a> Canon<'a> {
         loop {
             let mut done = None;
             'outer: for (ti, t) in s.from.iter().enumerate() {
-                let mut preserved: Vec<String> = factor_aliases(&t.relation);
+                let mut preserved = preserved_base(&t.relation);
                 for (ji, j) in t.joins.iter().enumerate() {
                     let right = factor_aliases(&j.relation);
                     if right.len() == 1 && is_base(&j.relation) {
@@ -2372,7 +2392,9 @@ impl<'a> Canon<'a> {
                         }
                     }
                     match j.kind {
-                        JoinKind::Inner | JoinKind::Cross => preserved.extend(right),
+                        JoinKind::Inner | JoinKind::Cross => {
+                            preserved.extend(preserved_base(&j.relation))
+                        }
                         JoinKind::Right | JoinKind::Full => preserved.clear(),
                         JoinKind::Left => {}
                     }
@@ -2429,6 +2451,7 @@ impl<'a> Canon<'a> {
             JoinKind::Left => {
                 // at most one match: the ON pins every column of a unique key of b
                 let mut pinned: Vec<String> = Vec::new();
+                let mut facts = Vec::new();
                 for c in split_conjuncts(on) {
                     if let Expr::BinaryOp {
                         left,
@@ -2439,24 +2462,29 @@ impl<'a> Canon<'a> {
                         for (x, other) in [(left, right), (right, left)] {
                             if let Some(p) = column_parts(x.unnested()) {
                                 if p.len() == 2 && p[0] == b && !reads_alias(other, b) {
-                                    pinned.push(p[1].clone());
+                                    if let Some(fact) = self.join_comparison(x, other) {
+                                        facts.push(fact);
+                                        pinned.push(p[1].clone());
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 let key = b_table.key_within(&pinned)?;
-                Some(vec![format!(
+                facts.push(format!(
                     "({}) is unique in {b_key} (declared key)",
                     key.join(", ")
-                )])
+                ));
+                Some(facts)
             }
             JoinKind::Inner => {
-                let pairs = self.key_equalities(on, b)?;
+                let mut facts = Vec::new();
+                let pairs = self.key_equalities(on, b, &mut facts)?;
                 if !preserved.contains(&pairs[0].0) {
                     return None;
                 }
-                let mut facts = self.foreign_key_match(&pairs, b)?;
+                facts.extend(self.foreign_key_match(&pairs, b)?);
                 let parent_cols: Vec<String> = pairs.iter().map(|p| p.2.clone()).collect();
                 let key = b_table.key_within(&parent_cols)?;
                 facts.push(format!(
@@ -4060,6 +4088,16 @@ fn is_base(f: &TableFactor) -> bool {
     )
 }
 
+/// A nested join may already have NULL-extended a child, and a historical
+/// snapshot need not satisfy a foreign key against the current parent.
+fn preserved_base(f: &TableFactor) -> Vec<String> {
+    if is_base(f) {
+        factor_aliases(f)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The aliases a FROM factor introduces.
 pub(crate) fn factor_aliases(f: &TableFactor) -> Vec<String> {
     match f {
@@ -4846,6 +4884,7 @@ mod tests {
             .with_table(
                 "orders",
                 TableSchema::new(["id", "customer_id", "amount"])
+                    .with_types([("customer_id", "INT64")])
                     .with_not_null(["id", "customer_id"])
                     .with_unique_key(["id"])
                     .with_foreign_key(["customer_id"], "customers", ["id"]),
@@ -4853,6 +4892,7 @@ mod tests {
             .with_table(
                 "customers",
                 TableSchema::new(["id", "name"])
+                    .with_types([("id", "INT64")])
                     .with_not_null(["id"])
                     .with_unique_key(["id"]),
             );
