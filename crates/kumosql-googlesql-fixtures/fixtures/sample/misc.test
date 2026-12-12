@@ -1,0 +1,195 @@
+[name=default_error_int64]
+SELECT ERROR("message")
+--
+ERROR: generic::out_of_range: message
+==
+
+[name=default_safe_error_int64]
+[required_features=SAFE_FUNCTION_CALL]
+SELECT SAFE.ERROR("message")
+--
+ARRAY<STRUCT<INT64>>[{NULL}]
+==
+
+[name=default_error_no_rows]
+SELECT ERROR("message") FROM UNNEST([])
+--
+ARRAY<STRUCT<INT64>>[]
+==
+
+# Tests that an engine can properly handle ERROR() with a non-INT64 return type.
+# (The tests for INT64 are in the code-based tests.)
+[name=cast_error_as_string]
+SELECT CAST(ERROR("message") AS BYTES)
+--
+ERROR: generic::out_of_range: message
+==
+
+[name=cast_safe_error_as_string]
+[required_features=SAFE_FUNCTION_CALL]
+SELECT CAST(SAFE.ERROR("message") AS STRING)
+--
+ARRAY<STRUCT<STRING>>[{NULL}]
+==
+
+[name=if_error]
+SELECT IF(TRUE, ERROR("message"), "foo")
+--
+ERROR: generic::out_of_range: message
+==
+
+[name=if_no_error]
+SELECT IF(FALSE, ERROR("message"), "foo")
+--
+ARRAY<STRUCT<STRING>>[{"foo"}]
+==
+
+[name=safe_error_fn_with_division_by_zero]
+[required_features=SAFE_FUNCTION_CALL]
+SELECT SAFE.ERROR(IF(1/0 = 0, "abc", ""));
+--
+ERROR: generic::out_of_range: division by zero: 1 / 0
+==
+
+[name=safe_error_fn_with_error]
+[required_features=SAFE_FUNCTION_CALL]
+SELECT SAFE.ERROR(ERROR("custom error message"))
+--
+ERROR: generic::out_of_range: custom error message
+==
+
+[name=error_as_interval]
+[required_features=INTERVAL_TYPE]
+SELECT IF(FALSE, MAKE_INTERVAL(0, 10, 2), ERROR("error"))
+--
+ERROR: generic::out_of_range: error
+==
+
+[name=interval_to_interval_cast]
+[required_features=INTERVAL_TYPE]
+# This query is useful because it doesn't fold the INTERVAL -> INTERVAL cast
+# on the THEN side.
+SELECT IF(TRUE, MAKE_INTERVAL(0, 10, 2), ERROR("error"))
+--
+ARRAY<STRUCT<INTERVAL>>[{0-10 2 0:0:0}]
+==
+
+[name=error_as_json]
+[required_features=JSON_TYPE]
+SELECT IF(FALSE, JSON '1', ERROR("error"))
+--
+ERROR: generic::out_of_range: error
+==
+
+[name=json_cast_to_json]
+[required_features=JSON_TYPE]
+# The IF expression is one way to get a self-cast to appear in the
+# ResolvedAST that wont be removed by the Resolver.
+SELECT IF(TRUE, JSON '1', ERROR("error"))
+--
+ARRAY<STRUCT<JSON>>[{1}]
+==
+[name=bit_cast_nested_in_array_struct]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+SELECT [STRUCT(BIT_CAST_TO_DOUBLE(b'\x00\x00\x00\x00\x00\x00\xf0\x3f'), BIT_CAST_TO_FLOAT(b'\x00\x00\x80\x3f'))]
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<STRUCT<DOUBLE, FLOAT>>[{1, 1}]}]
+==
+[name=safe_bit_cast_nested_in_array_struct]
+[required_features=BIT_CAST_BYTES_FUNCTIONS,SAFE_FUNCTION_CALL]
+SELECT [STRUCT(SAFE.BIT_CAST_TO_DOUBLE(b'123'), SAFE.BIT_CAST_TO_FLOAT(b'123'))]
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<STRUCT<DOUBLE, FLOAT>>[{NULL, NULL}]}]
+==
+[name=bit_cast_to_bytes_unordered_subquery_array]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+WITH t AS (SELECT value FROM UNNEST([1, 2, 3]) AS value)
+SELECT ARRAY(SELECT BIT_CAST_TO_BYTES(value) FROM t);
+--
+ARRAY<STRUCT<ARRAY<>>>[
+  {ARRAY<BYTES>[unknown order:
+     b"\x01\x00\x00\x00\x00\x00\x00\x00",
+     b"\x02\x00\x00\x00\x00\x00\x00\x00",
+     b"\x03\x00\x00\x00\x00\x00\x00\x00"
+   ]}
+]
+==
+[name=bit_cast_float_to_bytes_unordered_subquery_array]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+WITH t AS (SELECT value FROM UNNEST([1.0, 2.0]) AS value)
+SELECT ARRAY(SELECT BIT_CAST_TO_BYTES(value) FROM t);
+--
+ARRAY<STRUCT<ARRAY<>>>[
+  {ARRAY<BYTES>[unknown order:
+     b"\x00\x00\x00\x00\x00\x00\xf0?",
+     b"\x00\x00\x00\x00\x00\x00\x00@"
+   ]}
+]
+==
+[name=bit_cast_to_float_unordered_subquery_array]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+WITH t AS (SELECT value FROM UNNEST([b'\x00\x00\x80\x3f', b'\x00\x00\x00\x40']) AS value)
+SELECT ARRAY(SELECT BIT_CAST_TO_FLOAT(value) FROM t);
+--
+ARRAY<STRUCT<ARRAY<>>>[{ARRAY<FLOAT>[unknown order:1, 2]}]
+==
+# Test BIT_CAST_TO_BYTES for FLOAT special values (0.0, -0.0, INF, -INF, NaN)
+[name=bit_cast_to_bytes_float_special_values]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+SELECT
+  BIT_CAST_TO_BYTES(CAST(0.0 AS FLOAT)),
+  BIT_CAST_TO_BYTES(CAST(-0.0 AS FLOAT)),
+  BIT_CAST_TO_BYTES(CAST("inf" AS FLOAT)),
+  BIT_CAST_TO_BYTES(CAST("-inf" AS FLOAT)),
+  BIT_CAST_TO_BYTES(CAST("nan" AS FLOAT));
+--
+ARRAY<STRUCT<BYTES, BYTES, BYTES, BYTES, BYTES>>[
+  {b"\x00\x00\x00\x00",
+   b"\x00\x00\x00\x80",
+   b"\x00\x00\x80\x7f",
+   b"\x00\x00\x80\xff",
+   b"\x00\x00\xc0\x7f"}
+]
+==
+# Test BIT_CAST_TO_BYTES for DOUBLE special values (0.0, -0.0, INF, -INF, NaN)
+[name=bit_cast_to_bytes_double_special_values]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+SELECT
+  BIT_CAST_TO_BYTES(CAST(0.0 AS DOUBLE)),
+  BIT_CAST_TO_BYTES(CAST(-0.0 AS DOUBLE)),
+  BIT_CAST_TO_BYTES(CAST("inf" AS DOUBLE)),
+  BIT_CAST_TO_BYTES(CAST("-inf" AS DOUBLE)),
+  BIT_CAST_TO_BYTES(CAST("nan" AS DOUBLE));
+--
+ARRAY<STRUCT<BYTES, BYTES, BYTES, BYTES, BYTES>>[
+  {
+    b"\x00\x00\x00\x00\x00\x00\x00\x00",
+    b"\x00\x00\x00\x00\x00\x00\x00\x80",
+    b"\x00\x00\x00\x00\x00\x00\xf0\x7f",
+    b"\x00\x00\x00\x00\x00\x00\xf0\xff",
+    b"\x00\x00\x00\x00\x00\x00\xf8\x7f"
+  }
+]
+==
+# Test BIT_CAST_TO_BYTES for integer extreme values (INT/UINT min and max)
+[name=bit_cast_to_bytes_int_min_max]
+[required_features=BIT_CAST_BYTES_FUNCTIONS]
+SELECT
+  BIT_CAST_TO_BYTES(CAST(2147483647 AS INT32)),
+  BIT_CAST_TO_BYTES(CAST(-2147483648 AS INT32)),
+  BIT_CAST_TO_BYTES(CAST(4294967295 AS UINT32)),
+  BIT_CAST_TO_BYTES(CAST(9223372036854775807 AS INT64)),
+  BIT_CAST_TO_BYTES(CAST(-9223372036854775808 AS INT64)),
+  BIT_CAST_TO_BYTES(CAST(18446744073709551615 AS UINT64));
+--
+ARRAY<STRUCT<BYTES, BYTES, BYTES, BYTES, BYTES, BYTES>>[
+  {
+    b"\xff\xff\xff\x7f",
+    b"\x00\x00\x00\x80",
+    b"\xff\xff\xff\xff",
+    b"\xff\xff\xff\xff\xff\xff\xff\x7f",
+    b"\x00\x00\x00\x00\x00\x00\x00\x80",
+    b"\xff\xff\xff\xff\xff\xff\xff\xff"
+  }
+]
+
