@@ -482,12 +482,11 @@ impl Ctx<'_> {
         for item in items {
             match item {
                 GroupByItem::Expr(e) => {
-                    let resolved = resolve_ordinal(e, s);
-                    if fd::shadows_input(&resolved, s) {
-                        self.decline(label, "GROUP BY name may refer to a SELECT alias");
+                    let Some(resolved) = fd::grouping_expr(e, s) else {
+                        self.decline(label, "GROUP BY alias or ordinal cannot be bound safely");
                         return;
-                    }
-                    exprs.push(resolved);
+                    };
+                    exprs.push(resolved.clone());
                 }
                 _ => {
                     self.decline(label, "GROUP BY uses ROLLUP, CUBE or GROUPING SETS");
@@ -546,12 +545,26 @@ impl Ctx<'_> {
             self.decline(label, format!("GROUP BY left alone: {why}"));
             return;
         }
+        // Preserve positions: emitting a projected integer here would bind it again
+        // as an ordinal. A retained position must not become an aggregate either.
+        for &j in &kept {
+            if matches!(&items[j], GroupByItem::Expr(e) if matches!(e.unnested(), Expr::Literal(Literal::Int(_))))
+            {
+                let mut affected = false;
+                crate::util::visit_shallow(&exprs[j], &mut |e| {
+                    if let Some(el) = env.element(e) {
+                        affected |= targets.iter().any(|(target, _, _)| *target == el);
+                    }
+                });
+                if affected {
+                    self.decline(label, "GROUP BY ordinal would refer to an aggregate");
+                    return;
+                }
+            }
+        }
+        let retained = kept.iter().map(|&j| items[j].clone()).collect();
         apply_targets(s, &targets, env);
-        s.group_by = Some(GroupBy::Items(
-            kept.iter()
-                .map(|&j| GroupByItem::Expr(exprs[j].clone()))
-                .collect(),
-        ));
+        s.group_by = Some(GroupBy::Items(retained));
         let names: Vec<String> = dropped
             .iter()
             .filter_map(|(i, _)| elems[*i].clone())
@@ -642,6 +655,10 @@ impl Ctx<'_> {
         }
         if let Err(why) = order_by_allows(order, s, &targets, env) {
             self.decline(label, format!("DISTINCT left alone: {why}"));
+            return;
+        }
+        if kept.iter().any(|&j| fd::shadows_input(&exprs[j], s)) {
+            self.decline(label, "DISTINCT would group by a shadowing SELECT alias");
             return;
         }
         apply_targets(s, &targets, env);
@@ -743,8 +760,10 @@ impl Ctx<'_> {
                 for item in items {
                     match item {
                         GroupByItem::Expr(e) => {
-                            let e = resolve_ordinal(e, s);
-                            if let Some(el) = env.element(&e) {
+                            let Some(e) = fd::grouping_expr(e, s) else {
+                                return;
+                            };
+                            if let Some(el) = env.element(e) {
                                 out.push(el);
                             }
                         }
@@ -811,17 +830,6 @@ impl Ctx<'_> {
             premises,
         });
     }
-}
-
-fn resolve_ordinal(e: &Expr, s: &Select) -> Expr {
-    if let Expr::Literal(Literal::Int(t)) = e.unnested() {
-        if let Ok(n) = t.parse::<usize>() {
-            if let Some(SelectItem::Expr { expr, .. }) = s.projection.get(n.wrapping_sub(1)) {
-                return expr.clone();
-            }
-        }
-    }
-    e.clone()
 }
 
 /// The text of a column reference's last part, in the spelling the query used.
@@ -1224,6 +1232,74 @@ mod tests {
         assert!(changed(
             "SELECT t.i,u.b FROM t LEFT JOIN u ON t.i=u.id GROUP BY t.i,u.b"
         ));
+    }
+
+    #[test]
+    fn grouping_aliases_cannot_supply_input_dependencies() {
+        assert!(!simplify("SELECT DISTINCT a AS k, b AS a FROM t").changed());
+        for group in ["a", "1"] {
+            let sql = format!("SELECT c AS a, MIN(b) FROM t GROUP BY {group}");
+            assert!(
+                !simplify_sql(&sql, &schema(), &SimplifyOptions::for_comparison())
+                    .unwrap()
+                    .changed()
+            );
+        }
+    }
+
+    #[test]
+    fn retained_ordinals_keep_their_projection_binding() {
+        assert!(!simplify("SELECT b+1 AS k,a,b FROM t GROUP BY 1,2,3").changed());
+        assert_eq!(
+            simplify("SELECT 99 AS k,a,b FROM t GROUP BY 1,2,3").sql(),
+            "SELECT 99 AS k, a, ANY_VALUE(b) AS b FROM t GROUP BY 1, 2"
+        );
+    }
+
+    #[test]
+    fn left_match_requires_every_input() {
+        for composite in [false, true] {
+            let key = if composite {
+                vec!["id", "y"]
+            } else {
+                vec!["id"]
+            };
+            let schema = ProverSchema::new()
+                .with_table(
+                    "t",
+                    TableSchema::new(["a", "b", "c"]).with_types([
+                        ("a", "INT64"),
+                        ("b", "INT64"),
+                        ("c", "INT64"),
+                    ]),
+                )
+                .with_table(
+                    "u",
+                    TableSchema::new(["id", "x", "y"])
+                        .with_types([("id", "INT64"), ("y", "INT64")])
+                        .with_unique_key(key),
+                );
+            let extra = if composite { " AND t.c=u.y" } else { "" };
+            let group = if composite { "t.a,t.c" } else { "t.a" };
+            let changed = |join: &str, on: &str, keys: &str| {
+                let sql = format!(
+                    "SELECT {keys},u.x FROM t {join} JOIN u ON {on}{extra} GROUP BY {keys},u.x"
+                );
+                simplify_sql(&sql, &schema, &SimplifyOptions::default())
+                    .unwrap()
+                    .changed()
+            };
+            for on in [
+                "u.id=t.a AND u.id=t.b",
+                "t.a=u.id AND t.b=u.id",
+                "u.id=t.a AND t.b=u.id",
+            ] {
+                assert!(!changed("LEFT", on, group), "{on}{extra}");
+                assert!(changed("LEFT", on, &format!("{group},t.b")));
+                assert!(changed("INNER", on, group));
+            }
+            assert!(changed("LEFT", "u.id=t.a AND t.a=u.id", group));
+        }
     }
 
     #[test]

@@ -530,9 +530,7 @@ impl Analyzer {
             Some(GroupBy::Items(items)) => items
                 .iter()
                 .map(|i| match i {
-                    GroupByItem::Expr(e) if !fd::shadows_input(e, s) => {
-                        Some(element(&resolve_ordinal(e, s), &sources))
-                    }
+                    GroupByItem::Expr(e) => fd::grouping_expr(e, s).map(|e| element(e, &sources)),
                     _ => None,
                 })
                 .collect(),
@@ -1031,17 +1029,6 @@ fn is_global_aggregate(s: &Select) -> bool {
         )
 }
 
-fn resolve_ordinal(e: &Expr, s: &Select) -> Expr {
-    if let Expr::Literal(Literal::Int(t)) = e.unnested() {
-        if let Ok(n) = t.parse::<usize>() {
-            if let Some(SelectItem::Expr { expr, .. }) = s.projection.get(n.wrapping_sub(1)) {
-                return expr.clone();
-            }
-        }
-    }
-    e.clone()
-}
-
 /// An expression as a key element: columns as `alias.column`.
 fn element(e: &Expr, sources: &[Source]) -> String {
     let mut e = e.unnested().clone();
@@ -1457,6 +1444,17 @@ mod tests {
         // a LEFT JOIN on the key alone is fine: matched rows carry the customer, others NULL
         let left = sql.replace("JOIN customers", "LEFT JOIN customers");
         assert!(check_tie_determinism_with(&left, &facts).deterministic());
+        let mut facts = facts;
+        facts
+            .types
+            .get_mut("orders")
+            .unwrap()
+            .insert("other_id".into(), "INT64".into());
+        let repeated = left.replace("= c.id", "= c.id AND c.id = o.other_id");
+        assert!(!check_tie_determinism_with(&repeated, &facts).deterministic());
+        assert!(
+            check_tie_determinism_with(&format!("{repeated}, o.other_id"), &facts).deterministic()
+        );
     }
 
     #[test]

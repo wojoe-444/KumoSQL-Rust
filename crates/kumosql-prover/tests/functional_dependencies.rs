@@ -774,6 +774,12 @@ fn any_value_min_and_max_of_a_determined_column_compare_equal() {
         "SELECT a, MIN(b) AS b FROM t GROUP BY a",
     );
     assert!(r.proven(), "{r:?}");
+    // GROUP BY binds to c through the output alias, so a -> b cannot justify MIN = MAX.
+    let r = prove(
+        "SELECT c AS a, MIN(b) AS lo FROM t GROUP BY a",
+        "SELECT c AS a, MAX(b) AS lo FROM t GROUP BY a",
+    );
+    assert!(!r.proven(), "{r:?}");
     // an undetermined column is not interchangeable
     let r = prove(
         "SELECT a, MAX(c) AS b FROM t GROUP BY a",
@@ -791,6 +797,63 @@ fn any_value_min_and_max_of_a_determined_column_compare_equal() {
         },
     );
     assert!(!r.proven());
+}
+
+#[test]
+fn repeated_left_join_key_keeps_matched_and_unmatched_groups() {
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![
+                vec![Value::Int(1), Value::Int(1)],
+                vec![Value::Int(1), Value::Int(2)],
+            ],
+        },
+    );
+    db.insert(
+        "u",
+        Table {
+            columns: vec!["id".into(), "x".into()],
+            rows: vec![vec![Value::Int(1), Value::Int(7)]],
+        },
+    );
+    let schema = ProverSchema::new()
+        .with_table(
+            "t",
+            TableSchema::new(["a", "b"]).with_types([("a", "INT64"), ("b", "INT64")]),
+        )
+        .with_table(
+            "u",
+            TableSchema::new(["id", "x"])
+                .with_types([("id", "INT64")])
+                .with_unique_key(["id"]),
+        );
+    let sql = "SELECT t.a,u.x FROM t LEFT JOIN u ON u.id=t.a AND u.id=t.b GROUP BY t.a,u.x";
+    let result = simplify_sql(sql, &schema, &executable()).unwrap();
+    assert_eq!(evaluate_sql(sql, &db).unwrap().rows.len(), 2);
+    assert_eq!(evaluate_sql(&result.sql(), &db).unwrap().rows.len(), 2);
+}
+
+#[test]
+fn a_projected_integer_is_not_reinterpreted_as_an_ordinal() {
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![vec![Value::Int(1), Value::Int(7)]; 2],
+        },
+    );
+    let schema = schema_t(FunctionalDependency::new(["a"], ["b"]));
+    let sql = "SELECT 99 AS k,a,b FROM t GROUP BY 1,2,3";
+    let result = simplify_sql(sql, &schema, &executable()).unwrap();
+    assert!(result.changed());
+    assert_eq!(
+        bag(&evaluate_sql(sql, &db).unwrap().rows),
+        bag(&evaluate_sql(&result.sql(), &db).unwrap().rows)
+    );
 }
 
 #[test]

@@ -619,6 +619,26 @@ impl SourceFacts {
 
 // GROUP BY names can refer to SELECT aliases, which take precedence over input columns.
 // Refuse shadowing before attributing a grouping element to a source.
+pub(crate) fn grouping_expr<'a>(e: &'a Expr, s: &'a Select) -> Option<&'a Expr> {
+    // Ordinals refer directly to projection expressions, before alias lookup. A star
+    // before the position makes its index unknowable without expanding the schema.
+    if let Expr::Literal(Literal::Int(t)) = e.unnested() {
+        let n = t.parse::<usize>().ok()?;
+        let (item, preceding) = s.projection.get(..n)?.split_last()?;
+        if preceding
+            .iter()
+            .any(|i| !matches!(i, SelectItem::Expr { .. }))
+        {
+            return None;
+        }
+        return match item {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        };
+    }
+    (!shadows_input(e, s)).then_some(e)
+}
+
 pub(crate) fn shadows_input(e: &Expr, s: &Select) -> bool {
     let Expr::Identifier(id) = e.unnested() else {
         return false;
@@ -1107,12 +1127,16 @@ pub fn select_rules(select: &Select, sources: &[SourceFacts]) -> FdSet {
             }
             let mut det: Vec<String> = Vec::new();
             for k in cols {
-                match pairs.iter().find(|(own, _)| own == k) {
-                    Some((_, other)) => det.push(other.clone()),
-                    None => {
-                        det.clear();
-                        break;
-                    }
+                let mut inputs = pairs.iter().filter(|(own, _)| own == k);
+                let Some((_, first)) = inputs.next() else {
+                    det.clear();
+                    break;
+                };
+                det.push(first.clone());
+                if left_join {
+                    // Every comparison to the same key column can decide whether
+                    // the unique row or a NULL extension is returned.
+                    det.extend(inputs.map(|(_, other)| other.clone()));
                 }
             }
             if det.is_empty() {
