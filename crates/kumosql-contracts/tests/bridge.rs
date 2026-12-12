@@ -364,18 +364,54 @@ fn scoped_facts_are_carried_never_widened() {
         .any(|l| l.contains("limited to some rows")));
 }
 
+fn join_types(mut schema: ProverSchema) -> ProverSchema {
+    schema.add_table(
+        "orders",
+        kumosql_prover::TableSchema::new(["id", "customer_id"])
+            .with_types([("customer_id", "INT64")]),
+    );
+    schema.add_table(
+        "customers",
+        kumosql_prover::TableSchema::new(["id", "name"]).with_types([("id", "INT64")]),
+    );
+    schema
+}
+
+#[test]
+fn contracts_alone_do_not_establish_the_join_comparison_domain() {
+    let set = declared([
+        inclusion(),
+        not_null("orders", "customer_id"),
+        unique("customers", &["id"]),
+    ]);
+    let (mut schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    schema.add_table(
+        "orders",
+        kumosql_prover::TableSchema::new(["id", "customer_id"]),
+    );
+    schema.add_table(
+        "customers",
+        kumosql_prover::TableSchema::new(["id", "name"]),
+    );
+    assert!(!proven(LEFT_JOIN, INNER_JOIN, &schema));
+    assert!(!proven(DROPPED_JOIN, NO_JOIN, &schema));
+}
+
 #[test]
 fn a_foreign_key_alone_does_not_change_a_left_join() {
     // FK without the NOT NULL it needs: the LEFT JOIN stays
     let set = declared([inclusion()]);
     let (schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    let schema = join_types(schema);
     assert!(!proven(LEFT_JOIN, INNER_JOIN, &schema));
     // with NOT NULL on the referencing column every order has a customer row
     let set = declared([inclusion(), not_null("orders", "customer_id")]);
     let (schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    let schema = join_types(schema);
     assert!(proven(LEFT_JOIN, INNER_JOIN, &schema));
     // and the same proof is lost under a policy that does not admit a bare declaration
     let (schema, _) = bridge(&set, SelectionPolicy::strict()).to_schema();
+    let schema = join_types(schema);
     assert!(!proven(LEFT_JOIN, INNER_JOIN, &schema));
 }
 
@@ -385,6 +421,7 @@ fn a_nonunique_parent_is_not_promoted_to_a_key() {
     // join cannot be dropped, because that needs the parent to be unique, which nothing says
     let set = declared([inclusion(), not_null("orders", "customer_id")]);
     let (schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    let schema = join_types(schema);
     assert!(proven(LEFT_JOIN, INNER_JOIN, &schema));
     assert!(!proven(DROPPED_JOIN, NO_JOIN, &schema));
     assert!(schema.table("customers").unwrap().unique_keys.is_empty());
@@ -395,6 +432,7 @@ fn a_nonunique_parent_is_not_promoted_to_a_key() {
         unique("customers", &["id"]),
     ]);
     let (schema, _) = bridge(&set, SelectionPolicy::contractual()).to_schema();
+    let schema = join_types(schema);
     assert!(proven(DROPPED_JOIN, NO_JOIN, &schema));
 }
 
@@ -413,6 +451,7 @@ fn a_filtered_inclusion_is_not_promoted_to_a_foreign_key() {
     ]);
     let b = bridge(&set, SelectionPolicy::contractual());
     let (schema, _) = b.to_schema();
+    let schema = join_types(schema);
     assert!(schema.table("orders").unwrap().foreign_keys.is_empty());
     assert!(!proven(LEFT_JOIN, INNER_JOIN, &schema));
     assert!(!proven(DROPPED_JOIN, NO_JOIN, &schema));

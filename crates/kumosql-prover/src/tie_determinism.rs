@@ -301,8 +301,13 @@ impl Analyzer {
                         let goals: Vec<String> = k.elements.iter().cloned().collect();
                         self.report.judged_assuming.extend(closure.explain(&goals));
                     }
+                    // For a nested LIMIT a consumer can observe the chosen
+                    // representative (e.g. collated strings). Ordering by all
+                    // names alone supplies no key or dependency evidence.
                     None if out.names.as_ref().is_some_and(|n| {
-                        !n.is_empty() && n.iter().all(|c| closure.contains(c))
+                        !n.is_empty()
+                            && n.iter().all(|c| closure.contains(c))
+                            && (location == "query" || !closure.explain(n).is_empty())
                     }) =>
                     {
                         self.report.judged_assuming.push(

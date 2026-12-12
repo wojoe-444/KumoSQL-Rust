@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "filter-coalesce-zero-vs-equals-zero-null",
+  "family": "filter",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE COALESCE(discount, 0) = 0",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE discount = 0",
+  "schema": {"shop.orders":{"order_id":"INT64","discount":"INT64"}},
+  "witness": {
+    "tables": {"shop.orders":[{"order_id":1,"discount":null},{"order_id":2,"discount":null}]},
+    "left_bag": [[1],[2]],
+    "right_bag": []
+  },
+  "tags": ["all_null_column"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "COALESCE default versus NULL comparison"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "When the whole discount column is NULL the first filter keeps every row and the second keeps none."
+}

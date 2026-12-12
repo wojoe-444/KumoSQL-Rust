@@ -6,6 +6,7 @@
 
 use crate::ast::*;
 use crate::error::{Result, SqlError};
+use crate::source_map::{Hint, ItemRec, Recorder};
 use crate::token::{is_reserved_keyword, tokenize, Punct, Span, Token, TokenKind};
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +164,8 @@ pub struct Parser<'a> {
     /// Spark/Calcite constructs BigQuery lacks are accepted and desugared (see
     /// [`parse_query_extended`]).
     extended: bool,
+    /// Present only for the `*_recorded` entry points; each hook is one `Option` check.
+    recorder: Option<Box<Recorder>>,
 }
 
 impl<'a> Parser<'a> {
@@ -177,7 +180,54 @@ impl<'a> Parser<'a> {
             touched: 0,
             splits: Vec::new(),
             extended: false,
+            recorder: None,
         }
+    }
+
+    /// Record the source span of every expression and select item (see [`crate::source_map`]).
+    pub(crate) fn with_recorder(mut self) -> Self {
+        self.recorder = Some(Box::default());
+        self
+    }
+
+    pub(crate) fn take_recorder(&mut self) -> Recorder {
+        self.recorder.take().map(|r| *r).unwrap_or_default()
+    }
+
+    /// Record `expr`, which was read from token `start` up to the current position.
+    fn note_expr(&mut self, start: usize, expr: &Expr) {
+        self.note_built(start, expr, None);
+    }
+
+    /// [`note_expr`](Self::note_expr) for an expression just built from the one before it,
+    /// whose record was `left` (see [`Recorder::last_hint`]).
+    fn note_built(&mut self, start: usize, expr: &Expr, left: Option<Hint>) {
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            if self.pos > start {
+                let span = Span::new(
+                    self.tokens[start].span.start,
+                    self.tokens[self.pos - 1].span.end,
+                );
+                recorder.push_expr(span, expr, left);
+            }
+        }
+    }
+
+    /// Forget the last recorded expression (a dotted path absorbs the name before it).
+    fn unnote_last_expr(&mut self) {
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            recorder.pop_expr();
+        }
+    }
+
+    fn item_record(&self, start: usize, item: &SelectItem) -> ItemRec {
+        let last = self.tokens[self.pos - 1].span;
+        let alias = matches!(item, SelectItem::Expr { alias: Some(_), .. }).then_some(last);
+        ItemRec::new(
+            Span::new(self.tokens[start].span.start, last.end),
+            alias,
+            item,
+        )
     }
 
     /// Accept the Spark/Calcite constructs listed at [`parse_query_extended`].
@@ -351,6 +401,7 @@ impl<'a> Parser<'a> {
         let depth = self.depth;
         let touched = std::mem::replace(&mut self.touched, start);
         let splits = self.splits.len();
+        let recorded = self.recorder.as_deref().map(Recorder::mark);
         let result = f(self);
         let reached = self.touched;
         self.touched = touched.max(reached);
@@ -365,6 +416,9 @@ impl<'a> Parser<'a> {
                     if let Some((index, token)) = self.splits.pop() {
                         self.tokens[index] = token;
                     }
+                }
+                if let (Some(recorder), Some(mark)) = (self.recorder.as_deref_mut(), recorded) {
+                    recorder.rewind(mark);
                 }
                 self.pos = start;
                 self.depth = depth;
@@ -1643,6 +1697,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_set_target(&mut self) -> Result<Expr> {
+        let start = self.pos;
+        let target = self.parse_set_target_path()?;
+        // the tree visits the targets like any expression, so they need their own records or an
+        // equal value (`SET x = x`) would be paired with the wrong one
+        self.note_expr(start, &target);
+        Ok(target)
+    }
+
+    fn parse_set_target_path(&mut self) -> Result<Expr> {
         if let Some(TokenKind::SystemVariable(name)) = self.peek().map(|t| t.kind.clone()) {
             self.pos += 1;
             return Ok(Expr::Parameter(Parameter::System(name)));
@@ -2013,6 +2076,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_select(&mut self) -> Result<Select> {
+        let select_start = self.pos;
         self.expect_keyword("SELECT")?;
         let distinct = if self.parse_keyword("DISTINCT") {
             true
@@ -2022,6 +2086,11 @@ impl<'a> Parser<'a> {
         };
         let select_as = self.parse_select_as();
         let projection = self.parse_select_items()?;
+        // taken now: a subquery further on would overwrite the pending list
+        let item_records = self
+            .recorder
+            .as_deref_mut()
+            .map(|r| std::mem::take(&mut r.pending_items));
         let mut select = Select::new(projection);
         select.distinct = distinct;
         select.select_as = select_as;
@@ -2057,6 +2126,13 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+        }
+        if let (Some(items), Some(recorder)) = (item_records, self.recorder.as_deref_mut()) {
+            let span = Span::new(
+                self.tokens[select_start].span.start,
+                self.tokens[self.pos - 1].span.end,
+            );
+            recorder.push_select(span, items);
         }
         Ok(select)
     }
@@ -2101,12 +2177,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_select_items(&mut self) -> Result<Vec<SelectItem>> {
-        let mut items = vec![self.parse_select_item()?];
-        while self.consume_punct(Punct::Comma) {
-            if self.at_select_list_end() {
-                break; // a trailing comma
+        let mut items = Vec::new();
+        let mut recorded = self.recorder.is_some().then(Vec::new);
+        loop {
+            let start = self.pos;
+            let item = self.parse_select_item()?;
+            if let Some(recorded) = recorded.as_mut() {
+                recorded.push(self.item_record(start, &item));
             }
-            items.push(self.parse_select_item()?);
+            items.push(item);
+            if !self.consume_punct(Punct::Comma) || self.at_select_list_end() {
+                break; // the end of the list, or a trailing comma
+            }
+        }
+        if let (Some(recorded), Some(recorder)) = (recorded, self.recorder.as_deref_mut()) {
+            recorder.pending_items = recorded;
         }
         Ok(items)
     }
@@ -2698,10 +2783,21 @@ impl<'a> Parser<'a> {
         self.expect_punct(Punct::LParen)?;
         let aggregates = self.parse_expr_with_alias_list()?;
         self.expect_keyword("FOR")?;
+        let column_start = self.tokens[self.pos].span.start;
+        let before_column = self.recorder.as_deref().map(Recorder::mark);
         let value_column = self.parse_subexpr(COMPARISON_PRECEDENCE)?;
+        let after_column = self.recorder.as_deref().map(Recorder::mark);
         self.expect_keyword("IN")?;
         self.expect_punct(Punct::LParen)?;
         let values = self.parse_expr_with_alias_list()?;
+        // The tree visits the `FOR` column after the `IN` values, though the source has it before
+        // them: sort its records as if they sat at the end of the values (the `)` that closes them).
+        if let (Some(recorder), Some(from), Some(to)) =
+            (self.recorder.as_deref_mut(), before_column, after_column)
+        {
+            let anchor = self.tokens[self.pos].span.start;
+            recorder.visit_later(from.0..to.0, column_start, anchor);
+        }
         self.expect_punct(Punct::RParen)?;
         self.expect_punct(Punct::RParen)?;
         Ok((aggregates, value_column, values))
@@ -2736,7 +2832,14 @@ impl<'a> Parser<'a> {
                 vec![self.parse_identifier()?]
             };
             let alias = if self.parse_keyword("AS") {
-                Some(self.parse_prefix()?)
+                // the tree never visits these keys, so a record of them would only be a
+                // stray that a later expression of the same text could be paired with
+                let recorded = self.recorder.as_deref().map(Recorder::mark);
+                let key = self.parse_prefix()?;
+                if let (Some(recorder), Some(mark)) = (self.recorder.as_deref_mut(), recorded) {
+                    recorder.rewind(mark);
+                }
+                Some(key)
             } else {
                 None
             };
@@ -3236,13 +3339,16 @@ impl<'a> Parser<'a> {
     fn parse_subexpr(&mut self, min_precedence: u8) -> Result<Expr> {
         self.enter()?;
         let result = (|| {
+            let start = self.pos;
             let mut left = self.parse_prefix()?;
             loop {
                 let precedence = self.infix_precedence();
                 if precedence == 0 || precedence <= min_precedence {
                     break;
                 }
+                let hint = self.recorder.as_deref().and_then(Recorder::last_hint);
                 left = self.parse_infix(left, precedence)?;
+                self.note_built(start, &left, hint);
             }
             Ok(left)
         })();
@@ -3481,7 +3587,9 @@ impl<'a> Parser<'a> {
 
     /// A primary expression with its postfix field accesses and subscripts.
     fn parse_prefix(&mut self) -> Result<Expr> {
+        let start = self.pos;
         let mut expr = self.parse_primary()?;
+        self.note_expr(start, &expr);
         loop {
             if self.peek_punct(Punct::LBracket) {
                 self.pos += 1;
@@ -3492,6 +3600,7 @@ impl<'a> Parser<'a> {
                     kind,
                     index: Box::new(index),
                 };
+                self.note_expr(start, &expr);
             } else if self.peek_punct(Punct::Dot)
                 && self.peek_nth(1).is_some_and(|t| {
                     matches!(
@@ -3503,8 +3612,12 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 let field = self.parse_path_part()?;
                 expr = match expr {
-                    Expr::Identifier(first) => Expr::CompoundIdentifier(vec![first, field]),
+                    Expr::Identifier(first) => {
+                        self.unnote_last_expr();
+                        Expr::CompoundIdentifier(vec![first, field])
+                    }
                     Expr::CompoundIdentifier(mut parts) => {
+                        self.unnote_last_expr();
                         parts.push(field);
                         Expr::CompoundIdentifier(parts)
                     }
@@ -3513,6 +3626,7 @@ impl<'a> Parser<'a> {
                         field,
                     },
                 };
+                self.note_expr(start, &expr);
             } else {
                 break;
             }
@@ -4036,6 +4150,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_function_arg(&mut self) -> Result<FunctionArg> {
+        let start = self.pos;
+        let arg = self.parse_function_arg_unrecorded()?;
+        // lambdas and named arguments are built here, not by `parse_expr`, so they are recorded here
+        if let FunctionArg::Expr(expr @ (Expr::Lambda { .. } | Expr::NamedArg { .. })) = &arg {
+            self.note_expr(start, expr);
+        }
+        Ok(arg)
+    }
+
+    fn parse_function_arg_unrecorded(&mut self) -> Result<FunctionArg> {
         if self.peek_punct(Punct::Star)
             && (self.peek_nth_punct(1, Punct::RParen) || self.peek_nth_punct(1, Punct::Comma))
         {
@@ -4296,4 +4420,30 @@ fn describe(token: &Token) -> String {
         TokenKind::Comment(_) => "a comment".to_string(),
         TokenKind::Whitespace => "whitespace".to_string(),
     }
+}
+
+/// [`parse_statement`] that also records source spans (see [`crate::source_map`]).
+pub(crate) fn parse_statement_recorded(sql: &str) -> Result<(Statement, Recorder)> {
+    let tokens = tokenize(sql)?;
+    let mut parser = Parser::new(sql, tokens).with_recorder();
+    let (mut statements, _) = parser.parse_statement_list()?;
+    let whole = Span::new(0, sql.len());
+    let statement = match statements.len() {
+        1 => statements.remove(0),
+        0 => return Err(SqlError::parse(sql, whole, "expected a statement")),
+        n => {
+            let message = format!("expected one statement, found {n}");
+            return Err(SqlError::parse(sql, whole, message));
+        }
+    };
+    Ok((statement, parser.take_recorder()))
+}
+
+/// [`parse_expr`] that also records source spans (see [`crate::source_map`]).
+pub(crate) fn parse_expr_recorded(sql: &str) -> Result<(Expr, Recorder)> {
+    let tokens = tokenize(sql)?;
+    let mut parser = Parser::new(sql, tokens).with_recorder();
+    let expr = parser.parse_expr()?;
+    parser.expect_end()?;
+    Ok((expr, parser.take_recorder()))
 }

@@ -1,0 +1,67 @@
+{
+  "format_version": 1,
+  "id": "fanout-upstream-model-grouped-dimension",
+  "family": "fanout",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "project",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN analytics.dim_customer AS d ON o.customer_id = d.customer_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64","amount":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"},
+    "analytics.dim_customer": {"customer_id":"INT64","region":"STRING"}
+  },
+  "project_models": {
+    "analytics.dim_customer": "SELECT customer_id, MIN(region) AS region FROM shop.customers GROUP BY customer_id"
+  },
+  "agreement_checks": [
+    {
+      "name": "duplicate and NULL customer keys, unmatched order",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":100},
+          {"order_id":2,"customer_id":10,"amount":50},
+          {"order_id":3,"customer_id":null,"amount":7},
+          {"order_id":4,"customer_id":99,"amount":1}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":10,"region":"US"},
+          {"customer_id":null,"region":"XX"}
+        ],
+        "analytics.dim_customer": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":null,"region":"XX"}
+        ]
+      },
+      "bag": [[158]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[[null]]}
+  ],
+  "below_mode_witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1,"customer_id":10,"amount":100}],
+      "shop.customers": [{"customer_id":10,"region":"EU"}],
+      "analytics.dim_customer": [
+        {"customer_id":10,"region":"EU"},
+        {"customer_id":10,"region":"US"}
+      ]
+    },
+    "left_bag": [[200]],
+    "right_bag": [[100]]
+  },
+  "tags": ["orders_fanout","project_model","empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "the same guarantee behind an upstream project model"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "analytics.dim_customer is a model defined by GROUP BY customer_id (project_models). With only the schema it is a plain table that may repeat customer_id (below_mode_witness, which is not the output of the model on its base table). Reading the model definition shows one row per customer_id, which gives the same guarantee as the CTE case."
+}

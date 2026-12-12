@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "id": "grouping-sum-vs-coalesce-sum-empty",
+  "family": "grouping",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT SUM(amount) AS total FROM shop.orders",
+  "right_sql": "SELECT COALESCE(SUM(amount), 0) AS total FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "witness": {"tables":{"shop.orders":[]},"left_bag":[[null]],"right_bag":[[0]]},
+  "agreement_checks": [
+    {
+      "name": "non-empty input without NULLs",
+      "tables": {"shop.orders":[{"order_id":1,"amount":5}]},
+      "bag": [[5]]
+    }
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "aggregate over an empty input"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A global SUM over no rows (or only NULLs) is NULL; COALESCE turns it into 0. The queries agree whenever some amount is non-NULL."
+}

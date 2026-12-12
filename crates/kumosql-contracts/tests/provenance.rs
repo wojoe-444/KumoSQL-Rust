@@ -461,7 +461,16 @@ fn a_prover_fact_from_a_claimed_enforcement_is_conditional_end_to_end() {
     }
     let join_removable = |set: &ContractSet, policy: SelectionPolicy| {
         let b = admit(set, policy);
-        let (schema, applied) = b.to_schema();
+        let (mut schema, applied) = b.to_schema();
+        schema.add_table(
+            "orders",
+            kumosql_prover::TableSchema::new(["id", "customer_id"])
+                .with_types([("customer_id", "INT64")]),
+        );
+        schema.add_table(
+            "customers",
+            kumosql_prover::TableSchema::new(["id", "name"]).with_types([("id", "INT64")]),
+        );
         let removable = proven(
             &schema,
             "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id",

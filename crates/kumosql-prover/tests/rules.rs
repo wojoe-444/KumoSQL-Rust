@@ -301,6 +301,66 @@ fn queries_that_read_no_data_are_compared_by_value() {
     ));
 }
 
+#[test]
+fn empty_and_null_closed_queries_require_matching_output_types() {
+    let incompatible = [
+        (
+            "SELECT 1 AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+        ),
+        ("SELECT 1 AS x WHERE FALSE", "SELECT TRUE AS x WHERE FALSE"),
+        ("SELECT 1 + NULL AS x", "SELECT (1 = NULL) AS x"),
+        (
+            "SELECT NULL AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+        ),
+        (
+            "SELECT * FROM (SELECT 1 AS x) WHERE FALSE",
+            "SELECT * FROM (SELECT 'hello' AS x) WHERE FALSE",
+        ),
+    ];
+    for (left, right) in incompatible {
+        for (a, b) in [(left, right), (right, left)] {
+            let r = prove_equivalent(a, b, &ProveOptions::default());
+            assert_ne!(
+                r.status,
+                EquivalenceStatus::Proven,
+                "incompatible closed-query output types must not be proven\n  {a}\n  {b}\n{r:#?}"
+            );
+        }
+    }
+    assert_ne!(
+        prove_equivalent(
+            "SELECT 1 AS x WHERE FALSE",
+            "SELECT 'hello' AS x WHERE FALSE",
+            &ProveOptions {
+                compare_names: false,
+                ..ProveOptions::default()
+            },
+        )
+        .status,
+        EquivalenceStatus::Proven
+    );
+
+    // Same-type empty closed queries remain provable.
+    assert!(proves(
+        "SELECT 1 AS x WHERE FALSE",
+        "SELECT 2 AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT 'a' AS x WHERE FALSE",
+        "SELECT 'b' AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2) WHERE x > 10",
+        "SELECT 1 AS x WHERE FALSE"
+    ));
+    assert!(proves(
+        "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT NULL) WHERE x > 10",
+        "SELECT 1 AS x WHERE FALSE"
+    ));
+}
+
 // ------------------------------------------------------------ set operations
 
 #[test]
@@ -676,4 +736,162 @@ fn leading_dollar_names_need_the_opt_in_syntax() {
         not_exists,
     );
     assert!(!r.proven(), "{r:#?}");
+}
+
+#[test]
+fn an_anti_join_never_drops_a_grouping_that_adds_rows_of_its_own() {
+    // ROLLUP, CUBE, grouping sets and `()` add a grand-total row whose key is NULL even when no
+    // row of `w` has a NULL key, so `ON d.k IS NULL` matches it and the left join removes every
+    // probe. Reading it as `NOT EXISTS (SELECT .. FROM w WHERE k IS NULL)` would keep them all.
+    let anti = |group: &str| {
+        format!(
+            "SELECT t.a FROM t LEFT JOIN (SELECT k, 1 AS m FROM w GROUP BY {group}) AS d ON d.k IS NULL WHERE d.m IS NULL"
+        )
+    };
+    for group in [
+        "ROLLUP(k)",
+        "CUBE(k)",
+        "GROUPING SETS ((k), ())",
+        "GROUPING SETS (())",
+        "k, ROLLUP(y)",
+        "()",
+    ] {
+        let sql = anti(group);
+        // an unsupported grouping is refused outright, which is as safe as not converting
+        let schema = schema();
+        let converted = kumosql_sql::parse_query(&sql).ok().and_then(|q| {
+            let opts = canonical::CanonOptions {
+                schema: Some(&schema),
+                compare_names: false,
+                ..Default::default()
+            };
+            canonical::canonicalize_query(&q, &opts).ok()
+        });
+        assert!(
+            converted.is_none_or(|c| !c.steps.iter().any(|s| s == AS_EXISTS)),
+            "{sql}"
+        );
+        assert!(
+            !proves(
+                &sql,
+                "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE k IS NULL)"
+            ),
+            "{sql}"
+        );
+    }
+    // positive controls: ordinary non-empty grouping still reads as an anti join, including over
+    // an empty input and an expression key
+    let ordinary = |derived: &str, on: &str, test: &str| {
+        format!("SELECT t.a FROM t LEFT JOIN ({derived}) AS d ON {on} WHERE {test}")
+    };
+    assert!(fired(
+        &ordinary(
+            "SELECT k, 1 AS m FROM w GROUP BY k",
+            "d.k IS NULL",
+            "d.m IS NULL"
+        ),
+        AS_EXISTS
+    ));
+    assert!(proves(
+        &ordinary(
+            "SELECT k, 1 AS m FROM w GROUP BY k",
+            "d.k IS NULL",
+            "d.m IS NULL"
+        ),
+        "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE k IS NULL)",
+    ));
+    assert!(proves(
+        &ordinary(
+            "SELECT k, 1 AS m FROM w WHERE FALSE GROUP BY k",
+            "t.a = d.k",
+            "d.m IS NULL"
+        ),
+        "SELECT t.a FROM t",
+    ));
+    assert!(proves(
+        &ordinary(
+            "SELECT k, y FROM w GROUP BY k, y",
+            "t.a = d.k",
+            "d.k IS NULL"
+        ),
+        "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)",
+    ));
+}
+
+// ------------------------------------------------ binding identity in the legacy canonicalizer
+
+fn ordered_options() -> ProveOptions {
+    let mut o = ProveOptions::default()
+        .with_schema(ProverSchema::new().with_table("s", TableSchema::new(["a", "b", "c"])));
+    o.ignore_row_order = false;
+    o
+}
+
+fn proves_ordered(a: &str, b: &str) -> bool {
+    prove_equivalent(a, b, &ordered_options()).proven()
+}
+
+#[test]
+fn reordered_or_merged_positional_parameters_are_not_proven_equal() {
+    // `b = ? AND a = ?` binds (v1, v2) as b = v1, a = v2; the sorted form binds the opposite
+    assert!(!proves(
+        "SELECT a FROM t WHERE b = ? AND a = ?",
+        "SELECT a FROM t WHERE a = ? AND b = ?"
+    ));
+    // one `?` is read twice by the right side, two values are read by the left
+    assert!(!proves(
+        "SELECT a FROM t WHERE a = ? AND a = ?",
+        "SELECT a FROM t WHERE a = ?"
+    ));
+    assert!(!proves(
+        "SELECT a FROM t WHERE a IN (?, ?)",
+        "SELECT a FROM t WHERE a = ?"
+    ));
+}
+
+#[test]
+fn a_single_positional_parameter_and_named_parameters_still_prove() {
+    assert!(proves(
+        "SELECT a FROM t WHERE b = ? AND a = 1",
+        "SELECT a FROM t WHERE 1 = a AND b = ?"
+    ));
+    assert!(proves(
+        "SELECT a FROM t WHERE b = @q AND a = @p",
+        "SELECT a FROM t WHERE a = @p AND b = @q"
+    ));
+    assert!(!proves(
+        "SELECT a FROM t WHERE a = @p AND b = @q",
+        "SELECT a FROM t WHERE a = @q AND b = @p"
+    ));
+}
+
+#[test]
+fn an_ordinal_after_a_star_is_not_read_as_the_select_item() {
+    // `SELECT *, c ... ORDER BY 2` sorts by the star's second column, b, not by c
+    assert!(!proves_ordered(
+        "SELECT *, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT *, c FROM s ORDER BY c LIMIT 1"
+    ));
+    assert!(!proves_ordered(
+        "SELECT *, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT *, c FROM s ORDER BY b LIMIT 1"
+    ));
+    // controls: an ordinal before any star, an explicit list, and a name after a star
+    assert!(proves_ordered(
+        "SELECT c, * FROM s ORDER BY 1 LIMIT 1",
+        "SELECT c, * FROM s ORDER BY c LIMIT 1"
+    ));
+    assert!(proves_ordered(
+        "SELECT a, b, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT a, b, c FROM s ORDER BY b LIMIT 1"
+    ));
+    assert!(proves_ordered(
+        "SELECT *, c FROM s ORDER BY c LIMIT 1",
+        "SELECT *, c FROM s ORDER BY s.c LIMIT 1"
+    ));
+    // a declared star keeps its known expansion
+    assert!(proves_ordered(
+        "SELECT * FROM s ORDER BY b LIMIT 1",
+        "SELECT a, b, c FROM s ORDER BY b LIMIT 1"
+    ));
 }

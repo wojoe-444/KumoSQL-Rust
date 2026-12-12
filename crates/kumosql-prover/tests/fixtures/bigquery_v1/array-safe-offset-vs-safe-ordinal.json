@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "id": "array-safe-offset-vs-safe-ordinal",
+  "family": "array",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id, tags[SAFE_OFFSET(0)] AS first_tag FROM shop.orders",
+  "right_sql": "SELECT order_id, tags[SAFE_ORDINAL(1)] AS first_tag FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
+  "agreement_checks": [
+    {
+      "name": "filled and empty arrays",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"tags":["a","b"]},
+          {"order_id":2,"tags":[]}
+        ]
+      },
+      "bag": [[1,"a"],[2,null]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "zero-based and one-based array access"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "OFFSET(n) and ORDINAL(n + 1) address the same element; the SAFE_ forms return NULL instead of failing on an empty array. A stored array is never NULL."
+}

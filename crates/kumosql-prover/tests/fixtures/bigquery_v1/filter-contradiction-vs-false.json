@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "filter-contradiction-vs-false",
+  "family": "filter",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE amount > 5 AND amount < 3",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE 1 = 0",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "values on both sides of the bounds and a NULL",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"amount":4},
+          {"order_id":2,"amount":10},
+          {"order_id":3,"amount":null},
+          {"order_id":4,"amount":1}
+        ]
+      },
+      "bag": []
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "unsatisfiable predicate"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "No value is both above 5 and below 3, and a NULL amount makes the conjunct unknown, so no row can pass."
+}

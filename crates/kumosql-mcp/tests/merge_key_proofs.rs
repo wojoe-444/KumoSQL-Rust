@@ -371,6 +371,34 @@ fn compiled(table_type: &str, merge_key: Option<&str>, generated: bool) -> Pipel
 }
 
 #[test]
+fn generated_keys_require_a_live_action_and_parent_even_without_sqlx_text() {
+    use kumosql_pipeline::DisabledState;
+    for state in [DisabledState::Disabled, DisabledState::Unknown] {
+        for parent in [true, false] {
+            let mut p = compiled("table", None, true);
+            if parent {
+                p.models
+                    .get_mut("p.d.orders")
+                    .unwrap()
+                    .assertion_scope
+                    .model_disabled = state;
+            } else {
+                p.models
+                    .get_mut("p.d.d_orders_assertions_uniqueKey_0")
+                    .unwrap()
+                    .standalone_assertion
+                    .as_mut()
+                    .unwrap()
+                    .disabled = state;
+            }
+            p.invalidate();
+            assert!(!ask(&p, "orders", None).proven);
+            assert!(!equivalent(&compare(&p, "orders", None)));
+        }
+    }
+}
+
+#[test]
 fn a_compiled_graph_keeps_the_generated_assertion_and_drops_a_merge_key() {
     // a generated assertion on a table is a real one (the compiled table keeps no assertions block)
     let generated = compiled("table", None, true);
@@ -680,9 +708,7 @@ fn an_unconditional_enforced_contract_adds_no_assumption() {
 }
 
 #[test]
-fn a_derived_contract_fact_is_never_presented_as_established() {
-    // enforced premises, and a conclusion drawn from them by a rule nobody validates: the
-    // admission of the premises does not make the rule sound, so both entry points say so
+fn an_unrelated_enforced_premise_cannot_authorize_a_join_rewrite() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
     let premise = g
@@ -693,10 +719,52 @@ fn a_derived_contract_fact_is_never_presented_as_established() {
         e.attach(id, Evidence::warehouse_enforced("warehouse"))
             .unwrap();
     }
-    g.derive(not_null(), "an_arbitrary_rule", [premise])
+    let goal = g
+        .derive(not_null(), "an_arbitrary_rule", [premise])
         .unwrap();
     let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_000));
     let b = Arc::new(ProverBridge::build(&g, &e, SelectionPolicy::strict(), &ctx));
+    assert!(!b.admission().admitted().contains(&goal));
+    let p = orders_pipeline();
+    let options = ProveModelsOptions {
+        contracts: Some(b.clone()),
+        ..Default::default()
+    };
+    let result = prove_models(&p, "p.d.a", "p.d.b", &options).unwrap();
+    assert!(!result.proven(), "{result:?}");
+    let body = common::ask(
+        &project_of(&p, Some(b)),
+        "compare_queries",
+        json!({"left": LEFT, "right": INNER}),
+    );
+    assert!(!equivalent(&body), "{body}");
+}
+
+#[test]
+fn a_derived_contract_fact_is_never_presented_as_established() {
+    use kumosql_facts::{col, Predicate};
+    // Admission checks conjunction elimination. The consumers must still name the derivation.
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let premise = g
+        .assume(
+            Fact::row_predicate(
+                "orders",
+                Predicate::is_not_null(col("id")).and(Predicate::is_not_null(col("customer_id"))),
+            )
+            .build()
+            .unwrap(),
+        )
+        .unwrap();
+    let fk = g.assume(inclusion()).unwrap();
+    for id in [premise.clone(), fk] {
+        e.attach(id, Evidence::warehouse_enforced("warehouse"))
+            .unwrap();
+    }
+    let goal = g.derive(not_null(), "extract", [premise]).unwrap();
+    let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_000));
+    let b = Arc::new(ProverBridge::build(&g, &e, SelectionPolicy::strict(), &ctx));
+    assert!(b.admission().admitted().contains(&goal));
     let (assumptions, body) = through_both(&b);
     assert!(
         assumptions

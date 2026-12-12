@@ -36,6 +36,8 @@ A filter slot (`WHERE`, `ON`, `HAVING`, `QUALIFY`) is proven to keep the same ro
 
 ## Exactness rules
 
+String enum proofs recognize distinct nonempty words made of lowercase ASCII letters. Those labels stay distinct under binary and case-insensitive equality. The prover infers no ordering from the labels and leaves mixed-case or computed lists subject to the usual comparison checks.
+
 * **TRUE versus UNKNOWN.** The default reading is that the predicate is `TRUE`, which also implies it is not `NULL`. A condition from a SQL `CHECK` or a Dataform `rowConditions` assertion passes `UNKNOWN`: declare it `unknown_permitted` and the prover learns only "not `FALSE`". `RowCondition::check_sql(table)` returns the zero-row query that matches the reading (`IS NOT TRUE` or `IS FALSE`), so the declaration can be checked against the warehouse.
 * **Scope.** A condition is the implication `scope => predicate` over one row. It is used for the rows a proof can show are in scope, never as an unconditional fact: a condition about `status = 'paid'` says nothing about an open order or about a row whose status is unconstrained, and nothing about another table.
 * **Outer joins.** A table an outer join may null-extend can show a row with every column `NULL`, which satisfies no condition. For such an alias the condition is read only where a column the table declares `NOT NULL` is not `NULL`. With no such column the condition is not applied and the proof's `diagnostics` say why.

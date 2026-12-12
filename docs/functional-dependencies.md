@@ -48,6 +48,8 @@ When the schema carries FDs, `prove_equivalent_smt` normalizes both sides throug
 
 ### Tie determinism
 
+For a nested `LIMIT`, ordering by all projected names alone is insufficient. A key or a dependency must justify the selection because an outer query may observe which tied row was chosen.
+
 `check_tie_determinism_with(sql, &TieFacts)` closes `PARTITION BY` and `ORDER BY` columns under the FDs (and keys, from the same schema).
 
 * A window is deterministic if some unique key is in the closure, **or** every column the query reads is in the closure so tied rows are interchangeable. Independent positional windows can pair tied rows differently, so the second case requires a single positional window. It applies only when some read column needs a rule (a query that reads only the ordering columns is still reported, as before), not to aggregated selects, `SELECT *`, subqueries or projections with per-row volatile calls.

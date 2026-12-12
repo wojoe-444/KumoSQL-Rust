@@ -695,6 +695,68 @@ fn value_types(e: &Expr, facts: &PredicateFacts) -> Option<std::collections::BTr
     Some(out)
 }
 
+// Prove a fallback unreachable without distributing comparisons over untyped
+// COALESCE or changing the common type of a CASE.
+fn redundant_fallback(a: &Expr, b: &Expr, facts: &PredicateFacts) -> bool {
+    let (value, column, guard) = match (a.unnested(), b.unnested()) {
+        (
+            Expr::Case {
+                operand: None,
+                branches,
+                else_result,
+            },
+            other,
+        ) if branches.len() == 1 => {
+            let arm = &branches[0];
+            if matches!(other, Expr::Literal(Literal::Float(_)))
+                && matches!(arm.result, Expr::Literal(Literal::Float(_)))
+                && else_result.as_deref() == Some(other)
+            {
+                return never_true(&arm.condition, facts).holds();
+            }
+            let column = match other {
+                Expr::Case {
+                    operand: None,
+                    branches: rhs,
+                    else_result: fallback,
+                } if rhs.len() == 1
+                    && rhs[0].condition == arm.condition
+                    && fallback.is_none()
+                    && else_result.is_none() =>
+                {
+                    &rhs[0].result
+                }
+                _ if else_result.as_deref() == Some(other) => other,
+                _ => return false,
+            };
+            (arm.result.unnested(), column, Some(&arm.condition))
+        }
+        (value, column) => (value, column, None),
+    };
+    let Expr::Function(f) = value else {
+        return false;
+    };
+    let [FunctionArg::Expr(first), FunctionArg::Expr(last)] = f.args.as_slice() else {
+        return false;
+    };
+    if !matches!(f.upper_name().as_str(), "COALESCE" | "IFNULL")
+        || !matches!(column, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+        || first != column
+        || !matches!(last, Expr::Literal(Literal::Int(_) | Literal::String(_)))
+    {
+        return false;
+    }
+    let null = Expr::IsNull {
+        expr: Box::new(column.clone()),
+        negated: false,
+    };
+    let selected = match guard {
+        Some(g) => Expr::binary(g.clone(), BinaryOperator::And, null),
+        None => null,
+    };
+    never_true(&selected, facts).holds()
+}
+
 fn attempt(a: &Expr, b: &Expr, is_filter: bool, facts: &PredicateFacts) -> Option<Vec<String>> {
     let mut notes = Vec::new();
     let a = normalize_division(a, facts, &mut notes).ok()?;
@@ -704,6 +766,11 @@ fn attempt(a: &Expr, b: &Expr, is_filter: bool, facts: &PredicateFacts) -> Optio
     }
     if !is_filter && value_types(&a, facts)? != value_types(&b, facts)? {
         return None;
+    }
+    if !is_filter
+        && (a == b || redundant_fallback(&a, &b, facts) || redundant_fallback(&b, &a, facts))
+    {
+        return Some(notes);
     }
     let decision = if is_filter {
         filter_equivalent(&a, &b, facts)
@@ -940,6 +1007,15 @@ mod tests {
         let mut where_false = axiom("w", None, "FALSE", false);
         where_false.label = None;
         assert!(!vacuous(&[low, where_false]));
+    }
+
+    #[test]
+    fn enum_proofs_do_not_infer_collation_or_ordering() {
+        let facts = facts_with(vec![axiom("enum", None, "t.s IN ('open', 'paid')", false)]);
+        for condition in ["t.s = 'OPEN'", "t.s < 'a'", "t.s IN ('OPEN', 'PAID')"] {
+            assert!(prove_pair(&p(condition), &p("FALSE"), true, &facts).is_none());
+        }
+        assert!(prove_pair(&p("t.s = 'void'"), &p("FALSE"), true, &facts).is_some());
     }
 
     #[test]

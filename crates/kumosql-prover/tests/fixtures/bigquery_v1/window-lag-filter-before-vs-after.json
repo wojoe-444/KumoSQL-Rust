@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "window-lag-filter-before-vs-after",
+  "family": "window",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id, prev FROM (SELECT order_id, status, LAG(amount) OVER (ORDER BY order_id) AS prev FROM shop.orders) WHERE status = 'paid'",
+  "right_sql": "SELECT order_id, LAG(amount) OVER (ORDER BY order_id) AS prev FROM shop.orders WHERE status = 'paid'",
+  "schema": {"shop.orders":{"order_id":"INT64","status":"STRING","amount":"INT64"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"status":"open","amount":5},
+        {"order_id":2,"status":"paid","amount":7},
+        {"order_id":3,"status":"paid","amount":9}
+      ]
+    },
+    "left_bag": [[2,5],[3,7]],
+    "right_bag": [[2,null],[3,7]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "filter before or after a window function"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "WHERE runs before window functions. The right query never sees the 'open' order, so order 2 has no previous row."
+}

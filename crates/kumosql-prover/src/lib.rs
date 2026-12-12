@@ -37,6 +37,7 @@
 
 pub mod canonical;
 mod closed;
+pub mod comparison;
 pub mod containment;
 pub mod deadline;
 pub mod difference_surface;
@@ -47,6 +48,8 @@ pub mod fd;
 pub mod fd_rewrite;
 pub mod lift_subqueries;
 pub mod logic;
+#[allow(dead_code)] // Shadow lowering has no production consumers yet.
+mod plan;
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
@@ -76,6 +79,7 @@ pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTIO
 pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
+pub use plan::certificate;
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};

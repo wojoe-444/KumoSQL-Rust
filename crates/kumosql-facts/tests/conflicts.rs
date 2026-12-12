@@ -180,12 +180,18 @@ fn conclusions_are_withheld_from_conflicting_premises() {
     let lo = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::gt(col("amount"), lit(10))),
+        rp(
+            "orders",
+            Predicate::gt(col("amount"), lit(10)).and(Predicate::is_not_null(col("x"))),
+        ),
     );
     let hi = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::lt(col("amount"), lit(5))),
+        rp(
+            "orders",
+            Predicate::lt(col("amount"), lit(5)).and(Predicate::is_not_null(col("y"))),
+        ),
     );
     let side = enforced(
         &mut g,
@@ -194,21 +200,24 @@ fn conclusions_are_withheld_from_conflicting_premises() {
     );
     let from_both = g
         .derive(
-            Fact::not_null("orders", "x").build().unwrap(),
+            rp(
+                "orders",
+                Predicate::is_not_null(col("x")).and(Predicate::is_not_null(col("y"))),
+            ),
             "uses_both",
             [lo.clone(), hi.clone()],
         )
         .unwrap();
     let from_one = g
         .derive(
-            Fact::not_null("orders", "y").build().unwrap(),
+            Fact::not_null("orders", "x").build().unwrap(),
             "uses_lo",
             [lo.clone()],
         )
         .unwrap();
     let unrelated = g
         .derive(
-            Fact::not_null("orders", "z").build().unwrap(),
+            rp("orders", Predicate::is_not_null(col("order_id"))),
             "uses_side",
             [side.clone()],
         )
@@ -251,9 +260,12 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
     let lo = enforced(
         &mut g,
         &mut e,
-        rp("orders", Predicate::gt(col("amount"), lit(10))),
+        rp(
+            "orders",
+            Predicate::gt(col("amount"), lit(10)).and(Predicate::is_not_null(col("order_id"))),
+        ),
     );
-    let hi = enforced(
+    enforced(
         &mut g,
         &mut e,
         rp("orders", Predicate::lt(col("amount"), lit(5))),
@@ -263,8 +275,8 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
         &mut e,
         Fact::not_null("orders", "order_id").build().unwrap(),
     );
-    let goal = Fact::not_null("orders", "goal").build().unwrap();
-    let id = g.derive(goal.clone(), "tainted", [lo, hi]).unwrap();
+    let goal = rp("orders", Predicate::is_not_null(col("order_id")));
+    let id = g.derive(goal.clone(), "tainted", [lo]).unwrap();
     g.derive(goal, "clean", [safe]).unwrap();
     let ctx = AdmissionContext::new().with_nonempty(orders());
     let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
@@ -272,7 +284,7 @@ fn a_conclusion_with_an_untouched_alternative_is_not_withheld() {
 }
 
 #[test]
-fn a_derived_conclusion_that_contradicts_a_premise_is_withheld_without_its_premises() {
+fn a_forged_contradiction_cannot_poison_a_valid_premise() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();
     let big = enforced(
@@ -289,8 +301,8 @@ fn a_derived_conclusion_that_contradicts_a_premise_is_withheld_without_its_premi
         .unwrap();
     let ctx = AdmissionContext::new().with_nonempty(orders());
     let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
-    assert_eq!(r.decision(&small).unwrap().status, Status::Withheld);
-    assert_eq!(r.decision(&big).unwrap().status, Status::Withheld);
+    assert_eq!(r.decision(&small).unwrap().status, Status::Excluded);
+    assert_eq!(r.decision(&big).unwrap().status, Status::Admitted);
 }
 
 #[test]
@@ -307,7 +319,7 @@ fn vacuity_is_an_inherited_assumption_not_a_withholding() {
     );
     let derived = g
         .derive(
-            Fact::not_null("orders", "x").build().unwrap(),
+            rp("orders", Predicate::gt(col("amount"), lit(5))),
             "rule",
             [impossible.clone()],
         )
@@ -360,4 +372,85 @@ fn an_observed_nonempty_population_turns_a_vacuity_into_a_conflict() {
         r.consistency.conflicts[0].kind,
         ConflictKind::ImpossibleConstraint
     );
+}
+
+#[test]
+fn joint_budget_withholds_only_the_connected_claims() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let safe = enforced(
+        &mut g,
+        &mut e,
+        rp("orders", Predicate::is_null(col("side"))),
+    );
+    let mut claims = Vec::new();
+    for i in 0..9 {
+        let p = Predicate::is_null(col("x")).or(Predicate::eq(col("x"), lit(i)));
+        claims.push(enforced(&mut g, &mut e, rp("orders", p)));
+        if i < 7 {
+            continue;
+        }
+        let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+        assert!(r.authorizes(&safe));
+        assert!(r.consistency.conflicts.is_empty() && r.consistency.vacuities.is_empty());
+        for id in &claims {
+            assert_eq!(r.authorizes(id), i == 7);
+            if i == 8 {
+                let d = r.decision(id).unwrap();
+                assert_eq!(d.status, Status::Withheld);
+                assert!(d
+                    .reasons
+                    .iter()
+                    .any(|r| r.code == ReasonCode::ConsistencyLimit));
+            }
+        }
+    }
+}
+
+#[test]
+fn permitted_unknown_does_not_close_a_joint_contradiction() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let a = enforced(&mut g, &mut e, rp("orders", Predicate::is_null(col("a"))));
+    let b = enforced(&mut g, &mut e, rp("orders", Predicate::is_null(col("b"))));
+    let p = Predicate::eq(col("a"), lit(1)).or(Predicate::eq(col("b"), lit(2)));
+    let weak = enforced(
+        &mut g,
+        &mut e,
+        Fact::row_predicate("orders", p.clone())
+            .unknown_permitted()
+            .build()
+            .unwrap(),
+    );
+    let ctx = AdmissionContext::new().with_nonempty(orders());
+    let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
+    for id in [&a, &b, &weak] {
+        assert!(r.authorizes(id));
+    }
+    let strong = enforced(&mut g, &mut e, rp("orders", p));
+    let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
+    for id in [&a, &b, &strong] {
+        assert!(!r.authorizes(id));
+    }
+    assert!(r.authorizes(&weak));
+}
+
+#[test]
+fn over_budget_filter_only_blocks_its_scope() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let filter = Predicate::any((0..257).map(|i| Predicate::eq(col("region"), lit(i))));
+    let f = Fact::not_null("orders", "x")
+        .filter(filter)
+        .build()
+        .unwrap();
+    let scoped = enforced(&mut g, &mut e, f);
+    let safe = enforced(
+        &mut g,
+        &mut e,
+        Fact::not_null("orders", "y").build().unwrap(),
+    );
+    let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+    assert!(r.authorizes(&safe));
+    assert_eq!(r.decision(&scoped).unwrap().status, Status::Withheld);
 }

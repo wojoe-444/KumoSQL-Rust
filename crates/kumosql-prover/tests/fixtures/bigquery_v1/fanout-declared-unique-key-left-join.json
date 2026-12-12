@@ -1,0 +1,59 @@
+{
+  "format_version": 1,
+  "id": "fanout-declared-unique-key-left-join",
+  "family": "fanout",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"equivalent"},
+  "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64","amount":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "contracts": [
+    {"kind":"unique_key","table":"shop.customers","columns":["customer_id"]}
+  ],
+  "agreement_checks": [
+    {
+      "name": "rows satisfying the key",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":100},
+          {"order_id":2,"customer_id":11,"amount":50},
+          {"order_id":3,"customer_id":null,"amount":5}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":11,"region":"US"}
+        ]
+      },
+      "bag": [[155]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[[null]]}
+  ],
+  "below_mode_witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1,"customer_id":10,"amount":100}],
+      "shop.customers": [
+        {"customer_id":10,"region":"EU"},
+        {"customer_id":10,"region":"US"}
+      ]
+    },
+    "left_bag": [[200]],
+    "right_bag": [[100]]
+  },
+  "tags": ["orders_fanout","empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "LEFT JOIN removal justified only by a declared key"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "shop.customers is a plain table: nothing in the SQL or schema says customer_id is unique. Only the declared key (contracts mode) justifies removing the join. A declared constraint must never be reported as a SQL-only proof."
+}

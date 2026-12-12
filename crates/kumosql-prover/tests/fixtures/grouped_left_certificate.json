@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "before_sha256": "8b9b721c10bd1f0cc3f877fc4e20fdb8a215e9bbc53e26e4c3ab47886828c5dd",
+  "after_sha256": "43db986add7f7c99821930aa3c5e898956436f752a875dd3e65f7ea8f67e3f38",
+  "schema_sha256": "d747687e5e8ce192b4207eb9f64826a4963bf29b835f88c275ec481a57fd845d",
+  "compare_names": true,
+  "ignore_row_order": true,
+  "steps": [
+    {
+      "rule": {"GroupedInt64Unique": {"right_column": 0}},
+      "version": 1,
+      "premises": ["Before", "Schema"]
+    },
+    {
+      "rule": {"AtMostOneMatch": {"left_column": 1}},
+      "version": 1,
+      "premises": ["Before", "Schema", {"Derived": 0}]
+    },
+    {
+      "rule": "RemoveUnusedLeftJoin",
+      "version": 1,
+      "premises": ["Before", "After", "Schema", "Comparison", {"Derived": 1}]
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "join-left-to-inner-drops-unmatched",
+  "family": "join",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT o.order_id FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT o.order_id FROM shop.orders AS o INNER JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":10},
+        {"order_id":2,"customer_id":99}
+      ],
+      "shop.customers": [{"customer_id":10,"region":"EU"}]
+    },
+    "left_bag": [[1],[2]],
+    "right_bag": [[1]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "outer join versus inner join"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Order 2 has no customer. The LEFT JOIN keeps it, the INNER JOIN drops it."
+}

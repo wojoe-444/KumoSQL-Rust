@@ -15,6 +15,7 @@ repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.2.1" }
 kumosql-assets = { path = "crates/kumosql-assets", version = "0.2.1" }
 kumosql-bq = { path = "crates/kumosql-bq", version = "0.2.1", default-features = false }
+kumosql-checks = { path = "crates/kumosql-checks", version = "0.2.1" }
 kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.2.1" }
 kumosql-core = { path = "crates/kumosql-core", version = "0.2.1" }
 kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.2.1" }

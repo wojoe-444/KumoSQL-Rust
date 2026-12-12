@@ -11,12 +11,19 @@
 //!   `WHERE NOT EXISTS (SELECT 1 FROM d WHERE on)`, and no multiplicity is involved: the matched
 //!   rows are all filtered out.
 //!
-//! In both rules nothing else may read `d`. A `GROUP BY` or `DISTINCT` without aggregates in the
-//! derived table does not change whether a matching row exists, so it is dropped inside the
-//! `EXISTS` and the derived table can merge into the subquery.
+//! In both rules nothing else may read `d`. Dropping duplicate elimination inside `EXISTS`
+//! also requires that every representative of a group give the same match decision.
 
 use super::union_rules::columns_read;
 use super::*;
+use crate::comparison::{compare, Domain, Relation};
+
+#[derive(Clone, Copy)]
+pub(super) enum JoinNeed {
+    Coverage,
+    Multiplicity,
+    Both,
+}
 
 /// `d.column` as the lower-case column name.
 fn d_column(e: &Expr, d: &str) -> Option<String> {
@@ -49,6 +56,20 @@ fn plain_select(q: &Query) -> Option<&Select> {
         return None;
     };
     (s.select_as.is_none() && s.qualify.is_none() && s.window.is_empty()).then_some(&**s)
+}
+
+/// A `GROUP BY` that is not a plain list of grouping expressions (`ROLLUP`, `CUBE`, `GROUPING SETS`,
+/// `()`, `ALL`): it can add grand-total rows with NULL keys that no input row produces, or a row
+/// from an empty input, so a derived table with one is not read as a match test.
+fn has_special_grouping(q: &Query) -> bool {
+    let SetExpr::Select(s) = &q.body else {
+        return false;
+    };
+    match &s.group_by {
+        None => false,
+        Some(GroupBy::Items(items)) => !items.iter().all(|i| matches!(i, GroupByItem::Expr(_))),
+        Some(GroupBy::All) => true,
+    }
 }
 
 fn column_expr<'a>(s: &'a Select, name: &str) -> Option<&'a Expr> {
@@ -99,26 +120,20 @@ fn unique_on(q: &Query, compared: &HashSet<String>) -> bool {
     }
 }
 
-/// `q` where only the existence of a row matters: an aggregate-free `GROUP BY` or `DISTINCT` goes.
-fn existence_only(q: &Query) -> Query {
-    let mut out = q.clone();
-    if let Some(s) = plain_select(q) {
-        let aggregate_free = s.having.is_none()
-            && s.projection.iter().all(|i| match i {
-                SelectItem::Expr { expr, .. } => {
-                    !contains_aggregate(expr) && !contains_window(expr)
-                }
-                _ => false,
-            });
-        let grouped = matches!(&s.group_by, Some(GroupBy::Items(items)) if !items.is_empty());
-        if aggregate_free && (grouped || s.distinct) {
-            if let SetExpr::Select(o) = &mut out.body {
-                o.group_by = None;
-                o.distinct = false;
-            }
-        }
-    }
-    out
+/// Structural preconditions only. Matching must also be invariant within each group.
+fn can_drop_grouping(s: &Select) -> bool {
+    let aggregate_free = s.having.is_none()
+        && s.projection.iter().all(|i| match i {
+            SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
+            _ => false,
+        });
+    // Only a plain list of grouping expressions can go. ROLLUP, CUBE, GROUPING SETS and `()`
+    // add grand-total rows (NULL keys) that no input row produces, and `()` makes a row out
+    // of an empty input, so dropping them would change which rows the derived table has.
+    let grouped = matches!(&s.group_by, Some(GroupBy::Items(items))
+            if !items.is_empty() && items.iter().all(|i| matches!(i, GroupByItem::Expr(_))));
+    let other_grouping = s.group_by.is_some() && !grouped;
+    aggregate_free && !other_grouping && (grouped || s.distinct)
 }
 
 /// A conversion found by [`Canon::semi_or_anti`].
@@ -133,20 +148,13 @@ struct Conversion {
 
 impl Canon<'_> {
     /// Read the joins described in the module documentation as `EXISTS` / `NOT EXISTS`.
-    pub(super) fn derived_joins_to_exists(
-        &mut self,
-        s: &mut Select,
-        order_by: &[OrderByExpr],
-    ) -> CResult<()> {
-        if !self.unresolved.is_empty() {
-            return Ok(());
-        }
+    pub(super) fn derived_joins_to_exists(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {
         loop {
             let found = (0..s.from.len())
                 .flat_map(|t| (0..s.from[t].joins.len()).map(move |j| (t, j)))
                 .find_map(|(t, j)| self.semi_or_anti(s, order_by, t, j));
             let Some(found) = found else {
-                return Ok(());
+                return;
             };
             s.from[found.table].joins.remove(found.join);
             let parts = s
@@ -161,8 +169,7 @@ impl Canon<'_> {
                 .map(|(_, e)| e)
                 .collect();
             kept.push(found.exists);
-            let all = and_all(kept).expect("a conjunct");
-            s.where_clause = Some(self.norm_expr(all)?);
+            s.where_clause = and_all(kept);
             for fact in found.assumptions {
                 self.assume(fact);
             }
@@ -198,7 +205,7 @@ impl Canon<'_> {
         else {
             return None;
         };
-        if j.natural {
+        if j.natural || has_special_grouping(subquery) {
             return None;
         }
         let d = alias.value.clone();
@@ -213,11 +220,13 @@ impl Canon<'_> {
         let negated = match j.kind {
             JoinKind::Inner => {
                 let inner = plain_select(subquery)?;
-                // Equality has to preserve distinct group keys. Coercing an INT64 key to
+                // Two TRUE matches must imply group equivalence. Coercing an INT64 key to
                 // FLOAT64, for example, can make two groups equal to the same probe value.
-                let compared: HashSet<String> = on_parts
+                // The entire ON moves into EXISTS. Even after covering the key, an
+                // unchecked residual can lose a coercion when its IF/CASE is folded.
+                let compared = on_parts
                     .iter()
-                    .filter_map(|p| match p.unnested() {
+                    .map(|p| match p.unnested() {
                         Expr::BinaryOp {
                             left,
                             op: BinaryOperator::Eq,
@@ -228,17 +237,16 @@ impl Canon<'_> {
                                 (None, Some(c)) if !reads_alias(left, &d) => (c, left),
                                 _ => return None,
                             };
-                            let (inner_name, inner_type) = self.join_key_type(column_expr(inner, &column)?)?;
-                            let (probe_name, probe_type) = self.join_key_type(probe)?;
-                            if inner_type != probe_type {
-                                return None;
-                            }
-                            assumptions.push(format!("{inner_name} and {probe_name} have the same {inner_type} type (declared)"));
+                            assumptions.push(self.join_comparison(
+                                column_expr(inner, &column)?,
+                                probe,
+                                JoinNeed::Multiplicity,
+                            )?);
                             Some(column)
                         }
                         _ => None,
                     })
-                    .collect();
+                    .collect::<Option<HashSet<_>>>()?;
                 if !unique_on(subquery, &compared) {
                     return None;
                 }
@@ -293,10 +301,25 @@ impl Canon<'_> {
         if !columns_read(&probe, order_by, &d)?.is_empty() {
             return None;
         }
+        // The semi join already checked every comparison. The anti join's
+        // NULL marker proves only that a matched row is filtered out.
+        let mut source = (**subquery).clone();
+        if let Some(s) = plain_select(subquery).filter(|s| can_drop_grouping(s)) {
+            let facts = if negated {
+                self.anti_group_facts(s, on, &d)
+            } else {
+                Some(Vec::new())
+            };
+            if let (Some(facts), SetExpr::Select(inner)) = (facts, &mut source.body) {
+                assumptions.extend(facts);
+                inner.group_by = None;
+                inner.distinct = false;
+            }
+        }
         let mut inner = Select::new(vec![SelectItem::expr(Expr::Literal(Literal::int(1)), None)]);
         inner.from = vec![TableWithJoins {
             relation: TableFactor::Derived {
-                subquery: Box::new(existence_only(subquery)),
+                subquery: Box::new(source),
                 alias: Some(alias.clone()),
                 sample: None,
             },
@@ -320,6 +343,97 @@ impl Canon<'_> {
         })
     }
 
+    /// Sufficient conditions for exposing all rows to the anti join's ON.
+    /// Check original projections before folding or inlining can hide a coercion.
+    fn anti_group_facts(&self, s: &Select, on: &Expr, d: &str) -> Option<Vec<String>> {
+        let mut facts = Vec::new();
+        for item in &s.projection {
+            let SelectItem::Expr {
+                expr,
+                alias: Some(name),
+            } = item
+            else {
+                return None;
+            };
+            if matches!(expr.unnested(), Expr::Literal(_)) {
+                continue;
+            }
+            if let Some(GroupBy::Items(items)) = &s.group_by {
+                if !items
+                    .iter()
+                    .any(|i| matches!(i, GroupByItem::Expr(g) if g == expr))
+                {
+                    return None;
+                }
+            }
+            let (column, ty) = self.join_key_type(expr)?;
+            let domain = Domain::from_base_type(&ty);
+            if ty == "STRING" {
+                // Direct STRING equality inherits the key's nonempty collation.
+                // With binary grouping the spellings are already identical.
+                // No residual may inspect the chosen spelling (e.g. LENGTH).
+                let Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } = on.unnested()
+                else {
+                    return None;
+                };
+                let probe =
+                    [(left, right), (right, left)]
+                        .into_iter()
+                        .find_map(|(key, probe)| {
+                            (d_column(key, d)? == name.value.to_lowercase()).then_some(probe)
+                        })?;
+                let (other, other_ty) = self.join_key_type(probe)?;
+                if other_ty != ty {
+                    return None;
+                }
+                facts.push(format!(
+                    "direct STRING equality between {column} and {other} (declared)"
+                ));
+            } else if domain != Domain::Float64
+                && compare(domain, domain, domain, Relation::Grouping)
+                    .reflects_identity
+                    .established()
+            {
+                facts.push(format!(
+                    "group column {column} has exact type {ty} (declared)"
+                ));
+            } else {
+                return None;
+            }
+        }
+        Some(facts)
+    }
+
+    /// Keep the #91 admission boundary. The legacy schema lacks resolved
+    /// comparison types for mixed operands and a collation for STRING.
+    pub(super) fn join_comparison(
+        &self,
+        key: &Expr,
+        probe: &Expr,
+        need: JoinNeed,
+    ) -> Option<String> {
+        let (k, kt) = self.join_key_type(key)?;
+        let (p, pt) = self.join_key_type(probe)?;
+        let key_domain = Domain::from_base_type(&kt);
+        let probe_domain = Domain::from_base_type(&pt);
+        if key_domain != probe_domain || matches!(key_domain, Domain::Unknown | Domain::Float64) {
+            return None;
+        }
+        let g = compare(key_domain, probe_domain, key_domain, Relation::SqlEquality);
+        let admitted = match need {
+            JoinNeed::Coverage => g.coverage_compatible.established(),
+            JoinNeed::Multiplicity => g.at_most_one_group.established(),
+            JoinNeed::Both => {
+                g.coverage_compatible.established() && g.at_most_one_group.established()
+            }
+        };
+        admitted.then(|| format!("join columns {k} and {p} have the same {kt} type (declared)"))
+    }
+
     fn join_key_type(&self, expr: &Expr) -> Option<(String, String)> {
         let Expr::CompoundIdentifier(parts) = expr.unnested() else {
             return None;
@@ -330,17 +444,6 @@ impl Canon<'_> {
         let (table_name, table) = self.table_of(&alias.value)?;
         let name = column.value.to_lowercase();
         let kind = table.base_type_of(&name)?;
-        matches!(
-            kind.as_str(),
-            "INT64"
-                | "NUMERIC"
-                | "BIGNUMERIC"
-                | "BOOL"
-                | "DATE"
-                | "DATETIME"
-                | "TIME"
-                | "TIMESTAMP"
-        )
-        .then(|| (format!("{table_name}.{name}"), kind))
+        Some((format!("{table_name}.{name}"), kind))
     }
 }

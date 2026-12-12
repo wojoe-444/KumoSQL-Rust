@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "grouping-having-key-vs-where-key",
+  "family": "grouping",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT customer_id, COUNT(*) AS n FROM shop.orders GROUP BY customer_id HAVING customer_id > 5",
+  "right_sql": "SELECT customer_id, COUNT(*) AS n FROM shop.orders WHERE customer_id > 5 GROUP BY customer_id",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "NULL and small keys",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10},
+          {"order_id":2,"customer_id":10},
+          {"order_id":3,"customer_id":3},
+          {"order_id":4,"customer_id":null}
+        ]
+      },
+      "bag": [[10,2]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "HAVING on a group key moved to WHERE"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A predicate on a grouping key removes whole groups, so it can run before grouping."
+}

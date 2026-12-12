@@ -20,7 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use kumosql_pipeline::{Model, ModelKind, Pipeline};
+use kumosql_pipeline::{
+    AssertionClaimKind, ClaimOrigin, DisabledState, Model, ModelKind, Pipeline,
+};
 use kumosql_prover::{
     prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
@@ -227,9 +229,18 @@ fn sqlx_config(model: &Model) -> Option<kumosql_sql::SqlxConfig> {
 }
 
 fn standing(model: &Model) -> Standing {
-    if model.disabled {
+    let states = [
+        model.assertion_scope.model_disabled,
+        model
+            .standalone_assertion
+            .as_ref()
+            .map_or(DisabledState::Enabled, |a| a.disabled),
+    ];
+    if model.disabled || states.contains(&DisabledState::Disabled) {
         Standing::Disabled
-    } else if sqlx_config(model).is_some_and(|c| c.computed.iter().any(|k| k == "disabled")) {
+    } else if states.contains(&DisabledState::Unknown)
+        || sqlx_config(model).is_some_and(|c| c.computed.iter().any(|k| k == "disabled"))
+    {
         Standing::Unknown
     } else {
         Standing::Live
@@ -273,7 +284,16 @@ pub fn policy_name(bridge: &kumosql_contracts::ProverBridge) -> String {
 }
 
 /// The facts of `model`'s config a proof may use. `denied` is [`assertions_denied`]'s answer.
+/// Generated claims need their action's status and are withheld without a pipeline.
 pub fn model_proof_facts(model: &Model, denied: Option<&str>) -> ModelProofFacts {
+    checked_model_facts(model, denied, None)
+}
+
+fn checked_model_facts(
+    model: &Model,
+    denied: Option<&str>,
+    pipeline: Option<&Pipeline>,
+) -> ModelProofFacts {
     let mut out = ModelProofFacts::default();
     if model.non_null.is_empty() && model.unique_keys.is_empty() {
         return out;
@@ -306,6 +326,46 @@ pub fn model_proof_facts(model: &Model, denied: Option<&str>) -> ModelProofFacts
         }
         Standing::Live => {}
     }
+    // The loader also copies generated claims onto the parent, even for disabled actions.
+    // An independent inline claim or another live action can still support the same fact.
+    let unavailable = |columns: &[String], non_null: bool| {
+        let mut generated = false;
+        for claim in &model.assertion_scope.claims {
+            let relevant = if non_null {
+                claim.kind == AssertionClaimKind::NonNull
+            } else {
+                matches!(
+                    claim.kind,
+                    AssertionClaimKind::UniqueKey | AssertionClaimKind::UniqueKeys
+                )
+            };
+            if !relevant || !claim.is_resolved() || !same_columns(columns, &claim.columns) {
+                continue;
+            }
+            if claim.origin != ClaimOrigin::GeneratedAssertionSql {
+                return false;
+            }
+            generated = true;
+            if claim
+                .derived_from
+                .as_ref()
+                .and_then(|key| pipeline?.models.get(key))
+                .is_some_and(|action| {
+                    action.kind == ModelKind::Assertion
+                        && standing(action) == Standing::Live
+                        && action
+                            .standalone_assertion
+                            .as_ref()
+                            .and_then(|a| a.parent.as_ref())
+                            .is_some_and(|parent| parent.key() == name)
+                })
+            {
+                return false;
+            }
+        }
+        generated
+    };
+    let inactive = "the generated assertion is disabled or could not be confirmed active";
     // a `.sqlx` model's config is read again: a key beyond its `assertions` is its merge key. A
     // compiled graph or `.js` action keeps no config text; on a table or view (which has no merge
     // key) a key beyond its `assertions` is an assertion Dataform generated
@@ -317,7 +377,9 @@ pub fn model_proof_facts(model: &Model, denied: Option<&str>) -> ModelProofFacts
             .iter()
             .any(|a| same_columns(a, key));
         let key: Vec<String> = key.iter().map(|c| c.to_lowercase()).collect();
-        let merge_only = if asserted {
+        let merge_only = if unavailable(&key, false) {
+            Some(inactive)
+        } else if asserted {
             None
         } else if config_readable {
             Some("it is the merge key of an incremental table, which Dataform uses to match rows and never checks")
@@ -337,6 +399,11 @@ pub fn model_proof_facts(model: &Model, denied: Option<&str>) -> ModelProofFacts
         }
     }
     for column in &model.non_null {
+        if unavailable(std::slice::from_ref(column), true) {
+            out.withheld
+                .push(holds(format!("nonNull ({column})"), inactive));
+            continue;
+        }
         match denied {
             Some(why) => out.withheld.push(holds(format!("nonNull ({column})"), why)),
             None => {
@@ -380,7 +447,7 @@ pub fn proof_pipeline(
             }
             continue;
         }
-        let facts = model_proof_facts(model, denied);
+        let facts = checked_model_facts(model, denied, Some(pipeline));
         if !facts.withheld.is_empty() {
             changed = true;
             withheld.extend(facts.withheld);
@@ -448,7 +515,7 @@ pub fn prover_schema_checked(
     for (key, model) in &pipeline.models {
         let columns = pipeline.output_columns(key);
         let mut table = TableSchema::new(columns.iter().map(|c| c.to_lowercase()));
-        let facts = model_proof_facts(model, denied);
+        let facts = checked_model_facts(model, denied, Some(pipeline));
         config.withheld.extend(facts.withheld);
         config.used += facts.non_null.len() + facts.unique_keys.len();
         table = table.with_not_null(facts.non_null);

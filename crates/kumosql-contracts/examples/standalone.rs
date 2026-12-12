@@ -29,7 +29,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // 3. only admitted facts, and only those a schema states exactly, reach the prover
-    let (schema, applied) = bridge.to_schema();
+    let (mut schema, applied) = bridge.to_schema();
+    // The caller supplies comparison types separately from the manifest.
+    schema.add_table(
+        "sales.orders",
+        kumosql_prover::TableSchema::new(["order_id", "customer_id", "order_date"])
+            .with_types([("customer_id", "INT64")]),
+    );
+    schema.add_table(
+        "sales.customers",
+        kumosql_prover::TableSchema::new(["customer_id", "is_active", "region"])
+            .with_types([("customer_id", "INT64")]),
+    );
     let notes = bridge.notes(&applied);
 
     let options = ProveOptions {

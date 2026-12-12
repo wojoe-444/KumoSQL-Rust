@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "unknown-current-date-filter",
+  "family": "calendar",
+  "split": "development",
+  "expected": "unknown",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"unknown"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE order_date = CURRENT_DATE()",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date = DATE '2024-03-10'",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "nondeterministic_sides": ["left"],
+  "unknown_reason": "clock_dependent",
+  "tags": ["nondeterministic"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "clock-dependent predicate"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Equal only on 2024-03-10. The answer depends on when the query runs, not on the data."
+}

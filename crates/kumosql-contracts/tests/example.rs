@@ -27,7 +27,18 @@ fn the_example_manifest_loads_and_proves_what_the_docs_say() {
     assert!(b.carried().iter().any(|c| c.reason == CarryReason::Scoped));
     assert_eq!(b.excluded().len(), 1);
     assert!(b.excluded()[0].summary().contains("hypothesis"));
-    let (schema, _) = b.to_schema();
+    let (mut schema, _) = b.to_schema();
+    // The caller supplies comparison types separately from the manifest.
+    schema.add_table(
+        "sales.orders",
+        kumosql_prover::TableSchema::new(["order_id", "customer_id", "order_date"])
+            .with_types([("customer_id", "INT64")]),
+    );
+    schema.add_table(
+        "sales.customers",
+        kumosql_prover::TableSchema::new(["customer_id", "is_active", "region"])
+            .with_types([("customer_id", "INT64")]),
+    );
     let options = ProveOptions {
         schema: Some(schema),
         counterexamples: false,
