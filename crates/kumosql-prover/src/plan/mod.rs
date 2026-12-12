@@ -7,8 +7,8 @@
 use kumosql_sql::ast::*;
 use std::collections::BTreeMap;
 
-#[cfg(test)]
 mod bound;
+pub mod certificate;
 mod lower;
 #[cfg(test)]
 mod tests;
