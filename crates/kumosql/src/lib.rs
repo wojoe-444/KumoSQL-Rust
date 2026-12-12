@@ -22,6 +22,8 @@ pub use kumosql_bq as bq;
 #[doc(inline)]
 pub use kumosql_checks as checks;
 #[doc(inline)]
+pub use kumosql_contracts as contracts;
+#[doc(inline)]
 pub use kumosql_core as core;
 #[doc(inline)]
 pub use kumosql_duckdb as duckdb;

@@ -378,7 +378,7 @@ fn stronger_filter(
                 // every earlier filter is equal when a window is present, so the window sees
                 // the same rows on both sides
                 SlotKind::Qualify => true,
-                SlotKind::On => false,
+                SlotKind::On | SlotKind::Projection => false,
             };
         if !monotone {
             return None;

@@ -11,6 +11,7 @@ description = "Measured costs and the materialization advisor, change reports an
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
 kumosql-prover.workspace = true
+kumosql-contracts.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-rewrite.workspace = true
 kumosql-analysis.workspace = true

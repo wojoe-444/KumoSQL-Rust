@@ -41,6 +41,53 @@ pub struct PredicateFacts {
     pub integer: HashSet<String>,
     /// Terms of an exact numeric type (INT64, NUMERIC, BIGNUMERIC), eligible for exact offsets.
     pub exact: HashSet<String>,
+    /// Declared BigQuery types (`INT64`, `STRING`, ...) of terms, where known. Only the proofs
+    /// of select-list values read them (see `row_conditions`): the solver itself does not.
+    pub types: std::collections::HashMap<String, String>,
+    /// Scoped row conditions of the tables the terms come from (see [`RowAxiom`]).
+    pub row_axioms: Vec<RowAxiom>,
+    /// Row conditions that were left out and why (an alias an outer join may null-extend, a
+    /// condition outside the supported fragment). Diagnostics, never premises.
+    pub inapplicable: Vec<String>,
+}
+
+impl PredicateFacts {
+    /// The same facts without the row conditions: what a proof may use with no premise beyond
+    /// the declared types and `NOT NULL` columns.
+    pub fn without_row_axioms(&self) -> PredicateFacts {
+        PredicateFacts {
+            row_axioms: Vec::new(),
+            inapplicable: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
+
+/// A premise about every row of one table alias: **in every row where `scope` is TRUE,
+/// `predicate` is TRUE** (or, with `unknown_permitted`, is not FALSE: a `CHECK` constraint or a
+/// Dataform `rowConditions` assertion, which accept UNKNOWN).
+///
+/// Columns are the alias's, written as the queries write them (`o.status`). The solver reads the
+/// premise as the implication `T(scope) => T(predicate)` over the terms of one row, so it applies
+/// only to rows a proof can show are in scope: a premise about `status = 'paid'` says nothing
+/// about a row whose status is unconstrained.
+///
+/// `present_when` guards a table an outer join may null-extend: a null-extended row has every
+/// column NULL and satisfies no table premise, so the premise is read only for rows where this
+/// predicate (a column the table declares NOT NULL is not NULL) shows the row is a real one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowAxiom {
+    /// The premise as it is reported when a proof uses it. `None` marks a structural fact (the
+    /// rows reaching a select list satisfy its WHERE clause) that is not an assumption.
+    pub label: Option<String>,
+    /// The rows the premise is about; `None` is every row.
+    pub scope: Option<Expr>,
+    /// What each in-scope row satisfies.
+    pub predicate: Expr,
+    /// `true`: UNKNOWN is allowed (only FALSE is forbidden).
+    pub unknown_permitted: bool,
+    /// For a possibly null-extended alias: the premise holds only where this is TRUE.
+    pub present_when: Option<Expr>,
 }
 
 /// A candidate assignment of the terms of a predicate.
@@ -83,6 +130,26 @@ pub fn equivalent_3vl(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
     let (ta, fa) = s.pred(a);
     let (tb, fb) = s.pred(b);
     let goal = and(vec![iff(ta, tb), iff(fa, fb)]);
+    s.valid(goal)
+}
+
+/// The two expressions are the same SQL **value** in every row: both NULL, or both non-NULL and
+/// equal. Predicate-shaped expressions are compared as three-valued values
+/// ([`equivalent_3vl`]). `COALESCE`, `CASE` and `IF` are read as in the rest of this module;
+/// anything else is an opaque term identified by its SQL text, so two calls only agree when they
+/// are written alike. Errors are not modeled here: callers that must keep error behavior
+/// restrict the expressions first (see `row_conditions`).
+pub fn value_equivalent(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
+    if is_predicate_shaped(a) || is_predicate_shaped(b) {
+        return equivalent_3vl(a, b, facts);
+    }
+    let mut s = Solver::new(facts);
+    let va = s.val(a);
+    let vb = s.val(b);
+    let na = Solver::null_of(&va);
+    let nb = Solver::null_of(&vb);
+    let (equal, _) = s.compare(&va, BinaryOperator::Eq, &vb);
+    let goal = and(vec![iff(na.clone(), nb), or(vec![na, equal])]);
     s.valid(goal)
 }
 
@@ -286,6 +353,7 @@ enum Op {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Atom {
     Null(usize),
+    EnumLabel(usize, String),
     Cmp(Lin, Op, Lin),
     PairLe(Lin, Lin),
     Unordered(usize),
@@ -303,6 +371,8 @@ struct Term {
 type Val = Vec<(F, Option<Lin>)>;
 
 const MAX_CASES: usize = 24;
+/// The most row premises one question reads.
+const MAX_ROW_AXIOMS: usize = 16;
 const MAX_NODES: usize = 200_000;
 
 struct Solver<'f> {
@@ -566,6 +636,17 @@ impl<'f> Solver<'f> {
     }
 
     fn comparison(&mut self, a: &Lin, op: Op, b: &Lin) -> F {
+        // Distinct lowercase ASCII words remain distinct under both binary and
+        // und:ci equality. This gives row-condition enums no ordering facts.
+        if op == Op::Eq && !self.facts.row_axioms.is_empty() {
+            if let (Lin::Var(id, ..), Lin::Const(Konst::Str(word)))
+            | (Lin::Const(Konst::Str(word)), Lin::Var(id, ..)) = (a, b)
+            {
+                if enum_word(word) {
+                    return self.atom(Atom::EnumLabel(*id, word.clone()));
+                }
+            }
+        }
         // Inferred sorts do not establish a common order. Only share bounds
         // across pairs if the operands survive comparison coercion unchanged.
         let linear = match (a, b) {
@@ -761,7 +842,10 @@ impl<'f> Solver<'f> {
                 // All items share one comparison domain. Separate comparisons
                 // can lose a collation or coercion supplied by another item.
                 // Identical non-NULL items or uniform INT64s keep it unchanged.
-                if !self.can_split(list.iter()) {
+                let labels = !self.facts.row_axioms.is_empty()
+                    && matches!(expr.unnested(), Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+                    && list.iter().all(|e| matches!(e.unnested(), Expr::Literal(Literal::String(s)) if enum_word(&s.value)));
+                if !labels && !self.can_split(list.iter()) {
                     self.problem = Some("unknown shared IN comparison domain".into());
                     return self.opaque_pred(e, false);
                 }
@@ -928,7 +1012,59 @@ impl<'f> Solver<'f> {
 
     // ------------------------------------------------------------ search
 
+    /// Reads the row premises that mention a term of the question (transitively through the
+    /// terms of premises already read) as axioms. A premise left out only weakens the solver,
+    /// never makes a proof wrong: at most [`MAX_ROW_AXIOMS`] are read.
+    fn encode_row_axioms(&mut self) {
+        let facts = self.facts;
+        if facts.row_axioms.is_empty() {
+            return;
+        }
+        let mut known: HashSet<String> = self.term_index.keys().cloned().collect();
+        let mut taken = vec![false; facts.row_axioms.len()];
+        let mut read = 0usize;
+        loop {
+            let mut progress = false;
+            for (i, axiom) in facts.row_axioms.iter().enumerate() {
+                if taken[i] {
+                    continue;
+                }
+                let columns = axiom_terms(axiom);
+                if !columns.iter().any(|c| known.contains(c)) {
+                    continue;
+                }
+                taken[i] = true;
+                progress = true;
+                known.extend(columns);
+                if read >= MAX_ROW_AXIOMS {
+                    continue;
+                }
+                read += 1;
+                let (in_scope, _) = match &axiom.scope {
+                    Some(scope) => self.pred(scope),
+                    None => (F::True, F::False),
+                };
+                let (is_true, is_false) = self.pred(&axiom.predicate);
+                let holds = if axiom.unknown_permitted {
+                    not(is_false)
+                } else {
+                    is_true
+                };
+                let mut body = or(vec![not(in_scope), holds]);
+                if let Some(present) = &axiom.present_when {
+                    let (real, _) = self.pred(present);
+                    body = or(vec![not(real), body]);
+                }
+                self.axioms.push(body);
+            }
+            if !progress {
+                break;
+            }
+        }
+    }
+
     fn valid(&mut self, goal: F) -> Decision {
+        self.encode_row_axioms();
         if let Some(p) = &self.problem {
             return Decision::Unknown(p.clone());
         }
@@ -952,7 +1088,7 @@ impl<'f> Solver<'f> {
                     .iter()
                     .zip(&model)
                     .any(|(atom, value)| match atom {
-                        Atom::PairLe(..) => value.is_some(),
+                        Atom::PairLe(..) | Atom::EnumLabel(..) => value.is_some(),
                         Atom::Unordered(_) => *value == Some(true),
                         _ => false,
                     }) =>
@@ -1058,6 +1194,17 @@ impl<'f> Solver<'f> {
 
     /// Only a contradiction yields Ok(None). Arithmetic failure cannot prune a branch.
     fn solve(&self, assign: &[Option<bool>]) -> Result<Option<Distances>, SearchError> {
+        // Each atom is interned, so a second true label for one term is distinct.
+        if !self.facts.row_axioms.is_empty() {
+            let mut labeled = HashSet::new();
+            for (atom, value) in self.atoms.iter().zip(assign) {
+                if let (Atom::EnumLabel(id, _), Some(true)) = (atom, value) {
+                    if !labeled.insert(id) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         let (edges, diseq, integer) = self.constraints(assign).ok_or(SearchError::Arithmetic)?;
         let n = self.terms.len() + 1;
         let mut d: Vec<Vec<Option<(Decimal, u32)>>> = vec![vec![None; n]; n];
@@ -1212,6 +1359,30 @@ type Distances = Vec<Vec<Option<(Decimal, u32)>>>;
 
 fn less(a: (Decimal, u32), b: (Decimal, u32)) -> bool {
     a.0 < b.0 || (a.0 == b.0 && a.1 > b.1)
+}
+
+/// The column terms (as the solver keys them) a row premise mentions.
+fn axiom_terms(axiom: &RowAxiom) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut add = |e: &Expr| {
+        crate::util::visit_shallow(e, &mut |x| {
+            if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                out.insert(expr_to_sql(x));
+            }
+        });
+    };
+    add(&axiom.predicate);
+    if let Some(s) = &axiom.scope {
+        add(s);
+    }
+    if let Some(p) = &axiom.present_when {
+        add(p);
+    }
+    out
+}
+
+fn enum_word(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_lowercase())
 }
 
 fn compare_consts(a: &Konst, op: Op, b: &Konst) -> Option<bool> {

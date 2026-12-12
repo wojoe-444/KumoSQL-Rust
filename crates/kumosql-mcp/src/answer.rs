@@ -87,6 +87,10 @@ pub struct Listing {
     pub optional: bool,
     /// Detail that gives way to the other lists, but always with its `_shown` note.
     pub cut_first: bool,
+    /// What the verdict rests on (a premise): cut only after every other list, never without an
+    /// `incomplete` line in the answer saying so, which survives every later cut. Holds the words
+    /// of that line.
+    pub must_show: Option<String>,
 }
 
 impl Listing {
@@ -102,6 +106,7 @@ impl Listing {
             unit_name: "items".into(),
             optional: false,
             cut_first: false,
+            must_show: None,
         }
     }
 
@@ -147,6 +152,16 @@ impl Listing {
 
     pub fn cut_first(mut self) -> Self {
         self.cut_first = true;
+        self
+    }
+
+    /// Mark the list as premises of the verdict: `what` finishes the sentence "the answer shows
+    /// only part of ..." (for example "the premises of the proof"). Such a list is never cut
+    /// silently and not before every other list has been cut; when it is cut or a line of it is
+    /// shortened, the answer carries an `incomplete` field and `more` names `max_bytes`.
+    pub fn must_show(mut self, what: &str) -> Self {
+        self.must_show = Some(what.to_string());
+        self.keep = self.items.len();
         self
     }
 
@@ -306,6 +321,20 @@ fn more(answer: &Answer, shown: &IndexMap<String, usize>, full: usize, max_bytes
     format!("Ask again with {}.", parts.join(", or "))
 }
 
+/// The words of the `incomplete` field for a premise list that is not shown whole.
+fn incomplete_line(name: &str, listing: &Listing, shown: usize) -> String {
+    let what = listing
+        .must_show
+        .as_deref()
+        .unwrap_or("what the verdict rests on");
+    let all = listing.items.len();
+    if shown >= all {
+        format!("the answer shows only part of {what} ({name}: all {all} lines, some cut short)")
+    } else {
+        format!("the answer shows only part of {what} ({name}: {shown} of {all} lines)")
+    }
+}
+
 fn build(answer: &Answer, shown: &IndexMap<String, usize>, more_text: Option<&str>) -> J {
     let mut out = J::map().with("answer", answer.summary.as_str());
     for (k, v) in &answer.fields {
@@ -323,6 +352,15 @@ fn build(answer: &Answer, shown: &IndexMap<String, usize>, more_text: Option<&st
         if let Some(listing) = answer.lists.get(name) {
             put(&mut out, name, listing, shown[name]);
         }
+    }
+    let partial: Vec<String> = answer
+        .lists
+        .iter()
+        .filter(|(name, l)| l.must_show.is_some() && shown[*name] < l.items.len())
+        .map(|(name, l)| incomplete_line(name, l, shown[name]))
+        .collect();
+    if !partial.is_empty() {
+        out.insert("incomplete", partial.join("; "));
     }
     if let Some(text) = more_text {
         if !text.is_empty() {
@@ -346,11 +384,15 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
     };
     while with_more(&shown).size() > max_bytes {
         // cut the plain lists first; unknowns and next steps go only when nothing else is left to cut
-        let tiers: [&Tier; 4] = [
+        // the premises of a verdict (`must_show`) go last, down to one line and then to none, and the
+        // answer then says so
+        let tiers: [&Tier; 6] = [
             &|l: &Listing, n: usize| n > 0 && l.optional,
             &|l: &Listing, n: usize| n > 0 && l.cut_first && l.keep == 0,
             &|l: &Listing, n: usize| n > 0 && l.keep == 0,
             &|l: &Listing, n: usize| n > l.keep,
+            &|l: &Listing, n: usize| n > 1 && l.must_show.is_some(),
+            &|l: &Listing, n: usize| n > 0 && l.must_show.is_some(),
         ];
         let mut candidates: Vec<&String> = Vec::new();
         for tier in tiers {
@@ -384,6 +426,7 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
     if out.size() > max_bytes {
         out = clip_strings(&out, 100);
     }
+    mark_shortened(answer, &mut out, full, max_bytes);
     if out.size() > max_bytes {
         let kept: IndexMap<String, J> = match &out {
             J::Map(map) => map
@@ -391,7 +434,7 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
                 .filter(|(k, _)| {
                     matches!(
                         k.as_str(),
-                        "answer" | "counts" | "unknown" | "next" | "more"
+                        "answer" | "counts" | "unknown" | "next" | "more" | "incomplete"
                     ) || k.ends_with("_shown")
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -399,8 +442,48 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
             _ => IndexMap::new(),
         };
         out = clip_strings(&J::Map(kept), 60);
+        mark_shortened(answer, &mut out, full, max_bytes);
     }
     out
+}
+
+/// A premise list (`must_show`) that the answer does not carry whole, because of a cut or because
+/// a line of it was shortened, is named in `incomplete`, and `more` says which `max_bytes` shows
+/// it whole. Runs after every step that can lose text, so nothing is lost without a word.
+fn mark_shortened(answer: &Answer, out: &mut J, full: usize, max_bytes: usize) {
+    let mut lines: Vec<String> = Vec::new();
+    for (name, listing) in &answer.lists {
+        if listing.must_show.is_none() || listing.items.is_empty() {
+            continue;
+        }
+        let carried = out.get(name).and_then(J::as_list);
+        if carried != Some(listing.items.as_slice()) {
+            lines.push(incomplete_line(
+                name,
+                listing,
+                carried.map_or(0, |c| c.len()),
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    out.insert("incomplete", lines.join("; "));
+    let ask = format!(
+        "Ask again with max_bytes={} for everything on this page.",
+        MAX_BYTES.min((full + 100).max(max_bytes + 1))
+    );
+    let has = out
+        .get("more")
+        .and_then(J::as_str)
+        .is_some_and(|m| m.contains("max_bytes="));
+    if !has {
+        let text = match out.get("more").and_then(J::as_str) {
+            Some(m) if !m.is_empty() => format!("{m} {ask}"),
+            _ => ask,
+        };
+        out.insert("more", text);
+    }
 }
 
 /// `max_bytes` of the arguments, within the bounds.

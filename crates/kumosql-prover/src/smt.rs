@@ -526,8 +526,8 @@ pub(crate) fn nondeterminism(
     }
     if scan.inner_limits > 0 {
         // a LIMIT inside a subquery is stable when its ORDER BY covers a declared unique key
-        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
         let tied = report
             .findings
             .iter()
@@ -542,8 +542,8 @@ pub(crate) fn nondeterminism(
         }
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
-        let keys = schema.map(ProverSchema::unique_key_map).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties(q, &keys);
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
         for f in report
             .findings
             .iter()
@@ -590,17 +590,24 @@ pub(crate) fn prove_queries_for_fallback(
             false,
         );
     }
-    let assumptions = match check_inputs(l, r, opts) {
+    let (assumptions, fd) = match checked_forms(l, r, opts, true) {
         Ok(assumptions) => assumptions,
         Err(result) => return (settle_deadline(*result, opts), false),
     };
-    let result = settle_deadline(prove_queries_within(l, r, opts, assumptions), opts);
+    let result = settle_deadline(
+        prove_queries_within(l, r, opts, assumptions, fd.as_ref()),
+        opts,
+    );
     let allow_fallback = !result.timed_out
         && matches!(
             result.status,
             SmtStatus::Unknown | SmtStatus::ProvenConditionally
         );
-    (result, allow_fallback)
+    // A fallback evaluates the originals and cannot rely on a rewritten tie check.
+    (
+        result,
+        allow_fallback && (fd.is_none() || check_inputs(l, r, opts).is_ok()),
+    )
 }
 
 /// What a result may claim after some step noticed the deadline had passed.
@@ -649,6 +656,28 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
     result
 }
 
+type FdForms = (Query, Query, Vec<String>);
+
+/// Both queries in the form functional dependencies of the schema allow (see
+/// [`crate::fd_rewrite`]), with the premises of every rewrite, or `None` when nothing applies.
+fn fd_forms(l: &Query, r: &Query, opts: &SmtOptions) -> Option<FdForms> {
+    let schema = opts.schema.filter(|s| s.has_functional_dependencies())?;
+    let options = crate::fd_rewrite::SimplifyOptions::for_comparison();
+    let a = crate::fd_rewrite::simplify_query(l, schema, &options);
+    let b = crate::fd_rewrite::simplify_query(r, schema, &options);
+    if !a.changed() && !b.changed() {
+        return None;
+    }
+    let premises = crate::util::dedup(
+        a.premises()
+            .into_iter()
+            .chain(b.premises())
+            .chain(a.assumptions.iter().cloned())
+            .chain(b.assumptions.iter().cloned()),
+    );
+    Some((a.query, b.query, premises))
+}
+
 /// An explicit external backend may decline a pair here, but only the
 /// constraint prover reports a local output-shape mismatch as a refutation.
 pub(crate) fn external_input_refusal(
@@ -670,13 +699,25 @@ pub(crate) fn check_inputs(
     r: &Query,
     opts: &SmtOptions,
 ) -> Result<Vec<String>, Box<SmtEquivalenceResult>> {
+    checked_forms(l, r, opts, false).map(|(assumptions, _)| assumptions)
+}
+
+fn checked_forms(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+    simplify: bool,
+) -> Result<(Vec<String>, Option<FdForms>), Box<SmtEquivalenceResult>> {
+    // Validate the original inputs before any rewrite can hide an invalid reference.
     for (query, side) in [(l, "left"), (r, "right")] {
         if let Err(reason) = crate::input_checks::check(query, opts.schema, side) {
             return Err(Box::new(SmtEquivalenceResult::unknown(reason)));
         }
     }
-    let (lb, la) = nondeterminism(l, opts.schema, opts.same_tie_breaking);
-    let (rb, ra) = nondeterminism(r, opts.schema, opts.same_tie_breaking);
+    let fd = if simplify { fd_forms(l, r, opts) } else { None };
+    let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
+    let (lb, la) = nondeterminism(pl, opts.schema, opts.same_tie_breaking);
+    let (rb, ra) = nondeterminism(pr, opts.schema, opts.same_tie_breaking);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
         let mut out = SmtEquivalenceResult::unknown(
@@ -730,7 +771,7 @@ pub(crate) fn check_inputs(
             return Err(Box::new(out));
         }
     }
-    Ok(assumptions)
+    Ok((assumptions, fd))
 }
 
 fn prove_queries_within(
@@ -738,6 +779,7 @@ fn prove_queries_within(
     r: &Query,
     opts: &SmtOptions,
     mut assumptions: Vec<String>,
+    fd: Option<&FdForms>,
 ) -> SmtEquivalenceResult {
     if opts.ignore_row_order {
         if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {
@@ -761,9 +803,13 @@ fn prove_queries_within(
             };
         }
     }
-    let proof = static_proof(l, r, opts.schema, opts);
+    let (pl, pr) = fd.map_or((l, r), |f| (&f.0, &f.1));
+    let proof = static_proof(pl, pr, opts.schema, opts);
     if proof.proven {
         assumptions.extend(proof.assumptions);
+        if let Some((_, _, premises)) = fd {
+            assumptions.extend(premises.iter().cloned());
+        }
         assumptions.push(ERRORS_ASSUMPTION.to_string());
         if let Some(schema) = opts.schema {
             if assumptions.iter().any(|a| a.contains("(declared")) {
@@ -919,22 +965,43 @@ fn static_proof_with(
             normalized,
         };
     }
-    if let Some(alignment) = align(&lc, &rc, schema) {
+    if let Some(alignment) = align_with_rows(&lc, &rc, schema) {
         let mut all = true;
         let mut used = Vec::new();
+        let mut scoped = false;
+        let mut values = false;
         for (a, b) in &alignment.pairs {
             if a.expr == b.expr {
                 continue;
             }
-            match filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()) {
-                Decision::Holds => continue,
-                _ => match filter_equivalent(&a.expr, &b.expr, &a.facts) {
-                    Decision::Holds => used.extend(a.fact_texts.iter().cloned()),
+            let is_filter = a.kind != SlotKind::Projection;
+            if is_filter {
+                match filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()) {
+                    Decision::Holds => continue,
                     _ => {
-                        all = false;
-                        break;
+                        // the facts a query's own types and NOT NULL columns give, no row conditions
+                        let plain = a.facts.without_row_axioms();
+                        if filter_equivalent(&a.expr, &b.expr, &plain).holds() {
+                            used.extend(a.fact_texts.iter().cloned());
+                            continue;
+                        }
                     }
-                },
+                }
+            }
+            // row conditions, select-list values and exact SAFE_DIVIDE
+            match crate::row_conditions::prove_pair(&a.expr, &b.expr, is_filter, &a.facts) {
+                Some(proof) => {
+                    used.extend(a.fact_texts.iter().cloned());
+                    used.extend(proof.premises);
+                    used.extend(proof.notes);
+                    scoped = true;
+                    values |= !is_filter;
+                }
+                None => {
+                    diagnostics.extend(a.facts.inapplicable.iter().cloned());
+                    all = false;
+                    break;
+                }
             }
         }
         if all {
@@ -942,9 +1009,14 @@ fn static_proof_with(
             if alignment.pairs.iter().any(|(a, b)| a.expr != b.expr) {
                 assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());
             }
+            let reason = match (scoped, values) {
+                (_, true) => "the canonical structures match, every differing filter keeps the same rows and every differing select-list expression is the same value in every row it sees (three-valued predicate proof; row conditions listed as assumptions)",
+                (true, false) => "the canonical structures match and every differing filter keeps the same rows (three-valued predicate proof; row conditions listed as assumptions)",
+                _ => "the canonical structures match and every differing filter keeps the same rows (three-valued predicate proof)",
+            };
             return StaticProof {
                 proven: true,
-                reason: "the canonical structures match and every differing filter keeps the same rows (three-valued predicate proof)".into(),
+                reason: reason.into(),
                 method: "canonical + predicate solver".into(),
                 assumptions: crate::util::dedup(assumptions),
                 diagnostics,
@@ -969,6 +1041,9 @@ pub(crate) enum SlotKind {
     Having,
     Qualify,
     On,
+    /// A select-list expression compared value by value (only with row conditions, see
+    /// [`align_with_rows`]).
+    Projection,
 }
 
 #[derive(Debug, Clone)]
@@ -992,14 +1067,34 @@ pub(crate) fn align(
     r: &Canonical,
     schema: Option<&ProverSchema>,
 ) -> Option<Alignment> {
+    align_impl(l, r, schema, false)
+}
+
+/// [`align`] that also reads the schema's row conditions into each slot's facts and turns the
+/// per-row expressions of a select list into slots (`SlotKind::Projection`). Only the static
+/// proof reads those facts, and it lists every condition it uses.
+pub(crate) fn align_with_rows(
+    l: &Canonical,
+    r: &Canonical,
+    schema: Option<&ProverSchema>,
+) -> Option<Alignment> {
+    align_impl(l, r, schema, true)
+}
+
+fn align_impl(
+    l: &Canonical,
+    r: &Canonical,
+    schema: Option<&ProverSchema>,
+    rows: bool,
+) -> Option<Alignment> {
     let mut lq = l.query.clone();
     let mut rq = r.query.clone();
     let mut ls = Vec::new();
     let mut rs = Vec::new();
     let mut n = 0;
-    slots_query(&mut lq, &l.aliases, schema, &mut ls, &mut n);
+    slots_query(&mut lq, &l.aliases, schema, &mut ls, &mut n, rows);
     let mut m = 0;
-    slots_query(&mut rq, &r.aliases, schema, &mut rs, &mut m);
+    slots_query(&mut rq, &r.aliases, schema, &mut rs, &mut m, rows);
     if ls.len() != rs.len() || query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq {
         return None;
     }
@@ -1014,8 +1109,9 @@ fn slots_query(
     schema: Option<&ProverSchema>,
     out: &mut Vec<Slot>,
     n: &mut usize,
+    rows: bool,
 ) {
-    slots_set_expr(&mut q.body, aliases, schema, out, n);
+    slots_set_expr(&mut q.body, aliases, schema, out, n, rows);
 }
 
 fn slots_set_expr(
@@ -1024,13 +1120,14 @@ fn slots_set_expr(
     schema: Option<&ProverSchema>,
     out: &mut Vec<Slot>,
     n: &mut usize,
+    rows: bool,
 ) {
     match b {
-        SetExpr::Select(s) => slots_select(s, aliases, schema, out, n),
-        SetExpr::Query(q) => slots_query(q, aliases, schema, out, n),
+        SetExpr::Select(s) => slots_select(s, aliases, schema, out, n, rows),
+        SetExpr::Query(q) => slots_query(q, aliases, schema, out, n, rows),
         SetExpr::SetOperation { left, right, .. } => {
-            slots_set_expr(left, aliases, schema, out, n);
-            slots_set_expr(right, aliases, schema, out, n);
+            slots_set_expr(left, aliases, schema, out, n, rows);
+            slots_set_expr(right, aliases, schema, out, n, rows);
         }
         SetExpr::From(_) => {}
     }
@@ -1047,6 +1144,7 @@ fn facts_for(
     nullable: &HashSet<String>,
     aliases: &IndexMap<String, AliasInfo>,
     schema: Option<&ProverSchema>,
+    rows: bool,
 ) -> (PredicateFacts, Vec<String>) {
     let mut facts = PredicateFacts::default();
     let mut texts = Vec::new();
@@ -1071,6 +1169,11 @@ fn facts_for(
                 Ident::new(alias.clone()),
                 Ident::new(c.clone()),
             ]));
+            if rows {
+                if let Some(t) = table.base_type_of(&c) {
+                    facts.types.insert(term.clone(), t);
+                }
+            }
             if !nullable.contains(alias) && table.is_not_null(&c) {
                 facts.not_null.insert(term.clone());
                 texts.push(format!("{key}.{c} is NOT NULL (declared)"));
@@ -1090,6 +1193,15 @@ fn facts_for(
                 _ => {}
             }
         }
+        if rows {
+            crate::row_conditions::add_axioms(
+                &mut facts,
+                &key,
+                alias,
+                table,
+                nullable.contains(alias),
+            );
+        }
     }
     (facts, texts)
 }
@@ -1100,6 +1212,7 @@ fn slots_select(
     schema: Option<&ProverSchema>,
     out: &mut Vec<Slot>,
     n: &mut usize,
+    rows: bool,
 ) {
     // derived tables first
     fn factors(
@@ -1108,22 +1221,25 @@ fn slots_select(
         schema: Option<&ProverSchema>,
         out: &mut Vec<Slot>,
         n: &mut usize,
+        rows: bool,
     ) {
         match f {
-            TableFactor::Derived { subquery, .. } => slots_query(subquery, aliases, schema, out, n),
+            TableFactor::Derived { subquery, .. } => {
+                slots_query(subquery, aliases, schema, out, n, rows)
+            }
             TableFactor::NestedJoin { table, .. } => {
-                factors(&mut table.relation, aliases, schema, out, n);
+                factors(&mut table.relation, aliases, schema, out, n, rows);
                 for j in &mut table.joins {
-                    factors(&mut j.relation, aliases, schema, out, n);
+                    factors(&mut j.relation, aliases, schema, out, n, rows);
                 }
             }
             _ => {}
         }
     }
     for t in &mut s.from {
-        factors(&mut t.relation, aliases, schema, out, n);
+        factors(&mut t.relation, aliases, schema, out, n, rows);
         for j in &mut t.joins {
-            factors(&mut j.relation, aliases, schema, out, n);
+            factors(&mut j.relation, aliases, schema, out, n, rows);
         }
     }
     let nullable = null_supplied(s);
@@ -1145,7 +1261,7 @@ fn slots_select(
                 .collect();
             visible.extend(right.iter().cloned());
             if let JoinConstraint::On(e) = &mut j.constraint {
-                let (facts, texts) = facts_for(&visible, &HashSet::new(), aliases, schema);
+                let (facts, texts) = facts_for(&visible, &HashSet::new(), aliases, schema, rows);
                 let expr = std::mem::replace(e, placeholder(n));
                 out.push(Slot {
                     kind: SlotKind::On,
@@ -1167,19 +1283,52 @@ fn slots_select(
             seen.extend(right);
         }
     }
-    let (facts, texts) = facts_for(&here, &nullable, aliases, schema);
+    let (facts, texts) = facts_for(&here, &nullable, aliases, schema, rows);
     let w = s
         .where_clause
         .take()
         .unwrap_or_else(|| crate::util::bool_lit(true));
+    // the rows a select list sees satisfy the query's own WHERE clause (not an assumption)
+    let projection_facts = (rows && !crate::util::is_true_lit(&w)).then(|| {
+        let mut f = facts.clone();
+        f.row_axioms.push(crate::logic::RowAxiom {
+            label: None,
+            scope: None,
+            predicate: w.clone(),
+            unknown_permitted: false,
+            present_when: None,
+        });
+        f
+    });
     out.push(Slot {
         kind: SlotKind::Where,
         expr: w,
         facts: facts.clone(),
-        fact_texts: texts,
+        fact_texts: texts.clone(),
         sources: sources.clone(),
     });
     s.where_clause = Some(placeholder(n));
+    // per-row select-list expressions: not under GROUP BY or aggregation, where a rolled-up or
+    // grouped value is not one row of a table
+    if rows && s.group_by.is_none() && s.having.is_none() {
+        let projection_facts = projection_facts.unwrap_or_else(|| facts.clone());
+        for item in &mut s.projection {
+            let SelectItem::Expr { expr, .. } = item else {
+                continue;
+            };
+            if !crate::row_conditions::projection_eligible(expr) {
+                continue;
+            }
+            let taken = std::mem::replace(expr, placeholder(n));
+            out.push(Slot {
+                kind: SlotKind::Projection,
+                expr: taken,
+                facts: projection_facts.clone(),
+                fact_texts: texts.clone(),
+                sources: sources.clone(),
+            });
+        }
+    }
     let aggregated = s.group_by.is_some()
         || s.projection.iter().any(
             |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)),

@@ -75,6 +75,11 @@ pub struct Inputs {
     /// The KumoSQL data folder: the saved crosswalk store, the saved BigQuery catalog and
     /// `ui.log`. `None`: `KUMOSQL_HOME`, else the platform's.
     pub data_dir: Option<PathBuf>,
+    /// Standalone contracts, already admitted under a policy the caller chose
+    /// ([`kumosql_contracts::ProverBridge::build`]). `compare_queries` gives the prover the
+    /// admitted `not_null`, `unique_keys` and `foreign_keys` besides what the project declares,
+    /// and names the rest as not used. A library hook: no server flag reads a manifest yet.
+    pub contracts: Option<Arc<kumosql_contracts::ProverBridge>>,
 }
 
 impl Inputs {

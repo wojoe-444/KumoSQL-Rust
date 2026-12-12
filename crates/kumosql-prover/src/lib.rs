@@ -12,10 +12,16 @@
 //!   [`build_bag_verifier_sql`];
 //! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
 //!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
+//! * [`row_conditions`]: scoped row conditions (ranges, enums, guarded nullability) read by
+//!   predicate and expression proofs, with exact premises and `SAFE_DIVIDE` only when exact;
 //! * [`smt`]: the query-level prover with conditional proofs (NOT NULL, unique and foreign-key
 //!   conditions with `check_sql`) and checked counterexamples;
 //! * [`difference_surface`]: verified "equivalent except when P" predicates;
-//! * [`tie_determinism`]: results that depend on how ties are broken;
+//! * [`tie_determinism`]: results that depend on how ties are broken (closing dependencies over
+//!   partition and order keys so ROW_NUMBER and ANY_VALUE over determined columns are judged);
+//! * [`fd`], [`fd_rewrite`]: functional dependencies (Armstrong closure, SQL-derived rules, scoped
+//!   and `NULL`-aware premises) and the `GROUP BY` / `PARTITION BY` / `DISTINCT` simplification
+//!   they license;
 //! * [`lift_subqueries`]: inline `FROM` subqueries lifted into CTEs;
 //! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
 //!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,
@@ -38,11 +44,14 @@ pub mod difference_surface;
 pub mod equivalence;
 pub mod eval;
 pub mod exact;
+pub mod fd;
+pub mod fd_rewrite;
 mod input_checks;
 pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
+pub mod row_conditions;
 pub mod schema;
 pub mod search;
 pub mod smt;
@@ -68,9 +77,11 @@ pub use equivalence::{
 };
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
+pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
-pub use logic::{Decision, PredicateFacts, Witness};
+pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
+pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{
@@ -84,6 +95,7 @@ pub use synthetic::{
     SyntheticSchema, SyntheticTable,
 };
 pub use tie_determinism::{
-    check_query_ties, check_tie_determinism, TieFinding, TieKind, TieReport,
+    check_query_ties, check_query_ties_with, check_tie_determinism, check_tie_determinism_with,
+    TieFacts, TieFinding, TieKind, TieReport,
 };
 pub use value::Value;

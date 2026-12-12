@@ -18,6 +18,7 @@ kumosql-analysis.workspace = true
 kumosql-assets.workspace = true
 kumosql-bq.workspace = true
 kumosql-checks.workspace = true
+kumosql-contracts.workspace = true
 kumosql-core.workspace = true
 kumosql-duckdb.workspace = true
 kumosql-eval.workspace = true
