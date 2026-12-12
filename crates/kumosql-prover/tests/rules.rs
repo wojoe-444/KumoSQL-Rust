@@ -817,3 +817,81 @@ fn an_anti_join_never_drops_a_grouping_that_adds_rows_of_its_own() {
         "SELECT t.a FROM t WHERE NOT EXISTS (SELECT 1 FROM w WHERE w.k = t.a)",
     ));
 }
+
+// ------------------------------------------------ binding identity in the legacy canonicalizer
+
+fn ordered_options() -> ProveOptions {
+    let mut o = ProveOptions::default()
+        .with_schema(ProverSchema::new().with_table("s", TableSchema::new(["a", "b", "c"])));
+    o.ignore_row_order = false;
+    o
+}
+
+fn proves_ordered(a: &str, b: &str) -> bool {
+    prove_equivalent(a, b, &ordered_options()).proven()
+}
+
+#[test]
+fn reordered_or_merged_positional_parameters_are_not_proven_equal() {
+    // `b = ? AND a = ?` binds (v1, v2) as b = v1, a = v2; the sorted form binds the opposite
+    assert!(!proves(
+        "SELECT a FROM t WHERE b = ? AND a = ?",
+        "SELECT a FROM t WHERE a = ? AND b = ?"
+    ));
+    // one `?` is read twice by the right side, two values are read by the left
+    assert!(!proves(
+        "SELECT a FROM t WHERE a = ? AND a = ?",
+        "SELECT a FROM t WHERE a = ?"
+    ));
+    assert!(!proves(
+        "SELECT a FROM t WHERE a IN (?, ?)",
+        "SELECT a FROM t WHERE a = ?"
+    ));
+}
+
+#[test]
+fn a_single_positional_parameter_and_named_parameters_still_prove() {
+    assert!(proves(
+        "SELECT a FROM t WHERE b = ? AND a = 1",
+        "SELECT a FROM t WHERE 1 = a AND b = ?"
+    ));
+    assert!(proves(
+        "SELECT a FROM t WHERE b = @q AND a = @p",
+        "SELECT a FROM t WHERE a = @p AND b = @q"
+    ));
+    assert!(!proves(
+        "SELECT a FROM t WHERE a = @p AND b = @q",
+        "SELECT a FROM t WHERE a = @q AND b = @p"
+    ));
+}
+
+#[test]
+fn an_ordinal_after_a_star_is_not_read_as_the_select_item() {
+    // `SELECT *, c ... ORDER BY 2` sorts by the star's second column, b, not by c
+    assert!(!proves_ordered(
+        "SELECT *, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT *, c FROM s ORDER BY c LIMIT 1"
+    ));
+    assert!(!proves_ordered(
+        "SELECT *, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT *, c FROM s ORDER BY b LIMIT 1"
+    ));
+    // controls: an ordinal before any star, an explicit list, and a name after a star
+    assert!(proves_ordered(
+        "SELECT c, * FROM s ORDER BY 1 LIMIT 1",
+        "SELECT c, * FROM s ORDER BY c LIMIT 1"
+    ));
+    assert!(proves_ordered(
+        "SELECT a, b, c FROM s ORDER BY 2 LIMIT 1",
+        "SELECT a, b, c FROM s ORDER BY b LIMIT 1"
+    ));
+    assert!(proves_ordered(
+        "SELECT *, c FROM s ORDER BY c LIMIT 1",
+        "SELECT *, c FROM s ORDER BY s.c LIMIT 1"
+    ));
+    // a declared star keeps its known expansion
+    assert!(proves_ordered(
+        "SELECT * FROM s ORDER BY b LIMIT 1",
+        "SELECT a, b, c FROM s ORDER BY b LIMIT 1"
+    ));
+}
