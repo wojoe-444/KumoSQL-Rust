@@ -1,5 +1,8 @@
 # Proving a grouping rewrite and generating checks
 
+This walkthrough requires the [CLI built from a checkout](cli.md#unreleased-commands-on-main).
+The published 0.3.0 CLI lacks `prove`, `checks` and `facts`.
+
 Suppose rows of table `t` with the same `a` always have the same `b`. This [functional dependency](functional-dependencies.md) allows a query to group by `a` and take one representative `b`. It still allows duplicate rows.
 
 The [example files](../crates/kumosql-cli/tests/fixtures/proofs) contain two queries.

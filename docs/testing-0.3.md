@@ -1,6 +1,6 @@
 # Try KumoSQL 0.3.0 offline
 
-Use the candidate checkout and its `kumosql` executable on your PATH. From the repository root, run:
+Install the [published CLI](cli.md#published-cli-030) and use a repository checkout for the fixtures. From the repository root, run
 
 ```sh
 kumosql --version
@@ -18,6 +18,14 @@ These commands read local fixtures and print results. They need no credentials, 
 - **Containment:** the first result is `contained` with `nulls_in_a` equal to 1. The second is `not_contained` with missing examples `DE` and `FR`. These results describe saved profiles, not live tables.
 
 For an intentional input error, stay in the fixtures directory and run `kumosql actions dataform --schema bad_schema.json`. Expect exit status 2, a JSON error with kind `bad_schema_file` on stdout, and a diagnostic on stderr.
+
+## Check the published guides
+
+From the repository root, run `node docs/check-release.mjs` with Node.js and
+Cargo installed. This downloads crates as needed, installs the 0.3.0 CLI under
+`target/release-check` and compares its help with the published command table.
+It also builds the Rust examples in an independent project there and runs the
+self-contained examples, including the assertion round trip.
 
 ## Optional feedback
 
