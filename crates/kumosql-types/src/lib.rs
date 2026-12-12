@@ -12,6 +12,10 @@
 //!
 //! The rule everywhere is that unknown is preferred to wrong: nothing here guesses a type, a
 //! column or a nullability that the inputs do not fix.
+//!
+//! SQL text entry points also accept Dataform SQLX. They analyze the SQL outside blocks and
+//! resolve literal relation references without executing JavaScript. Computed interpolations
+//! remain opaque. Qualification edits only the SQL, preserving the original SQLX source.
 
 pub mod gtype;
 pub mod infer;
@@ -21,6 +25,7 @@ pub mod qualify;
 pub mod ratio_check;
 pub mod schema_snapshot;
 pub mod signatures;
+mod sqlx;
 pub mod static_checks;
 
 pub use gtype::{

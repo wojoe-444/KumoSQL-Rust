@@ -14,12 +14,17 @@
 //! println!("{}", kumosql_cli::render(&doc, false));
 //! ```
 //!
-//! Nothing here opens a network connection, writes a file or reads the environment beyond the
-//! paths given. The analyses live in the underlying libraries. This crate only
+//! Nothing here opens a network connection or writes a file. The pipeline reads its lineage
+//! time limits from the environment. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
+
+mod proofs;
+pub use proofs::{
+    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+};
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -40,10 +45,12 @@ use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
 mod containment_input;
+mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
 };
 mod sql;
+pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 
 /// The version written in every document's `kumosql_version`.
@@ -74,12 +81,14 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Facts,
+    Checks,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 15] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -92,6 +101,8 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Facts,
+        Command::Checks,
         Command::Error,
     ];
 
@@ -110,6 +121,8 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Facts => "facts",
+            Command::Checks => "checks",
             Command::Error => "error",
         }
     }
@@ -134,6 +147,8 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Facts => "kumosql/facts/v1",
+            Command::Checks => "kumosql/checks/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -155,6 +170,8 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
+            Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -790,11 +807,31 @@ pub enum Request {
     Lineage {
         sql: String,
     },
+    CompiledLineage {
+        compiled_graph: PathBuf,
+        jobs: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
     QueryContainment {
         narrow: String,
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+    },
+    Facts {
+        project_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    ProveWithContracts {
+        left: String,
+        right: String,
+        same_tie_breaking: bool,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
+    Checks {
+        contracts: PathBuf,
+        schema: Option<PathBuf>,
     },
     /// Print a command's JSON Schema.
     Schema {
@@ -883,7 +920,11 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Serve { schema, .. }
         | Request::Containment { schema, .. }
         | Request::ContainmentJson { schema, .. }
-        | Request::ContainmentValues { schema, .. } => schema.as_deref(),
+        | Request::ContainmentValues { schema, .. }
+        | Request::CompiledLineage { schema, .. }
+        | Request::Facts { schema, .. }
+        | Request::ProveWithContracts { schema, .. }
+        | Request::Checks { schema, .. } => schema.as_deref(),
         Request::Schema { .. } if text.is_some() => {
             return Output::error(
                 &CliError::new(
@@ -919,6 +960,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
     };
     let loaded = match load_schema_input(path, text) {
         Ok(schema) => schema,
+        Err(error) if matches!(request, Request::CompiledLineage { .. }) => {
+            return Output::error(&lineage::redact_schema_error(error), pretty);
+        }
         Err(error) => return Output::error(&error, pretty),
     };
     let schema = loaded.as_ref();
@@ -1001,6 +1045,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
         Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
+            ..
+        } => Output::document(
+            lineage::compiled_lineage_with_schema(compiled_graph, jobs.as_deref(), schema),
+            pretty,
+        ),
         Request::QueryContainment {
             narrow,
             broad,
@@ -1010,6 +1062,27 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             query_containment(narrow, broad, *set, *same_tie_breaking),
             pretty,
         ),
+        Request::Facts { project_dir, .. } => {
+            Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
+        }
+        Request::ProveWithContracts {
+            left,
+            right,
+            same_tie_breaking,
+            contracts,
+            ..
+        } => Output::document(
+            proofs::prove_with_contracts_and_schema(
+                left,
+                right,
+                *same_tie_breaking,
+                contracts.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
+        // The schema was loaded and checked above; the checks do not depend on it.
+        Request::Checks { contracts, .. } => Output::document(checks(contracts, None), pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

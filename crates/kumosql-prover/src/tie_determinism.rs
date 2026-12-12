@@ -126,26 +126,18 @@ pub fn check_tie_determinism(
 
 /// [`check_tie_determinism`] with declared functional dependencies and `NOT NULL` columns.
 pub fn check_tie_determinism_with(sql: &str, facts: &TieFacts) -> TieReport {
-    let text = if kumosql_sql::looks_like_sqlx(sql) {
-        match kumosql_sql::sqlx::mask_sqlx_by_content(sql) {
-            Ok(t) => t,
-            Err(e) => {
-                return TieReport {
-                    unsupported: Some(format!("SQLX: {e}")),
-                    ..TieReport::default()
-                }
-            }
+    let parsed = crate::sqlx::Input::new(sql).and_then(|input| {
+        let q = kumosql_sql::parse_query(&input.sql).map_err(|e| format!("parse error: {e}"))?;
+        let mut report = check_query_ties_with(&q, facts);
+        if input.dynamic {
+            report.unsupported = Some(crate::sqlx::DYNAMIC.into());
         }
-    } else {
-        sql.to_string()
-    };
-    match kumosql_sql::parse_query(&text) {
-        Ok(q) => check_query_ties_with(&q, facts),
-        Err(e) => TieReport {
-            unsupported: Some(format!("parse error: {e}")),
-            ..TieReport::default()
-        },
-    }
+        Ok(report)
+    });
+    parsed.unwrap_or_else(|e| TieReport {
+        unsupported: Some(e),
+        ..TieReport::default()
+    })
 }
 
 /// Analyse a parsed query.
@@ -454,13 +446,31 @@ impl Analyzer {
                     self.factor(&j.relation, out, location);
                 }
             }
-            TableFactor::Unnest { alias, .. } | TableFactor::TableFunction { alias, .. } => out
-                .push(opaque_source(
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                // A direct expansion without positions observes only the bag.
+                // Still inspect the subquery for LIMIT, windows and nested ties.
+                if let (None, Expr::ArraySubquery(q)) = (with_offset, array.unnested()) {
+                    self.query(q, "subquery");
+                } else {
+                    self.subqueries(array);
+                }
+                out.push(opaque_source(
                     alias
                         .as_ref()
                         .map(|x| x.value.to_lowercase())
                         .unwrap_or_default(),
-                )),
+                ));
+            }
+            TableFactor::TableFunction { alias, .. } => out.push(opaque_source(
+                alias
+                    .as_ref()
+                    .map(|x| x.value.to_lowercase())
+                    .unwrap_or_default(),
+            )),
             TableFactor::Pivot { alias, .. }
             | TableFactor::Unpivot { alias, .. }
             | TableFactor::MatchRecognize { alias, .. }

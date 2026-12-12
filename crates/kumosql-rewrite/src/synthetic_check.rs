@@ -61,6 +61,7 @@ fn to_eval(value: &Value) -> EvalValue {
                 .expect("every Decimal is within NUMERIC's range"),
         ),
         Value::Str(s) => EvalValue::String(s.clone()),
+        Value::Array(a) => EvalValue::Array(a.iter().map(to_eval).collect()),
         Value::Date(days) => EvalValue::Date(epoch() + Duration::days(i64::from(*days))),
     }
 }
@@ -77,6 +78,7 @@ fn from_eval(value: &EvalValue) -> Value {
             None => Value::Str(format!("\u{0}NUMERIC:{d}")),
         },
         EvalValue::String(s) => Value::Str(s.clone()),
+        EvalValue::Array(a) => Value::Array(a.iter().map(from_eval).collect()),
         EvalValue::Date(d) => {
             let days = d.signed_duration_since(epoch()).num_days();
             match i32::try_from(days) {

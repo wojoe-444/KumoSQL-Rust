@@ -95,10 +95,14 @@ fn full_sqlx_matrix_preserves_templates_and_refuses_unverified_claims() {
     for form in forms {
         assert_restored(&form);
     }
-    let lifted = apply_rule("lift_subqueries", FULL).unwrap();
-    assert!(lifted.changes > 0, "{lifted:?}");
-    assert_restored(&lifted.sql);
-    assert!(!format!("{:?}", lifted.verification).contains("__sqlx_"));
+    // The expansion could introduce a correlated read. Moving it into a CTE
+    // would change its scope even if every interpolation were restored.
+    let kept = apply_rule("lift_subqueries", FULL).unwrap();
+    assert_eq!(kept.changes, 0);
+    assert_eq!(kept.sql, FULL);
+    assert!(!kept.rule_success);
+    assert_restored(&kept.sql);
+    assert!(!format!("{:?}", kept.verification).contains("__sqlx_"));
     let outcome = optimize(FULL, &catalog, &OptimizeOptions::default());
     assert!(outcome.sql.is_none(), "{outcome:?}");
     assert!(!outcome.reason.contains("parses") && !outcome.reason.contains("__sqlx_"));
@@ -111,6 +115,22 @@ fn full_sqlx_matrix_preserves_templates_and_refuses_unverified_claims() {
         assert_eq!(advice.refusals[0].reason, "graph_incomplete");
         assert!(!advice.to_json().to_string().contains("__sqlx_"));
     }
+}
+
+#[test]
+fn lifting_a_static_filter_preserves_sqlx_blocks_and_relations() {
+    let sql = FULL.replace(
+        r#"${when(incremental(), "WHERE e.id > 0")}"#,
+        "WHERE e.id > 0",
+    );
+    let lifted = apply_rule("lift_subqueries", &sql).unwrap();
+    assert!(lifted.rule_success && lifted.changes > 0, "{lifted:?}");
+    assert!(lifted.sql.starts_with(FULL.split("SELECT").next().unwrap()));
+    for expr in [r#"${ref("events")}"#, "${self()}"] {
+        assert_eq!(lifted.sql.matches(expr).count(), 1, "{lifted:?}");
+    }
+    assert!(!lifted.sql.contains("__sqlx_"));
+    assert!(!format!("{:?}", lifted.verification).contains("__sqlx_"));
 }
 
 #[test]

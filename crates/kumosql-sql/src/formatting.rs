@@ -22,8 +22,8 @@ use crate::ast::*;
 use crate::error::{Result, SqlError};
 use crate::parser::{parse_script, parse_statements, TokenRole};
 use crate::sqlx::{
-    looks_like_sqlx, mask_sqlx, restore_sqlx_layout, split_sqlx_sections,
-    with_preserved_whitespace, MaskedSqlx,
+    looks_like_sqlx, mask_sqlx, restore_sqlx, split_sqlx_sections, with_preserved_whitespace,
+    MaskedSqlx,
 };
 use crate::token::{tokenize_with_trivia, CommentKind, Punct, Token, TokenKind};
 
@@ -517,7 +517,7 @@ fn format_sqlx_pass(sql: &str, prefs: &FormatPreferences) -> Result<(String, usi
         }
         let (formatted, skipped) = format_plain(&masked.masked, prefs)?;
         kept += skipped;
-        let restored = restore_sqlx_layout(&masked, &formatted)?;
+        let restored = restore_sqlx(&masked, &formatted)?;
         out.push_str(&with_preserved_whitespace(text, &restored));
     }
     Ok((out, kept))
@@ -596,6 +596,12 @@ pub fn format_with_diagnostics(sql: &str, prefs: &FormatPreferences) -> FormatOu
 }
 
 // ------------------------------------------------------------------------ casing
+
+/// Whether an unqualified name is a known built-in. Callers must still check for
+/// script-local definitions that shadow the built-in.
+pub fn is_builtin_function(name: &str) -> bool {
+    builtin_functions().contains(name.to_ascii_uppercase().as_str())
+}
 
 fn builtin_functions() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();

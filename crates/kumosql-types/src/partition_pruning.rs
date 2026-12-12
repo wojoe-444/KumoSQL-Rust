@@ -295,7 +295,8 @@ pub fn check_sql(
     sql: &str,
     lookup: &dyn Fn(&str) -> Option<Partitioning>,
 ) -> Result<Checked, String> {
-    let tree = parse_query(sql).map_err(|e| e.to_string())?;
+    let input = crate::sqlx::prepare(sql).map_err(|e| e.to_string())?;
+    let tree = parse_query(&input.sql).map_err(|e| e.to_string())?;
     let by_name = |t: &TableName| lookup(&t.dotted().to_lowercase());
     Ok(check_query(&tree, &by_name, &[]))
 }
@@ -322,7 +323,7 @@ pub fn check_query(
                 continue;
             };
             let table = name.table_name();
-            if table.name.is_empty() {
+            if table.name.is_empty() || name.0.iter().any(|id| crate::sqlx::dynamic(&id.value)) {
                 continue;
             }
             if table.dataset.is_none() && tree_info.ctes.contains(&table.name.to_lowercase()) {
@@ -614,7 +615,7 @@ impl<'q, 's> Scan<'q, 's> {
     }
 
     fn owns(&self, column: &Col<'_>) -> Owns {
-        if template_re().is_match(column.name) {
+        if template_re().is_match(column.name) || crate::sqlx::dynamic(column.name) {
             return Owns::Maybe; // a masked Dataform expression may stand for the column itself
         }
         if column.path || !self.names.contains(&column.name.to_lowercase()) {
@@ -1524,7 +1525,7 @@ fn const_of(node: &Expr, variables: &HashSet<String>, constants: &HashSet<String
         Expr::Exists(_) | Expr::ArraySubquery(_) | Expr::InSubquery { .. } => Const::Subquery,
         _ => {
             if let Some(c) = as_col(node) {
-                if template_re().is_match(c.name) {
+                if template_re().is_match(c.name) || crate::sqlx::dynamic(c.name) {
                     return Const::Unknown; // a Dataform ${...}: its text is not known here
                 }
                 return match c.table {
@@ -2155,7 +2156,8 @@ pub fn partitioning_from_expression(
     expression: &str,
     column_type: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Partitioning> {
-    let tree = parse_expr(expression).ok()?;
+    let input = crate::sqlx::prepare(expression).ok()?;
+    let tree = parse_expr(&input.sql).ok()?;
     let mut names: Vec<String> = Vec::new();
     for c in columns(&tree) {
         if !names
@@ -2169,6 +2171,9 @@ pub fn partitioning_from_expression(
         return None;
     }
     let column = names.remove(0);
+    if crate::sqlx::dynamic(&column) {
+        return None;
+    }
     let known = column_type(&column)
         .map(|t| t.to_ascii_uppercase())
         .filter(|t| !t.is_empty());
@@ -2314,7 +2319,10 @@ pub fn declared_variables<'a>(statements: impl IntoIterator<Item = &'a str>) -> 
     });
     let mut names: Vec<String> = Vec::new();
     for text in statements {
-        for caps in re.captures_iter(text) {
+        let Ok(input) = crate::sqlx::prepare(text) else {
+            continue;
+        };
+        for caps in re.captures_iter(&input.sql) {
             for part in caps[1].split(',') {
                 let part = part.trim().to_string();
                 if !names.contains(&part) {

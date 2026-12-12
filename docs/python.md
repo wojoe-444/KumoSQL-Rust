@@ -71,21 +71,41 @@ for result in paths["results"]:
 | --- | --- |
 | `format_sql(sql)` | `kumosql format SQL` |
 | `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
-| `prove(left, right, *, same_tie_breaking=False)` | `kumosql prove LEFT RIGHT [--same-tie-breaking]` |
+| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |
 | `load_actions(dir, schema=None)` | `kumosql actions <dir> [--schema FILE]` |
+| `lineage(*, compiled_graph, jobs=None, schema=None)` | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--schema FILE]` |
 | `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve <dir> <source> <path>...` |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms <dir> [--table NAME]` |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve <run-file> --target <TABLE> [--project DIR] [--equivalence] [--synthetic]` |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment <profiles> <A> <B>` |
+| `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
+| `checks(contracts, schema=None)` | `kumosql checks <contracts>` |
 | `json_schema(command)` | `kumosql schema <command>` |
 
 Paths are `str` or any `os.PathLike`. `kumosql.__version__` is the version every document carries in `kumosql_version`. `kumosql.COMMANDS` lists the names `json_schema` takes. The package ships type annotations (`py.typed`).
 
+The [proof and check walkthrough](prove-and-checks.md) uses inline queries and a contract manifest with both Python and the CLI.
+
 Each call releases the GIL while the analysis runs, so other threads keep running.
+
+### Column lineage
+
+Use a local compiled Dataform graph, optionally with a job history export, manifest or job folder. A manifest also reads the scripts it names. The [CLI guide](cli.md#kumosql-lineage---compiled-graph-file---jobs-path) explains the fields and input formats. Reports may include SQL expressions and filter values.
+
+```python
+import kumosql
+
+report = kumosql.lineage(compiled_graph="graph.json", jobs="history.json")
+if not report["complete"]:
+    print(report["gaps"])
+for row in report["column_lineage"]:
+    print(row["node"], row["column"], row["sources"])
+schema = kumosql.json_schema("lineage")
+```
 
 ## Same documents as the command
 

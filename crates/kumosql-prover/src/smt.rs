@@ -506,12 +506,67 @@ fn prove_with_parser(
         }
         parse(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
     };
-    let result =
-        match parse_side(left, "left").and_then(|l| parse_side(right, "right").map(|r| (l, r))) {
-            Ok((l, r)) => return prove_queries(&l, &r, opts),
-            Err(reason) => SmtEquivalenceResult::unknown(reason),
-        };
+    let result = match crate::sqlx::Input::pair(left, right) {
+        Err(reason) => SmtEquivalenceResult::unknown(reason),
+        Ok((left, right)) => {
+            let bound = opts.schema.and_then(|s| left.schema(s));
+            let opts = &SmtOptions {
+                schema: bound.as_ref().or(opts.schema),
+                ..*opts
+            };
+            match parse_side(&left.sql, "left")
+                .and_then(|l| parse_side(&right.sql, "right").map(|r| (l, r)))
+            {
+                Ok((l, r)) if left.dynamic => dynamic_identity(&l, &r, opts),
+                Ok((l, r)) => {
+                    let mut result = prove_queries(&l, &r, opts);
+                    left.restore_smt(&mut result);
+                    result
+                }
+                Err(reason) => SmtEquivalenceResult::unknown(reason),
+            }
+        }
+    };
     settle_deadline(result, opts)
+}
+
+/// Only called after comparing the unmasked templates and their enclosing blocks.
+pub(crate) fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    if l != r {
+        return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
+    }
+    let mut out = match check_inputs(l, r, opts) {
+        Ok(assumptions) => {
+            let mut out = SmtEquivalenceResult::unknown("the queries are identical");
+            out.status = SmtStatus::Proven;
+            out.method = Some("identical".into());
+            out.assumptions = assumptions;
+            out.assumptions.push(
+                "a masked Dataform expression compiles to the same deterministic SQL on both sides"
+                    .into(),
+            );
+            out
+        }
+        Err(refusal) => *refusal,
+    };
+    out.diagnostics.push("masked SQLX expression".into());
+    out
+}
+
+#[derive(Default)]
+struct ArrayUse {
+    expansion: bool,
+    constructed: bool,
+}
+
+impl Visitor for ArrayUse {
+    fn visit_table_factor(&mut self, factor: &TableFactor) {
+        self.expansion |= matches!(factor, TableFactor::Unnest { .. });
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        self.constructed |= matches!(expr, Expr::ArraySubquery(_));
+    }
 }
 
 /// Nondeterminism of a query: what blocks a proof, and what a proof must assume.
@@ -525,6 +580,22 @@ pub(crate) fn nondeterminism(
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
     let mut ties = scan.tie_dependent();
     let mut assumptions = Vec::new();
+    // WITH OFFSET observes element order even across a derived table or CTE.
+    let mut arrays = ArrayUse::default();
+    walk_query(q, &mut arrays);
+    if arrays.expansion && arrays.constructed {
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        if report.unsupported.is_some() {
+            blocking.push("UNNEST over an array whose ordering could not be checked".into());
+        }
+        for finding in report.findings {
+            if finding.kind == crate::tie_determinism::TieKind::Array {
+                ties.push(format!("tie-dependent array order: {}", finding.detail));
+            }
+        }
+        assumptions.extend(report.judged_assuming);
+    }
     if !scan.stable.is_empty() {
         assumptions.push(
             "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"

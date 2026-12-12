@@ -54,6 +54,27 @@ fn actions(
     )
 }
 
+/// `kumosql lineage`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (compiled_graph, jobs=None, schema=None, schema_text=None))]
+fn compiled_lineage(
+    py: Python<'_>,
+    compiled_graph: PathBuf,
+    jobs: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 /// `kumosql malloy`: `(exit_status, json_text)`.
 #[pyfunction]
 #[pyo3(signature = (models_dir, schema=None, schema_text=None))]
@@ -227,15 +248,55 @@ fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
 }
 
 #[pyfunction]
-fn prove(py: Python<'_>, left: String, right: String, same_tie_breaking: bool) -> (i32, String) {
+#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+fn facts(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
     run(
         py,
-        Request::Prove {
+        Request::Facts {
+            project_dir,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (contracts, schema=None, schema_text=None))]
+fn checks(
+    py: Python<'_>,
+    contracts: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(py, Request::Checks { contracts, schema }, schema_text)
+}
+
+#[pyfunction]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None))]
+fn prove(
+    py: Python<'_>,
+    left: String,
+    right: String,
+    same_tie_breaking: bool,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ProveWithContracts {
+            contracts,
+            schema,
             left,
             right,
             same_tie_breaking,
         },
-        None,
+        schema_text,
     )
 }
 
@@ -307,6 +368,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_SCHEMA_BYTES", kumosql_cli::MAX_SCHEMA_BYTES)?;
     malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
+    m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
@@ -317,6 +379,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
+    m.add_function(wrap_pyfunction!(facts, m)?)?;
+    m.add_function(wrap_pyfunction!(checks, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;

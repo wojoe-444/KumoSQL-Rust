@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod lineage;
+mod proofs;
+
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
 fn fixtures() -> PathBuf {
@@ -605,6 +608,31 @@ fn inline_schema_conflicts_and_redacted_errors() {
     );
 }
 
+#[test]
+fn inline_schema_reaches_lineage_and_proofs() {
+    let graph = fixture("lineage/partial.json");
+    let lineage = ["lineage", "--compiled-graph", &graph, "--schema"];
+    let file = kumosql(&[&lineage[..], &[&fixture("schema.json")]].concat());
+    let inline = with_stdin(
+        &[&lineage[..], &["-"]].concat(),
+        include_bytes!("fixtures/schema.json"),
+    );
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    let bad = with_stdin(&[&lineage[..], &["-"]].concat(), b"private_marker");
+    input_error(&bad, "bad_schema_file");
+    assert!(!bad.stdout.contains("private_marker") && !bad.stderr.contains("private_marker"));
+
+    let query = "SELECT id FROM demo.ds.orders";
+    let ddl = include_bytes!("fixtures/orders.sql");
+    let file = kumosql(&["prove", query, query, "--schema", &fixture("orders.sql")]);
+    let inline = with_stdin(&["prove", query, query, "--schema", "-"], ddl);
+    compact(&inline);
+    assert_eq!(file.stdout, inline.stdout);
+    let both = with_stdin(&["prove", "-", query, "--schema", "-"], ddl);
+    input_error(&both, "bad_arguments");
+}
+
 fn containment_stdin(args: &[&str], input: &[u8]) -> Run {
     with_stdin(&[&["containment"][..], args].concat(), input)
 }
@@ -699,7 +727,14 @@ fn containment_limits_stdin_and_in_memory_inputs() {
 
 #[test]
 fn every_schema_prints_with_its_id() {
-    for command in kumosql_cli::Command::ALL.map(kumosql_cli::Command::name) {
+    // Exercise the shipped files independently of the command registry. This also keeps
+    // the binary test harness from linking the entire CLI alongside the schema validator.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name();
+        let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
+            continue;
+        };
         let schema = schema_of(command);
         assert_eq!(
             schema["$id"],

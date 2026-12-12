@@ -6,8 +6,8 @@ document as a ``dict``: the same keys, in the same order, with the same values, 
 ``schema`` (``kumosql/<command>/v1``) and ``kumosql_version``. ``json_schema(command)`` returns
 the JSON Schema of each document.
 
-Everything runs locally: no network connection, no telemetry, no files written. Only the paths
-passed in are read. An input that cannot be used raises :class:`KumoSQLError`.
+Everything runs locally with no network connection, telemetry or writes. Job manifests also
+read the scripts they name. An input that cannot be used raises :class:`KumoSQLError`.
 """
 
 from __future__ import annotations
@@ -24,9 +24,11 @@ __all__ = [
     "KumoSQLError",
     "__version__",
     "check",
+    "checks",
     "containment",
     "containment_json",
     "containment_values",
+    "facts",
     "format_sql",
     "json_schema",
     "lineage",
@@ -338,9 +340,39 @@ def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
     return _document(_native.rewrite(sql, list(rules)))
 
 
-def prove(left: str, right: str, *, same_tie_breaking: bool = False) -> dict[str, Any]:
-    """Prove query equivalence. Opt in only if ties break identically on both sides."""
-    return _document(_native.prove(left, right, same_tie_breaking))
+def facts(
+    project_dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Extract local Dataform assertion facts, refusals and a reusable contract manifest."""
+    return _document(_native.facts(project_dir, *_schema_args(schema, schema_text)))
+
+
+def checks(
+    contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
+
+
+def prove(
+    left: str,
+    right: str,
+    *,
+    same_tie_breaking: bool = False,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Prove query equivalence under optional assumptions from a manifest or facts report.
+
+    Opt in to same_tie_breaking only if ties break identically on both sides.
+    Read status together with assumptions, contract_assumptions and excluded_contracts.
+    """
+    return _document(
+        _native.prove(
+            left, right, same_tie_breaking, contracts, *_schema_args(schema, schema_text)
+        )
+    )
 
 
 def check(sql: str) -> dict[str, Any]:
@@ -348,8 +380,30 @@ def check(sql: str) -> dict[str, Any]:
     return _document(_native.check(sql))
 
 
-def lineage(sql: str) -> dict[str, Any]:
-    """Trace output columns and row conditions of an inline query."""
+def lineage(
+    sql: str | None = None,
+    *,
+    compiled_graph: StrPath | None = None,
+    jobs: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Trace output columns of an inline query or a local compiled Dataform graph.
+
+    Pass either ``sql`` or ``compiled_graph``. Graph mode accepts an optional job history,
+    manifest or job folder and a source table schema. Manifests read the scripts they name.
+    The ``kumosql/lineage/v1`` graph report can contain SQL expressions and filter values.
+    """
+    if compiled_graph is not None:
+        if sql is not None:
+            raise KumoSQLError("bad_arguments", "pass only one of sql and compiled_graph")
+        return _document(
+            _native.compiled_lineage(compiled_graph, jobs, *_schema_args(schema, schema_text))
+        )
+    if jobs is not None or schema is not None or schema_text is not None:
+        raise KumoSQLError("bad_arguments", "jobs and schema require compiled_graph")
+    if sql is None:
+        raise KumoSQLError("bad_arguments", "pass sql or compiled_graph")
     return _document(_native.lineage(sql))
 
 

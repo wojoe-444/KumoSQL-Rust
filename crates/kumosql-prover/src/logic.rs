@@ -176,7 +176,15 @@ pub fn disjoint(a: &Expr, b: &Expr, facts: &PredicateFacts) -> Decision {
 
 /// Parse two predicates and ask [`filter_equivalent`].
 pub fn filter_equivalent_sql(a: &str, b: &str, facts: &PredicateFacts) -> Decision {
-    match (kumosql_sql::parse_expr(a), kumosql_sql::parse_expr(b)) {
+    let (a, b) = match crate::sqlx::Input::pair(a, b) {
+        Ok(pair) if !pair.0.interpolated() => pair,
+        Ok(_) => return Decision::Unknown(crate::sqlx::DYNAMIC.into()),
+        Err(reason) => return Decision::Unknown(reason),
+    };
+    match (
+        kumosql_sql::parse_expr(&a.sql),
+        kumosql_sql::parse_expr(&b.sql),
+    ) {
         (Ok(x), Ok(y)) => filter_equivalent(&x, &y, facts),
         _ => Decision::Unknown("a predicate does not parse".into()),
     }

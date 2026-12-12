@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 
 use kumosql_pipeline::{templates, ColumnRef, Pipeline, Target, Transform};
 use kumosql_prover::{
-    check_query_ties, containment::check_containment_with_ties, prove_equivalent,
-    smt::SAME_TIE_BREAKING_ASSUMPTION, ContainmentSemantics, ContainmentStatus, EquivalenceStatus,
-    ProveOptions, TieReport,
+    check_query_ties, containment::check_containment_with_ties, smt::SAME_TIE_BREAKING_ASSUMPTION,
+    ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
 use kumosql_rewrite::{apply_rules, canonical_rule_order, VerificationStatus};
 use kumosql_sql::{mask_sqlx, parse_query, restore_sqlx, split_sqlx_sections, sqlx, tokenize};
@@ -230,11 +229,13 @@ pub struct ProofOutput<S> {
     pub reason: String,
     pub method: Option<String>,
     pub assumptions: Vec<String>,
+    #[serde(flatten)]
+    pub details: Option<crate::ProofDetails>,
 }
 
 // Preserve site-specific assumptions and make an explicit opt-in visible even for an
 // inconclusive comparison or a pair without tie-dependent sites.
-fn assumptions(
+pub(crate) fn assumptions(
     mut notes: Vec<String>,
     left: &str,
     right: &str,
@@ -255,7 +256,7 @@ fn assumptions(
     notes
 }
 
-fn comparison_input(sql: &str) -> Result<Cow<'_, str>, CliError> {
+pub(crate) fn comparison_input(sql: &str) -> Result<Cow<'_, str>, CliError> {
     let body = query_body(sql)?;
     parse_query(&body).map_err(|_| invalid_query())?;
     Ok(body)
@@ -267,24 +268,7 @@ pub fn prove(
     right: &str,
     same_tie_breaking: bool,
 ) -> Result<Envelope<ProofOutput<EquivalenceStatus>>, CliError> {
-    let result = prove_equivalent(
-        &comparison_input(left)?,
-        &comparison_input(right)?,
-        &ProveOptions {
-            same_tie_breaking,
-            ..Default::default()
-        },
-    );
-    Ok(Envelope::new(
-        Command::Prove,
-        ProofOutput {
-            status: result.status,
-            semantics: None,
-            reason: result.reason,
-            method: result.proof_method,
-            assumptions: assumptions(result.assumptions, left, right, same_tie_breaking),
-        },
-    ))
+    crate::prove_with_contracts(left, right, same_tie_breaking, None, None)
 }
 
 /// Check containment of the first query's rows in the second query.
@@ -312,6 +296,7 @@ pub fn query_containment(
         ProofOutput {
             status: result.status,
             semantics: Some(result.semantics),
+            details: None,
             reason: result.reason,
             method: result.method,
             assumptions: assumptions(result.assumptions, narrow, broad, same_tie_breaking),

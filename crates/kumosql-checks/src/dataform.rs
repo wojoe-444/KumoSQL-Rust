@@ -18,7 +18,9 @@ pub struct DataformAssertion {
     /// The suggested file name, `<name>.sqlx`.
     pub file_name: String,
     /// The file contents: a `config` block and the query. Relations are written as
-    /// `${ref(...)}`, which also declares the dependency.
+    /// `${ref(...)}`, which also declares the dependency. With the `kumosql` crate's
+    /// `mcp` feature, pass this complete string to `kumosql::mcp::parsecheck::check_sql`
+    /// to check the query structure offline. The check does not run Dataform or JavaScript.
     pub source: String,
     /// The Dataform actions the query references, as written in `ref(...)` (`name` or
     /// `schema.name`). Relations bound to a literal table path are not listed.
