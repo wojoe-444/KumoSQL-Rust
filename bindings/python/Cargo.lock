@@ -634,6 +634,7 @@ dependencies = [
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-sql",
@@ -712,6 +713,17 @@ dependencies = [
  "num-traits",
  "regex",
  "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kumosql-facts"
+version = "0.2.1"
+dependencies = [
+ "hex",
  "serde",
  "serde_json",
  "sha2",

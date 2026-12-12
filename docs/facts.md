@@ -107,6 +107,10 @@ After admission, `check_consistency` runs over every admitted fact.
 
 Explanations contain fact descriptions, evidence labels and structural text, never row values. Labels are caller-chosen: use an assertion or file name, not data, and never credentials. Admission performs no I/O and reads no clock.
 
+## Where facts come from
+
+[Assertions as facts](assertion-facts.md) fills these types from Dataform `assertions` config and standalone assertion SQL (`kumosql_analysis::assertion_facts`), keeping scope, `NULL` semantics, disabled status and source places, and declining what it cannot state exactly.
+
 ## Extension points
 
 1. **A new fact kind without changing this crate.** Use `Fact::custom("vendor/kind")` with `scopes` and JSON `parameters`. Identity, serialization, graph membership and explanations work; `check` returns `UnsupportedKind`. Parameters sort object keys for identity, so document the parameter schema where the kind is defined.
