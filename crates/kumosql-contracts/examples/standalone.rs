@@ -21,9 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. admission: the contractual policy believes live declarations and assertions as
     //    assumptions; a hypothesis is never believed outside the exploratory policy
-    let bridge = ProverBridge::build(
-        contracts.graph(),
-        contracts.evidence(),
+    //    (nothing is authorized here: a manifest's own "enforced" or "passed" would stay a claim)
+    let bridge = ProverBridge::from_contracts(
+        &contracts,
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );

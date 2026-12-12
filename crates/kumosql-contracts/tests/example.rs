@@ -15,9 +15,8 @@ fn the_example_manifest_loads_and_proves_what_the_docs_say() {
         ContractSet::from_json_named("kumosql.facts.json", &set.to_json().unwrap()).unwrap(),
         set
     );
-    let b = ProverBridge::build(
-        set.graph(),
-        set.evidence(),
+    let b = ProverBridge::from_contracts(
+        &set,
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );

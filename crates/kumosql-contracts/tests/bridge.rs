@@ -1,6 +1,8 @@
 //! Admission policy, conversion exactness and prover use of the bridge.
 
-use kumosql_contracts::{CarryReason, Contract, ContractSet, ProverBridge, ProverFact, Support};
+use kumosql_contracts::{
+    Authorization, CarryReason, Contract, ContractSet, ProverBridge, ProverFact, Support, Target,
+};
 use kumosql_facts::{
     col, lit, AdmissionContext, Fact, Matching, Observation, Population, Predicate,
     SelectionPolicy, Status, Timestamp,
@@ -50,6 +52,11 @@ const INNER_JOIN: &str =
     "SELECT o.id, c.name FROM orders o JOIN customers c ON o.customer_id = c.id";
 const DROPPED_JOIN: &str = "SELECT o.id FROM orders o JOIN customers c ON o.customer_id = c.id";
 const NO_JOIN: &str = "SELECT id FROM orders";
+
+/// The caller vouches for every passing check recorded in the set, as of now.
+fn trusting_observations() -> Authorization {
+    Authorization::none().trust_observations(Target::all(), Timestamp::from_unix_seconds(NOW))
+}
 
 fn declared(facts: impl IntoIterator<Item = Fact>) -> ContractSet {
     let mut set = ContractSet::named("test");
@@ -129,6 +136,12 @@ fn only_what_the_policy_admits_reaches_the_prover() {
     )
     .unwrap();
 
+    // a manifest's own "passed" is a claim; the caller vouches for the check of `verified`
+    set.authorize(
+        Authorization::none()
+            .trust_observations(Target::label("verified"), Timestamp::from_unix_seconds(NOW)),
+    )
+    .unwrap();
     let strict = bridge(&set, SelectionPolicy::strict());
     let only: Vec<_> = strict
         .converted()
@@ -224,6 +237,7 @@ fn a_check_of_another_scope_or_snapshot_does_not_verify() {
         ),
     )
     .unwrap();
+    set.authorize(trusting_observations()).unwrap();
     let strict = bridge(&set, SelectionPolicy::strict());
     assert!(strict.converted().is_empty());
     let why = strict.excluded()[0].summary();
@@ -239,6 +253,7 @@ fn a_check_of_another_scope_or_snapshot_does_not_verify() {
             ),
         )
         .unwrap();
+    other.authorize(trusting_observations()).unwrap();
     let b = ProverBridge::build(
         other.graph(),
         other.evidence(),
@@ -263,6 +278,7 @@ fn a_check_of_another_scope_or_snapshot_does_not_verify() {
             ),
         )
         .unwrap();
+    vacuous.authorize(trusting_observations()).unwrap();
     assert!(bridge(&vacuous, SelectionPolicy::strict())
         .converted()
         .is_empty());
