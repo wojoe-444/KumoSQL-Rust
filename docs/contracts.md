@@ -61,7 +61,7 @@ Semantics are exactly those of [Facts and derivations](facts.md): scopes, `NULL`
 
 **The reader is strict.** An unknown key, a wrong type, an unknown enum word, a duplicate `id`, another `schema`, an ill-formed fact (arity mismatch, empty key, trivial dependency) or a predicate that does not read back exactly as written is refused with the place (`contracts[2].fact.parent.columns`). Nothing is skipped silently. Error text names keys and indexes and never repeats a literal value of the file. Text over 8 MiB or 20,000 contracts is refused before it is read.
 
-`ContractSet::to_json` writes the normalized form (sorted columns, defaults omitted). `from_json(to_json(set)) == set` for scoped, composite facts.
+`ContractSet::to_json` writes the normalized form (sorted columns, defaults omitted). `from_json(to_json(set)) == set` for scoped, composite facts, as long as no authorization is in force: the authorization is not part of the text and a reload starts with none ([What a grant binds to](#what-a-grant-binds-to)).
 
 ### Rust builders
 
@@ -114,9 +114,46 @@ let bridge = ProverBridge::from_contracts(&set, SelectionPolicy::strict(), &Admi
 ```
 
 * `Target` is a label, a fact id (the grant ends when the fact is edited) or `Target::all()` (only for a manifest your own program produced). A target the set does not have is an error, not a silent no-op. Authorizations replace each other; `Authorization::none()` revokes everything.
-* Every claim and what became of it is in `ContractSet::claims()` (`Authorized`, `NotAuthorized`, `CheckedNotStated`, `PopulationNotStated`, `DatedAfterAuthorization`). `ProverBridge::from_contracts` puts ignored claims in `notes().exclusions` and the authorized claims a proof used in `notes().assumptions` ("authorized by the caller; not checked by KumoSQL").
+* Every claim and what became of it is in `ContractSet::claims()` (`Authorized`, `NotAuthorized`, `CheckedNotStated`, `PopulationNotStated`, `DatedAfterAuthorization`). `Authorized` means only that the claim passed the caller's gate and entered the evidence. It does **not** mean a proof used it: see [What a proof relied on](#what-a-proof-relied-on).
 * Authorization is only an input to admission. A hypothesis, a disabled or expired source, a failed check, a check of another fact, scope or snapshot and a stale check are still handled by the policy.
 * `checked` is the point: a pass that names the exact fact id stops covering the contract the moment its fact is edited, instead of silently vouching for the new text. Compute ids with `ContractSet::fact_id(label)`.
+
+### What a proof relied on
+
+A fact used by a proof is not evidence that every claim authorized for it was used. It can be admitted on another source, and an authorized claim can still be stale, over no rows (`population: empty`), dated on another snapshot, ignored by the policy (a snapshot proof does not rest on enforcement now), on an expired or disabled contract, a check of a different fact, or one of several that would each suffice. `ProverBridge::from_contracts` therefore attributes each authorized claim by re-judging the fact on its own evidence with the same policy and context, three ways: with every authorized claim (which must reproduce the bridge's own verdict), without this claim, and with only this claim. `ProverBridge::claim_effects()` gives the role of each:
+
+| `ClaimRole` | When | Notes line |
+| --- | --- | --- |
+| `Relied` | the fact's support gets worse without this claim | `assumptions`: `contract "<label>" (fact "<id>"): ... is relied on: ..., authorized by the caller and not checked by KumoSQL` |
+| `Shared` | alone it gives the same support, and so does another authorized claim | one `assumptions` line for the fact: any of *n* would suffice, **no single claim is relied on** |
+| `Superseded` | applicable, but another authorized claim gives stronger support (an enforcement claim next to a pass) | `exclusions` |
+| `NotApplicable` | no use here, with admission's reason (`stale_observation`, `vacuous_observation`, `other_snapshot`, `enforcement_ignored`, `expired`, ...), or the fact was not admitted, or the policy is exploratory | `exclusions` |
+| `Unattributed` | the fact's own evidence does not reproduce the bridge's verdict (for example a conflict elsewhere changed it) | `assumptions` for a used fact: rests on caller-authorized claims that could not be attributed; **no specific reliance is claimed** |
+
+`ProverBridge::rests_on_caller_claim(fact)` is true for `Relied` and `Shared`. In a manifest, `Support::Enforced` and `Support::Verified` can only come from a claim the caller authorized, so they mean "the caller said so", never "KumoSQL or BigQuery established it". The wording of the notes follows: the caller's statement that the warehouse enforces it, the claim that a check passed. A bridge made with `ProverBridge::build` (hand-assembled evidence) has no claims and no effects.
+
+Text from a manifest is data. A label in a note is double-quoted with `"`, `\`, `` ` `` and angle brackets escaped, control, line-separating and invisible characters (bidirectional overrides, zero width) written as `\u{..}`, and cut at 60 characters; a fact is identified by its id, and an observation by its position **and** its `observed_at`.
+
+### What a grant binds to
+
+| Grant | Binds to | Consequence |
+| --- | --- | --- |
+| `Target::label("k")` | the name `k` | edit the fact behind `k` and the grant follows the name to the new fact; the old fact id is not consulted. Observations are read by position (`observations[1]`), so reordering a manifest changes which run a position names |
+| `Target::fact(id)` | the fact's id | ends when the fact is edited, and `authorize` fails with `UnknownFact` for an id the set no longer has. It covers **every** contract that states that fact, including a duplicate under another label |
+| `Target::all()` | the whole set, **also what is added afterwards** | `add` vets a new contract by the authorization in force, so anything added to a set authorized with `all` (or a duplicate of a pinned fact) inherits the grant |
+| none (reload) | nothing | `to_json` writes the claims as claims and never the authorization. `from_json(to_json(set))` has the same contracts but no authorization, so the claims become `NotAuthorized`, strict excludes the facts and the set is no longer `==` to the authorized one |
+
+Recommended: pin grants to fact ids (`Target::fact(set.fact_id("k")?)`, or ids your own code computes from the facts you reviewed), call `authorize` after the last `add`, and authorize again after every reload, treating an `UnknownFact`/`UnknownLabel` error as "the manifest changed since it was reviewed". Use a label only for a name your program owns and a fact you did not edit, and `all` only for a set your own program produced and will not extend. `to_json` is not a way to keep an authorization.
+
+### Remaining requirements for consumers
+
+This crate answers for the contracts crate only. The `compare_queries` and pipeline wiring in `kumosql-mcp` has a separate owner and was not changed:
+
+* It maps `Support::Enforced` to its `ENFORCED` status and `Support::Verified` to `CHECKED_BY_USER`. For a loaded manifest those mean "the caller authorized a claim", so it should consult `bridge.rests_on_caller_claim(fact)` (or `claim_effects()`) before it shows a fact as enforced by the warehouse or verified, and carry `notes().assumptions` to the answer.
+* `bridge.admission().explain(..)` and `Decision::reasons` still read "the warehouse enforces it" and "a passing check of exactly this fact" (fixed texts of `kumosql-facts`). Do not show them for a manifest fact without the caller qualification.
+* A consumer that drops `notes()` shows an unconditional verdict whose premises are the caller's word. Surface the notes, in particular the `" is relied on:"`, `"no single claim is relied on"` and `"could not be attributed"` lines.
+* Notes carry manifest labels (escaped as above). Clip them and render them as plain text; do not interpret them as Markdown or HTML.
+* Keep the authorization in the program that loads the manifest and re-apply it after a reload; this crate cannot see a reload.
 
 ## Admission and the bridge
 
@@ -172,3 +209,4 @@ The pipeline's own facts (assertions, declarations, schema snapshot) enter as be
 * Implication between facts: a scoped fact never substitutes for an unscoped one and a stronger check never covers a weaker claim. A contract is used only when exactly its own fact is admitted.
 * Facts the schema cannot express (scoped inclusions and keys, functional dependencies, SQL-matching keys, custom kinds) are carried but not yet used by any prover rule. Row predicates are used: [Row conditions in proofs](row-conditions.md).
 * Consistency checking is the bounded one described in [facts.md](facts.md).
+* Attribution judges one fact at a time, on its own evidence. A fact whose admission changed because of another fact (a conflict, a derived premise a caller added through `into_parts`) is reported `Unattributed`, never as relied on. An uncertain attribution is a missing claim in the notes, not a guess.

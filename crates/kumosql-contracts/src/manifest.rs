@@ -83,7 +83,7 @@
 //! claim until the caller authorizes it.
 
 use crate::authorization::{
-    Authorization, AuthorizationError, ClaimKind, ClaimNote, ClaimOutcome, Target,
+    Authorization, AuthorizationError, ClaimKind, ClaimMask, ClaimNote, ClaimOutcome, Target,
 };
 use kumosql_facts::{
     Enforcement, Evidence, EvidenceError, EvidenceTable, Fact, FactError, FactGraph, FactId,
@@ -219,6 +219,7 @@ impl Contract {
         &self,
         label: &str,
         auth: &Authorization,
+        mask: ClaimMask<'_>,
         notes: &mut Vec<ClaimNote>,
     ) -> Evidence {
         let own = self.fact.id();
@@ -233,7 +234,11 @@ impl Contract {
         let enforcement = if self.enforcement == Enforcement::Enforced {
             if auth.enforcement_trusted(label, &own) {
                 note(ClaimKind::Enforcement, ClaimOutcome::Authorized);
-                Enforcement::Enforced
+                if mask.keeps(label, ClaimKind::Enforcement) {
+                    Enforcement::Enforced
+                } else {
+                    Enforcement::None
+                }
             } else {
                 note(ClaimKind::Enforcement, ClaimOutcome::NotAuthorized);
                 Enforcement::None
@@ -256,8 +261,12 @@ impl Contract {
                         Some(at) if o.observed_at > at => ClaimOutcome::DatedAfterAuthorization,
                         Some(_) => ClaimOutcome::Authorized,
                     };
-                    note(ClaimKind::PassingObservation { index }, outcome);
-                    if outcome.accepted() {
+                    let kind = ClaimKind::PassingObservation {
+                        index,
+                        observed_at: o.observed_at,
+                    };
+                    note(kind, outcome);
+                    if outcome.accepted() && mask.keeps(label, kind) {
                         observations.push(o.clone());
                     }
                 }
@@ -360,6 +369,12 @@ impl ContractSet {
 
     /// Adds a contract and returns its (possibly generated) label.
     ///
+    /// The contract is vetted by the authorization **already in force**: [`Target::All`] and a
+    /// [`Target::Fact`] for its fact cover it at once, so a duplicate of an authorized fact
+    /// (under another label) or any contract added to a set authorized with `All` inherits the
+    /// grant. Authorize after the last `add`, and pin facts rather than using `All`, when the set
+    /// is built from more than one source.
+    ///
     /// # Errors
     /// [`ContractError`]: a duplicate or malformed label, `enforced` without origin
     /// `warehouse`, an ill-formed fact, or a full set.
@@ -399,7 +414,8 @@ impl ContractSet {
         };
         // everything that can fail has been checked: the graph and the table change together
         let mut notes = Vec::new();
-        let evidence = contract.vetted_evidence(&label, &self.authorization, &mut notes);
+        let evidence =
+            contract.vetted_evidence(&label, &self.authorization, ClaimMask::All, &mut notes);
         self.graph.assume(contract.fact.clone())?;
         self.evidence.attach_to(&contract.fact, evidence)?;
         self.claims.extend(notes);
@@ -438,6 +454,20 @@ impl ContractSet {
         &self.authorization
     }
 
+    /// The evidence every contract that states `fact` would give admission under the
+    /// authorization in force, with `mask` applied to the authorized claims (and nothing else
+    /// changed). Used to re-judge one fact with one claim removed or kept alone.
+    pub(crate) fn evidence_of(&self, fact: &FactId, mask: ClaimMask<'_>) -> Vec<Evidence> {
+        self.contracts
+            .iter()
+            .filter(|c| c.fact.id() == *fact)
+            .map(|c| {
+                let label = c.label.as_deref().unwrap_or_default();
+                c.vetted_evidence(label, &self.authorization, mask, &mut Vec::new())
+            })
+            .collect()
+    }
+
     /// The id of the fact of the contract labelled `label`: what an observation's `checked`
     /// must say for the run to count as a check of this contract's fact.
     pub fn fact_id(&self, label: &str) -> Option<FactId> {
@@ -449,7 +479,9 @@ impl ContractSet {
 
     /// Replaces the authorization and rebuilds the evidence: claims the caller vouches for
     /// become evidence, others stay claims. Authorization is the calling program's decision and
-    /// is never read from a manifest.
+    /// is never read from a manifest. The authorization belongs to this in-memory set only: it
+    /// is not written by [`to_json`](Self::to_json), so a set read back from its own text starts
+    /// with none and must be authorized again.
     ///
     /// # Errors
     /// [`AuthorizationError`] when a target names a label or fact the set does not have (the
@@ -472,7 +504,7 @@ impl ContractSet {
             let label = c.label.as_deref().unwrap_or_default();
             evidence.attach_to(
                 &c.fact,
-                c.vetted_evidence(label, &authorization, &mut claims),
+                c.vetted_evidence(label, &authorization, ClaimMask::All, &mut claims),
             )?;
         }
         self.evidence = evidence;
