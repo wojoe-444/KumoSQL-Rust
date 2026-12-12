@@ -13,18 +13,28 @@
 //! `KUMOSQL_FOUR_MODE_REPORT` (JSON report path) or `KUMOSQL_FOUR_MODE_FLOOR` (proposed baseline).
 
 mod adapters;
+mod evidence;
 mod facts;
 mod format;
 mod modes;
 mod report;
 mod score;
+mod scoring;
+mod shape;
 mod witness;
 
 use format::{Case, Mode};
 use modes::{run, Prover, PublicProver};
-use score::{classify, Record};
+use score::{attribute, classify, Record};
 
+/// The legacy raw floor: what the prover answered and the case confirms. It is never edited to
+/// match the credited floor.
 const FLOOR: &str = include_str!("../fixtures/four_mode_floor.json");
+/// The stricter floor: assertion-free proofs of successful results, and refutations whose
+/// witness this harness checked itself.
+const CREDITED_FLOOR: &str = include_str!("../fixtures/four_mode_credited_floor.json");
+/// Every raw-floor pair the credited floor does not hold, with the reason it is not credited.
+const MIGRATION: &str = include_str!("../fixtures/four_mode_credit_migration.json");
 
 fn load() -> Vec<Case> {
     format::load_all().unwrap_or_else(|problems| panic!("{}", problems.join("\n")))
@@ -34,7 +44,15 @@ fn floor() -> report::Floor {
     report::parse_floor(FLOOR).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Every case in every mode, weakest first.
+fn credited_floor() -> report::Floor {
+    report::parse_floor(CREDITED_FLOOR).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn migration() -> report::Ledger {
+    report::parse_ledger(MIGRATION).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Every case in every mode, weakest first, with the evidence mode each result really needs.
 fn run_suite(prover: &dyn Prover, cases: &[Case]) -> Vec<Record> {
     let mut records = Vec::new();
     for case in cases {
@@ -42,6 +60,7 @@ fn run_suite(prover: &dyn Prover, cases: &[Case]) -> Vec<Record> {
             records.push(classify(case, mode, &run(prover, case, mode)));
         }
     }
+    attribute(&mut records);
     records
 }
 
@@ -52,8 +71,8 @@ fn record<'a>(records: &'a [Record], id: &str, mode: Mode) -> &'a Record {
         .unwrap_or_else(|| panic!("no record for {id} in {}", mode.name()))
 }
 
-/// The `(outcome, status, reason)` of every run, without latency.
-fn fingerprint(records: &[Record]) -> Vec<(String, &'static str, &'static str, String)> {
+/// The outcome, evidence, credit and reason of every run, without latency.
+fn fingerprint(records: &[Record]) -> Vec<(String, &'static str, &'static str, String, String)> {
     records
         .iter()
         .map(|r| {
@@ -62,6 +81,13 @@ fn fingerprint(records: &[Record]) -> Vec<(String, &'static str, &'static str, S
                 r.mode.name(),
                 r.outcome.class(),
                 r.reason.clone(),
+                format!(
+                    "{:?} {:?} {} {}",
+                    r.evidence_mode,
+                    r.inherited_from,
+                    r.credit.class(),
+                    r.analyst_outcome
+                ),
             )
         })
         .collect()
@@ -133,6 +159,13 @@ fn tempfile_dir(name: &str) -> std::path::PathBuf {
 #[test]
 fn each_mode_sees_only_its_own_facts() {
     for case in load() {
+        if !case.name_gaps.is_empty() {
+            // unsupported in every mode: the prover cannot tell its table names apart
+            for mode in Mode::ALL {
+                assert!(modes::input(&case, mode).is_err(), "{}", case.id);
+            }
+            continue;
+        }
         let sql = modes::input(&case, Mode::Sql).unwrap();
         assert!(sql.schema.is_none(), "{}: sql mode sees a schema", case.id);
         for mode in [Mode::Schema, Mode::Project] {
@@ -190,8 +223,25 @@ fn the_four_mode_baseline_has_no_wrong_verdict_and_loses_no_protected_case() {
         let text = serde_json::to_string_pretty(&report::proposed_floor(&records)).unwrap();
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));
     }
+    if let Ok(path) = std::env::var("KUMOSQL_FOUR_MODE_CREDITED_FLOOR") {
+        let text =
+            serde_json::to_string_pretty(&report::proposed_credited_floor(&records)).unwrap();
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));
+    }
+    if let Ok(path) = std::env::var("KUMOSQL_FOUR_MODE_MIGRATION") {
+        let text =
+            serde_json::to_string_pretty(&report::proposed_ledger(&records, &floor)).unwrap();
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));
+    }
     let mut problems = report::failures(&records, &floor);
     problems.extend(report::missing_protected(&records, &floor));
+    problems.extend(report::credited_failures(&records, &credited_floor()));
+    problems.extend(report::migration_problems(
+        &records,
+        &floor,
+        &credited_floor(),
+        &migration(),
+    ));
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     // every case ran once in every mode, so the denominators agree
     for mode in Mode::ALL {
@@ -211,6 +261,7 @@ fn the_summary_does_not_depend_on_run_order() {
             backward.push(classify(case, mode, &run(&PublicProver, case, mode)));
         }
     }
+    attribute(&mut backward);
     let mut a = fingerprint(&forward);
     let mut b = fingerprint(&backward);
     a.sort();
@@ -468,19 +519,29 @@ fn a_proof_is_scoped_or_conditional_never_unconditional() {
     for r in &records {
         assert_ne!(r.analyst_outcome, "unconditional");
         if r.outcome == score::Outcome::Proved {
-            let want = if r.assumption_sources.contains("declared_facts") {
-                "conditional"
-            } else {
+            // scoped only when the errors scope is the sole premise beyond supplied names and
+            // types; anything else is conditional, whatever the raw outcome says
+            let want = if r.credit == evidence::Credit::Credited {
                 "scoped"
+            } else {
+                "conditional"
             };
             assert_eq!(r.analyst_outcome, want, "{} [{}]", r.id, r.mode.name());
-            assert_eq!(
-                r.scope,
-                "successful_results",
-                "{} [{}]",
-                r.id,
-                r.mode.name()
-            );
+            if r.credit == evidence::Credit::Credited {
+                assert_eq!(
+                    r.scope,
+                    "successful_results",
+                    "{} [{}]",
+                    r.id,
+                    r.mode.name()
+                );
+                assert!(
+                    r.open_assumptions.is_empty(),
+                    "{} [{}]",
+                    r.id,
+                    r.mode.name()
+                );
+            }
         }
     }
 }

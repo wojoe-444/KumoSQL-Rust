@@ -20,7 +20,10 @@
       "orders": [
         {
           "order_id": 1,
-          "status": null
+          "status": null,
+          "customer_id": null,
+          "amount": null,
+          "created": null
         }
       ]
     },

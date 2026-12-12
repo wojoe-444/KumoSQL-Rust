@@ -11,7 +11,7 @@ use kumosql::prover::eval::Table;
 use kumosql::prover::{Database, EquivalenceStatus, Value};
 use serde_json::{json, Value as Json};
 
-use crate::facts::{broken_contract, check_models, ModelCheck};
+use crate::facts::{check_models, contract_check, ContractCheck, ModelCheck};
 use crate::format::{self, Case, Expected, Mode};
 use crate::modes::{self, run, Facts, Prover, PublicProver};
 use crate::score::{classify, Outcome};
@@ -503,22 +503,22 @@ fn the_facts_checker_reads_keys_with_nulls_equal() {
     };
     let row = |k: Value| vec![k, Value::Str("EU".into())];
     assert_eq!(
-        broken_contract(
+        contract_check(
             &case,
             &database(vec![row(Value::Int(1)), row(Value::Int(2))])
         ),
-        None
+        ContractCheck::Holds
     );
-    assert!(broken_contract(
+    assert!(contract_check(
         &case,
         &database(vec![row(Value::Int(1)), row(Value::Int(1))])
     )
-    .is_some());
+    .is_broken());
     // two NULL keys are the same key
-    assert!(broken_contract(&case, &database(vec![row(Value::Null), row(Value::Null)])).is_some());
+    assert!(contract_check(&case, &database(vec![row(Value::Null), row(Value::Null)])).is_broken());
     assert_eq!(
-        broken_contract(&case, &database(vec![row(Value::Null), row(Value::Int(1))])),
-        None
+        contract_check(&case, &database(vec![row(Value::Null), row(Value::Int(1))])),
+        ContractCheck::Holds
     );
 }
 

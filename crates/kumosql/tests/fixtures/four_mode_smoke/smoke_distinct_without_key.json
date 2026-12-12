@@ -20,11 +20,17 @@
       "orders": [
         {
           "order_id": 1,
-          "customer_id": 5
+          "customer_id": 5,
+          "amount": null,
+          "status": null,
+          "created": null
         },
         {
           "order_id": 2,
-          "customer_id": 5
+          "customer_id": 5,
+          "amount": null,
+          "status": null,
+          "created": null
         }
       ]
     },

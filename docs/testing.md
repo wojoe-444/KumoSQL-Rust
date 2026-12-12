@@ -24,4 +24,4 @@ The canary covers shared Python proof cases and negative controls under both Big
 cargo test -p kumosql --test four_mode_harness -- --nocapture
 ```
 
-Runs the same BigQuery pairs with SQL alone, names and types, assertion-free project definitions and explicit contracts, and prints per-family denominators for each mode. See [the harness guide](four-mode-harness.md) for the fixture format and scoring rules.
+Runs the same BigQuery pairs with SQL alone, names and types, assertion-free project definitions and explicit contracts, and prints per-family denominators for each mode, raw and credited. See [the harness guide](four-mode-harness.md) for the fixture format and scoring rules.

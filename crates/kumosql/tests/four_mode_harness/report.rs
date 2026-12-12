@@ -1,4 +1,12 @@
-//! The reproducible local summary, the protected-case baseline and the JSON report.
+//! The reproducible local summary, the protected-case baselines and the JSON report.
+//!
+//! Two baselines guard two readings of a result. The legacy raw floor (`four_mode_floor.json`)
+//! protects what the prover answered and the case confirms, exactly as before. The credited
+//! floor (`four_mode_credited_floor.json`) protects the stricter reading: an assertion-free
+//! proof of successful results, or a refutation this harness checked itself. The raw floor is
+//! never edited to match the credited one. Every raw entry the credited floor does not hold sits
+//! in the migration ledger (`four_mode_credit_migration.json`) with the reason it is not
+//! credited, so a demotion is a visible, reviewed line and never a silent loss.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -6,8 +14,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value as Json};
 
+use crate::evidence::Credit;
 use crate::format::{Expected, Mode};
-use crate::score::{Cause, Outcome, Record};
+use crate::score::{Cause, Outcome, Record, Witness};
 
 /// Case id -> mode name -> the outcome class that must not be lost (`proved` or `refuted`).
 pub type Floor = BTreeMap<String, BTreeMap<String, String>>;
@@ -76,10 +85,162 @@ pub fn proposed_floor(records: &[Record]) -> Floor {
     floor
 }
 
+/// Case id -> mode name -> why a raw-protected result is not credited.
+pub type Ledger = BTreeMap<String, BTreeMap<String, String>>;
+
+pub fn parse_ledger(text: &str) -> Result<Ledger, String> {
+    let ledger: Ledger = serde_json::from_str(text).map_err(|e| format!("migration: {e}"))?;
+    for (id, modes) in &ledger {
+        for (mode, why) in modes {
+            if Mode::parse(mode).is_none() {
+                return Err(format!("migration {id}: unknown mode {mode}"));
+            }
+            if why.trim().is_empty() {
+                return Err(format!("migration {id}/{mode}: no reason"));
+            }
+        }
+    }
+    Ok(ledger)
+}
+
+/// Every protected credited (case, mode) pair whose result no longer earns its credit. A
+/// result that is still `proved` or `refuted` raw but no longer credited is lost here even
+/// though the raw floor still holds.
+pub fn credited_failures(records: &[Record], credited: &Floor) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in records {
+        if let Some(class) = credited.get(&r.id).and_then(|m| m.get(r.mode.name())) {
+            if r.credited_class() != Some(class.as_str()) {
+                out.push(format!(
+                    "LOST-CREDIT {} [{}]: protected as credited {class}, now {} ({}, credit {}{})",
+                    r.id,
+                    r.mode.name(),
+                    r.outcome.class(),
+                    r.reason,
+                    r.credit.class(),
+                    r.credit.why().map(|w| format!(": {w}")).unwrap_or_default()
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The credited floor the current records would justify.
+pub fn proposed_credited_floor(records: &[Record]) -> Floor {
+    let mut floor = Floor::new();
+    for r in records {
+        if let Some(class) = r.credited_class() {
+            floor
+                .entry(r.id.clone())
+                .or_default()
+                .insert(r.mode.name().into(), class.into());
+        }
+    }
+    floor
+}
+
+/// The ledger the current records would justify: each raw-protected pair that is not credited,
+/// with the reason.
+pub fn proposed_ledger(records: &[Record], raw: &Floor) -> Ledger {
+    let mut ledger = Ledger::new();
+    for r in records {
+        let Some(class) = raw.get(&r.id).and_then(|m| m.get(r.mode.name())) else {
+            continue;
+        };
+        if r.credited_class() == Some(class.as_str()) {
+            continue;
+        }
+        let why = match &r.credit {
+            Credit::Conditional(w) | Credit::Unchecked(w) => w.clone(),
+            _ => format!("now {}: {}", r.outcome.class(), r.reason),
+        };
+        ledger
+            .entry(r.id.clone())
+            .or_default()
+            .insert(r.mode.name().into(), why);
+    }
+    ledger
+}
+
+/// The migration is explicit. Every raw-protected pair is either in the credited floor or in the
+/// ledger, never both and never neither; nothing is credited that the raw floor does not protect;
+/// a ledger line that is no longer true (the pair is credited now, or is not protected) is
+/// stale. Ids the loaded cases do not hold are skipped unless they belong to the smoke set.
+pub fn migration_problems(
+    records: &[Record],
+    raw: &Floor,
+    credited: &Floor,
+    ledger: &Ledger,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let held = |id: &str| id.starts_with("smoke_") || records.iter().any(|r| r.id == id);
+    for (id, modes) in raw {
+        if !held(id) {
+            continue;
+        }
+        for (mode, class) in modes {
+            let c = credited.get(id).and_then(|m| m.get(mode));
+            let l = ledger.get(id).and_then(|m| m.get(mode));
+            match (c, l) {
+                (Some(_), Some(_)) => out.push(format!(
+                    "AMBIGUOUS {id} [{mode}]: in both the credited floor and the migration ledger"
+                )),
+                (None, None) => out.push(format!(
+                    "UNLEDGERED {id} [{mode}]: protected as {class} in the raw floor, but neither credited nor explained in the migration ledger"
+                )),
+                (Some(c), None) if c != class => out.push(format!(
+                    "MISMATCH {id} [{mode}]: raw floor says {class}, credited floor says {c}"
+                )),
+                _ => {}
+            }
+        }
+    }
+    for (id, modes) in credited {
+        for mode in modes.keys() {
+            if raw.get(id).and_then(|m| m.get(mode)).is_none() {
+                out.push(format!(
+                    "CREDITED-NOT-RAW {id} [{mode}]: the credited floor protects a pair the raw floor does not"
+                ));
+            }
+        }
+    }
+    for (id, modes) in ledger {
+        for mode in modes.keys() {
+            let Some(class) = raw.get(id).and_then(|m| m.get(mode)) else {
+                out.push(format!(
+                    "STALE {id} [{mode}]: the migration ledger explains a pair the raw floor does not protect"
+                ));
+                continue;
+            };
+            if let Some(r) = records
+                .iter()
+                .find(|r| &r.id == id && r.mode.name() == mode)
+            {
+                if r.credited_class() == Some(class.as_str()) {
+                    out.push(format!(
+                        "PROMOTE {id} [{mode}]: now credited as {class}; move it from the migration ledger to the credited floor"
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[derive(Default, Clone)]
 struct Counts {
     cases: usize,
     proved: usize,
+    credited_proved: usize,
+    credited_refuted: usize,
+    /// raw proofs that rest on more than the errors scope
+    demoted: usize,
+    /// refutations whose witness was not evaluable
+    unevaluable: usize,
+    /// refutations nothing independent supports
+    unsupported_witness: usize,
+    proof_evidence: BTreeMap<&'static str, usize>,
     refuted: usize,
     refuted_below: usize,
     conditional: usize,
@@ -111,6 +272,38 @@ impl Counts {
             Outcome::TimedOut => self.timed_out += 1,
             Outcome::Wrong(_) => self.wrong += 1,
         }
+        if r.credited_proof() {
+            self.credited_proved += 1;
+        }
+        if r.outcome == Outcome::Refuted && r.credit == Credit::Credited {
+            self.credited_refuted += 1;
+        }
+        if r.outcome == Outcome::Proved {
+            if matches!(r.credit, Credit::Conditional(_)) {
+                self.demoted += 1;
+            }
+            if let Some(e) = r.evidence_mode {
+                *self.proof_evidence.entry(e.name()).or_default() += 1;
+            }
+        }
+        if matches!(r.outcome, Outcome::Refuted | Outcome::RefutedBelowWeakest) {
+            match r.witness {
+                Witness::Unevaluable(_) => self.unevaluable += 1,
+                Witness::Unsupported(_) => self.unsupported_witness += 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn evidence_text(&self) -> String {
+        if self.proof_evidence.is_empty() {
+            return "none".into();
+        }
+        self.proof_evidence
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn unknown_total(&self) -> usize {
@@ -215,9 +408,22 @@ pub fn summary(records: &[Record]) -> String {
             }
             let _ = writeln!(
                 out,
-                "  proved {}/{} expected-equivalent, refuted {}/{} expected-different",
+                "  raw (legacy floor): proved {}/{} expected-equivalent, refuted {}/{} expected-different",
                 total.proved, total.expected_equivalent, total.refuted, total.expected_different
             );
+            let _ = writeln!(
+                out,
+                "  credited: proved {}/{} (assertion-free, errors scope only), refuted {}/{} (witness checked here); {} proof(s) conditional, {} refutation(s) unchecked ({} not evaluable, {} unsupported)",
+                total.credited_proved,
+                total.expected_equivalent,
+                total.credited_refuted,
+                total.expected_different,
+                total.demoted,
+                total.unevaluable + total.unsupported_witness,
+                total.unevaluable,
+                total.unsupported_witness
+            );
+            let _ = writeln!(out, "  evidence of raw proofs: {}", total.evidence_text());
         }
     }
     out
@@ -249,12 +455,19 @@ pub fn to_json(records: &[Record]) -> Json {
                 "assumptions": r.assumptions,
                 "assumption_sources": r.assumption_sources,
                 "conditions": r.conditions,
-                "analyst_outcome": r.analyst_outcome,
+                "open_assumptions": r.open_assumptions,
+                "evidence_mode": r.evidence_mode.map(|e| e.name()),
+                "inherited_from": r.inherited_from.map(|m| m.name()),
                 "scope": r.scope,
+                "analyst_outcome": r.analyst_outcome,
+                "credit": r.credit.class(),
+                "credit_reason": r.credit.why(),
+                "output_labels": r.labels,
                 "witness_check": r.witness.name(),
+                "witness_detail": r.witness.detail(),
                 "latency_micros": r.latency.as_micros() as u64,
             })
         })
         .collect();
-    json!({ "format": "kumosql-four-mode-report-1", "runs": runs })
+    json!({ "format": "kumosql-four-mode-report-2", "runs": runs })
 }

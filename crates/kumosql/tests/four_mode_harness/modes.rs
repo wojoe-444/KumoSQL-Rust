@@ -207,6 +207,14 @@ fn with_contracts(case: &Case, mut schema: ProverSchema) -> ProverSchema {
 
 /// The input of a case in a mode, or why the mode cannot take the case.
 pub fn input(case: &Case, mode: Mode) -> Result<ModeInput, String> {
+    // the prover folds table names to lower case and resolves a name by suffix, BigQuery does
+    // neither, so a verdict about such a case would answer a different question
+    if !case.name_gaps.is_empty() {
+        return Err(format!(
+            "table names the prover cannot tell apart: {}",
+            case.name_gaps.join("; ")
+        ));
+    }
     let (left_sql, right_sql, schema, inlined_models) = match mode {
         Mode::Sql => (
             case.left_sql.clone(),

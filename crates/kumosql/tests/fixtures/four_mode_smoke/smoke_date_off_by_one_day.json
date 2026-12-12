@@ -20,7 +20,10 @@
       "orders": [
         {
           "order_id": 1,
-          "created": "2024-01-31"
+          "created": "2024-01-31",
+          "customer_id": null,
+          "amount": null,
+          "status": null
         }
       ]
     },

@@ -11,9 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use kumosql::prover::schema::normalize_table_key;
+use kumosql::prover::schema::{base_type, normalize_table_key};
 use serde::Deserialize;
 use serde_json::Value as Json;
+
+use crate::shape::table_name_gaps;
 
 /// The model names the two sides of a case take inside the project adapter. A case's own models
 /// may not use them.
@@ -177,6 +179,10 @@ struct Raw {
     mode_verdicts: Option<IndexMap<String, Expected>>,
     #[serde(default)]
     below_mode_witness: Option<Witness>,
+    /// This harness's own field: exact texts of prover assumptions the case discharges as an
+    /// authorized premise.
+    #[serde(default)]
+    x_discharged_assumptions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -205,8 +211,15 @@ pub struct Case {
     pub below_mode_witness: Option<Witness>,
     /// Which corpus the case came from (`smoke` or `corpus`).
     pub origin: &'static str,
-    /// Both sides are the same text, ignoring case and whitespace.
+    /// Both sides are the same text up to whitespace outside quotes. Case counts: a name or a
+    /// string literal that differs only by case makes a different query.
     pub identity: bool,
+    /// Prover assumptions the case states as discharged, by exact text. A proof that lists one
+    /// rests on an authorized premise and is conditional, never an assertion-free proof.
+    pub discharged: Vec<String>,
+    /// Table names the prover cannot tell apart though BigQuery can: case-conflated or
+    /// ambiguous. A case with a gap is unsupported in every mode.
+    pub name_gaps: Vec<String>,
 }
 
 impl Case {
@@ -216,11 +229,38 @@ impl Case {
     }
 }
 
-fn squash(sql: &str) -> String {
-    sql.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+/// The text with whitespace outside quotes collapsed and nothing else changed. Case is kept: a
+/// name or a string literal that differs only by case is a different query, so two sides are the
+/// same pair only when they agree exactly.
+pub fn exact_text(sql: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut gap = false;
+    let mut chars = sql.chars();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            gap = !out.is_empty();
+            continue;
+        }
+        if gap {
+            out.push(' ');
+            gap = false;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn normalize_schema(raw: IndexMap<String, IndexMap<String, String>>) -> Result<Schema, String> {
@@ -415,6 +455,16 @@ fn normalize_x_contracts(raw: Contracts, schema: &Schema) -> Result<Contracts, S
             if columns.len() != parent_columns.len() {
                 return Err(format!("{at}: column and parent column counts differ"));
             }
+            // a key between columns of different types compares different values: refuse it
+            // rather than guess which side's type wins
+            for (c, p) in columns.iter().zip(&parent_columns) {
+                let (child_ty, parent_ty) = (base_type(&known[c]), base_type(&parent_known[p]));
+                if child_ty != parent_ty {
+                    return Err(format!(
+                        "{at}: incompatible types: {key}.{c} is {child_ty}, but {parent}.{p} is {parent_ty}"
+                    ));
+                }
+            }
             out.add_foreign_key(
                 &key,
                 ForeignKeyFact {
@@ -521,7 +571,19 @@ fn parse_case(text: &str, origin: &'static str) -> Result<Case, String> {
             .unwrap_or_default(),
     )?;
     let mode_expected = mode_expectations(raw.expected, raw.weakest_mode, raw.mode_verdicts)?;
-    let identity = squash(&raw.left_sql) == squash(&raw.right_sql);
+    let identity = exact_text(&raw.left_sql) == exact_text(&raw.right_sql);
+    let discharged = raw.x_discharged_assumptions.unwrap_or_default();
+    if discharged.iter().any(|d| d.trim().is_empty()) {
+        return Err("x_discharged_assumptions lists an empty assumption".into());
+    }
+    let known: Vec<String> = schema
+        .keys()
+        .chain(project_models.keys())
+        .cloned()
+        .collect();
+    let mut sqls = vec![raw.left_sql.as_str(), raw.right_sql.as_str()];
+    sqls.extend(project_models.values().map(String::as_str));
+    let name_gaps = table_name_gaps(&sqls, &known);
     Ok(Case {
         id: raw.id,
         family: raw.family,
@@ -540,6 +602,8 @@ fn parse_case(text: &str, origin: &'static str) -> Result<Case, String> {
         below_mode_witness: raw.below_mode_witness,
         origin,
         identity,
+        discharged,
+        name_gaps,
     })
 }
 

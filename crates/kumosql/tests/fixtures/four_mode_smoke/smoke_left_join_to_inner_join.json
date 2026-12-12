@@ -24,7 +24,10 @@
       "orders": [
         {
           "order_id": 1,
-          "customer_id": 9
+          "customer_id": 9,
+          "amount": null,
+          "status": null,
+          "created": null
         }
       ],
       "customers": []

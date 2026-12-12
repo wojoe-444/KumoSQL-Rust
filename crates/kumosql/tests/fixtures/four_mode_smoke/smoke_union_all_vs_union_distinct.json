@@ -23,7 +23,11 @@
     "tables": {
       "orders": [
         {
-          "customer_id": 1
+          "customer_id": 1,
+          "order_id": null,
+          "amount": null,
+          "status": null,
+          "created": null
         }
       ],
       "customers": [

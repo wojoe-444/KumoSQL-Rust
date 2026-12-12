@@ -1,15 +1,20 @@
 //! Fixture witnesses checked by evaluation, independently of any prover verdict: both queries
 //! run on the witness tables and must return exactly the recorded bags.
+//!
+//! A witness database is built strictly. A row that leaves out a column, a value that does not
+//! fit its declared type, two tables whose names fold to one, and a row that repeats a column
+//! under another case are fixture defects (`Mismatch`), never filled in or merged: a missing
+//! cell is not NULL, and `7` is not the text `"7"`.
 
-use kumosql::prover::eval::Table;
+use std::collections::BTreeSet;
+
+use kumosql::prover::schema::{base_type, normalize_table_key};
 use kumosql::prover::value::parse_date;
 use kumosql::prover::{evaluate_sql, Database, Value};
 use rust_decimal::Decimal;
 use serde_json::Value as Json;
 
-use kumosql::prover::schema::normalize_table_key;
-
-use crate::facts::{broken_contract, check_models, ModelCheck};
+use crate::facts::{build_database, check_models, contract_check, ContractCheck, ModelCheck};
 use crate::format::{canonical_bag, Case, Expected, Mode, Witness as FixtureWitness};
 
 pub enum Check {
@@ -21,9 +26,10 @@ pub enum Check {
 
 /// Why a witness cannot become an evaluator database.
 enum Unbuilt {
-    /// The fixture is wrong: a value that does not fit its declared type.
+    /// The fixture is wrong: a value that does not fit its declared type, a missing cell.
     Malformed(String),
-    /// The bounded evaluator has no value for it (arrays, structs). Not a fixture defect.
+    /// The bounded evaluator has no value for it (arrays, structs, timestamps). Not a fixture
+    /// defect.
     Unrepresentable(String),
 }
 
@@ -33,47 +39,74 @@ impl From<String> for Unbuilt {
     }
 }
 
+fn incompatible(json: &Json, ty: &str) -> Unbuilt {
+    Unbuilt::Malformed(format!(
+        "incompatible types: {json} does not fit the declared type {ty}"
+    ))
+}
+
+/// A JSON cell as an evaluator value of the declared type. A cell that does not fit the type is
+/// malformed, never coerced.
 fn value(json: &Json, ty: Option<&str>) -> Result<Value, Unbuilt> {
-    let base = ty.map(|t| {
-        t.split(['<', '('])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_uppercase()
-    });
-    Ok(match (json, base.as_deref()) {
-        (Json::Null, _) => Value::Null,
-        (Json::Bool(b), _) => Value::Bool(*b),
-        (Json::String(s), Some("DATE")) => {
-            Value::Date(parse_date(s).ok_or_else(|| format!("bad DATE {s:?}"))?)
+    if let Json::Null = json {
+        return Ok(Value::Null);
+    }
+    if let Json::Array(_) | Json::Object(_) = json {
+        return Err(Unbuilt::Unrepresentable(format!(
+            "the evaluator has no value for {json}"
+        )));
+    }
+    let Some(ty) = ty else {
+        // a table outside the schema has no declared types: read the cell as it is written
+        return Ok(match json {
+            Json::Bool(b) => Value::Bool(*b),
+            Json::Number(n) => match n.as_i64() {
+                Some(i) => Value::Int(i),
+                None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
+            },
+            Json::String(s) => Value::Str(s.clone()),
+            _ => unreachable!("null and composite cells are handled above"),
+        });
+    };
+    let base = base_type(ty);
+    match (base.as_str(), json) {
+        ("INT64", Json::Number(n)) => n
+            .as_i64()
+            .map(Value::Int)
+            .ok_or_else(|| incompatible(json, ty)),
+        ("FLOAT64", Json::Number(n)) => Ok(Value::Float(n.as_f64().unwrap_or(f64::NAN))),
+        ("FLOAT64", Json::String(s)) if matches!(s.as_str(), "NaN" | "Infinity" | "-Infinity") => {
+            Ok(Value::Float(match s.as_str() {
+                "NaN" => f64::NAN,
+                "Infinity" => f64::INFINITY,
+                _ => f64::NEG_INFINITY,
+            }))
         }
-        (Json::Array(_) | Json::Object(_), _) => {
-            return Err(Unbuilt::Unrepresentable(format!(
-                "the evaluator has no value for {json}"
-            )))
+        ("NUMERIC" | "BIGNUMERIC", Json::String(s)) => s
+            .parse::<Decimal>()
+            .map(Value::Numeric)
+            .map_err(|e| Unbuilt::Malformed(format!("bad NUMERIC {s:?}: {e}"))),
+        ("NUMERIC" | "BIGNUMERIC", Json::Number(n)) => n
+            .to_string()
+            .parse::<Decimal>()
+            .map(Value::Numeric)
+            .map_err(|e| Unbuilt::Malformed(format!("bad NUMERIC {n}: {e}"))),
+        ("STRING", Json::String(s)) => Ok(Value::Str(s.clone())),
+        ("BOOL", Json::Bool(b)) => Ok(Value::Bool(*b)),
+        ("DATE", Json::String(s)) => parse_date(s)
+            .map(Value::Date)
+            .ok_or_else(|| Unbuilt::Malformed(format!("bad DATE {s:?}"))),
+        ("INT64" | "FLOAT64" | "NUMERIC" | "BIGNUMERIC" | "STRING" | "BOOL" | "DATE", _) => {
+            Err(incompatible(json, ty))
         }
-        (Json::String(s), Some("NUMERIC" | "BIGNUMERIC" | "DECIMAL")) => Value::Numeric(
-            s.parse::<Decimal>()
-                .map_err(|e| format!("bad NUMERIC {s:?}: {e}"))?,
-        ),
-        (Json::Number(n), Some("NUMERIC" | "BIGNUMERIC" | "DECIMAL")) => Value::Numeric(
-            n.to_string()
-                .parse::<Decimal>()
-                .map_err(|e| format!("bad NUMERIC {n}: {e}"))?,
-        ),
-        (Json::Number(n), Some("FLOAT64" | "FLOAT")) => {
-            Value::Float(n.as_f64().unwrap_or(f64::NAN))
-        }
-        (Json::Number(n), _) => match n.as_i64() {
-            Some(i) => Value::Int(i),
-            None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
-        },
-        (Json::String(s), _) => Value::Str(s.clone()),
-    })
+        _ => Err(Unbuilt::Unrepresentable(format!(
+            "the evaluator has no value of type {ty}"
+        ))),
+    }
 }
 
 fn database(case: &Case, witness: &FixtureWitness) -> Result<Database, Unbuilt> {
-    let mut db = Database::new();
+    let mut tables = Vec::new();
     for (name, rows) in &witness.tables {
         let key = normalize_table_key(name);
         let schema = case.schema.get(&key);
@@ -85,22 +118,36 @@ fn database(case: &Case, witness: &FixtureWitness) -> Result<Database, Unbuilt> 
                 .unwrap_or_default(),
         };
         let mut out = Vec::new();
-        for row in rows {
-            let lowered: std::collections::BTreeMap<String, &Json> =
-                row.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        for (i, row) in rows.iter().enumerate() {
+            let mut lowered = std::collections::BTreeMap::new();
+            for (k, v) in row {
+                if lowered.insert(k.to_lowercase(), v).is_some() {
+                    return Err(Unbuilt::Malformed(format!(
+                        "row {i} of {name} repeats the column {k} under another case"
+                    )));
+                }
+            }
+            let known: BTreeSet<&String> = columns.iter().collect();
+            if let Some(extra) = lowered.keys().find(|k| !known.contains(*k)) {
+                return Err(Unbuilt::Malformed(format!(
+                    "row {i} of {name} has the column {extra}, which the table does not"
+                )));
+            }
             let mut values = Vec::new();
             for column in &columns {
                 let ty = schema.and_then(|s| s.get(column)).map(String::as_str);
-                values.push(match lowered.get(column) {
-                    Some(j) => value(j, ty)?,
-                    None => Value::Null,
-                });
+                let Some(cell) = lowered.get(column) else {
+                    return Err(Unbuilt::Malformed(format!(
+                        "row {i} of {name} has no value for {column}: write null for a NULL, a missing cell is not read as one"
+                    )));
+                };
+                values.push(value(cell, ty)?);
             }
             out.push(values);
         }
-        db.insert(&key, Table { columns, rows: out });
+        tables.push((name.as_str(), columns, out));
     }
-    Ok(db)
+    Ok(build_database(tables)?)
 }
 
 /// Evaluate both queries on the witness tables and compare with the recorded bags.
@@ -178,12 +225,18 @@ pub fn check_below(case: &Case) -> Check {
                 "the below_mode_witness breaks a project model, a fact of the mode below contracts: {why}"
             ))
         }
-        (Mode::Contracts, _) => match broken_contract(case, &db) {
-            Some(_) => {}
-            None => {
+        (Mode::Contracts, _) => match contract_check(case, &db) {
+            ContractCheck::Broken(_) => {}
+            ContractCheck::Holds => {
                 return Check::Mismatch(
                     "weakest_mode is contracts, but the below_mode_witness keeps every contract".into(),
                 )
+            }
+            // not shown to break a contract: that is no witness that one is needed
+            ContractCheck::Unresolved(why) => {
+                return Check::Mismatch(format!(
+                    "the below_mode_witness cannot be shown to break a contract: {why}"
+                ))
             }
         },
         _ => {}
