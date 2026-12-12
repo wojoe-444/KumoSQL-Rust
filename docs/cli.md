@@ -2,6 +2,44 @@
 
 `kumosql` runs the KumoSQL-Rust libraries offline. Each command takes query text or local paths and prints one JSON document to stdout.
 
+## Install
+
+### Published CLI 0.3.0
+
+With Rust 1.90 or newer, install the offline JSON CLI from crates.io.
+
+```sh
+cargo install kumosql-cli --version '=0.3.0' --locked
+kumosql --help
+```
+
+These commands first shipped in version 0.3.0 of the offline JSON CLI.
+
+| Command | What it reports |
+| --- | --- |
+| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
+| `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
+| `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
+| `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
+| `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
+| `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql schema <command>` | The JSON Schema for a command's output |
+
+### Unreleased commands on main
+
+The commands below have no published version yet. From the root of a current
+[repository checkout](https://github.com/wojoe-444/KumoSQL-Rust), install a
+separate binary to keep your existing installation intact.
+
+```sh
+cargo install --path crates/kumosql-cli --locked --root target/cli
+./target/cli/bin/kumosql --help
+```
+
+Use `./target/cli/bin/kumosql` in the examples or put that directory first
+on your PATH. On Windows the executable is `target\cli\bin\kumosql.exe`.
+Both builds can print `0.3.0`. Check the commands in `--help` to tell them apart.
+
 | Command | What it reports |
 | --- | --- |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
@@ -10,13 +48,7 @@
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
-| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
-| `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
-| `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
 | `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
-| `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
-| `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
-| `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two local Dataform folders |
@@ -24,9 +56,15 @@
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
-| `kumosql schema <command>` | The JSON Schema for a command's output |
+
+For the same tasks in the **0.3.0 Rust library**, see [mining assertions](assertion-facts.md)
+for `facts`, [generating checks](violation-sql.md) for `checks` and
+[proving equivalence](contracts.md#trying-a-proof-with-inline-assumptions) for `prove`.
+The rest of this guide describes the checkout, including Malloy text and stdin inputs.
 
 ## Inline queries
+
+These examples require the [checkout build](#unreleased-commands-on-main).
 
 Supply one SQL or SQLX query per argument. A single-query command also reads UTF-8 from stdin when you omit the query. Use `-` for stdin in any one query position. Pass `--` before positional arguments that start with a SQL comment such as `-- note`. Shell history and process listings may expose arguments, so prefer stdin for sensitive text. Reports can contain query text, expressions and identifiers.
 
@@ -44,38 +82,6 @@ These commands need no files, project, or schema. SQLX checks, lineage, and comp
 `rewrite` uses the canonical rule order unless you specify rules. It returns the original text if verification fails. For lineage, `opaque` describes output columns that cannot be expanded, such as a star over an unknown schema. `unresolved` lists unresolved references.
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
-
-## Install
-
-**Prebuilt binaries.** Each [GitHub release](https://github.com/wojoe-444/KumoSQL-Rust/releases) includes these archives:
-
-| Platform | Archive |
-| --- | --- |
-| Linux x86_64 (static, any distribution) | `kumosql-<version>-x86_64-unknown-linux-musl.tar.gz` |
-| Linux arm64 (static, any distribution) | `kumosql-<version>-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple silicon | `kumosql-<version>-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `kumosql-<version>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `kumosql-<version>-x86_64-pc-windows-msvc.zip` |
-
-Each archive has a matching `.sha256` file. Verify the archive before you unpack it:
-
-```sh
-version=0.3.0
-target=x86_64-unknown-linux-musl
-curl -LO "https://github.com/wojoe-444/KumoSQL-Rust/releases/download/v$version/kumosql-$version-$target.tar.gz"
-curl -LO "https://github.com/wojoe-444/KumoSQL-Rust/releases/download/v$version/kumosql-$version-$target.tar.gz.sha256"
-sha256sum -c "kumosql-$version-$target.tar.gz.sha256"   # macOS: shasum -a 256 -c
-tar xzf "kumosql-$version-$target.tar.gz"
-"./kumosql-$version-$target/kumosql" --version
-```
-
-**From source.** With Rust 1.90 or newer:
-
-```sh
-cargo install kumosql-cli
-```
-
-Both methods install a binary named `kumosql`. It is built without the BigQuery HTTPS transport and has no TLS or HTTP client.
 
 ## Offline guarantee
 
@@ -144,6 +150,8 @@ kumosql actions my_dataform_project
 ```
 
 ### Malloy from text or stdin
+
+These input options require the [checkout build](#unreleased-commands-on-main).
 
 For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
 
@@ -265,6 +273,8 @@ The `result` object contains the tool's answer, with tool-specific fields, count
 Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable.
 
 ### Facts, proofs and checks
+
+These commands require the [checkout build](#unreleased-commands-on-main).
 
 The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
 

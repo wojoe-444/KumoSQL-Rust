@@ -10,14 +10,18 @@ cargo run -p kumosql-checks --example orders_checks
 use kumosql::checks::{dataform_assertion, violation_sql, CheckOptions, TableRef};
 use kumosql::facts::Fact;
 
-let fact = Fact::unique("orders").columns(["order_id"]).build()?;
-let options = CheckOptions::new()
-    .bind("orders", TableRef::table("my-project.sales.orders"));
-let script = violation_sql(&fact, &options)?.standalone();      // commented SQL, ends with `;`
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fact = Fact::unique("orders").columns(["order_id"]).build()?;
+    let options = CheckOptions::new()
+        .bind("orders", TableRef::table("my-project.sales.orders"));
+    let script = violation_sql(&fact, &options)?.standalone();
+    assert!(script.trim_end().ends_with(';'));
 
-let options = CheckOptions::new().bind("orders", TableRef::dataform("stg_orders"));
-let file = dataform_assertion(&fact, &options)?;                // file.file_name, file.source
-# Ok::<(), Box<dyn std::error::Error>>(())
+    let options = CheckOptions::new().bind("orders", TableRef::dataform("stg_orders"));
+    let file = dataform_assertion(&fact, &options)?;
+    assert!(file.file_name.ends_with(".sqlx"));
+    Ok(())
+}
 ```
 
 | Function | Returns |
@@ -72,4 +76,41 @@ Limits to know:
 - the conditional-proof fixture corpus (issue #55): each fixture premise expressible as a fact gets its generated SQL run on every fixture instance, empty exactly on the instances that satisfy it, and returning the same violating keys as the fixture's own hand-written query where both return key columns. Premises of kind disjointness and cardinality are asserted unsupported;
 - exact-text, quoting and escaping, injection, identifier collision, stability and refusal tests.
 
-Round-tripping against a miner that reads Dataform assertions back into facts is not possible yet (the miner is a separate issue); the shapes here are the ones to feed it.
+## Recover a fact from a generated assertion
+
+This example works with `kumosql = "=0.3.0"`. The declaration resolves to
+`project.sales.orders` under the workflow settings. Use that full name for
+both the fact and its binding so the miner recovers the same fact ID.
+
+```rust
+use std::collections::BTreeMap;
+use kumosql::analysis::assertion_facts::mine_pipeline;
+use kumosql::checks::{dataform_assertion, CheckOptions, TableRef};
+use kumosql::facts::Fact;
+use kumosql::pipeline::load_from_files;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let table = "project.sales.orders";
+    let key = Fact::unique(table).columns(["order_id"]).build()?;
+    let options = CheckOptions::new().bind(table, TableRef::dataform_in("sales", "orders"));
+    let file = dataform_assertion(&key, &options)?;
+    let files = BTreeMap::from([
+        ("workflow_settings.yaml".into(), "defaultProject: project\ndefaultDataset: sales\n".into()),
+        ("definitions/orders.sqlx".into(),
+         r#"config { type: "declaration", schema: "sales", name: "orders" }"#.into()),
+        (format!("definitions/assertions/{}", file.file_name), file.source),
+    ]);
+    let pipeline = load_from_files(&files, None)?;
+    let report = mine_pipeline(&pipeline);
+    for skipped in &report.unmined {
+        eprintln!("{}: {:?} ({})", skipped.model, skipped.code, skipped.detail);
+    }
+    assert!(report.mined.iter().any(|record| record.id == key.id()));
+    Ok(())
+}
+```
+
+This recovers a declaration in memory. It neither runs the check nor authorizes
+the prover to assume the key. See [scope identity](assertion-facts.md#scope-identity)
+for cases where an equivalent scope changes the ID, [declined shapes](assertion-facts.md#what-is-declined-and-why)
+for reasons a check can go unmined, and [contract selection](contracts.md) for proof admission.
