@@ -23,7 +23,9 @@
 //! A pinned snapshot requires a matching pass for unconditional given support under
 //! every policy. Only snapshot policy ignores failures on a known different snapshot.
 //! Applicable failures also exclude facts that individually imply the failed fact
-//! under the same scoped conjunction rules used for derivation.
+//! under the same scoped conjunction rules used for derivation. When qualifying
+//! givens jointly imply a failure, admission withholds every contributing given
+//! before recomputing support, even for separately exported conclusions.
 //!
 //! # Derivation
 //!
@@ -282,7 +284,7 @@ pub enum ReasonCode {
     UncheckedDerivation,
     /// No checked derivation has all premises admitted.
     NoSupportedDerivation,
-    /// Directly contradicts other admitted facts.
+    /// Directly contradicts other facts or contributes to a jointly failed check.
     Conflicting,
     /// Rests only on facts withheld for contradiction.
     Withheld,
@@ -1055,6 +1057,49 @@ fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
     !premises.is_empty() && required.is_subset(&known)
 }
 
+// Checked edges can only copy atoms from same-scope givens. Removing the
+// sources before final propagation therefore covers every depth and every
+// combination of exported facts, even when conditions collapse to the same
+// empty set. Test all failures against the same pool to avoid order bias.
+fn joint_conflicts(
+    graph: &FactGraph,
+    given: &BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)>,
+    failures: &BTreeSet<FactId>,
+) -> BTreeMap<FactId, BTreeSet<FactId>> {
+    let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
+    if failures.is_empty() {
+        return conflicts;
+    }
+    let mut sources = BTreeMap::<&Scope, BTreeMap<Predicate, Vec<&FactId>>>::new();
+    for id in given.keys() {
+        if let Some((scope, terms)) = graph.fact(id).and_then(conjuncts) {
+            let index = sources.entry(scope).or_default();
+            for term in terms {
+                index.entry(term).or_default().push(id);
+            }
+        }
+    }
+    for failed in failures {
+        let Some((scope, required)) = graph.fact(failed).and_then(conjuncts) else {
+            continue;
+        };
+        let Some(index) = sources.get(scope) else {
+            continue;
+        };
+        if required.iter().all(|term| index.contains_key(term)) {
+            for term in required {
+                for &id in &index[&term] {
+                    conflicts
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(failed.clone());
+                }
+            }
+        }
+    }
+    conflicts
+}
+
 fn propagate(
     graph: &FactGraph,
     order: &[FactId],
@@ -1178,9 +1223,9 @@ pub fn admit(
         .collect();
 
     // A counterexample to F refutes any single claim that establishes F.
-    // Use only original failures, never the converse or a union of premises.
+    // Exclude these first so they cannot implicate independent givens.
+    let failures = blocked.clone();
     if !blocked.is_empty() {
-        let failures = blocked.clone();
         for id in &order {
             if failures.contains(id) {
                 continue;
@@ -1238,6 +1283,13 @@ pub fn admit(
     );
     let mut removed = blocked;
     let mut partners: BTreeMap<FactId, Vec<(String, Vec<FactId>)>> = BTreeMap::new();
+    for (id, failed) in joint_conflicts(graph, &given_ok, &failures) {
+        removed.insert(id.clone());
+        partners.entry(id).or_default().push((
+            "this claim and other qualifying claims jointly imply a failed check".into(),
+            failed.into_iter().collect(),
+        ));
+    }
     for c in &consistency.conflicts {
         for f in &c.facts {
             removed.insert(f.clone());

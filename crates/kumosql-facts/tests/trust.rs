@@ -386,3 +386,140 @@ fn observation_age_can_exceed_i64_max() {
         assert_eq!(r.authorizes(&x), observed == 0);
     }
 }
+
+#[test]
+fn joint_failure_blocks_separate_exports_and_combined_proof() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let x = g.assume(nn("x")).unwrap();
+    e.attach(
+        x.clone(),
+        Evidence::asserted("pass").observed(
+            Observation::passed(x.clone(), Timestamp(1)).with_population(Population::NonEmpty),
+        ),
+    )
+    .unwrap();
+    let yz = g.assume(both("y", "z")).unwrap();
+    e.attach(yz.clone(), Evidence::warehouse_enforced("w"))
+        .unwrap();
+    let xy = g.assume(both("x", "y")).unwrap();
+    e.attach(
+        xy.clone(),
+        Evidence::asserted("check").observed(Observation::failed(xy.clone(), Timestamp(2))),
+    )
+    .unwrap();
+    let xz = g
+        .derive(both("x", "z"), "combine", [x.clone(), yz.clone()])
+        .unwrap();
+    for policy in [SelectionPolicy::contractual(), SelectionPolicy::strict()] {
+        let r = admit(
+            &g,
+            &e,
+            policy.with_max_observation_age(10),
+            &AdmissionContext::new().at(Timestamp(2)),
+        );
+        // (NULL, 1, 1) satisfies enforcement and witnesses both failures.
+        assert!(!r.authorizes(&xz), "{policy:?}");
+        for id in [&x, &yz, &xz] {
+            assert_eq!(r.decision(id).unwrap().status, Status::Withheld);
+            assert!(!r.admitted().contains(id));
+        }
+    }
+}
+
+#[test]
+fn joint_failure_survives_extraction_but_spares_independent_paths() {
+    for independent in [false, true] {
+        let mut g = FactGraph::new();
+        let mut e = EvidenceTable::new();
+        let x = verified(&mut g, &mut e, nn("x"));
+        let yz = verified(&mut g, &mut e, both("y", "z"));
+        let other = verified(&mut g, &mut e, Fact::not_null("u", "y").build().unwrap());
+        let zw = verified(&mut g, &mut e, both("z", "w"));
+        let xy = g.assume(both("x", "y")).unwrap();
+        let z = g.derive(nn("z"), "extract", [yz.clone()]).unwrap();
+        if independent {
+            g.derive(nn("z"), "independent", [zw.clone()]).unwrap();
+        }
+        let xz = g
+            .derive(both("x", "z"), "combine", [x.clone(), z.clone()])
+            .unwrap();
+        let nested = g
+            .derive(
+                Fact::row_predicate("t", Predicate::is_not_null(col("z")))
+                    .build()
+                    .unwrap(),
+                "extract again",
+                [xz.clone()],
+            )
+            .unwrap();
+        for snapshot in ["s", "other"] {
+            let mut evidence = e.clone();
+            evidence
+                .attach(
+                    xy.clone(),
+                    Evidence::asserted("check").observed(
+                        Observation::failed(xy.clone(), Timestamp(2)).on_snapshot(snapshot),
+                    ),
+                )
+                .unwrap();
+            for policy in policies() {
+                let r = admit(
+                    &g,
+                    &evidence,
+                    policy,
+                    &AdmissionContext::new().on_snapshot("s").at(Timestamp(2)),
+                );
+                let applies = snapshot == "s" || policy.kind != PolicyKind::Snapshot;
+                for id in [&x, &yz, &xz, &nested] {
+                    assert_eq!(r.admitted().contains(id), !applies);
+                }
+                if applies {
+                    assert!(r
+                        .decision(&yz)
+                        .unwrap()
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.code == ReasonCode::Conflicting
+                            && reason.facts == [xy.clone()]));
+                }
+                assert!(r.admitted().contains(&zw));
+                assert!(r.admitted().contains(&other));
+                assert_eq!(r.admitted().contains(&z), independent || !applies);
+                let explanation = r.explain(&g, &z).unwrap();
+                for edge in &explanation.steps.last().unwrap().derivations {
+                    assert_eq!(edge.admitted, edge.rule == "independent" || !applies);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_coverage_never_crosses_scopes_or_uses_excluded_sources() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let x = verified(&mut g, &mut e, nn("x"));
+    let y = verified(
+        &mut g,
+        &mut e,
+        Fact::not_null("t", "y")
+            .filter(Predicate::is_not_null(col("z")))
+            .build()
+            .unwrap(),
+    );
+    let xy = g.assume(both("x", "y")).unwrap();
+    e.attach(
+        xy.clone(),
+        Evidence::asserted("check")
+            .observed(Observation::failed(xy, Timestamp(2)).on_snapshot("s")),
+    )
+    .unwrap();
+    for policy in policies() {
+        let r = admit(&g, &e, policy, &AdmissionContext::new().on_snapshot("s"));
+        assert_eq!(
+            r.admitted(),
+            std::collections::BTreeSet::from([x.clone(), y.clone()])
+        );
+    }
+}

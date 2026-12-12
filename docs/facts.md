@@ -95,7 +95,13 @@ Pinning a snapshot with `AdmissionContext::on_snapshot` makes it the subject of 
 
 An exact failure from an enabled source blocks the conclusion before consistency checks and propagation, even for derived-only facts or multiple paths. Only snapshot policy ignores a failure explicitly tied to a different known snapshot. A missing snapshot cannot establish that exception. Expiry and age limits on positive evidence never erase a violation. Positive records can seed only given facts.
 
-Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives. A failed conjunction alone does not identify which conjunct failed. Admission does not search combinations of separate premises for refutations.
+Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives.
+
+A failed conjunction does not identify the false conjunct. If qualifying givens together cover all its terms in the exact same scope, admission withholds every given supplying any required term. A `Conflicting` reason lists the failed fact IDs. These evidence conflicts appear in decisions, separately from the row consistency report. Incomplete coverage leaves the individual claims alone.
+
+For example, if a check of `X AND Y` fails, qualifying `X` and `Y AND Z` are withheld together. This also removes support for `Z` extracted from the latter, even through several steps. An independent `Z AND W` can still establish `Z`. Within one report, even combining separately admitted facts cannot reconstruct a failed conjunction under these rules. Recompute admission over all inputs before combining facts from different reports.
+
+Every checked edge copies terms from its premises. Indexing the qualifying givens by scope and term therefore covers all derivation depths without enumerating proof combinations. The additional pass uses ordered map lookups per term plus visits to matching sources for fully covered failures, with storage for the index and distinct source–failure pairs. It may withhold redundant sources, including conditional claims or claims with stronger evidence, because it cannot choose which contributor to trust. All failures use the same pool after individual exclusions and before row consistency removals.
 
 ### Inheritance and alternatives
 
