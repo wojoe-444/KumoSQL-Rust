@@ -257,3 +257,32 @@ fn semi_join_preserves_residual_coercion() {
         }
     }
 }
+
+#[test]
+fn grouped_composite_requires_distinct_positions_in_either_orientation() {
+    let schema = ProverSchema::new()
+        .with_table(
+            "probes",
+            TableSchema::new(["x", "y"]).with_types([("x", "INT64"), ("y", "INT64")]),
+        )
+        .with_table(
+            "dim",
+            TableSchema::new(["k", "j"]).with_types([("k", "INT64"), ("j", "INT64")]),
+        );
+    for derived in [
+        "SELECT DISTINCT k,j FROM dim",
+        "SELECT k,j FROM dim GROUP BY k,j",
+    ] {
+        for (on, expected) in [
+            ("d.k=a.x AND a.y=d.j", true),
+            ("a.x=d.k AND d.j=a.y", true),
+            ("d.k=a.x AND a.y=d.k", false),
+        ] {
+            // (k,j) = (1,1),(1,2) both match (x,y) = (1,1) in the last case.
+            let join = format!("{BASE} JOIN ({derived}) d ON {on}");
+            let exists =
+                format!("{BASE} WHERE EXISTS (SELECT 1 FROM (SELECT k,j FROM dim) d WHERE {on})");
+            check(&join, &exists, schema.clone(), expected);
+        }
+    }
+}

@@ -36,6 +36,8 @@
 mod join_rules;
 mod union_rules;
 
+use join_rules::JoinNeed;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -2247,6 +2249,7 @@ impl<'a> Canon<'a> {
         &self,
         on: &Expr,
         parent: &str,
+        need: JoinNeed,
         facts: &mut Vec<String>,
     ) -> Option<Vec<(String, String, String)>> {
         let mut pairs = Vec::new();
@@ -2266,14 +2269,14 @@ impl<'a> Canon<'a> {
             if l.len() != 2 || r.len() != 2 {
                 return None;
             }
-            let (child, parent_col) = if r[0] == parent && l[0] != parent {
-                (l, r[1].clone())
+            let (child, parent_col, key, probe) = if r[0] == parent && l[0] != parent {
+                (l, r[1].clone(), right, left)
             } else if l[0] == parent && r[0] != parent {
-                (r, l[1].clone())
+                (r, l[1].clone(), left, right)
             } else {
                 return None;
             };
-            facts.push(self.join_comparison(left, right)?);
+            facts.push(self.join_comparison(key, probe, need)?);
             pairs.push((child[0].clone(), child[1].clone(), parent_col));
         }
         (!pairs.is_empty()).then_some(pairs)
@@ -2336,7 +2339,9 @@ impl<'a> Canon<'a> {
                 if j.kind == JoinKind::Left && right.len() == 1 && is_base(&j.relation) {
                     if let JoinConstraint::On(on) = &j.constraint {
                         let mut types = Vec::new();
-                        if let Some(pairs) = self.key_equalities(on, &right[0], &mut types) {
+                        if let Some(pairs) =
+                            self.key_equalities(on, &right[0], JoinNeed::Coverage, &mut types)
+                        {
                             if preserved.contains(&pairs[0].0) {
                                 if let Some(facts) = self.foreign_key_match(&pairs, &right[0]) {
                                     types.extend(facts);
@@ -2462,7 +2467,9 @@ impl<'a> Canon<'a> {
                         for (x, other) in [(left, right), (right, left)] {
                             if let Some(p) = column_parts(x.unnested()) {
                                 if p.len() == 2 && p[0] == b && !reads_alias(other, b) {
-                                    if let Some(fact) = self.join_comparison(x, other) {
+                                    if let Some(fact) =
+                                        self.join_comparison(x, other, JoinNeed::Multiplicity)
+                                    {
                                         facts.push(fact);
                                         pinned.push(p[1].clone());
                                     }
@@ -2480,7 +2487,7 @@ impl<'a> Canon<'a> {
             }
             JoinKind::Inner => {
                 let mut facts = Vec::new();
-                let pairs = self.key_equalities(on, b, &mut facts)?;
+                let pairs = self.key_equalities(on, b, JoinNeed::Both, &mut facts)?;
                 if !preserved.contains(&pairs[0].0) {
                     return None;
                 }
