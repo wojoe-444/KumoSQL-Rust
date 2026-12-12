@@ -43,7 +43,7 @@ pub struct ModelReuse {
     pub candidates_tried: usize,
     /// The replacement with the model's definition substituted for its name.
     pub inlined_sql: Option<String>,
-    /// The query as compared (lower-cased, schema prefixes dropped).
+    /// The query as compared, with normalized columns and aliases.
     pub query_sql: Option<String>,
 }
 
@@ -105,7 +105,7 @@ impl ReuseOptions {
             for key in self.unique_keys.get(table).into_iter().flatten() {
                 t = t.with_unique_key(key.iter().map(|c| c.to_lowercase()));
             }
-            schema.add_table(&table.to_lowercase(), t);
+            schema.add_table(table, t);
         }
         schema
     }
@@ -142,7 +142,7 @@ fn parse_one(sql: &str) -> Result<Query, Unsupported> {
     }
 }
 
-fn lowercase_query(q: &mut Query, known: &BTreeSet<String>) {
+fn lowercase_query(q: &mut Query) {
     kumosql_sql::ast::walk_query_exprs_mut(q, &mut |x| match x {
         Expr::Identifier(i) => {
             i.value = i.value.to_lowercase();
@@ -162,14 +162,7 @@ fn lowercase_query(q: &mut Query, known: &BTreeSet<String>) {
         _ => {}
     });
     q.visit_tables_mut(&mut |factor, _| {
-        if let TableFactor::Table { name, alias, .. } = factor {
-            let parts: Vec<String> = name.parts().iter().map(|p| p.to_lowercase()).collect();
-            let last = parts.last().cloned().unwrap_or_default();
-            if parts.len() > 1 && known.contains(&last) {
-                *name = ObjectName::new([last.as_str()]);
-            } else {
-                *name = ObjectName::new(parts.iter().map(String::as_str));
-            }
+        if let TableFactor::Table { alias, .. } = factor {
             if let Some(a) = alias {
                 a.value = a.value.to_lowercase();
                 a.quoted = false;
@@ -208,16 +201,16 @@ fn lowercase_names(q: &mut Query) {
     body(&mut q.body);
 }
 
-/// The query as written, names lower-cased, unquoted and schema prefixes of known tables dropped.
-fn plain(sql: &str, options: &ReuseOptions) -> Result<Query, Unsupported> {
+/// Normalize columns and aliases without changing physical table identities.
+fn plain(sql: &str) -> Result<Query, Unsupported> {
     let mut q = parse_one(sql)?;
-    lowercase_query(&mut q, &options.known_tables());
+    lowercase_query(&mut q);
     Ok(q)
 }
 
 /// `plain` with every column qualified by its source and `*` expanded where the schema allows.
 fn prepare(sql: &str, options: &ReuseOptions) -> Result<Query, Unsupported> {
-    let mut q = plain(sql, options)?;
+    let mut q = plain(sql)?;
     if let SetExpr::Select(select) = &mut q.body {
         qualify_select(select, options)?;
         let order: Vec<(String, String)> = source_list(select);
@@ -1598,7 +1591,7 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
             )
         }
     };
-    let plain_query = match plain(query_sql, options) {
+    let plain_query = match plain(query_sql) {
         Ok(q) => q,
         Err(e) => return ModelReuse::status("unsupported", e),
     };
@@ -1825,11 +1818,11 @@ pub fn check_replacement(
     };
     let names = output_names(&block);
     let named = named_model_sql(&block, &names, &model_tree);
-    let plain_query = match plain(query_sql, options) {
+    let plain_query = match plain(query_sql) {
         Ok(q) => q,
         Err(e) => return unsupported(e),
     };
-    let replacement = match plain(replacement_sql, options) {
+    let replacement = match plain(replacement_sql) {
         Ok(q) => q,
         Err(e) => return unsupported(format!("parse error in the replacement: {e}")),
     };

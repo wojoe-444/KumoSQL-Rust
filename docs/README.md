@@ -1,11 +1,13 @@
 # KumoSQL-Rust documentation
 
-[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.2.1) describes the available Rust functions, types, and options.
+[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.3.0) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
 | [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
+| [Local proof replay](proof-certificates.md) | Check a supported certificate against independently supplied queries and options |
+| [Comparison guarantees](comparison-guarantees.md) | Check how coercions and NULLs affect join bounds and keys |
 | [GoogleSQL evaluation and types](gsql-eval.md) | Parse SQL and evaluate queries on in-memory tables |
 | [Facts and derivations](facts.md) | Declare scoped contracts with explicit SQL semantics and explain what follows from them |
 | [Assertions as facts](assertion-facts.md) | Turn Dataform assertions into facts without strengthening what they check |
@@ -24,6 +26,7 @@
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
 | [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
 | [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
+| [Testing KumoSQL 0.3](testing-0.3.md) | Review release-specific checks |
 | [Testing and benchmarks](testing.md) | Run the Rust workspace checks and prover canary |
 
 The [Python reference archive](upstream/README.md) preserves historical guides and benchmarks for the separate Python implementation.

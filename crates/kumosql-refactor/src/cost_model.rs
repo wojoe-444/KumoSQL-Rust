@@ -184,11 +184,13 @@ fn solve(matrix: &[Vec<f64>], vector: &[f64]) -> Option<Vec<f64>> {
             return None;
         }
         a.swap(col, pivot);
-        for r in 0..n {
-            if r != col && a[r][col] != 0.0 {
-                let factor = a[r][col] / a[col][col];
-                for c in col..=n {
-                    a[r][c] -= factor * a[col][c];
+        let (before, rest) = a.split_at_mut(col);
+        let (pivot_row, after) = rest.split_first_mut()?;
+        for row in before.iter_mut().chain(after) {
+            if row[col] != 0.0 {
+                let factor = row[col] / pivot_row[col];
+                for (value, coefficient) in row[col..=n].iter_mut().zip(&pivot_row[col..=n]) {
+                    *value -= factor * coefficient;
                 }
             }
         }

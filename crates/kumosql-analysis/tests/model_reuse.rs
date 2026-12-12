@@ -29,6 +29,15 @@ fn options() -> ReuseOptions {
 }
 
 #[test]
+fn reuse_does_not_merge_distinct_table_paths() {
+    for table in ["Orders", "other.orders", "other.sales.orders"] {
+        let query = format!("SELECT id FROM {table}");
+        let reuse = rewrite_over_model(&query, "SELECT id FROM orders", &options());
+        assert!(!reuse.rewritten(), "{table}: {reuse:#?}");
+    }
+}
+
+#[test]
 fn the_model_itself_answers_the_same_query() {
     let model = "SELECT id, amount FROM orders WHERE region = 1";
     let reuse = rewrite_over_model(

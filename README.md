@@ -7,23 +7,30 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 Add the library from crates.io with Rust 1.90 or newer.
 
 ```sh
-cargo add kumosql@0.2
+cargo add kumosql@0.3
 ```
 
 ```rust
 use kumosql::prover::{prove_equivalent, ProveOptions};
 
-let proof = prove_equivalent("SELECT 1 + 2 AS n", "SELECT 3 AS n", &ProveOptions::default());
-assert!(proof.proven());
+fn main() {
+    let proof = prove_equivalent("SELECT 1 + 2 AS n", "SELECT 3 AS n", &ProveOptions::default());
+    println!("{:?}", proof.status);
+    assert!(proof.proven());
+}
 ```
 
-See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
+By default, the prover compares column names and counts duplicate rows, but ignores row order. Review the assumptions behind a proof before changing production SQL. `Unknown` means the prover could not decide, not that the queries differ.
+
+See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.3.0), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
 
 | Task | Rust module |
 | --- | --- |
 | Parse, format, and check SQL | `sql`, `types` |
 | Evaluate GoogleSQL on local data | `eval` |
 | Prove equivalence and verify rewrites | `prover`, `rewrite` |
+| Declare [facts](docs/facts.md) and select [contracts](docs/contracts.md) for proofs | `facts`, `contracts` |
+| Generate [violation queries and Dataform assertions](docs/violation-sql.md) without executing them | `checks` |
 | Load Dataform projects and trace lineage and impact | `pipeline` |
 | List Dataform actions, summarize how each table transforms its inputs, and read Malloy models and field paths | `pipeline` |
 | Profile data, check keys, and reconcile tables | `analysis` |
@@ -37,6 +44,8 @@ See the [API reference](https://docs.rs/kumosql/0.2.1), [getting-started guide](
 ## Use from the command line
 
 The `kumosql` command prints offline, deterministic JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment. Download a prebuilt binary from [GitHub Releases](https://github.com/wojoe-444/KumoSQL-Rust/releases) or install it from source:
+
+See the [0.3 testing guide](docs/testing-0.3.md). From the workspace root:
 
 ```sh
 cargo install kumosql-cli

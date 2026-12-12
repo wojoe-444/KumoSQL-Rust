@@ -5,9 +5,9 @@
 //! the result's assumptions (BigQuery does not enforce primary or foreign keys, and Dataform
 //! assertions are only checked when they run).
 //!
-//! Tables are registered by their lower-cased dotted name. A lookup accepts any suffix of that
-//! name (`orders`, `sales.orders`, `p.sales.orders`) as long as it names exactly one table: a
-//! spelling shared by two tables says nothing about either.
+//! Relation paths are case-sensitive. An exact registration wins; an abbreviated path can
+//! identify a unique longer registration, never the reverse. Facts for `sales.orders` therefore
+//! cannot establish anything about `other.sales.orders`.
 //!
 //! A unique key means "no two different rows agree on every key column", with NULLs compared as
 //! equal (primary-key semantics). Declare the key columns NOT NULL as well when they are.
@@ -35,7 +35,7 @@ pub struct ForeignKey {
     pub parent_columns: Vec<String>,
 }
 
-/// Declared facts about one table. Names are lower-case.
+/// Declared facts about one table. Column names are lower-case.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
     /// The columns in order, when known.
@@ -197,9 +197,22 @@ pub fn base_type(name: &str) -> String {
     }
 }
 
-/// Lower-cased dotted table key without backticks.
+/// Case-preserving dotted table key without backticks.
 pub fn normalize_table_key(name: &str) -> String {
-    kumosql_sql::TableName::parse(name).key()
+    kumosql_sql::TableName::parse(name).dotted()
+}
+
+pub(crate) fn resolve_table<'a, T>(
+    tables: &'a IndexMap<String, T>,
+    wanted: &str,
+) -> Option<(&'a String, &'a T)> {
+    if let Some(entry) = tables.get_key_value(wanted) {
+        return Some(entry);
+    }
+    let suffix = format!(".{wanted}");
+    let mut matches = tables.iter().filter(|(key, _)| key.ends_with(&suffix));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// Columns, types and constraints per table, ready for the prover.
@@ -270,33 +283,13 @@ impl ProverSchema {
         self.tables.is_empty()
     }
 
-    /// The registered key a spelling names, when exactly one table has it as a suffix.
+    /// Resolve an exact path or an unambiguous, case-sensitive abbreviation.
     pub fn resolve_key(&self, name: &str) -> Option<String> {
-        let wanted = normalize_table_key(name);
-        if self.tables.contains_key(&wanted) {
-            return Some(wanted);
-        }
-        let wanted_parts: Vec<&str> = wanted.split('.').collect();
-        let mut found: Option<&String> = None;
-        for key in self.tables.keys() {
-            let parts: Vec<&str> = key.split('.').collect();
-            let matches = if wanted_parts.len() <= parts.len() {
-                parts[parts.len() - wanted_parts.len()..] == wanted_parts[..]
-            } else {
-                wanted_parts[wanted_parts.len() - parts.len()..] == parts[..]
-            };
-            if matches {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(key);
-            }
-        }
-        found.cloned()
+        resolve_table(&self.tables, &normalize_table_key(name)).map(|(key, _)| key.clone())
     }
 
     pub fn table(&self, name: &str) -> Option<&TableSchema> {
-        self.resolve_key(name).and_then(|k| self.tables.get(&k))
+        resolve_table(&self.tables, &normalize_table_key(name)).map(|(_, table)| table)
     }
 
     pub fn table_mut(&mut self, name: &str) -> Option<&mut TableSchema> {
@@ -400,7 +393,7 @@ impl ProverSchema {
                 if !parent.is_empty() && !cols.is_empty() && cols.len() == parent_cols.len() {
                     table.foreign_keys.push(ForeignKey {
                         columns: cols,
-                        parent: parent.join(".").to_lowercase(),
+                        parent: parent.join("."),
                         parent_columns: parent_cols,
                     });
                 }
@@ -516,7 +509,7 @@ mod tests {
             "tableConstraints": {
                 "primaryKey": {"columns": ["id"]},
                 "foreignKeys": [{
-                    "referencedTable": {"projectId": "p", "datasetId": "d", "tableId": "customers"},
+                    "referencedTable": {"projectId": "p", "datasetId": "d", "tableId": "Customers"},
                     "columnReferences": [{"referencingColumn": "customer_id", "referencedColumn": "id"}]
                 }]
             }
@@ -528,7 +521,7 @@ mod tests {
         assert_eq!(t.type_of("ID"), Some("INT64"));
         assert!(t.is_not_null("id"));
         assert_eq!(t.unique_keys, vec![vec!["id".to_string()]]);
-        assert_eq!(t.foreign_keys[0].parent, "p.d.customers");
+        assert_eq!(t.foreign_keys[0].parent, "p.d.Customers");
         assert_eq!(schema.notes().len(), 1);
     }
 

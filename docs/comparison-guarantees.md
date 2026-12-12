@@ -7,7 +7,7 @@ The Rust API in [comparison.rs](../crates/kumosql-prover/src/comparison.rs) answ
 Suppose a dimension groups by customer ID and region. For a fixed order p, two TRUE matches M(k1,p) and M(k2,p) must imply that k1 and k2 belong to one original group. Check each required component independently. Two tests on ID leave region unconstrained. A unique key under a different equivalence needs its own implication. A uniqueness declaration that permits repeated NULLs also needs a separate NULL exclusion for null-safe joins.
 
 ```rust
-use kumosql_prover::comparison::{compare, composite_bound, Domain::*, Relation::*, Transform};
+use kumosql::prover::comparison::{compare, composite_bound, Domain::*, Relation::*, Transform};
 
 let id = compare(Int64, Numeric, Numeric, SqlEquality);
 let region = compare(Int64, Int64, Int64, SqlEquality);

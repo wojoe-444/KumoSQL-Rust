@@ -66,8 +66,8 @@ Semantics are exactly those of [Facts and derivations](facts.md): scopes, `NULL`
 ### Rust builders
 
 ```rust
-use kumosql_contracts::{Contract, ContractSet};
-use kumosql_facts::Fact;
+use kumosql::contracts::{Contract, ContractSet};
+use kumosql::facts::Fact;
 
 let mut set = ContractSet::named("contracts.rs");
 set.add(Contract::declared(Fact::unique("sales.customers").columns(["customer_id"]).build()?))?;
@@ -99,8 +99,8 @@ A manifest vouches for itself, so two of its statements would otherwise let a pr
 The caller promotes claims in Rust, never in the manifest (a manifest key that tries is an unknown field):
 
 ```rust
-use kumosql_contracts::{Authorization, Target};
-use kumosql_facts::Timestamp;
+use kumosql::contracts::{Authorization, Target};
+use kumosql::facts::Timestamp;
 
 let mut set = ContractSet::from_json_named("kumosql.facts.json", text)?;
 set.authorize(
@@ -158,8 +158,8 @@ This crate answers for the contracts crate only. The `compare_queries` and pipel
 ## Admission and the bridge
 
 ```rust
-use kumosql_contracts::ProverBridge;
-use kumosql_facts::{AdmissionContext, SelectionPolicy};
+use kumosql::contracts::ProverBridge;
+use kumosql::facts::{AdmissionContext, SelectionPolicy};
 
 let bridge = ProverBridge::from_contracts(&set, SelectionPolicy::contractual(), &AdmissionContext::new());
 let (schema, report) = bridge.to_schema();      // or bridge.apply(&mut existing_schema)
@@ -191,7 +191,9 @@ A schema `ForeignKey` is set inclusion into the **whole** parent. It does not sa
 
 Join proofs also need compatible comparison types. The standalone example supplies `INT64` for both `customer_id` columns with `TableSchema::with_types`. The manifest alone gives no guarantee about coercion or collation. Callers with an existing typed schema can use `bridge.apply(&mut schema)` directly.
 
-`apply` finds a table the way the prover does: the normalized dotted name, or the one table that has the name as a suffix (or the other way round). A name that fits two tables is left unresolved, not guessed. A name that fits none registers a new table with unknown columns, so a schema can be built from contracts alone (`to_schema`).
+Use the same fully qualified, case-sensitive table name in contracts, schemas, and queries. An exact schema match takes precedence. An abbreviated name can resolve to one unambiguous longer path, but a contract on `other.sales.orders` cannot supply facts for a schema entry named only `sales.orders`. The bridge withholds ambiguous matches instead of guessing. You can still build a schema from contracts alone with `to_schema`.
+
+Use one spelling for each table and column throughout the manifest. Mixing `ds.orders` with `p.ds.orders`, or `id` with `ID`, can cause the bridge to withhold facts even when only one spelling was admitted. This prevents a declaration under another spelling from bypassing a failed check. Review the apply report and make the names consistent before retrying.
 
 ## The two prover entry points
 

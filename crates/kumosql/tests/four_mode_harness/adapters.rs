@@ -161,7 +161,7 @@ fn canonical_and_smoke_spellings_decode_to_the_same_facts() {
         "right_sql": "SELECT DISTINCT customer_id FROM shop.customers",
         "schema": schema(),
         "contracts": [
-            {"kind": "unique_key", "table": "Shop.Customers", "columns": ["Customer_ID"]},
+            {"kind": "unique_key", "table": "`shop.customers`", "columns": ["Customer_ID"]},
             {"kind": "not_null", "table": "shop.orders", "columns": ["order_id", "customer_id"]}
         ]
     }));
@@ -315,7 +315,7 @@ fn two_spellings_of_one_kind_of_fact_are_an_error_not_a_merge() {
 }
 
 #[test]
-fn names_that_differ_only_by_case_collide_loudly() {
+fn model_and_column_names_fold_but_physical_tables_keep_case() {
     let models = with(
         model_case(),
         "project_models",
@@ -325,11 +325,15 @@ fn names_that_differ_only_by_case_collide_loudly() {
         }),
     );
     assert!(load_err(&models).contains("twice"), "{}", load_err(&models));
-    let tables = with(
-        key_case(),
-        "schema",
-        json!({"shop.orders": {"a": "INT64"}, "SHOP.Orders": {"a": "INT64"}}),
-    );
+    let mut wrong = key_case();
+    wrong["contracts"][0]["table"] = json!("Shop.Customers");
+    assert!(load_err(&wrong).contains("not in the schema"));
+    let mut tables = key_case();
+    tables["schema"]["SHOP.Orders"] = json!({"a": "STRING"});
+    let loaded = load(&tables);
+    assert_eq!(loaded.schema["SHOP.Orders"]["a"], "STRING");
+    assert_eq!(loaded.schema["shop.orders"]["order_id"], "INT64");
+    tables["schema"]["`shop.orders`"] = json!({"a": "INT64"});
     assert!(load_err(&tables).contains("twice"));
     let columns = with(
         key_case(),
@@ -340,7 +344,7 @@ fn names_that_differ_only_by_case_collide_loudly() {
     let reserved = with(
         model_case(),
         "project_models",
-        json!({format::LEFT_MODEL: "SELECT 1 AS x"}),
+        json!({(format::LEFT_MODEL.to_uppercase()): "SELECT 1 AS x"}),
     );
     assert!(load_err(&reserved).contains("reserved"));
 }

@@ -68,10 +68,11 @@ fn declared(facts: impl IntoIterator<Item = Fact>) -> ContractSet {
 
 #[test]
 fn supported_facts_become_exactly_their_schema_counterparts() {
+    // table names are case sensitive and must be spelled one way; column names are lowered
     let set = declared([
-        not_null("Sales.Orders", "Customer_ID"),
+        not_null("sales.orders", "Customer_ID"),
         unique("sales.orders", &["Order_ID", "tenant"]),
-        Fact::inclusion("sales.orders", ["tenant", "customer_id"])
+        Fact::inclusion("sales.orders", ["tenant", "Customer_ID"])
             .references("sales.customers", ["tenant", "id"])
             .build()
             .unwrap(),
@@ -581,7 +582,8 @@ fn a_functional_dependency_converts_with_its_scope_and_matching() {
     else {
         panic!("{:?}", b.converted());
     };
-    assert_eq!(table, "sales.orders");
+    // the table keeps its letter case (dataset and table names are case sensitive)
+    assert_eq!(table, "Sales.Orders");
     assert_eq!(determinant, &["order_id"]);
     assert_eq!(dependent, &["customer_id"]);
     assert!(!null_safe);
@@ -598,7 +600,8 @@ fn a_functional_dependency_converts_with_its_scope_and_matching() {
     );
     let (schema, report) = b.to_schema();
     assert!(report.unresolved.is_empty());
-    let fd = &schema.tables["sales.orders"].functional_dependencies[0];
+    assert!(schema.table("sales.orders").is_none());
+    let fd = &schema.tables["Sales.Orders"].functional_dependencies[0];
     assert_eq!(fd.scope.len(), 3);
     assert_eq!(
         fd.determinant_matching,

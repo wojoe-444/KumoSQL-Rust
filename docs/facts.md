@@ -48,7 +48,7 @@ Serialized graphs use the schema `kumosql/facts/v1`, with facts sorted by id.
 The graph records claimed dependencies. Structural support alone gives no proof authority. It does not say whether a given fact deserves to be believed. That is the job of the **side table** `EvidenceTable`, keyed by `FactId` and kept out of fact identity, and of `admit`.
 
 ```rust
-use kumosql_facts::*;
+use kumosql::facts::*;
 
 let mut graph = FactGraph::new();
 let mut evidence = EvidenceTable::new();
