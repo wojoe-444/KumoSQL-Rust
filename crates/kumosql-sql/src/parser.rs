@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::error::{Result, SqlError};
-use crate::source_map::{ItemRec, Recorder};
+use crate::source_map::{Hint, ItemRec, Recorder};
 use crate::token::{is_reserved_keyword, tokenize, Punct, Span, Token, TokenKind};
 use serde::{Deserialize, Serialize};
 
@@ -196,13 +196,19 @@ impl<'a> Parser<'a> {
 
     /// Record `expr`, which was read from token `start` up to the current position.
     fn note_expr(&mut self, start: usize, expr: &Expr) {
+        self.note_built(start, expr, None);
+    }
+
+    /// [`note_expr`](Self::note_expr) for an expression just built from the one before it,
+    /// whose record was `left` (see [`Recorder::last_hint`]).
+    fn note_built(&mut self, start: usize, expr: &Expr, left: Option<Hint>) {
         if let Some(recorder) = self.recorder.as_deref_mut() {
             if self.pos > start {
                 let span = Span::new(
                     self.tokens[start].span.start,
                     self.tokens[self.pos - 1].span.end,
                 );
-                recorder.push_expr(span, expr);
+                recorder.push_expr(span, expr, left);
             }
         }
     }
@@ -1691,6 +1697,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_set_target(&mut self) -> Result<Expr> {
+        let start = self.pos;
+        let target = self.parse_set_target_path()?;
+        // the tree visits the targets like any expression, so they need their own records or an
+        // equal value (`SET x = x`) would be paired with the wrong one
+        self.note_expr(start, &target);
+        Ok(target)
+    }
+
+    fn parse_set_target_path(&mut self) -> Result<Expr> {
         if let Some(TokenKind::SystemVariable(name)) = self.peek().map(|t| t.kind.clone()) {
             self.pos += 1;
             return Ok(Expr::Parameter(Parameter::System(name)));
@@ -2117,7 +2132,7 @@ impl<'a> Parser<'a> {
                 self.tokens[select_start].span.start,
                 self.tokens[self.pos - 1].span.end,
             );
-            recorder.push_select(span, &select, items);
+            recorder.push_select(span, items);
         }
         Ok(select)
     }
@@ -2768,10 +2783,21 @@ impl<'a> Parser<'a> {
         self.expect_punct(Punct::LParen)?;
         let aggregates = self.parse_expr_with_alias_list()?;
         self.expect_keyword("FOR")?;
+        let column_start = self.tokens[self.pos].span.start;
+        let before_column = self.recorder.as_deref().map(Recorder::mark);
         let value_column = self.parse_subexpr(COMPARISON_PRECEDENCE)?;
+        let after_column = self.recorder.as_deref().map(Recorder::mark);
         self.expect_keyword("IN")?;
         self.expect_punct(Punct::LParen)?;
         let values = self.parse_expr_with_alias_list()?;
+        // The tree visits the `FOR` column after the `IN` values, though the source has it before
+        // them: sort its records as if they sat at the end of the values (the `)` that closes them).
+        if let (Some(recorder), Some(from), Some(to)) =
+            (self.recorder.as_deref_mut(), before_column, after_column)
+        {
+            let anchor = self.tokens[self.pos].span.start;
+            recorder.visit_later(from.0..to.0, column_start, anchor);
+        }
         self.expect_punct(Punct::RParen)?;
         self.expect_punct(Punct::RParen)?;
         Ok((aggregates, value_column, values))
@@ -2806,7 +2832,14 @@ impl<'a> Parser<'a> {
                 vec![self.parse_identifier()?]
             };
             let alias = if self.parse_keyword("AS") {
-                Some(self.parse_prefix()?)
+                // the tree never visits these keys, so a record of them would only be a
+                // stray that a later expression of the same text could be paired with
+                let recorded = self.recorder.as_deref().map(Recorder::mark);
+                let key = self.parse_prefix()?;
+                if let (Some(recorder), Some(mark)) = (self.recorder.as_deref_mut(), recorded) {
+                    recorder.rewind(mark);
+                }
+                Some(key)
             } else {
                 None
             };
@@ -3313,8 +3346,9 @@ impl<'a> Parser<'a> {
                 if precedence == 0 || precedence <= min_precedence {
                     break;
                 }
+                let hint = self.recorder.as_deref().and_then(Recorder::last_hint);
                 left = self.parse_infix(left, precedence)?;
-                self.note_expr(start, &left);
+                self.note_built(start, &left, hint);
             }
             Ok(left)
         })();
@@ -4116,6 +4150,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_function_arg(&mut self) -> Result<FunctionArg> {
+        let start = self.pos;
+        let arg = self.parse_function_arg_unrecorded()?;
+        // lambdas and named arguments are built here, not by `parse_expr`, so they are recorded here
+        if let FunctionArg::Expr(expr @ (Expr::Lambda { .. } | Expr::NamedArg { .. })) = &arg {
+            self.note_expr(start, expr);
+        }
+        Ok(arg)
+    }
+
+    fn parse_function_arg_unrecorded(&mut self) -> Result<FunctionArg> {
         if self.peek_punct(Punct::Star)
             && (self.peek_nth_punct(1, Punct::RParen) || self.peek_nth_punct(1, Punct::Comma))
         {
