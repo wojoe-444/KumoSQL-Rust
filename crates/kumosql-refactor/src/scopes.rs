@@ -1079,6 +1079,33 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// Plan a standalone scope against models and any supplied job records.
+    pub fn plan(&self, observed_reads: &[Map<String, Value>]) -> Result<ScopePlan> {
+        plan_scope_with(
+            self,
+            observed_reads,
+            &ScopeLookup::new(),
+            &builtin_domains(),
+            &[],
+        )
+    }
+
+    /// Select model keys directly from inline (name, SQL) pairs without external lookups.
+    pub fn keys_sql(
+        &self,
+        queries: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Result<BTreeSet<String>> {
+        scope_keys(
+            &Pipeline::from_queries(queries, None),
+            self,
+            &ScopeLookup::new(),
+            None,
+            &RecordContext::default(),
+            &[],
+            &NoQueries,
+        )
+    }
+
     /// A scope from a parsed rule. `applies_to` keys must already be valid domains.
     pub fn new(name: impl Into<String>, rule: Rule, applies_to: Option<Vec<String>>) -> Self {
         Scope {
@@ -1600,9 +1627,26 @@ pub fn plan_scope(
     observed_reads: &[Map<String, Value>],
     lookup: &ScopeLookup,
 ) -> Result<ScopePlan> {
+    plan_scope_with(
+        scope,
+        observed_reads,
+        lookup,
+        &all_domains(ws),
+        &crate::data_sources::joined_columns(ws),
+    )
+}
+
+/// Plan with explicit reference scopes, domain labels and joined model columns.
+/// Use [Scope::plan] for standalone rules without data sources.
+pub fn plan_scope_with(
+    scope: &Scope,
+    observed_reads: &[Map<String, Value>],
+    lookup: &ScopeLookup,
+    labels: &IndexMap<String, String>,
+    joined_columns: &[String],
+) -> Result<ScopePlan> {
     let wants_models = scope.applies_to_domain("models");
     let wants_jobs = scope.applies_to_domain("jobs");
-    let labels = all_domains(ws);
     let name_of = |key: &String| labels.get(key).cloned().unwrap_or_else(|| key.clone());
     if !wants_models && !wants_jobs {
         let names: Vec<String> = scope.applies_to().iter().map(name_of).collect();
@@ -1626,7 +1670,7 @@ pub fn plan_scope(
         .iter()
         .chain(PROFILE_FIELDS)
         .map(|s| s.to_string())
-        .chain(crate::data_sources::joined_columns(ws))
+        .chain(joined_columns.iter().cloned())
         .collect();
     let model_missing = scope.unknown_fields(&model_fields, lookup)?;
     let job_missing = scope.unknown_fields(&job_fields, lookup)?;
@@ -1698,9 +1742,8 @@ pub fn plan_scope(
 
 // ---------------------------------------------------------------------------------- storage
 
-fn with_domains(ws: &Workspace, scopes: Vec<Scope>) -> Vec<Scope> {
+fn with_domains(scopes: Vec<Scope>, columns: &IndexMap<String, Vec<String>>) -> Vec<Scope> {
     let lookup = lookup_of(&scopes);
-    let columns = crate::data_sources::field_columns(ws);
     scopes
         .into_iter()
         .map(|scope| {
@@ -1708,7 +1751,7 @@ fn with_domains(ws: &Workspace, scopes: Vec<Scope>) -> Vec<Scope> {
                 return scope;
             }
             let domains = match scope.expanded_rule(&lookup) {
-                Ok(rule) => infer_domains(&rule.fields(), &columns),
+                Ok(rule) => infer_domains(&rule.fields(), columns),
                 Err(_) => DOMAINS.iter().map(|(k, _)| k.to_string()).collect(),
             };
             Scope::new(scope.name, scope.rule, Some(domains))
@@ -1731,7 +1774,7 @@ pub fn list_scopes(ws: &Workspace) -> Vec<Scope> {
         scopes.push(scope);
     }
     if migrated {
-        scopes = with_domains(ws, scopes);
+        scopes = with_domains(scopes, &crate::data_sources::field_columns(ws));
         let _ = ws.set_section(
             SECTION,
             Value::Array(scopes.iter().map(Scope::to_json).collect()),
@@ -1756,6 +1799,21 @@ pub fn save_scopes(ws: &Workspace, scopes: Vec<Scope>) -> Result<Vec<Scope>> {
     if scopes.len() > MAX_SCOPES {
         return Err(invalid(format!("at most {MAX_SCOPES} scopes can be saved")));
     }
+    let scopes = prepare_scopes(scopes, &crate::data_sources::field_columns(ws))?;
+    ws.set_section(
+        SECTION,
+        Value::Array(scopes.iter().map(Scope::to_json).collect()),
+    )
+    .map_err(ScopeError::State)?;
+    Ok(scopes)
+}
+
+/// Validate names and references and infer missing domains from expanded rules.
+/// Columns are keyed by source domain, as in [crate::data_sources::field_columns].
+pub fn prepare_scopes(
+    scopes: Vec<Scope>,
+    columns: &IndexMap<String, Vec<String>>,
+) -> Result<Vec<Scope>> {
     let names: Vec<String> = scopes.iter().map(|s| fold(&s.name)).collect();
     if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err(invalid("scope names must be unique"));
@@ -1765,13 +1823,7 @@ pub fn save_scopes(ws: &Workspace, scopes: Vec<Scope>) -> Result<Vec<Scope>> {
         expand_rule(&scope.rule, &lookup, &[fold(&scope.name)])
             .map_err(|e| invalid(format!("scope {}: {e}", quoted(&scope.name))))?;
     }
-    let scopes = with_domains(ws, scopes);
-    ws.set_section(
-        SECTION,
-        Value::Array(scopes.iter().map(Scope::to_json).collect()),
-    )
-    .map_err(ScopeError::State)?;
-    Ok(scopes)
+    Ok(with_domains(scopes, columns))
 }
 
 /// Add a scope, or replace the saved one with the same name (ignoring case).

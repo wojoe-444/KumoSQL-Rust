@@ -586,12 +586,11 @@ fn verify_sqlx(
 /// The independent layout check of a formatting step: a token-level comparison that shares no
 /// code with the prover.
 fn layout_check(before: &str, after: &str, rule: &str) -> VerificationCheck {
-    let sqlx = kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after);
-    let accepted = !sqlx && layout_only_change(before, after);
+    let accepted = layout_only_change(before, after);
     let detail = if accepted {
         "only whitespace and the case of keywords and built-in names changed; every comment was kept"
     } else {
-        "the formatting step changed tokens or comments, not only layout"
+        "the formatting step changed tokens, comments, SQLX blocks or interpolations"
     };
     VerificationCheck::new(
         INDEPENDENT_CHECK,

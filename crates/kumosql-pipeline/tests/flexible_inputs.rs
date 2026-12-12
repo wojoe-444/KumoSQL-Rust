@@ -389,6 +389,160 @@ impl Catalog for SimpleCatalog {
     }
 }
 
+const SQLX: &str = r#"
+config { type: "incremental", database: "shop", schema: "mart", name: "daily" }
+js { const threshold = 2; }
+pre_operations { SELECT 1 FROM ignored_pre }
+SELECT o.id, o.amount + ${threshold} AS adjusted
+FROM ${ref("shop", "raw", "orders")} AS o
+WHERE o.amount > ${threshold}
+${when(incremental(), `AND o.id > (SELECT MAX(id) FROM ${self()})`)}
+post_operations { SELECT 1 FROM ignored_post }
+"#;
+
+#[test]
+fn direct_sqlx_traces_resolve_refs_and_incremental_self_before_binding() {
+    let schema = SchemaFile::parse_ddl(
+        "CREATE TABLE shop.raw.orders (id INT64, amount INT64);
+         CREATE TABLE shop.mart.daily (id INT64);",
+    )
+    .unwrap();
+    let catalog = SimpleCatalog(
+        schema
+            .to_source_schema()
+            .into_iter()
+            .map(|(name, cols)| (name, cols.into_keys().collect()))
+            .collect(),
+    );
+    let trace = trace_query_sql(SQLX, &catalog, None).unwrap();
+    let project = Pipeline::from_queries(
+        Vec::<(String, String)>::new(),
+        Some(schema.to_source_schema()),
+    );
+    let draft = project.trace_sql(SQLX).unwrap();
+    let id = ColumnRef::new("shop.raw.orders", "id");
+    for traced in [&trace, &draft.traced] {
+        assert_eq!(traced.names(), ["id", "adjusted"]);
+        assert_eq!(traced.columns[0].sources, BTreeSet::from([id.clone()]));
+        assert_eq!(
+            traced.columns[1].sources,
+            BTreeSet::from([ColumnRef::new("shop.raw.orders", "amount")])
+        );
+        assert_eq!(traced.tables.len(), 2);
+        assert!(traced
+            .tables
+            .iter()
+            .all(|t| t.resolved && t.name.dotted() == t.key));
+        assert!(traced
+            .consumed
+            .contains(&ColumnRef::new("shop.mart.daily", "id")));
+        assert!(traced.unresolved.is_empty());
+        assert!(format!("{:?}", traced.nodes).contains("${threshold}"));
+        assert!(!format!("{traced:?}").contains("__sqlx_"));
+    }
+    let mut found = false;
+    draft.query.walk_exprs(|expr| {
+        found |= draft
+            .probe(expr)
+            .is_some_and(|probe| probe.sources.contains(&id));
+    });
+    assert!(found);
+    assert!(!format!("{draft:?}").contains("__sqlx_"));
+    assert_eq!(malloy_model::sql_columns(SQLX).unwrap(), ["id", "adjusted"]);
+
+    let lint = column_docs::lint_query(&project, SQLX);
+    assert!(!lint
+        .not_checked
+        .iter()
+        .any(|(_, reason)| reason.contains("draft could not be read")));
+    let actions = action_records_sql(SQLX, Some(&schema));
+    let daily = actions.actions.iter().find(|a| a.name == "daily").unwrap();
+    assert_eq!(daily.kind, "incremental");
+    assert_eq!(daily.refs.len(), 1);
+    assert_eq!(daily.refs[0].name, "orders");
+    let transforms = transform_summary_sql(SQLX, None, Some(&schema));
+    assert_eq!(transforms.tables[0].table, "shop.mart.daily");
+    assert!(!format!("{transforms:?}").contains("__sqlx_"));
+}
+
+#[test]
+fn in_memory_sqlx_models_keep_both_runs_and_the_callers_model_identity() {
+    let schema =
+        SchemaFile::parse_ddl("CREATE TABLE shop.raw.orders (id INT64, amount INT64)").unwrap();
+    let named = SQLX.replace(r#""shop", "raw", "orders""#, r#""orders""#);
+    for (pipeline, key) in [
+        (Pipeline::from_sql(SQLX), "shop.mart.daily"),
+        (
+            Pipeline::from_sql_with_schema(SQLX, Some(&schema)),
+            "shop.mart.daily",
+        ),
+        (
+            Pipeline::from_queries(
+                [("warehouse.sales.summary", named.as_str())],
+                Some(schema.to_source_schema()),
+            ),
+            "warehouse.sales.summary",
+        ),
+    ] {
+        let model = &pipeline.models[key];
+        assert!(model.raw_text.contains("js {"));
+        assert!(!model.sql.contains("MAX(id)"));
+        assert!(model
+            .incremental_query
+            .as_ref()
+            .unwrap()
+            .contains(&format!("FROM `{key}`")));
+        assert_eq!(pipeline.output_columns(key), ["id", "adjusted"]);
+        assert_eq!(
+            pipeline.column_lineage()[&ColumnRef::new(key, "id")],
+            BTreeSet::from([ColumnRef::new("shop.raw.orders", "id")])
+        );
+        assert!(!pipeline
+            .report(&ReportOptions::default())
+            .to_string()
+            .contains("__sqlx_"));
+    }
+}
+
+#[test]
+fn sqlx_unknowns_stay_symbolic_and_plain_sql_keeps_script_boundaries() {
+    let project = Pipeline::from_queries(
+        [
+            ("shop.raw.orders", "SELECT 1 AS id"),
+            ("shop.stage.orders", "SELECT 2 AS id"),
+        ],
+        None,
+    );
+    let draft = project
+        .trace_sql(
+            r#"
+        config { type: "view" }
+        js { const enabled = true; }
+        SELECT a.id, ${metric} AS metric
+        FROM ${ref("orders")} a JOIN ${self()} b USING (id)
+        ${when(enabled, "WHERE a.id > 0")}
+    "#,
+        )
+        .unwrap();
+    assert_eq!(draft.traced.tables.len(), 2);
+    assert!(draft.traced.tables.iter().all(|t| !t.resolved));
+    assert_eq!(draft.traced.tables[0].key, r#"${ref("orders")}"#);
+    assert_eq!(draft.traced.tables[1].key, "${self()}");
+    assert_eq!(
+        draft.traced.columns[1].unknown.as_deref(),
+        Some("unresolved_template")
+    );
+    assert!(!format!("{draft:?}").contains("__sqlx_"));
+
+    let plain = Pipeline::from_sql(
+        "CREATE VIEW first_view AS SELECT '${self()}' AS literal;
+         -- ${ref('ignored')}
+         CREATE VIEW second_view AS SELECT literal FROM first_view;",
+    );
+    assert_eq!(plain.output_columns("second_view"), ["literal"]);
+    assert!(plain.models["first_view"].sql.contains("'${self()}'"));
+}
+
 #[test]
 fn single_query_sql_convenience_entrypoints() {
     let schema = SchemaFile::parse_ddl(

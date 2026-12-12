@@ -12,6 +12,9 @@
 //! The query is analysed once, as BigQuery does: names are resolved and every expression gets a static type
 //! (literal coercion, supertypes, NULL typing), then execution runs closures over the rows.
 //!
+//! For Dataform SQLX, see [`evaluate`] for how to supply synthetic tables and which
+//! interpolations can be evaluated offline.
+//!
 //! ```
 //! use kumosql_eval::{evaluate, Database, EvalOptions, EvalType, Table, Value};
 //!
@@ -38,6 +41,7 @@ pub mod farmhash;
 mod functions;
 pub mod numeric;
 mod runtime;
+mod sqlx;
 pub mod types;
 pub mod value;
 mod windows;
@@ -55,14 +59,34 @@ use crate::engine::Compiler;
 use crate::error::{unsup, ARG_MARK};
 use crate::runtime::{Ctx, Env};
 
-/// Evaluate one query written in GoogleSQL.
+/// Evaluate one GoogleSQL query or the query body of a Dataform SQLX file.
+///
+/// SQLX reads only caller-supplied [`Database`] tables. Literal `ref` and `resolve`
+/// targets use [`Database::lookup`]. For `self()`, supply an explicit literal
+/// `config.name` and register that table, qualified by schema and database if given.
+/// There is no project lookup, file access, JavaScript execution or incremental run.
+/// Blocks such as `js`, `pre_operations`, `post_operations` and `input` are skipped.
+/// The caller supplies the state the query should read, including any effects of setup.
+/// Computed targets, `when(...)` and interpolations outside whole table positions
+/// return [`EvalFailure::Unsupported`], even inside SQL strings.
+///
+/// ```
+/// use kumosql_eval::{evaluate, Database, EvalOptions, Table, Value};
+///
+/// let orders = Table::with_types(&[("id", "INT64")], vec![vec![Value::Int64(7)]]).unwrap();
+/// let db = Database::with_tables([("shop.orders", orders)]);
+/// let sqlx = r#"config { type: "view" }
+/// js { const unused = 1; }
+/// SELECT id FROM ${ref("shop", "orders")}"#;
+/// let result = evaluate(sqlx, &db, &EvalOptions::default()).unwrap();
+/// assert_eq!(result.rows, vec![vec![Value::Int64(7)]]);
+/// ```
 pub fn evaluate(
     sql: &str,
     db: &Database,
     options: &EvalOptions,
 ) -> Result<EvalResult, EvalFailure> {
-    let statement = kumosql_sql::parser::parse_statement_strict(sql)
-        .map_err(|e| unsup(format!("the query does not parse here: {e}")))?;
+    let statement = sqlx::parse_statement(sql, "query")?;
     evaluate_statement(&statement, db, options)
 }
 

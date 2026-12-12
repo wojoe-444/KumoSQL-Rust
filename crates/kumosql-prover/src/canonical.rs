@@ -8,7 +8,7 @@
 //! The pipeline:
 //!
 //! 1. refuse what is not modeled (pipe syntax, recursive `WITH`, `UNNEST`, table functions,
-//!    `PIVOT`, named windows, lambdas): an unsupported query is never canonicalized;
+//!    named windows, lambdas): an unsupported query is never canonicalized;
 //! 2. inline every non-recursive CTE (bottom-up, scope-correct) and drop unused ones;
 //! 3. resolve names: every table, CTE and subquery alias is renamed to a fresh unique name,
 //!    column references are qualified with the source they read when that is certain, select
@@ -34,6 +34,7 @@
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
 mod join_rules;
+mod reshape;
 mod union_rules;
 
 use join_rules::JoinNeed;
@@ -54,6 +55,8 @@ use crate::util::{
 
 /// Assumption recorded when `NOT (a < b)` becomes `a >= b`.
 pub const NAN_ASSUMPTION: &str = "FLOAT64 values are never NaN";
+/// Matching reductions can still round differently on separate executions.
+pub const FLOAT_AGGREGATION_ASSUMPTION: &str = "matching FLOAT64 SUM/AVG over the same multiset per group use the same floating-point aggregation order and rounding on both sides (BigQuery does not guarantee this across executions)";
 /// Assumption every proof carries: evaluation order and runtime errors are not modeled.
 pub const ERRORS_ASSUMPTION: &str =
     "runtime errors (division by zero, overflow, failed casts) are not modeled";
@@ -279,9 +282,6 @@ impl Visitor for Precheck {
         match factor {
             TableFactor::Unnest { .. } => self.problems.push("UNNEST".into()),
             TableFactor::TableFunction { .. } => self.problems.push("table functions".into()),
-            TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => {
-                self.problems.push("PIVOT/UNPIVOT".into())
-            }
             _ => {}
         }
     }
@@ -434,6 +434,9 @@ fn factor_children_mut(
             ..
         } => expr_queries_mut(e, f),
         TableFactor::Unnest { array, .. } => expr_queries_mut(array, f),
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            factor_children_mut(table, f)
+        }
         _ => Ok(()),
     }
 }
@@ -703,6 +706,7 @@ pub(crate) enum Pos {
 
 struct Canon<'a> {
     opts: CanonOptions<'a>,
+    preserve_input_order: bool,
     steps: Vec<String>,
     assumptions: Vec<String>,
     next_alias: usize,
@@ -716,6 +720,7 @@ impl<'a> Canon<'a> {
     fn new(opts: CanonOptions<'a>) -> Self {
         Canon {
             opts,
+            preserve_input_order: false,
             steps: Vec::new(),
             assumptions: Vec::new(),
             next_alias: 0,
@@ -830,6 +835,8 @@ impl<'a> Canon<'a> {
         s: &mut Select,
         order_by: &mut [OrderByExpr],
     ) -> CResult<()> {
+        let single_pivot = matches!(s.from.as_slice(), [t] if t.joins.is_empty()
+            && matches!(t.relation, TableFactor::Pivot { .. }));
         for t in &mut s.from {
             self.resolve_twj(t)?;
         }
@@ -965,6 +972,12 @@ impl<'a> Canon<'a> {
             }
             self.resolve_alias_refs(&mut o.expr, &outputs, &resolved, aggregated, &group_names)?;
             self.resolve_expr(&mut o.expr)?;
+        }
+        if single_pivot && order_by.is_empty() {
+            if let Some(projected) = reshape::project_pivot(s) {
+                *s = projected;
+                self.step("direct PIVOT projection retained all implicit grouping keys");
+            }
         }
         Ok(())
     }
@@ -1205,26 +1218,10 @@ impl<'a> Canon<'a> {
                 self.scopes.push(saved);
                 result?;
                 let columns = output_columns(subquery);
-                let orig = alias.as_ref().map(|a| a.value.to_lowercase());
-                if let Some(o) = &orig {
-                    self.orig_aliases.insert(o.clone());
-                }
-                let new = self.fresh_alias();
-                *alias = Some(Ident::new(new.clone()));
-                self.aliases.insert(
-                    new.clone(),
-                    AliasInfo {
-                        table: None,
-                        derived: true,
-                    },
-                );
-                self.top().sources.push(Source {
-                    orig,
-                    alias: new,
-                    columns,
-                });
+                self.bind_derived(alias, columns);
                 Ok(())
             }
+            TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => self.resolve_reshape(factor),
             TableFactor::NestedJoin { table, alias } => {
                 if alias.is_some() {
                     return unsupported("an aliased parenthesized join");
@@ -1233,6 +1230,27 @@ impl<'a> Canon<'a> {
             }
             _ => unsupported("this FROM item"),
         }
+    }
+
+    fn bind_derived(&mut self, alias: &mut Option<Ident>, columns: Option<Vec<String>>) {
+        let orig = alias.as_ref().map(|a| a.value.to_lowercase());
+        if let Some(o) = &orig {
+            self.orig_aliases.insert(o.clone());
+        }
+        let new = self.fresh_alias();
+        *alias = Some(Ident::new(new.clone()));
+        self.aliases.insert(
+            new.clone(),
+            AliasInfo {
+                table: None,
+                derived: true,
+            },
+        );
+        self.top().sources.push(Source {
+            orig,
+            alias: new,
+            columns,
+        });
     }
 
     fn lookup_status(&self, name: &str) -> Lookup {
@@ -1443,6 +1461,7 @@ impl<'a> Canon<'a> {
         }
         if q.limit.is_none()
             && !q.order_by.is_empty()
+            && !self.preserve_input_order
             && !matches!(pos, Pos::Root | Pos::Array)
             && q.order_by.iter().all(|o| cannot_fail(&o.expr))
         {
@@ -1685,7 +1704,7 @@ impl<'a> Canon<'a> {
             } => {
                 let left = self.norm_set_expr(*left)?;
                 let right = self.norm_set_expr(*right)?;
-                if mode.is_some() || corresponding.is_some() {
+                if self.preserve_input_order || mode.is_some() || corresponding.is_some() {
                     return Ok(SetExpr::SetOperation {
                         op,
                         quantifier,
@@ -1838,6 +1857,34 @@ impl<'a> Canon<'a> {
                 },
                 sample,
             },
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                alias,
+            } => TableFactor::Pivot {
+                table: Box::new(self.norm_factor(*table)?),
+                aggregates,
+                value_column,
+                values,
+                alias,
+            },
+            TableFactor::Unpivot {
+                table,
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
+            } => TableFactor::Unpivot {
+                table: Box::new(self.norm_factor(*table)?),
+                include_nulls,
+                value_columns,
+                name_column,
+                columns,
+                alias,
+            },
             other => other,
         })
     }
@@ -1873,10 +1920,19 @@ impl<'a> Canon<'a> {
 
     fn norm_select(&mut self, s: Select, order_by: &mut [OrderByExpr]) -> CResult<Select> {
         let mut s = s;
+        // CTEs have been inlined. Keep inner ordering and set-operation trees
+        // through every layer feeding a potentially inexact reduction.
+        let outer = self.preserve_input_order;
+        let reductions = crate::input_checks::reductions(&s, self.opts.schema, &|_| false);
+        self.preserve_input_order |= reductions != crate::exact::Class::Exact;
+        if reductions == crate::exact::Class::Reject {
+            self.assume(FLOAT_AGGREGATION_ASSUMPTION);
+        }
         let mut from = Vec::new();
         for t in std::mem::take(&mut s.from) {
             from.push(self.norm_twj(t)?);
         }
+        self.preserve_input_order = outer;
         s.from = from;
         self.expand_star(&mut s);
         s.where_clause = match s.where_clause.take() {
@@ -4626,6 +4682,10 @@ fn collect_select(s: &Select, out: &mut Vec<String>) {
     fn factor(f: &TableFactor, out: &mut Vec<String>) {
         match f {
             TableFactor::Derived { subquery, .. } => collect_query(subquery, out),
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                out.extend(factor_aliases(table));
+                factor(table, out);
+            }
             TableFactor::NestedJoin { table, .. } => {
                 factor(&table.relation, out);
                 for j in &table.joins {
@@ -4718,6 +4778,9 @@ pub(crate) fn rename_aliases(q: &mut Query, map: &HashMap<String, String>) {
             }
         }
         fn factor(f: &mut TableFactor, map: &HashMap<String, String>) {
+            if let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } = f {
+                factor(table, map);
+            }
             if let TableFactor::NestedJoin { table, .. } = f {
                 twj(table, map);
                 return;

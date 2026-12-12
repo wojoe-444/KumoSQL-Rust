@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kumosql_duckdb::types::{self, TypeNode};
-use kumosql_duckdb::{DuckDb, DuckDbError, ErrorKind};
+use kumosql_duckdb::{DuckDb, DuckDbError, ErrorKind, SqlxBindings};
 use serde_json::Value as Json;
 
 use crate::data_profile::{Executor, Node, ProfileError};
@@ -32,6 +32,7 @@ pub const DEFAULT_TIMEOUT: f64 = 600.0;
 /// Runs generated queries on a DuckDB database file (or `:memory:`).
 pub struct DuckDbExecutor {
     db: DuckDb,
+    bindings: SqlxBindings,
 }
 
 fn invalid(text: impl Into<String>) -> ProfileError {
@@ -92,7 +93,15 @@ impl DuckDbExecutor {
     ) -> Result<DuckDbExecutor, DuckDbError> {
         Ok(DuckDbExecutor {
             db: DuckDb::open(database, cli, timeout)?,
+            bindings: SqlxBindings::default(),
         })
+    }
+
+    /// Supply local tables for literal SQLX relation calls in queries. By default
+    /// every unresolved relation is refused, even if a same-named table exists.
+    pub fn with_sqlx_bindings(mut self, bindings: SqlxBindings) -> Self {
+        self.bindings = bindings;
+        self
     }
 
     /// Notes about how the backend was found (for a summary's `not checked` part).
@@ -102,12 +111,9 @@ impl DuckDbExecutor {
 
     /// The DuckDB text of generated GoogleSQL.
     fn translate(&self, sql: &str) -> Result<String, ProfileError> {
-        // This tree is rendered and executed, so it must contain only concrete SQL.
-        let statement = kumosql_sql::parser::parse_statement_strict(sql)
-            .map_err(|e| invalid(format!("the generated query does not parse: {e}")))?;
-        kumosql_duckdb::translate_generated(&statement).map_err(|what| {
+        self.bindings.translate_generated(sql).map_err(|what| {
             invalid(format!(
-                "DuckDB cannot run this query without changing its meaning: it uses {what}"
+                "DuckDB cannot run this query without changing its meaning: {what}"
             ))
         })
     }
@@ -147,7 +153,6 @@ impl Executor for DuckDbExecutor {
     }
 
     fn run(&mut self, sql: &str) -> Result<Vec<BTreeMap<String, Json>>, ProfileError> {
-        kumosql_sql::validate_readonly_query(sql).map_err(|e| invalid(e.to_string()))?;
         let duck = self.translate(sql)?;
         let result = self.db.run(&duck, MAX_ROWS).map_err(profile_error)?;
         if result.truncated {
@@ -176,10 +181,20 @@ impl ReconcileExecutor for DuckDbExecutor {
     }
 
     fn columns(&mut self, source: &str) -> Result<Vec<Column>, ReconcileError> {
-        let sql = format!("SELECT * FROM {source} AS kumo_src");
-        kumosql_sql::validate_readonly_query(&sql)
-            .map_err(|e| ReconcileError::Invalid(format!("the column lookup: {e}")))?;
-        let nodes = self.bind(&sql).map_err(|e| match e {
+        // A complete SQLX model needs its header outside the query. Keep the
+        // usual FROM wrapper for relation calls and parenthesized sources.
+        let trimmed = source.trim_start();
+        let wrapped;
+        let sql = if kumosql_sql::looks_like_sqlx(source.trim_start_matches('\u{feff}'))
+            && !trimmed.starts_with("${")
+            && !trimmed.starts_with('(')
+        {
+            source
+        } else {
+            wrapped = format!("SELECT * FROM {source} AS kumo_src");
+            &wrapped
+        };
+        let nodes = self.bind(sql).map_err(|e| match e {
             ProfileError::Invalid(m) => {
                 ReconcileError::Invalid(format!("the column lookup failed: {m}"))
             }

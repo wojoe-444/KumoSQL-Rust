@@ -187,6 +187,35 @@ fn template_id(sql: Option<&str>, nodes: &[String]) -> String {
     format!("t-{}", &sha256_hex(&text)[..12])
 }
 
+/// Group jobs against inline `(name, sql)` models, deriving the window from observed times.
+///
+/// ```
+/// use kumosql_refactor::{costs::ObservedJob, workload::workload_sql};
+///
+/// let jobs = [ObservedJob::read("active", 12)];
+/// let usage = workload_sql([("active", "SELECT 1 AS id")], &jobs);
+/// assert_eq!(usage.nodes["active"].reads.jobs, 1);
+/// ```
+pub fn workload_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> Workload {
+    workload(&Pipeline::from_queries(models, None), jobs, None)
+}
+
+/// Like [`workload_sql`] for a query or script. DDL can declare sources and a bare query is `query`.
+pub fn workload_script(sql: &str, jobs: &[ObservedJob]) -> Workload {
+    workload(&Pipeline::from_sql(sql), jobs, None)
+}
+
+/// Like [`workload_sql`] for `(name, sqlx)` definitions, resolving config and `ref()` in memory.
+pub fn workload_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> kumosql_pipeline::Result<Workload> {
+    Ok(workload(&crate::costs::inline_sqlx(models)?, jobs, None))
+}
+
 /// Sort job history into builds, source writes and read templates per node.
 pub fn workload(pipeline: &Pipeline, jobs: &[ObservedJob], days: Option<f64>) -> Workload {
     let parents: BTreeSet<&String> = jobs

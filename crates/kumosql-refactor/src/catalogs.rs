@@ -12,7 +12,7 @@ use kumosql_pipeline::Pipeline;
 use serde_json::{json, Map, Value};
 
 use crate::scopes::{self, Rule, ScopeLookup, ValueSource, OBJECT_FIELDS};
-use crate::tags::{self, Objects};
+use crate::tags::{self, ObjectRules, Objects};
 use crate::util::{fold, quoted};
 use crate::workspace::Workspace;
 
@@ -41,6 +41,15 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// The built-in catalog of models, including inline SQL models.
+    pub fn builtin() -> Self {
+        Self {
+            name: DEFAULT.into(),
+            rule: default_rule(),
+            builtin: true,
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"name": self.name, "rule": self.rule.to_json()})
     }
@@ -77,6 +86,15 @@ pub fn parse_catalog(data: &Value) -> Result<Catalog, String> {
 
 /// The rule with scopes inlined, after checking it can run on objects.
 pub fn check_rule(ws: &Workspace, rule: &Rule, lookup: &ScopeLookup) -> Result<Rule, String> {
+    check_rule_with(rule, lookup, &crate::data_sources::tag_fields(ws))
+}
+
+/// Expand references and validate a catalog rule against built-in and joined fields.
+pub fn check_rule_with(
+    rule: &Rule,
+    lookup: &ScopeLookup,
+    extra_fields: &[String],
+) -> Result<Rule, String> {
     let expanded = scopes::expand_rule(rule, lookup, &[]).map_err(|e| e.to_string())?;
     let used = expanded.fields();
     let head = |name: &str| fold(name.split('.').next().unwrap_or(name));
@@ -93,7 +111,7 @@ pub fn check_rule(ws: &Workspace, rule: &Rule, lookup: &ScopeLookup) -> Result<R
         .iter()
         .map(|s| s.to_string())
         .chain(std::iter::once("tag".to_string()))
-        .chain(crate::data_sources::tag_fields(ws))
+        .chain(extra_fields.iter().cloned())
         .collect();
     let known: BTreeSet<String> = fields.iter().map(|f| fold(f)).collect();
     if let Some(missing) = used
@@ -120,14 +138,7 @@ pub fn list_catalogs(ws: &Workspace, builtin: bool) -> Vec<Catalog> {
         .filter(|c| fold(&c.name) != fold(DEFAULT))
         .collect();
     if builtin {
-        found.insert(
-            0,
-            Catalog {
-                name: DEFAULT.into(),
-                rule: default_rule(),
-                builtin: true,
-            },
-        );
+        found.insert(0, Catalog::builtin());
     }
     found
 }
@@ -233,40 +244,46 @@ pub struct Members {
     pub error: Option<String>,
 }
 
-fn records(
-    ws: &Workspace,
-    objects: &Objects,
-    values: &dyn ValueSource,
-) -> BTreeMap<String, Map<String, Value>> {
-    let by_tag = tags::tags_by_object(ws, objects, values);
-    tags::rule_records(ws, objects)
-        .into_iter()
-        .map(|(key, mut record)| {
-            record.insert(
-                "tag".into(),
-                json!(by_tag.get(&key).cloned().unwrap_or_default()),
-            );
-            (key, record)
-        })
-        .collect()
+fn records(inputs: &ObjectRules<'_>) -> BTreeMap<String, Map<String, Value>> {
+    let mut records = tags::rule_records_from(inputs.objects, &inputs.sources.index);
+    let (assigned, _) = inputs.assign_to(&records);
+    for (key, record) in &mut records {
+        record.insert(
+            "tag".into(),
+            json!(assigned
+                .get(key)
+                .map(tags::Assigned::all)
+                .unwrap_or_default()),
+        );
+    }
+    records
 }
 
 /// Members of every catalog; a catalog whose rule cannot run has no keys and says why.
 pub fn evaluate(ws: &Workspace, objects: &Objects, values: &dyn ValueSource) -> Vec<Members> {
-    let records = records(ws, objects, values);
-    let lookup = scopes::saved_lookup(ws);
-    list_catalogs(ws, true)
-        .into_iter()
+    evaluate_in(
+        &ObjectRules::saved(ws, objects, values),
+        &list_catalogs(ws, true),
+    )
+}
+
+/// Evaluate exactly the supplied catalogs, in order. Include [Catalog::builtin] if desired.
+/// A failed rule reports an error and never returns partial membership.
+pub fn evaluate_in(inputs: &ObjectRules<'_>, catalogs: &[Catalog]) -> Vec<Members> {
+    let records = records(inputs);
+    let fields = inputs.sources.tag_fields();
+    catalogs
+        .iter()
         .map(|catalog| {
             let mut row = Members {
                 name: catalog.name.clone(),
                 keys: BTreeSet::new(),
                 error: None,
             };
-            match check_rule(ws, &catalog.rule, &lookup) {
+            match check_rule_with(&catalog.rule, &inputs.lookup, &fields) {
                 Ok(expanded) => {
                     for (key, record) in &records {
-                        match scopes::evaluate_rule(&expanded, record, values) {
+                        match scopes::evaluate_rule(&expanded, record, inputs.values) {
                             Ok(true) => {
                                 row.keys.insert(key.clone());
                             }
@@ -293,7 +310,11 @@ pub fn members(
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> Result<BTreeSet<String>, String> {
-    let rows = evaluate(ws, objects, values);
+    members_from(&evaluate(ws, objects, values), names)
+}
+
+/// Union selected catalogs from a previous evaluation, reporting missing or failed catalogs.
+pub fn members_from(rows: &[Members], names: &[String]) -> Result<BTreeSet<String>, String> {
     let mut found = BTreeSet::new();
     for name in names {
         let row = rows
@@ -333,8 +354,13 @@ impl Owned {
 
 /// The objects the active catalogs own, with their aliases (so a model key matches too).
 pub fn owned(ws: &Workspace, objects: &Objects, values: &dyn ValueSource) -> Owned {
-    let rows = evaluate(ws, objects, values);
-    let active: BTreeSet<String> = active_names(ws).iter().map(|n| fold(n)).collect();
+    owned_from(&evaluate(ws, objects, values), &active_names(ws), objects)
+}
+
+/// Resolve ownership for selected catalogs, including aliases. As with [owned], a failed
+/// catalog contributes no keys. Use [members_from] to check errors explicitly.
+pub fn owned_from(rows: &[Members], catalogs: &[String], objects: &Objects) -> Owned {
+    let active: BTreeSet<String> = catalogs.iter().map(|n| fold(n)).collect();
     let mut names = BTreeSet::new();
     for row in rows.iter().filter(|r| active.contains(&fold(&r.name))) {
         for key in &row.keys {
@@ -346,7 +372,7 @@ pub fn owned(ws: &Workspace, objects: &Objects, values: &dyn ValueSource) -> Own
     }
     Owned {
         names,
-        catalogs: active_names(ws),
+        catalogs: catalogs.to_vec(),
         everything: false,
     }
 }
@@ -358,14 +384,20 @@ pub fn model_keys(
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> Option<BTreeSet<String>> {
-    let have = owned(ws, objects, values);
-    let keys: BTreeSet<String> = pipeline
-        .models
-        .keys()
-        .filter(|k| have.contains(k))
-        .cloned()
-        .collect();
-    (keys.len() != pipeline.models.len()).then_some(keys)
+    owned(ws, objects, values).model_keys(pipeline)
+}
+
+impl Owned {
+    /// Return the owned model keys, or None if every model is owned.
+    pub fn model_keys(&self, pipeline: &Pipeline) -> Option<BTreeSet<String>> {
+        let keys: BTreeSet<String> = pipeline
+            .models
+            .keys()
+            .filter(|k| self.contains(k))
+            .cloned()
+            .collect();
+        (keys.len() != pipeline.models.len()).then_some(keys)
+    }
 }
 
 /// Catalog names by normalized object name and alias, for the scope field `catalog`.
@@ -374,8 +406,13 @@ pub fn lookup(
     objects: &Objects,
     values: &dyn ValueSource,
 ) -> BTreeMap<String, Vec<String>> {
+    lookup_from(&evaluate(ws, objects, values), objects)
+}
+
+/// Index previously evaluated catalogs by object name and alias.
+pub fn lookup_from(rows: &[Members], objects: &Objects) -> BTreeMap<String, Vec<String>> {
     let mut result: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for row in evaluate(ws, objects, values) {
+    for row in rows {
         for key in &row.keys {
             let aliases = objects
                 .get(key)
@@ -392,21 +429,25 @@ pub fn lookup(
 
 /// Each catalog with its rule, size and error, and which are active.
 pub fn snapshot(ws: &Workspace, objects: &Objects, values: &dyn ValueSource) -> Value {
-    let rows = evaluate(ws, objects, values);
-    let stored: BTreeMap<String, Catalog> = list_catalogs(ws, true)
-        .into_iter()
-        .map(|c| (fold(&c.name), c))
-        .collect();
-    let active: BTreeSet<String> = active_names(ws).iter().map(|n| fold(n)).collect();
+    snapshot_in(
+        &ObjectRules::saved(ws, objects, values),
+        &list_catalogs(ws, true),
+        &active_names(ws),
+    )
+}
+
+/// Describe the supplied catalogs, their results and the active selection.
+pub fn snapshot_in(inputs: &ObjectRules<'_>, catalogs: &[Catalog], names: &[String]) -> Value {
+    let rows = evaluate_in(inputs, catalogs);
+    let active: BTreeSet<String> = names.iter().map(|n| fold(n)).collect();
     json!({
-        "catalogs": rows.iter().map(|row| {
-            let catalog = &stored[&fold(&row.name)];
+        "catalogs": rows.iter().zip(catalogs).map(|(row, catalog)| {
             json!({"name": row.name, "rule": catalog.rule.to_json(), "description": catalog.describe(),
                    "builtin": catalog.builtin, "matched": row.keys.len(), "error": row.error,
                    "active": active.contains(&fold(&row.name))})
         }).collect::<Vec<_>>(),
-        "active": active_names(ws),
-        "known_objects": objects.len(),
+        "active": names,
+        "known_objects": inputs.objects.len(),
     })
 }
 
@@ -419,14 +460,19 @@ pub fn preview(
     limit: usize,
 ) -> Result<Value, String> {
     let item = parse_catalog(data)?;
-    let expanded = check_rule(ws, &item.rule, &scopes::saved_lookup(ws))?;
+    preview_in(&ObjectRules::saved(ws, objects, values), &item, limit)
+}
+
+/// Preview a single catalog on the supplied objects, tags and source rows.
+pub fn preview_in(inputs: &ObjectRules<'_>, item: &Catalog, limit: usize) -> Result<Value, String> {
+    let objects = inputs.objects;
+    let expanded = check_rule_with(&item.rule, &inputs.lookup, &inputs.sources.tag_fields())?;
     let mut keys = Vec::new();
-    for (key, record) in records(ws, objects, values) {
-        if scopes::evaluate_rule(&expanded, &record, values).map_err(|e| e.to_string())? {
+    for (key, record) in records(inputs) {
+        if scopes::evaluate_rule(&expanded, &record, inputs.values).map_err(|e| e.to_string())? {
             keys.push(key);
         }
     }
-    keys.sort();
     Ok(json!({
         "matched": keys.len(), "of": objects.len(),
         "examples": keys.iter().take(limit).map(|k| objects[k].key.clone()).collect::<Vec<_>>(),
