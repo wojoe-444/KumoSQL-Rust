@@ -229,6 +229,246 @@ pub struct Model {
     pub fetched_from: String,
     #[serde(default)]
     pub fetched_at: String,
+    /// What the model's own `assertions` config claims, as written, with where and with every
+    /// unknown kept (see [`AssertionScope`]). The flat lists above hold only what was literal.
+    #[serde(default, skip_serializing_if = "AssertionScope::is_empty")]
+    pub assertion_scope: AssertionScope,
+    /// For an assertion action: what its SQL reads and whether it is generated or written by
+    /// hand. `None` for every other kind of model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone_assertion: Option<StandaloneAssertion>,
+}
+
+// ------------------------------------------------------------------------ assertion scope
+
+/// A place in a project file. Lines and columns count from 1; columns count characters; the end
+/// is exclusive. Positions are in the text as read (a leading byte-order mark is already dropped).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceSpan {
+    /// The project-relative file, forward slashes.
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+impl SourceSpan {
+    /// The span of the bytes `start..end` of `text`, a file of the project at `path`.
+    pub fn of_bytes(path: &str, text: &str, start: usize, end: usize) -> Option<SourceSpan> {
+        let (line, column) = line_column(text, start)?;
+        let (end_line, end_column) = line_column(text, end)?;
+        Some(SourceSpan {
+            path: path.replace('\\', "/"),
+            line,
+            column,
+            end_line,
+            end_column,
+        })
+    }
+}
+
+/// 1-based `(line, column)` of byte `offset` in `text`; `None` when it is out of range or inside
+/// a character.
+fn line_column(text: &str, offset: usize) -> Option<(u32, u32)> {
+    let before = text.get(..offset)?;
+    let line = before.matches('\n').count() + 1;
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let column = before[start..].chars().count() + 1;
+    Some((u32::try_from(line).ok()?, u32::try_from(column).ok()?))
+}
+
+/// Which config key a claim was written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionClaimKind {
+    /// The whole `assertions` value, when it is not an object literal: which claims it states is
+    /// not known.
+    Block,
+    /// `assertions: {nonNull}`: one column per claim.
+    NonNull,
+    /// `assertions: {uniqueKey}`: one key, which may be composite.
+    UniqueKey,
+    /// An entry of `assertions: {uniqueKeys}`: one key, which may be composite.
+    UniqueKeys,
+    /// An entry of `assertions: {rowConditions}`: one SQL condition.
+    RowCondition,
+}
+
+/// Where a claim was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimOrigin {
+    /// The `assertions` block of a `.sqlx` config (or a `.js` action's config), read from source.
+    InlineConfig,
+    /// The `assertions` block of a compiled graph's table: no expression or location survives.
+    CompiledConfig,
+    /// Recognized from the SQL of a generated assertion action of a compiled graph, whose
+    /// `parentAction` is the table: no expression or location survives, and the claim is only
+    /// what the pattern recognizes.
+    GeneratedAssertionSql,
+}
+
+/// One claim of a model's inline `assertions` config.
+///
+/// A claim with `unresolved` set is computed (a variable, a call, a spread) or not the shape its
+/// key takes: what it states is **not known**, and `columns` and `condition` are empty. Never read
+/// an unresolved claim as an empty key or a missing column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssertionClaim {
+    pub kind: AssertionClaimKind,
+    pub origin: ClaimOrigin,
+    /// The config key, spelled as Dataform does (`assertions.uniqueKeys`).
+    pub config_key: String,
+    /// The column of a `nonNull` claim, or the columns of one key (in the order written).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    /// The SQL condition of a row-condition claim, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// The config text this claim was read from, as written (`"id"`, `["a", "b"]`, `vars.keys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// Where `expression` is written, when the source text was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
+    /// Why the claim is not known; `None` for a claim read in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<String>,
+    /// For a claim recognized from a generated assertion action, that action's table key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
+}
+
+impl AssertionClaim {
+    /// Whether the claim is read in full.
+    pub fn is_resolved(&self) -> bool {
+        self.unresolved.is_none()
+    }
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
+/// A config's `disabled` flag, with a computed value kept as unknown rather than read as `false`
+/// ([`Model::disabled`] is `true` only for a literal `disabled: true`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DisabledState {
+    /// No `disabled`, or a literal `false`.
+    #[default]
+    Enabled,
+    /// A literal `disabled: true`.
+    Disabled,
+    /// `disabled` is computed, so the action may or may not be disabled.
+    Unknown,
+}
+
+impl DisabledState {
+    pub fn is_enabled(&self) -> bool {
+        *self == DisabledState::Enabled
+    }
+}
+
+/// What one model's own `assertions` config claims, kept as written.
+///
+/// Dataform turns each claim into an assertion action that fails when rows break it. The claims
+/// here are what the config *says*; nothing checks them against data, and nothing here says the
+/// generated assertions run (see [`Model::disabled`] and [`AssertionScope::model_disabled`]).
+/// Claims are listed in the order of the config. A claim whose value is computed is kept, marked
+/// unresolved, so no consumer mistakes a short list for a complete one: use
+/// [`AssertionScope::is_complete`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssertionScope {
+    /// Every `nonNull`, `uniqueKey`, `uniqueKeys` and `rowConditions` claim, resolved or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<AssertionClaim>,
+    /// The top-level `uniqueKey` of an incremental table: the key its merge matches rows on.
+    /// Dataform does not check it, so it is **not** an assertion and is not in `claims`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_key: Option<AssertionClaim>,
+    /// The config could not be read as an object, so claims may exist that are not listed. Such a
+    /// scope holds one unresolved [`AssertionClaimKind::Block`] claim saying so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub config_unreadable: bool,
+    /// The model's `disabled` config. Recorded as configured; this crate does not claim whether
+    /// Dataform then still runs the model's generated assertions.
+    #[serde(default, skip_serializing_if = "DisabledState::is_enabled")]
+    pub model_disabled: DisabledState,
+}
+
+impl AssertionScope {
+    /// No claims and nothing unknown was recorded.
+    pub fn is_empty(&self) -> bool {
+        self.claims.is_empty()
+            && self.merge_key.is_none()
+            && !self.config_unreadable
+            && self.model_disabled.is_enabled()
+    }
+
+    /// Whether every claim was read in full. `false` means the claims listed may not be all of
+    /// them, and the unresolved ones state something this crate does not know.
+    pub fn is_complete(&self) -> bool {
+        !self.config_unreadable && self.claims.iter().all(AssertionClaim::is_resolved)
+    }
+
+    /// The claims of one kind.
+    pub fn of_kind(&self, kind: AssertionClaimKind) -> impl Iterator<Item = &AssertionClaim> {
+        self.claims.iter().filter(move |c| c.kind == kind)
+    }
+
+    /// The claims that are not known.
+    pub fn unresolved(&self) -> impl Iterator<Item = &AssertionClaim> {
+        self.claims.iter().filter(|c| !c.is_resolved())
+    }
+}
+
+/// What an assertion action (`type: "assertion"`) reads, kept beside its SQL ([`Model::sql`]),
+/// its status ([`Model::disabled`]) and its place ([`Model::path`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandaloneAssertion {
+    /// The tables its query reads. From a project's source, the `ref()` calls of the query; from a
+    /// compiled graph, the action's `dependencyTargets` (see `references_exact`).
+    pub references: Vec<Target>,
+    /// `false` when `references` is a compiled graph's dependency list, which also holds the
+    /// config's `dependencies` and cannot be split.
+    pub references_exact: bool,
+    /// The config's `dependencies`, when read from a project's source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_dependencies: Vec<Target>,
+    /// The table whose inline `assertions` generated this action (a compiled graph's
+    /// `parentAction`); `None` for an assertion written by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Target>,
+    /// Dataform expressions left in the SQL that are not table references, as written. The query
+    /// holds a sentinel ([`Model::masked_tokens`]) where each stands, so what it reads or checks
+    /// there is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_expressions: Vec<String>,
+    /// Config keys of the action that are computed (so not read), for example `name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_config: Vec<String>,
+    /// The action's `disabled` flag; [`Model::disabled`] reads a computed one as `false`, this
+    /// keeps it unknown.
+    #[serde(default, skip_serializing_if = "DisabledState::is_enabled")]
+    pub disabled: DisabledState,
+}
+
+impl StandaloneAssertion {
+    /// Whether the query and its config were read in full.
+    pub fn is_complete(&self) -> bool {
+        self.unresolved_expressions.is_empty()
+            && self.unresolved_config.is_empty()
+            && self.disabled != DisabledState::Unknown
+    }
+
+    /// Whether Dataform generated the action from a table's inline `assertions`.
+    pub fn is_generated(&self) -> bool {
+        self.parent.is_some()
+    }
 }
 
 impl Model {
@@ -268,6 +508,8 @@ impl Model {
             job_step: None,
             fetched_from: String::new(),
             fetched_at: String::new(),
+            assertion_scope: AssertionScope::default(),
+            standalone_assertion: None,
         }
     }
 

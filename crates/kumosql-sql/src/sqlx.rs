@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SqlError};
-use crate::js::{parse_lenient, skip_js_braces, skip_js_string, JsValue};
+use crate::js::{
+    lenient_array_ranges, lenient_object_ranges, parse_lenient, skip_js_braces, skip_js_string,
+    JsValue,
+};
 use crate::token::{tokenize, Span, TokenKind};
 
 // ------------------------------------------------------------------------ detection
@@ -885,6 +888,44 @@ pub struct SqlxAssertions {
     pub unique_keys: Vec<Vec<String>>,
     pub non_null: Vec<String>,
     pub row_conditions: Vec<String>,
+    /// Each claim of the block as written, one per list entry, with where it is written. The four
+    /// lists above drop what is computed; these keep it, marked unresolved.
+    #[serde(default)]
+    pub items: Vec<SqlxAssertionItem>,
+}
+
+/// Which config key an [`SqlxAssertionItem`] was written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlxAssertionKind {
+    /// The whole `assertions` value, when it is not an object literal.
+    Block,
+    NonNull,
+    /// `uniqueKey`: one key (a column, or the columns of a composite key).
+    UniqueKey,
+    /// An entry of `uniqueKeys`: one key.
+    UniqueKeys,
+    /// An entry of `rowConditions`.
+    RowConditions,
+}
+
+/// One claim of an `assertions` block (or the top-level incremental `uniqueKey`), read without
+/// running the config.
+///
+/// `expression` is the text as written (`"id"`, `["a", "b"]`, `vars.keys`) and `span` its byte
+/// range in the config block given to [`parse_sqlx_config`]. A claim that is computed, or is not
+/// the shape its key takes, has `unresolved` set to why and no `columns` or `condition`: what it
+/// states is not known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlxAssertionItem {
+    pub kind: SqlxAssertionKind,
+    pub expression: String,
+    pub span: Option<std::ops::Range<usize>>,
+    /// The column of a `nonNull` entry, or the columns of one key.
+    pub columns: Vec<String>,
+    /// A `rowConditions` entry.
+    pub condition: Option<String>,
+    pub unresolved: Option<String>,
 }
 
 /// What a config block says, read without running it.
@@ -906,6 +947,10 @@ pub struct SqlxConfig {
     pub assertions: SqlxAssertions,
     /// A top-level `uniqueKey` (incremental tables).
     pub unique_key: Vec<String>,
+    /// The top-level `uniqueKey` as written: the merge key of an incremental table, which
+    /// Dataform does not check.
+    #[serde(default)]
+    pub merge_key: Option<SqlxAssertionItem>,
     /// Keys whose values are computed (only known by running the project).
     pub computed: Vec<String>,
     /// What Dataform's compiler would reject: an unknown type or a key the type does not accept.
@@ -1092,6 +1137,151 @@ fn unique_keys(value: &JsValue) -> Option<Vec<Vec<String>>> {
         .collect()
 }
 
+type ByteRange = std::ops::Range<usize>;
+
+/// The text written in `range`, or the value spelled out when its place is not known.
+fn written_text(text: &str, range: Option<&ByteRange>, value: &JsValue) -> String {
+    match range.and_then(|r| text.get(r.clone())) {
+        Some(written) => written.trim().to_string(),
+        None => match value {
+            JsValue::Expression(e) => e.clone(),
+            other => other.to_json().to_string(),
+        },
+    }
+}
+
+/// The columns of one key: a column name, or a non-empty list of them.
+fn key_columns_of(value: &JsValue) -> std::result::Result<Vec<String>, String> {
+    match value {
+        JsValue::String(s) => Ok(vec![s.clone()]),
+        JsValue::Array(items) if items.is_empty() => {
+            Err("an empty key lists no columns, so it states nothing".to_string())
+        }
+        JsValue::Array(items) => items
+            .iter()
+            .map(|i| i.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| "a column of the key is computed or not a string".to_string()),
+        JsValue::Expression(_) => Err("the key is computed, so its columns are not known".into()),
+        _ => Err("not a column name or a list of column names".to_string()),
+    }
+}
+
+/// Each entry of a list value with where it is written; a value that is not a list is one entry.
+fn list_entries<'v>(
+    text: &str,
+    value: &'v JsValue,
+    range: Option<&ByteRange>,
+) -> Vec<(&'v JsValue, Option<ByteRange>)> {
+    match value {
+        JsValue::Array(items) => {
+            let ranges = range
+                .and_then(|r| lenient_array_ranges(text, r.start))
+                .filter(|ranges| ranges.len() == items.len());
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let at = match &ranges {
+                        Some(ranges) => Some(ranges[i].clone()),
+                        None => range.cloned(),
+                    };
+                    (item, at)
+                })
+                .collect()
+        }
+        other => vec![(other, range.cloned())],
+    }
+}
+
+/// The claims written in one `assertions` block, or as the top-level `uniqueKey`.
+///
+/// `ranges` are the byte ranges of the block's entries in `text`; `lead` is the width of the
+/// whitespace `text` had in front of it in the block the caller passed, added to every span.
+fn read_assertion_items(
+    text: &str,
+    lead: usize,
+    block: &IndexMap<String, JsValue>,
+    ranges: Option<&[(String, ByteRange)]>,
+) -> Vec<SqlxAssertionItem> {
+    let mut items = Vec::new();
+    let place = |range: Option<ByteRange>| range.map(|r| r.start + lead..r.end + lead);
+    let mut push =
+        |kind: SqlxAssertionKind,
+         value: &JsValue,
+         range: Option<ByteRange>,
+         read: std::result::Result<(Vec<String>, Option<String>), String>| {
+            let (columns, condition, unresolved) = match read {
+                Ok((columns, condition)) => (columns, condition, None),
+                Err(reason) => (Vec::new(), None, Some(reason)),
+            };
+            items.push(SqlxAssertionItem {
+                kind,
+                expression: written_text(text, range.as_ref(), value),
+                span: place(range),
+                columns,
+                condition,
+                unresolved,
+            });
+        };
+    for (key, kind) in [
+        ("nonNull", SqlxAssertionKind::NonNull),
+        ("uniqueKey", SqlxAssertionKind::UniqueKey),
+        ("uniqueKeys", SqlxAssertionKind::UniqueKeys),
+        ("rowConditions", SqlxAssertionKind::RowConditions),
+    ] {
+        let Some(value) = block.get(key) else {
+            continue;
+        };
+        let range = ranges
+            .and_then(|r| r.iter().rev().find(|(k, _)| k == key))
+            .map(|(_, r)| r.clone());
+        match kind {
+            SqlxAssertionKind::UniqueKey => {
+                let read = key_columns_of(value).map(|columns| (columns, None));
+                push(kind, value, range, read);
+            }
+            SqlxAssertionKind::UniqueKeys => {
+                if matches!(value, JsValue::Array(_)) {
+                    for (entry, at) in list_entries(text, value, range.as_ref()) {
+                        let key = match entry {
+                            JsValue::Object(map) => match map.get("uniqueKey") {
+                                Some(inner) => key_columns_of(inner),
+                                None => Err("a `uniqueKeys` entry names no `uniqueKey`".into()),
+                            },
+                            other => key_columns_of(other),
+                        };
+                        push(kind, entry, at, key.map(|columns| (columns, None)));
+                    }
+                } else {
+                    let reason = "`uniqueKeys` is computed or not a list, so how many keys it states, and which, is not known";
+                    push(kind, value, range, Err(reason.to_string()));
+                }
+            }
+            _ => {
+                let computed =
+                    "the list is computed, so how many entries it states, and which, is not known";
+                if matches!(value, JsValue::Expression(_)) {
+                    push(kind, value, range, Err(computed.to_string()));
+                    continue;
+                }
+                for (entry, at) in list_entries(text, value, range.as_ref()) {
+                    let read = match entry {
+                        JsValue::String(s) if kind == SqlxAssertionKind::NonNull => {
+                            Ok((vec![s.clone()], None))
+                        }
+                        JsValue::String(s) => Ok((Vec::new(), Some(s.clone()))),
+                        JsValue::Expression(_) => Err("the entry is computed".to_string()),
+                        _ => Err("the entry is not a string".to_string()),
+                    };
+                    push(kind, entry, at, read);
+                }
+            }
+        }
+    }
+    items
+}
+
 /// Read a `config { ... }` block (or just its `{ ... }`) without running it. An empty block,
 /// `tags: []`, trailing commas, unquoted keys, single-quoted strings and `//` comments are fine;
 /// computed values are listed in [`SqlxConfig::computed`].
@@ -1131,6 +1321,16 @@ pub fn parse_sqlx_config(config_block: &str) -> Result<SqlxConfig> {
     };
     let mut config = SqlxConfig::default();
     let mut computed = Vec::new();
+    let lead = config_block.len() - config_block.trim_start().len();
+    let top_ranges = lenient_object_ranges(text, offset);
+    let range_of = |key: &str| -> Option<ByteRange> {
+        top_ranges
+            .as_ref()?
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, r)| r.clone())
+    };
     config.action_type = literal_string(&map, "type", &mut computed);
     config.schema = literal_string(&map, "schema", &mut computed)
         .or_else(|| literal_string(&map, "dataset", &mut computed));
@@ -1220,11 +1420,41 @@ pub fn parse_sqlx_config(config_block: &str) -> Result<SqlxConfig> {
             config.assertions.non_null = literal_list(a, "nonNull", "assertions.", &mut computed);
             config.assertions.row_conditions =
                 literal_list(a, "rowConditions", "assertions.", &mut computed);
+            let block = range_of("assertions");
+            let inner = block
+                .as_ref()
+                .and_then(|r| lenient_object_ranges(text, r.start));
+            config.assertions.items = read_assertion_items(text, lead, a, inner.as_deref());
         }
-        Some(_) => computed.push("assertions".to_string()),
+        Some(other) => {
+            computed.push("assertions".to_string());
+            let range = range_of("assertions");
+            config.assertions.items.push(SqlxAssertionItem {
+                kind: SqlxAssertionKind::Block,
+                expression: written_text(text, range.as_ref(), other),
+                span: range.map(|r| r.start + lead..r.end + lead),
+                columns: Vec::new(),
+                condition: None,
+                unresolved: Some(
+                    "the assertions block is not an object literal, so which claims it states is not known"
+                        .to_string(),
+                ),
+            });
+        }
         None => {}
     }
     config.unique_key = literal_list(&map, "uniqueKey", "", &mut computed);
+    if let Some(value) = map.get("uniqueKey") {
+        let only: IndexMap<String, JsValue> =
+            IndexMap::from([("uniqueKey".to_string(), value.clone())]);
+        let ranges: Vec<(String, ByteRange)> = range_of("uniqueKey")
+            .map(|r| ("uniqueKey".to_string(), r))
+            .into_iter()
+            .collect();
+        config.merge_key = read_assertion_items(text, lead, &only, Some(&ranges))
+            .into_iter()
+            .next();
+    }
     // problems Dataform's compiler reports
     if map.contains_key("type") && config.action_type.is_some() {
         let declared = config.action_type.as_deref().unwrap_or("table");
@@ -1526,5 +1756,99 @@ mod tests {
         assert_eq!(c.problems.len(), 1);
         assert!(parse_sqlx_config("config { type: ").is_err());
         assert!(parse_sqlx_config("SELECT 1").is_err());
+    }
+
+    fn written<'a>(block: &'a str, item: &SqlxAssertionItem) -> &'a str {
+        let span = item.span.clone().expect("a span");
+        &block[span]
+    }
+
+    #[test]
+    fn assertion_items_keep_expressions_and_places() {
+        let block = "\n  config {\n    type: \"table\",\n    assertions: {\n      nonNull: [\"id\", 'email'],\n      uniqueKey: [\"a\", \"b\"],\n      uniqueKeys: [[\"x\"], {uniqueKey: [\"y\", \"z\"]}],\n      // a comment\n      rowConditions: [\"amount >= 0\", \"status IN ('a', 'b')\"],\n    },\n  }\n";
+        let config = parse_sqlx_config(block).unwrap();
+        let items = &config.assertions.items;
+        let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();
+        use SqlxAssertionKind::*;
+        assert_eq!(
+            kinds,
+            vec![
+                NonNull,
+                NonNull,
+                UniqueKey,
+                UniqueKeys,
+                UniqueKeys,
+                RowConditions,
+                RowConditions
+            ]
+        );
+        assert!(items.iter().all(|i| i.unresolved.is_none()));
+        assert_eq!(items[0].columns, vec!["id"]);
+        assert_eq!(written(block, &items[0]), "\"id\"");
+        assert_eq!(written(block, &items[1]), "'email'");
+        assert_eq!(items[2].columns, vec!["a", "b"]);
+        assert_eq!(items[2].expression, "[\"a\", \"b\"]");
+        assert_eq!(written(block, &items[2]), "[\"a\", \"b\"]");
+        assert_eq!(items[3].columns, vec!["x"]);
+        assert_eq!(items[4].columns, vec!["y", "z"]);
+        assert_eq!(written(block, &items[4]), "{uniqueKey: [\"y\", \"z\"]}");
+        assert_eq!(items[5].condition.as_deref(), Some("amount >= 0"));
+        assert_eq!(written(block, &items[6]), "\"status IN ('a', 'b')\"");
+        // the lists the loader has always read are unchanged
+        assert_eq!(config.assertions.non_null, vec!["id", "email"]);
+        assert_eq!(config.assertions.row_conditions.len(), 2);
+    }
+
+    #[test]
+    fn computed_assertion_entries_stay_unresolved() {
+        let block = "{ assertions: { nonNull: [\"id\", cols.second], uniqueKey: vars.key, uniqueKeys: [[\"a\"], [\"b\", prefix + \"c\"], [], keys], rowConditions: conditions } }";
+        let config = parse_sqlx_config(block).unwrap();
+        let items = &config.assertions.items;
+        assert_eq!(items.len(), 8, "{items:#?}");
+        assert!(items[0].unresolved.is_none());
+        assert_eq!(items[0].columns, vec!["id"]);
+        assert!(items[1].unresolved.is_some());
+        assert_eq!(items[1].expression, "cols.second");
+        assert!(items[1].columns.is_empty());
+        assert!(items[2].unresolved.is_some());
+        assert_eq!(items[2].expression, "vars.key");
+        assert!(items[3].unresolved.is_none());
+        assert_eq!(items[3].columns, vec!["a"]);
+        assert!(items[4].unresolved.is_some());
+        assert_eq!(items[4].expression, "[\"b\", prefix + \"c\"]");
+        assert!(items[5].unresolved.as_deref().unwrap().contains("empty"));
+        assert!(items[6].unresolved.is_some());
+        assert_eq!(items[7].kind, SqlxAssertionKind::RowConditions);
+        assert!(items[7].unresolved.is_some());
+        assert_eq!(items[7].expression, "conditions");
+        assert!(items
+            .iter()
+            .all(|i| i.unresolved.is_some() == (i.columns.is_empty() && i.condition.is_none())));
+    }
+
+    #[test]
+    fn a_computed_assertions_block_is_one_unresolved_item() {
+        let config = parse_sqlx_config("{ assertions: shared.assertions }").unwrap();
+        assert_eq!(config.assertions.items.len(), 1);
+        let item = &config.assertions.items[0];
+        assert_eq!(item.kind, SqlxAssertionKind::Block);
+        assert_eq!(item.expression, "shared.assertions");
+        assert!(item.unresolved.is_some());
+        let config = parse_sqlx_config("{ type: \"table\" }").unwrap();
+        assert!(config.assertions.items.is_empty());
+        assert_eq!(config.merge_key, None);
+    }
+
+    #[test]
+    fn the_incremental_merge_key_is_not_an_assertion_item() {
+        let block = "config { type: \"incremental\", uniqueKey: [\"k1\", \"k2\"], assertions: { nonNull: [\"k1\"] } }";
+        let config = parse_sqlx_config(block).unwrap();
+        let merge = config.merge_key.as_ref().expect("merge key");
+        assert_eq!(merge.columns, vec!["k1", "k2"]);
+        assert_eq!(written(block, merge), "[\"k1\", \"k2\"]");
+        assert_eq!(config.assertions.items.len(), 1);
+        assert_eq!(config.assertions.items[0].kind, SqlxAssertionKind::NonNull);
+        let computed = parse_sqlx_config("{ type: \"incremental\", uniqueKey: keys }").unwrap();
+        assert!(computed.merge_key.unwrap().unresolved.is_some());
     }
 }

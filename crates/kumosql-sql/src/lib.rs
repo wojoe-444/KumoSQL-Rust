@@ -32,7 +32,8 @@ pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};
 pub use sqlx::{
     decode_sqlx_bytes, looks_like_sqlx, mask_sqlx, parse_sqlx_config, restore_sqlx,
-    split_sqlx_sections, MaskedSqlx, RefCall, SqlxConfig, SqlxSection,
+    split_sqlx_sections, MaskedSqlx, RefCall, SqlxAssertionItem, SqlxAssertionKind, SqlxConfig,
+    SqlxSection,
 };
 pub use token::{tokenize, tokenize_with_trivia, Span, Token, TokenKind};
 pub use validation::{quote_table_path, validate_readonly_query, validate_readonly_query_with_max};
