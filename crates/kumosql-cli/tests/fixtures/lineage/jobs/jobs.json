@@ -1,0 +1,5 @@
+{
+  "jobs": [
+    {"job_id": "paid_orders", "script": "paid.sql", "destination": "proj.stage.paid"}
+  ]
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "job_id": "paid_orders",
+    "statement_type": "SELECT",
+    "destination_table": "proj.stage.paid",
+    "query": "SELECT amount FROM `proj.raw.orders` WHERE status = 'paid'"
+  }
+]

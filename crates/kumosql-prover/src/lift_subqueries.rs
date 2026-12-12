@@ -140,6 +140,28 @@ pub fn lift_subqueries(sql: &str) -> LiftResult {
                 continue;
             }
         };
+        // Arbitrary fragments can refer to aliases or introduce correlated reads that
+        // are invisible to the lifting verifier. Keep their scope intact.
+        if masked
+            .restorations
+            .iter()
+            .any(|r| !kumosql_sql::sqlx::is_relation_reference(&r.original))
+        {
+            match kumosql_sql::parse_statements(&masked.masked) {
+                Ok(statements) => {
+                    total.statements += statements.len();
+                    total.remaining_inline_subqueries += count_statements(&statements);
+                }
+                Err(_) => total.diagnostics.push(LiftDiagnostic {
+                    code: "parse_error".into(),
+                    message: "could not parse the masked SQLX body".into(),
+                    statement: None,
+                    fatal: true,
+                }),
+            }
+            out.push_str(&section.text);
+            continue;
+        }
         let lifted = lift_text(&masked.masked, total.statements);
         total.statements += lifted.statements;
         total.diagnostics.extend(lifted.diagnostics.clone());

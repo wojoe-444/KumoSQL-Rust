@@ -1,0 +1,14 @@
+{
+  "graphErrors": {
+    "compilationErrors": [
+      {"fileName": "/private/source.sqlx", "message": "SELECT 'private_value'"}
+    ]
+  },
+  "tables": [
+    {
+      "target": {"database": "proj", "schema": "core", "name": "order_copy"},
+      "query": "SELECT * FROM `proj.raw.orders`"
+    }
+  ],
+  "declarations": [{"target": {"database": "proj", "schema": "raw", "name": "orders"}}]
+}
