@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "before_sha256": "938d7b25a92eabd5da1085e289418a2f6612b358906a8af96aee195ee992fd9b",
+  "after_sha256": "415f88528618f77fce5d04be106ae16bccf9aaca41e9bc74f4f92a7a327162d7",
+  "schema_sha256": "01cf7257a16d2f86d16380199ef9179d2ad5b6bfe28c29eb55a9989f11879f95",
+  "compare_names": true,
+  "ignore_row_order": true,
+  "steps": [
+    {
+      "rule": {
+        "Int64GreaterImplies": {
+          "column": 1
+        }
+      },
+      "version": 1,
+      "premises": [
+        "Before",
+        "Schema"
+      ]
+    },
+    {
+      "rule": "RemoveWeakerConjunct",
+      "version": 1,
+      "premises": [
+        "Before",
+        "After",
+        "Schema",
+        "Comparison",
+        {
+          "Derived": 0
+        }
+      ]
+    }
+  ]
+}
