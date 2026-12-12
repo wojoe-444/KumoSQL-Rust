@@ -173,6 +173,7 @@ fn strict_paths_reject_templates_and_both_placeholder_forms() {
 #[test]
 fn source_tokens_survive_quoted_templates_and_generated_connectives() {
     for sql in [
+        "SELECT * FROM t${' WHERE x'}${' AND y'}LIMIT 1",
         r#"SELECT 'a ${unit} b ${name}', `a_${suffix}` FROM ${self()}"#,
         r#"SELECT x FROM t WHERE x > 1 ${when(incremental(), "AND y > 2", "")} ORDER BY x"#,
         r#"SELECT x FROM t WHERE ${when(incremental(), "y > 2 AND")} x > 1"#,

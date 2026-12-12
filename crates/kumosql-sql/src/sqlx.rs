@@ -520,7 +520,7 @@ pub fn mask_sqlx_with_spans(sql: &str) -> Result<(MaskedSqlx, SqlxSourceMap)> {
     Ok((masked, map))
 }
 
-fn mask_recording(sql: &str, mut record: impl FnMut(Span, Span)) -> Result<MaskedSqlx> {
+pub(crate) fn mask_recording(sql: &str, mut record: impl FnMut(Span, Span)) -> Result<MaskedSqlx> {
     let mut scanner = SqlScanner::default();
     let mut output = String::with_capacity(sql.len());
     let mut restorations = Vec::new();

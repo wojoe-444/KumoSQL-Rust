@@ -4,7 +4,7 @@
 use super::TokenRole;
 use crate::error::{Result, SqlError};
 use crate::sqlx::{
-    content_sentinel, looks_like_sqlx, mask_sqlx, outside_sql_comments, split_sqlx_sections,
+    content_sentinel, looks_like_sqlx, mask_recording, outside_sql_comments, split_sqlx_sections,
 };
 use crate::token::{Punct, Span, Token};
 use regex::Regex;
@@ -74,29 +74,18 @@ pub(super) fn tokens(sql: &str, lex: fn(&str) -> Result<Vec<Token>>) -> Result<V
             body.push_str(&section.text);
         }
     }
-    let masked = mask_sqlx(&body)?;
+    // The scanner knows which spaces and clause keywords it inserted. Restoration
+    // patterns also match reformatted SQL and cannot determine exact byte ranges.
+    let mut ranges = Vec::new();
+    let masked = mask_recording(&body, |range, _| ranges.push(range))?;
     // A caller can spell the same identifier as a content sentinel. Keep those
     // two distinct inputs from silently becoming equal in the analysis tree.
     let existing_names = body.contains("__").then(|| body.to_ascii_lowercase());
     let mut text = String::with_capacity(masked.masked.len());
     let mut edits = Vec::with_capacity(masked.restorations.len());
     let mut cursor = 0;
-    let mut source_cursor = 0;
     let invalid = || SqlError::Sqlx("inconsistent interpolation mask".into());
-    for item in &masked.restorations {
-        // The text between two substitutions is unchanged. A clause replacement
-        // can also contain keywords on either side of the actual placeholder.
-        let start = cursor + (item.span.start - source_cursor);
-        let end = if item.pattern == item.token {
-            start + item.token.len()
-        } else {
-            Regex::new(&item.pattern)
-                .map_err(|_| invalid())?
-                .find_at(&masked.masked, start)
-                .filter(|m| m.start() == start)
-                .ok_or_else(invalid)?
-                .end()
-        };
+    for (item, Span { start, end }) in masked.restorations.iter().zip(ranges) {
         let replacement = masked.masked.get(start..end).ok_or_else(invalid)?;
         let at = replacement.find(&item.token).ok_or_else(invalid)?;
         text.push_str(&masked.masked[cursor..start]);
@@ -119,7 +108,6 @@ pub(super) fn tokens(sql: &str, lex: fn(&str) -> Result<Vec<Token>>) -> Result<V
             replacement: Span::new(begin, text.len()),
             sentinel_end,
         });
-        source_cursor = item.span.end;
         cursor = end;
     }
     text.push_str(&masked.masked[cursor..]);
