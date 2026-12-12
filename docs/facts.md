@@ -1,0 +1,149 @@
+# Facts and derivations
+
+`kumosql-facts` (`kumosql::facts`) is the shared representation of warehouse guarantees: what must be true of a table, where that guarantee came from, and what else follows from it. It is plain data. It does not load projects, run SQL or search for proofs, so Dataform loaders, standalone manifests, Rust builders and provers all feed and read the same types. It makes no network calls and touches no files.
+
+```text
+cargo run -p kumosql-facts --example standalone
+```
+
+## Fact kinds
+
+Every fact is about the **bag** of rows of one or more relations, restricted by a **scope**: the rows of a relation for which the scope filter is `TRUE` (the `WHERE` rule, so `FALSE` and `UNKNOWN` rows are out of scope).
+
+| Fact | Builder | Holds when |
+| --- | --- | --- |
+| Row predicate | `Fact::row_predicate(rel, pred)` | every in-scope row makes `pred` `TRUE`, or with `.unknown_permitted()` not `FALSE` |
+| Unique | `Fact::unique(rel).columns([..])` | no two in-scope rows agree on the key under the chosen null matching |
+| Non-null | `Fact::not_null(rel, col)` | no in-scope row has `NULL` in `col` |
+| Inclusion | `Fact::inclusion(child, [..]).references(parent, [..])` | each in-scope child tuple occurs among the in-scope parent tuples |
+| Functional dependency | `Fact::functional_dependency(rel, [det], [dep])` | in-scope rows that agree on `det` agree on `dep` |
+| Custom | `Fact::custom("vendor/kind")` | defined by the owner of the kind |
+
+### Semantics that matter
+
+- **Comparison and NULL.** `Matching::Sql` is `=`: a tuple with a `NULL` agrees with nothing, so it neither conflicts in a key nor needs a parent (SQL `UNIQUE`, `MATCH SIMPLE`). `Matching::NullSafe` is `IS NOT DISTINCT FROM`: `NULL` agrees with `NULL` (`GROUP BY`, Dataform `uniqueKey`). Unique facts default to `NullSafe`, inclusions to `Sql`. Null-safe uniqueness implies SQL uniqueness, not the reverse.
+- **Dependent agreement is always null-safe.** A group that mixes `NULL` and a value violates a functional dependency, the case `HAVING COUNT(DISTINCT b) > 1` misses.
+- **Predicate truth.** Predicates evaluate under Kleene three-valued logic (`Truth`). `UnknownHandling::Violates` (default) requires `TRUE`; `Permitted` only forbids `FALSE`, which is how a Dataform `rowConditions` assertion and a SQL `CHECK` behave. A passing `Permitted` check does not prove non-nullness. `IN` follows SQL: a `NULL` on either side yields `UNKNOWN` unless a value matches. Errors (missing column, comparing different types) are errors, never `UNKNOWN`.
+- **Multiplicity.** Duplicates are legal unless a unique fact forbids them. A functional dependency holds on identical duplicate rows and does not imply uniqueness. Inclusion is **set** inclusion by default; `.bag()` requires each tuple to occur in the child no more often than in the parent. Mutual inclusion does not imply uniqueness.
+- **Both sides of an inclusion carry a scope.** Filtering the child keeps an inclusion true; filtering the parent may break it.
+
+`Fact::check(&Instance)` is the executable specification of the above: it replays a fact on small in-memory rows and returns violations as relation, row indexes and reason. It never reports row values.
+
+## Identity
+
+`Fact::id()` is a `FactId` (`fact1:` plus 128 bits of SHA-256) over `Fact::canonical_text()` of the **normalized** fact. Normalization sorts and deduplicates columns, flattens and orders `AND`/`OR`, rewrites `>`/`>=` as `<`/`<=`, orders symmetric comparisons, removes double negation, and keeps inclusion column pairs aligned. Origin, evidence, verification state and freshness are **not** part of identity; layers above attach those by `FactId`. Changing the canonical text of an existing kind is an identity break and requires a new prefix.
+
+## Derivation graph
+
+`FactGraph` holds facts keyed by id. A fact is **given** (`assume`) and/or has derivations (`derive(conclusion, rule, premises)`), each recording a rule name and exact premise ids. Alternatives accumulate; adding the same derivation twice is a no-op.
+
+- **Support.** A fact is supported when it is given, or some derivation has only supported premises. `supported_without(&[disabled])` and `lost_without(&[disabled])` answer "which proofs are lost if this contract is switched off?"; a fact with a surviving alternative is not lost.
+- **No circular support.** A derivation that would make a fact depend on itself, directly or through other facts, is refused with the cycle, even if the fact is also given elsewhere. Deserialization applies the same rule and also rejects mismatched ids and unknown premises.
+- **Explanations.** `explain(id)` lists the proof closure once per fact, premises first, with every alternative derivation and exact premise step numbers, in a deterministic order. A diamond shows its shared premise once. `render()` gives text; the struct is serializable.
+
+Serialized graphs use the schema `kumosql/facts/v1`, with facts sorted by id.
+
+## Evidence, admission policies and conflicts
+
+The graph records claimed dependencies. Structural support alone gives no proof authority. It does not say whether a given fact deserves to be believed. That is the job of the **side table** `EvidenceTable`, keyed by `FactId` and kept out of fact identity, and of `admit`.
+
+```rust
+use kumosql_facts::*;
+
+let mut graph = FactGraph::new();
+let mut evidence = EvidenceTable::new();
+let pk = Fact::unique("orders").columns(["order_id"]).build()?;
+graph.assume(pk.clone())?;
+evidence.attach_to(&pk, Evidence::asserted("assertions/orders_pk")
+    .observed(Observation::passed(pk.id(), Timestamp::from_unix_seconds(1_700_000_000))
+        .with_population(Population::NonEmpty)))?;
+
+let ctx = AdmissionContext::new().at(Timestamp::from_unix_seconds(1_700_000_600));
+let policy = SelectionPolicy::strict().with_max_observation_age(86_400);
+let report = admit(&graph, &evidence, policy, &ctx);
+assert!(report.authorizes(&pk.id()));
+println!("{}", report.explain(&graph, &pk.id())?.render());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Logical derivation, enforcement, declaration and observation are separate dimensions:
+
+| Dimension | Where | Values |
+| --- | --- | --- |
+| Derivation | `FactGraph` | given, or derived by a rule from exact premises |
+| Declaration | `Evidence::origin` | `Declared`, `Asserted`, `Warehouse`, `Hypothesis` |
+| Enforcement | `Evidence::enforcement` | `None`, `Detective`, `Enforced` |
+| Observation | `Evidence::observations` | `Passed`, `Failed`, `Inconclusive`, with the **fact actually checked**, snapshot, time and population (`Empty`, `NonEmpty`, `Unknown`) |
+| Freshness | `Evidence::expires_at`, observation time, `SelectionPolicy::max_observation_age_seconds` | judged against the caller's clock; the crate never reads one |
+
+### Policies
+
+| Policy | A given fact is admitted when | Assumption left |
+| --- | --- | --- |
+| `strict` | the warehouse enforces it, or a passing check of exactly this fact is applicable, fresh and non-vacuous | none |
+| `contractual` | as strict, or a live declaration or assertion stands behind it | the unverified claim, plus why (stale, other snapshot, mismatched check, ...) |
+| `snapshot` | a passing check of exactly this fact ran on the context snapshot. Enforcement alone does not speak for a past snapshot | none, but the result is valid for that snapshot only |
+| `exploratory` | anything not disabled or refuted: hypotheses, expired and unevidenced claims | every one of them; `authorizes` is always false |
+
+Under every policy a **failed** check of the fact excludes it, a **disabled** source is ignored, and a check that covered **another fact or scope**, ran on **another snapshot**, is **stale**, **inconclusive**, or passed over **no rows** is never counted as verification. A hypothesis stays a hypothesis even if a check passes. With several evidence records for one fact, the best qualifying record admits it, but a failed check in any live record excludes it.
+
+`AdmissionReport::authorizes(id)` is the only "this is established" answer: admitted, a non-exploratory policy, and an alternative that assumes nothing. Everything else is conditional (`Decision::conditions`) or a suggestion.
+
+A pass needs `Population::NonEmpty`. The default `Unknown` is inconclusive. The caller attests that the check covered the entire claimed scope. A sample cannot verify a broader claim. With a supplied clock, future passes never qualify, even without an age limit or on an immutable snapshot. Without a clock the caller accepts the observation time unless an expiry or applicable age limit requires one. Snapshot selection ignores age limits.
+
+Pinning a snapshot with `AdmissionContext::on_snapshot` makes it the subject of the proof under every policy. Current enforcement cannot verify that snapshot. A given needs a qualifying pass on that exact snapshot for unconditional support. Contractual and exploratory selection may still carry an unverified claim as an assumption. Pinning alone leaves the policy's age and failure rules unchanged.
+
+An exact failure from an enabled source blocks the conclusion before consistency checks and propagation, even for derived-only facts or multiple paths. Only snapshot policy ignores a failure explicitly tied to a different known snapshot. A missing snapshot cannot establish that exception. Expiry and age limits on positive evidence never erase a violation. Positive records can seed only given facts.
+
+Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives.
+
+A failed conjunction does not identify the false conjunct. If qualifying givens together cover all its terms in the exact same scope, admission withholds every given supplying any required term. A `Conflicting` reason lists the failed fact IDs. These evidence conflicts appear in decisions, separately from the row consistency report. Incomplete coverage leaves the individual claims alone.
+
+For example, if a check of `X AND Y` fails, qualifying `X` and `Y AND Z` are withheld together. This also removes support for `Z` extracted from the latter, even through several steps. An independent `Z AND W` can still establish `Z`. Within one report, even combining separately admitted facts cannot reconstruct a failed conjunction under these rules. Recompute admission over all inputs before combining facts from different reports.
+
+Every checked edge copies terms from its premises. Indexing the qualifying givens by scope and term therefore covers all derivation depths without enumerating proof combinations. The additional pass uses ordered map lookups per term plus visits to matching sources for fully covered failures, with storage for the index and distinct source–failure pairs. It may withhold redundant sources, including conditional claims or claims with stronger evidence, because it cannot choose which contributor to trust. All failures use the same pool after individual exclusions and before row consistency removals.
+
+### Inheritance and alternatives
+
+Treat every graph edge as untrusted provenance, including edges loaded from JSON. Under all policies, admission checks the normalized facts independently of the rule name. It can combine or extract conjuncts of row predicates requiring TRUE, including the equivalence of `NOT NULL(x)` and `x IS NOT NULL`. Relations and scope filters must match exactly. Each premise must supply a requested conjunct. Every requested conjunct must be present. Zero-premise edges, weaker UNKNOWN semantics and unsupported rules get `UncheckedDerivation`.
+
+Projection, filter, grouping, union and join propagation need independent validation against the actual operation and bindings. A graph alone cannot establish those transformations. Keep their provenance for inspection and replay the operation with admitted inputs before extending the checker. Evidence, context and enforcement declarations are caller trust inputs. Recompute admission locally from trusted inputs before using a serialized report, which is only a record of a prior decision.
+
+A derived fact is admitted when a checked derivation has only admitted premises and no applicable failure blocks the conclusion, and it inherits **every** outstanding assumption of those premises. Alternative derivations stay alternatives: `Decision::conditions` lists the minimal assumption sets, the fact holds if any one holds, and an assumption-free alternative makes it unconditional (supersets are dropped). At most `MAX_ALTERNATIVES` are kept per fact; dropping one never over-claims, and `Decision::truncated` says it happened. Circular justification cannot arise: the graph refuses it, and a fact whose own evidence failed cannot be rescued by something derived from it.
+
+`AdmissionReport::explain(&graph, id)` shows, for every fact under the target, its status, the reasons it was admitted, excluded or withheld (`ReasonCode`, evidence label, the other facts involved), the assumptions it rests on, and each derivation with whether it provides checked support for the admitted conclusion.
+
+### Contradictions, vacuity and withheld conclusions
+
+After admission, `check_consistency` runs over every admitted fact.
+
+* **Conflict**: facts that cannot all be true of a **nonempty** population: an impossible range (`x > 5 AND x < 3`, also `x > 5 AND x < 6` over `INT64`), `NOT NULL` against `IS NULL`, two row predicates on overlapping scopes, an inclusion into a parent scope that can hold no row. Nonemptiness comes from `AdmissionContext::with_nonempty(scope)` or a passing observation recorded with `Population::NonEmpty`; a hint matches a fact scope when relation and normalized filter are equal. Conflicting facts are **withheld**, and so is every conclusion whose every support goes through them. A conclusion with a surviving alternative stays admitted.
+* **Vacuity**: the same contradiction without a known nonempty population, or a scope that can contain no row. The facts hold only because nothing is in scope. They are admitted but carry a `VacuousPopulation` assumption that flows to what depends on them, and are listed in `AdmissionReport::consistency.vacuities`, apart from conflicts. A vacuous passing observation is never verification.
+
+**Limits of consistency checking.** The check is one-sided and bounded. It can prove "no row can satisfy this", never "this is consistent": `Satisfiability::NotRefuted` only means no direct contradiction was found. It handles column-versus-literal comparisons, `IS [NOT] NULL`, `IN`/`NOT IN`, `AND`/`OR`/`NOT` (expanded to at most 256 alternatives), whole-number range tightening, a column against itself, and a column comparison next to its complement. It does **not** handle transitive column-to-column order, mixed value types in one column (left alone), contradictions that need three or more facts at once, row predicates that permit `UNKNOWN`, uniqueness or functional dependencies, custom facts (beyond their scopes), or any live data. Pairwise checking is quadratic in the number of row constraints per relation. A missed contradiction means a proof may rest on inconsistent premises; callers who need more run a solver over the same facts.
+
+### Privacy
+
+Explanations contain fact descriptions, evidence labels and structural text, never row values. Labels are caller-chosen: use an assertion or file name, not data, and never credentials. Admission performs no I/O and reads no clock.
+
+## Where facts come from
+
+[Assertions as facts](assertion-facts.md) fills these types from Dataform `assertions` config and standalone assertion SQL (`kumosql_analysis::assertion_facts`), keeping scope, `NULL` semantics, disabled status and source places, and declining what it cannot state exactly.
+
+## Extension points
+
+1. **A new fact kind without changing this crate.** Use `Fact::custom("vendor/kind")` with `scopes` and JSON `parameters`. Identity, serialization, graph membership and explanations work; `check` returns `UnsupportedKind`. Parameters sort object keys for identity, so document the parameter schema where the kind is defined.
+2. **Promote a kind into this crate.** Add a struct and a `Fact` variant (the enum is `#[non_exhaustive]`), then extend `validate`, `normalized`, `canonical_text`, `scopes`, `Display`, `kind_name` and `check`, with a builder in `builder.rs` and tests for normalization, identity, semantics and round trip. Never reuse an existing canonical prefix.
+3. **A new inference rule.** Pick a stable rule name (`lineage/rename`, `join/left_to_inner`) and call `derive` with the exact premises consumed. This records provenance. Proof admission also requires an independent semantic check.
+4. **Evidence and policy.** Origin, enforcement, verification and freshness live in `EvidenceTable`, keyed by `FactId`; policy lives in `SelectionPolicy`. Do not add them to `Fact`. A new evidence dimension is a new `Evidence` field with a documented default and a new `ReasonCode`.
+5. **More value types.** `Value` covers `NULL`, `BOOL`, `INT64` and `STRING`. A type with a total SQL order and unambiguous literals can be added as a variant; floating point, dates and timestamps need an agreed comparison semantics first.
+
+## Unsupported cases
+
+- Expressions: predicates compare columns and literals only. No arithmetic, functions, `LIKE`, regular expressions, subqueries or cross-column expressions inside facts; use a custom fact.
+- Value types beyond `NULL`, `BOOL`, `INT64` and `STRING`.
+- Uniqueness with an empty key (at most one row) and inclusion with `MATCH FULL` semantics.
+- Cross-relation predicates and aggregate facts such as conservation or cardinality bounds.
+- Admission is exact-fact: a check covers a fact only when it checked that fact's own id. A stronger or differently scoped check never substitutes.
+- Implication between facts (for example, that a scoped fact follows from an unscoped one) and any proof search. These belong to the propagation and prover layers.
+- SQL generation: `Display` output is for diagnostics, not SQL. Use [`kumosql-checks`](violation-sql.md) to turn a fact into a zero-row check or a Dataform assertion.

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "fanout-promotions-sum-amount",
+  "family": "fanout",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN shop.promotions AS p ON o.order_id = p.order_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","amount":"INT64"},
+    "shop.promotions": {"order_id":"INT64","promo_code":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1,"amount":100},{"order_id":2,"amount":50}],
+      "shop.promotions": [
+        {"order_id":1,"promo_code":"SPRING"},
+        {"order_id":1,"promo_code":"VIP"}
+      ]
+    },
+    "left_bag": [[250]],
+    "right_bag": [[150]]
+  },
+  "tags": ["orders_fanout"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "one-to-many join multiplies a measure"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Order 1 carries two promotions, so its amount is added twice: 100 + 100 + 50 = 250 instead of 150. This is the minimal revenue fanout of the first analyst milestone."
+}

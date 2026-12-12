@@ -8,6 +8,8 @@
 //! * `x IS NULL` for a column or other opaque term;
 //! * `a < b`, `a <= b`, `a = b` between linear terms and constants (numbers, strings by rank,
 //!   booleans, dates);
+//! * symmetric equality atoms for term pairs without a known common exact numeric domain.
+//!   These preserve NULL guards and negation but do not imply transitivity across pairs;
 //! * a boolean term being TRUE;
 //! * opaque predicates (`LIKE`, subqueries, calls the procedure does not read), TRUE or FALSE
 //!   but never both.
@@ -271,6 +273,7 @@ enum Op {
 enum Atom {
     Null(usize),
     Cmp(Lin, Op, Lin),
+    PairEq(Lin, Lin),
     BoolTrue(usize),
     Opaque(String, bool),
 }
@@ -379,6 +382,12 @@ impl<'f> Solver<'f> {
         ]
     }
 
+    // Splitting a scalar conditional uses the raw branch values. Keep the
+    // entire term opaque if that would bypass a possible implicit cast.
+    fn can_split<'b>(&self, results: impl Iterator<Item = &'b Expr> + Clone) -> bool {
+        crate::util::unchanged_branches(results, |e| self.facts.integer.contains(&expr_to_sql(e)))
+    }
+
     fn val(&mut self, e: &Expr) -> Val {
         match e.unnested() {
             Expr::Literal(Literal::Null) => vec![(F::True, None)],
@@ -443,7 +452,9 @@ impl<'f> Solver<'f> {
                     })
                     .collect();
                 match (name.as_str(), args) {
-                    ("COALESCE" | "IFNULL", Some(args)) if !args.is_empty() => {
+                    ("COALESCE" | "IFNULL", Some(args))
+                        if !args.is_empty() && self.can_split(args.iter().copied()) =>
+                    {
                         let mut out: Val = Vec::new();
                         let mut pending = F::True;
                         for (i, a) in args.iter().enumerate() {
@@ -465,7 +476,9 @@ impl<'f> Solver<'f> {
                         }
                         self.capped(out, e)
                     }
-                    ("IF", Some(args)) if args.len() == 3 => {
+                    ("IF", Some(args))
+                        if args.len() == 3 && self.can_split(args[1..].iter().copied()) =>
+                    {
                         let (t, _) = self.pred(args[0]);
                         let a = self.val(args[1]);
                         let b = self.val(args[2]);
@@ -487,6 +500,14 @@ impl<'f> Solver<'f> {
                 else_result,
             } => {
                 let mut out = Vec::new();
+                if !self.can_split(
+                    branches
+                        .iter()
+                        .map(|b| &b.result)
+                        .chain(else_result.as_deref()),
+                ) {
+                    return self.opaque_val(e);
+                }
                 let mut earlier = F::True;
                 for b in branches {
                     let (t, _) = self.pred(&b.condition);
@@ -526,6 +547,22 @@ impl<'f> Solver<'f> {
             .collect())
     }
 
+    fn equality(&mut self, a: &Lin, b: &Lin) -> F {
+        if let (Lin::Var(i, _), Lin::Var(j, _)) = (a, b) {
+            // A sort inferred from a neighbor says nothing about the comparison
+            // domain. FLOAT64 coercion or und:ci can collapse distinct keys.
+            let exact = |id: usize| {
+                let term = &self.terms[id];
+                term.integer || self.facts.exact.contains(&term.key)
+            };
+            if i != j && !(exact(*i) && exact(*j)) {
+                let (l, r) = if i < j { (a, b) } else { (b, a) };
+                return self.atom(Atom::PairEq(l.clone(), r.clone()));
+            }
+        }
+        self.atom(Atom::Cmp(a.clone(), Op::Eq, b.clone()))
+    }
+
     fn compare(&mut self, a: &Val, op: BinaryOperator, b: &Val) -> (F, F) {
         let mut t = Vec::new();
         let mut f = Vec::new();
@@ -554,10 +591,8 @@ impl<'f> Solver<'f> {
                     self.strings.push(s.clone());
                 }
                 let cmp = match op {
-                    BinaryOperator::Eq => self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())),
-                    BinaryOperator::NotEq => {
-                        not(self.atom(Atom::Cmp(la.clone(), Op::Eq, lb.clone())))
-                    }
+                    BinaryOperator::Eq => self.equality(la, lb),
+                    BinaryOperator::NotEq => not(self.equality(la, lb)),
                     BinaryOperator::Lt => self.atom(Atom::Cmp(la.clone(), Op::Lt, lb.clone())),
                     BinaryOperator::LtEq => self.atom(Atom::Cmp(la.clone(), Op::Le, lb.clone())),
                     BinaryOperator::Gt => self.atom(Atom::Cmp(lb.clone(), Op::Lt, la.clone())),
@@ -861,6 +896,15 @@ impl<'f> Solver<'f> {
             }
             Err(()) => Decision::Unknown("the search budget ran out".into()),
             Ok(None) => Decision::Holds,
+            Ok(Some(model))
+                if self
+                    .atoms
+                    .iter()
+                    .zip(&model)
+                    .any(|(atom, value)| matches!(atom, Atom::PairEq(..)) && value.is_some()) =>
+            {
+                Decision::Unknown("equality depends on the comparison domain".into())
+            }
             Ok(Some(model)) => Decision::Fails(self.witness(&model)),
         }
     }
@@ -1295,15 +1339,19 @@ mod tests {
 
     #[test]
     fn coalesce_and_case_values() {
-        assert!(eq3("COALESCE(a, 0) > 0", "a > 0").eq(&eq3("COALESCE(a, 0) > 0", "a > 0")));
-        assert!(fe("COALESCE(a, 0) > 0", "a > 0").holds());
-        assert!(!eq3("COALESCE(a, 0) > 0", "a > 0").holds());
+        let mut typed = facts();
+        typed.integer.extend(["a", "b", "c"].map(String::from));
+        let a = parse_expr("COALESCE(a, 0) > 0").unwrap();
+        let b = parse_expr("a > 0").unwrap();
+        assert!(filter_equivalent(&a, &b, &typed).holds());
+        assert!(!equivalent_3vl(&a, &b, &typed).holds());
         assert!(fe("CASE WHEN a > 1 THEN TRUE ELSE FALSE END", "a > 1").holds());
-        assert!(fe(
-            "IF(a > 1, b, c) = 1",
-            "(a > 1 AND b = 1) OR (NOT (a > 1) AND c = 1) OR (a IS NULL AND c = 1)"
-        )
-        .holds());
+        let choice = parse_expr("IF(a > 1, b, c) = 1").unwrap();
+        let split =
+            parse_expr("(a > 1 AND b = 1) OR (NOT (a > 1) AND c = 1) OR (a IS NULL AND c = 1)")
+                .unwrap();
+        assert!(filter_equivalent(&choice, &split, &typed).holds());
+        assert!(!filter_equivalent(&choice, &split, &facts()).holds());
     }
 
     #[test]

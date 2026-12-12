@@ -1,0 +1,90 @@
+name: Auto-merge
+
+# Enables GitHub auto-merge on pull requests opened by the repository owner.
+# GitHub still waits for every required check and review before merging.
+#
+# Security: this workflow deliberately uses `pull_request`, not
+# `pull_request_target`. GitHub blocks `pull_request_target` by default in
+# public repositories, which ended every run as a `startup_failure` with no
+# jobs. The job `if` below only admits same-repository pull requests opened by
+# the owner, so the write token never reaches fork code (GitHub gives fork
+# pull requests a read-only token regardless). The workflow never checks out or
+# executes pull request code, and it passes event data to the shell only
+# through environment variables.
+
+on:
+  pull_request:
+    branches: [main]
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+      - synchronize
+      # `labeled` / `unlabeled` react to the `hold` label only (see job `if`).
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'wojoe-444' &&
+      github.event.pull_request.draft == false &&
+      (
+        (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+        github.event.label.name == 'hold'
+      )
+    steps:
+      - name: Sync auto-merge with the hold label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # Read live state; the event payload may be stale by now.
+          state=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json state --jq '.state')
+          is_draft=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json isDraft --jq '.isDraft')
+          live_sha=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq '.headRefOid')
+          on_hold=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '[.labels[].name] | index("hold") != null')
+          auto_enabled=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest != null')
+
+          if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ]; then
+            echo "PR is not an open, non-draft PR; nothing to do."
+            exit 0
+          fi
+
+          if [ "$on_hold" = "true" ]; then
+            if [ "$auto_enabled" = "true" ]; then
+              echo "'hold' label present; disabling auto-merge."
+              gh pr merge --disable-auto --repo "$REPO" "$PR_NUMBER"
+            else
+              echo "'hold' label present; auto-merge not enabled."
+            fi
+            exit 0
+          fi
+
+          if [ "$live_sha" != "$HEAD_SHA" ]; then
+            echo "Head moved since this event; a newer run will handle it."
+            exit 0
+          fi
+
+          if [ "$auto_enabled" = "true" ]; then
+            echo "Auto-merge already enabled."
+            exit 0
+          fi
+
+          gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" --repo "$REPO" "$PR_NUMBER"

@@ -1,0 +1,1114 @@
+//! Recognizing assertion shapes on the syntax tree.
+//!
+//! Every function here either returns a fact that follows from "the query returns no rows" and
+//! says no more, or a [`Decline`] saying which part of the query was not read. Nothing here looks
+//! at a schema or at any fact: a column is nullable, unique or a key only as far as the query
+//! itself says.
+
+use kumosql_facts::{Column, Fact, FactError, Matching, Predicate};
+use kumosql_pipeline::{AssertionClaim, AssertionClaimKind};
+use kumosql_sql::ast::{
+    BinaryOperator, Expr, FunctionArg, GroupBy, GroupByItem, Join, JoinConstraint, JoinKind,
+    Literal, Query, Select, SelectItem, SetExpr, SetOperator, SetQuantifier, Statement,
+    TableFactor, UnaryOperator,
+};
+
+use super::predicate::{column_name, conjunction, translate, Columns};
+use super::{lower_columns, Decline, Shape, UnminedCode};
+use crate::sqlutil::{has_aggregate, has_subquery, has_window, split_and};
+
+/// A fact recognized in a query, with the shape it was read from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recognized {
+    pub fact: Fact,
+    pub shape: Shape,
+}
+
+/// What reading one violation query found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SqlMining {
+    /// Facts the query's emptiness implies, one per recognized part.
+    pub recognized: Vec<Recognized>,
+    /// Parts that were declined, each with its reason. A `UNION ALL` is read branch by branch, so
+    /// one branch can be mined while another is declined.
+    pub declined: Vec<Decline>,
+}
+
+type Outcome = Result<Recognized, Decline>;
+
+fn no<T>(code: UnminedCode, detail: &str) -> Result<T, Decline> {
+    Err(Decline::new(code, detail))
+}
+
+fn fact_error(e: FactError) -> Decline {
+    Decline::new(
+        UnminedCode::InvalidFact,
+        format!("the fact model rejected what was read: {e}"),
+    )
+}
+
+fn recognized(fact: Result<Fact, FactError>, shape: Shape) -> Outcome {
+    fact.map(|fact| Recognized { fact, shape })
+        .map_err(fact_error)
+}
+
+/// Reads one violation query: a query that returns the rows breaking a rule and should return
+/// none. `resolve` turns a table name as written (`` `p.d.t` ``) into the project's key for it.
+///
+/// This is what [`mine_model`](super::mine_model) runs on a standalone assertion's SQL. It is
+/// public so a caller with SQL that is not a project model can mine it the same way.
+pub fn mine_violation_sql(sql: &str, resolve: &dyn Fn(&str) -> Option<String>) -> SqlMining {
+    let mut out = SqlMining::default();
+    let statements = match kumosql_sql::parse_statements(sql) {
+        Ok(s) => s,
+        Err(_) => {
+            out.declined.push(Decline::new(
+                UnminedCode::UnparsableSql,
+                "the SQL did not parse",
+            ));
+            return out;
+        }
+    };
+    let query = match statements.as_slice() {
+        [Statement::Query(q)] => q,
+        _ => {
+            out.declined.push(Decline::new(
+                UnminedCode::NotOneQuery,
+                "the text is not exactly one query",
+            ));
+            return out;
+        }
+    };
+    for outcome in (Reader { resolve }).query(query) {
+        match outcome {
+            Ok(r) => out.recognized.push(r),
+            Err(d) => out.declined.push(d),
+        }
+    }
+    out
+}
+
+/// The fact an inline claim states.
+pub(super) fn claim_fact(
+    claim: &AssertionClaim,
+    relation: &str,
+    qualifier: &str,
+) -> Result<(Fact, Shape), Decline> {
+    let columns = lower_columns(&claim.columns);
+    match claim.kind {
+        AssertionClaimKind::NonNull => {
+            let [column] = columns.as_slice() else {
+                return no(
+                    UnminedCode::InvalidClaim,
+                    "a `nonNull` claim must name exactly one column",
+                );
+            };
+            Fact::not_null(relation, column.as_str())
+                .build()
+                .map(|f| (f, Shape::InlineNonNull))
+                .map_err(fact_error)
+        }
+        AssertionClaimKind::UniqueKey | AssertionClaimKind::UniqueKeys => {
+            if columns.is_empty() {
+                return no(UnminedCode::InvalidClaim, "a key names no column");
+            }
+            // Dataform groups by the key, so `NULL`s are equal: the null-safe reading, which is
+            // also the builder's default.
+            Fact::unique(relation)
+                .columns(columns)
+                .matching(Matching::NullSafe)
+                .build()
+                .map(|f| (f, Shape::InlineUniqueKey))
+                .map_err(fact_error)
+        }
+        AssertionClaimKind::RowCondition => {
+            let Some(text) = claim.condition.as_deref() else {
+                return no(
+                    UnminedCode::InvalidClaim,
+                    "a row condition states no condition",
+                );
+            };
+            let Ok(expr) = kumosql_sql::parse_expr(text) else {
+                return no(UnminedCode::UnparsableSql, "the condition did not parse");
+            };
+            let predicate = translate(&expr, &Columns::single(Some(&qualifier.to_lowercase())))?;
+            // Dataform lists the rows where `NOT (condition)` is TRUE: only FALSE violates.
+            Fact::row_predicate(relation, predicate)
+                .unknown_permitted()
+                .build()
+                .map(|f| (f, Shape::InlineRowCondition))
+                .map_err(fact_error)
+        }
+        AssertionClaimKind::Block => no(
+            UnminedCode::UnreadableConfig,
+            "the whole `assertions` value is not an object literal",
+        ),
+    }
+}
+
+/// A plain table of the query: the project's lower-case relation and the name its columns are
+/// qualified by.
+struct Source {
+    relation: String,
+    qualifier: String,
+}
+
+struct Reader<'a> {
+    resolve: &'a dyn Fn(&str) -> Option<String>,
+}
+
+fn remap(d: Decline, code: UnminedCode, detail: &str) -> Decline {
+    if d.code == UnminedCode::UnqualifiedColumn {
+        d
+    } else {
+        Decline::new(code, detail)
+    }
+}
+
+fn plain_query(q: &Query) -> Result<&SetExpr, Decline> {
+    if q.with.is_some() {
+        return no(
+            UnminedCode::WithClause,
+            "a WITH clause can rename a table, so what the query reads is not known",
+        );
+    }
+    if !q.pipes.is_empty() || matches!(q.body, SetExpr::From(_)) {
+        return no(UnminedCode::PipeSyntax, "pipe syntax is not read");
+    }
+    if q.limit.is_some() {
+        return no(
+            UnminedCode::Limit,
+            "LIMIT or OFFSET can hide violations (`LIMIT 0`, `OFFSET n`), so a passing check says less than it seems to",
+        );
+    }
+    Ok(&q.body)
+}
+
+fn select_basics(sel: &Select) -> Result<(), Decline> {
+    if sel.distinct || sel.select_as.is_some() || sel.qualify.is_some() || !sel.window.is_empty() {
+        return no(
+            UnminedCode::UnsupportedSelect,
+            "DISTINCT, AS STRUCT/VALUE, QUALIFY and named windows change which rows are listed, so the select is not read",
+        );
+    }
+    Ok(())
+}
+
+fn projection_ok(sel: &Select) -> Result<(), Decline> {
+    for item in &sel.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            if has_aggregate(expr) || has_window(expr) || has_subquery(expr) {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "the select list holds an aggregate, a window or a subquery",
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_int(e: &Expr, text: &str) -> bool {
+    matches!(e.unnested(), Expr::Literal(Literal::Int(t)) if t == text)
+}
+
+/// For `x > 1`, `x >= 2`, `1 < x` and `2 <= x`, the `x`: "more than one".
+fn threshold_operand(e: &Expr) -> Option<&Expr> {
+    match e.unnested() {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Gt,
+            right,
+        } if is_int(right, "1") => Some(left),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::GtEq,
+            right,
+        } if is_int(right, "2") => Some(left),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Lt,
+            right,
+        } if is_int(left, "1") => Some(right),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::LtEq,
+            right,
+        } if is_int(left, "2") => Some(right),
+        _ => None,
+    }
+}
+
+enum CountKind {
+    /// `COUNT(*)` or `COUNT(1)`: rows.
+    Rows,
+    /// `COUNT(col)`: the rows whose `col` is not `NULL`.
+    Column(Column),
+}
+
+fn count_kind(e: &Expr, qualifier: &str) -> Result<CountKind, Decline> {
+    let Expr::Function(f) = e.unnested() else {
+        return no(
+            UnminedCode::UnsupportedHaving,
+            "the group is not tested with a COUNT",
+        );
+    };
+    if f.upper_name() != "COUNT"
+        || f.over.is_some()
+        || f.having.is_some()
+        || !f.order_by.is_empty()
+        || f.limit.is_some()
+        || f.null_treatment.is_some()
+    {
+        return no(
+            UnminedCode::UnsupportedHaving,
+            "the group is not tested with a plain COUNT",
+        );
+    }
+    if f.distinct {
+        return no(
+            UnminedCode::FunctionalDependencyNullMix,
+            "COUNT(DISTINCT v) > 1 does not see a group that mixes NULL and one value, so it does not state a functional dependency",
+        );
+    }
+    match f.args.as_slice() {
+        [FunctionArg::Wildcard] => Ok(CountKind::Rows),
+        [FunctionArg::Expr(arg)] if matches!(arg.unnested(), Expr::Literal(Literal::Int(_))) => {
+            Ok(CountKind::Rows)
+        }
+        [FunctionArg::Expr(arg)] => Ok(CountKind::Column(
+            column_name(arg, &Columns::single(Some(qualifier))).map_err(|_| {
+                Decline::new(
+                    UnminedCode::UnsupportedHaving,
+                    "COUNT counts something that is not a plain column",
+                )
+            })?,
+        )),
+        _ => no(
+            UnminedCode::UnsupportedHaving,
+            "COUNT with unusual arguments",
+        ),
+    }
+}
+
+fn dedupe(columns: Vec<Column>) -> Vec<Column> {
+    let mut out: Vec<Column> = Vec::new();
+    for c in columns {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl Reader<'_> {
+    fn query(&self, q: &Query) -> Vec<Outcome> {
+        match plain_query(q) {
+            Ok(body) => self.set_expr(body),
+            Err(d) => vec![Err(d)],
+        }
+    }
+
+    fn set_expr(&self, s: &SetExpr) -> Vec<Outcome> {
+        match s {
+            SetExpr::Select(sel) => self.select(sel),
+            SetExpr::Query(q) => self.query(q),
+            SetExpr::SetOperation {
+                op: SetOperator::Union,
+                quantifier: SetQuantifier::All | SetQuantifier::Distinct,
+                mode: None,
+                corresponding: None,
+                left,
+                right,
+            } => {
+                // A union is empty exactly when every branch is.
+                let mut out = self.set_expr(left);
+                out.extend(self.set_expr(right));
+                out
+            }
+            SetExpr::SetOperation {
+                op: SetOperator::Except,
+                quantifier,
+                mode: None,
+                corresponding: None,
+                left,
+                right,
+            } => vec![self.except(*quantifier, left, right)],
+            SetExpr::SetOperation { .. } => vec![no(
+                UnminedCode::UnsupportedSetOperation,
+                "only UNION, EXCEPT DISTINCT and EXCEPT ALL of plain selects are read",
+            )],
+            SetExpr::From(_) => vec![no(UnminedCode::PipeSyntax, "pipe syntax is not read")],
+        }
+    }
+
+    /// The project's lower-case relation for a plain table factor.
+    fn source(&self, factor: &TableFactor) -> Result<Source, Decline> {
+        match factor {
+            TableFactor::Table {
+                name,
+                alias,
+                system_time,
+                sample,
+            } => {
+                if system_time.is_some() || sample.is_some() {
+                    return no(
+                        UnminedCode::TimeTravelOrSample,
+                        "the table is read at a past time or sampled, so it is not the table itself",
+                    );
+                }
+                let written = name.parts().join(".");
+                let key = (self.resolve)(&written).unwrap_or(written);
+                let qualifier = alias
+                    .as_ref()
+                    .map_or_else(|| name.base_name(), |a| a.value.clone());
+                Ok(Source {
+                    relation: key.to_lowercase(),
+                    qualifier: qualifier.to_lowercase(),
+                })
+            }
+            _ => no(
+                UnminedCode::UnsupportedSource,
+                "the source is not one plain table (a derived table, UNNEST, a table function or similar)",
+            ),
+        }
+    }
+
+    fn single_source(&self, sel: &Select) -> Result<Source, Decline> {
+        let [from] = sel.from.as_slice() else {
+            return no(
+                UnminedCode::UnsupportedSource,
+                "the query does not read exactly one source",
+            );
+        };
+        if !from.joins.is_empty() {
+            return no(
+                UnminedCode::UnsupportedSource,
+                "a join can repeat or drop rows before the check sees them",
+            );
+        }
+        self.source(&from.relation)
+    }
+
+    fn select(&self, sel: &Select) -> Vec<Outcome> {
+        if let Err(d) = select_basics(sel) {
+            return vec![Err(d)];
+        }
+        let grouped = sel.group_by.is_some()
+            || sel.having.is_some()
+            || sel
+                .projection
+                .iter()
+                .any(|item| matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr)));
+        if grouped {
+            return vec![self.duplicate_key(sel)];
+        }
+        if let Err(d) = projection_ok(sel) {
+            return vec![Err(d)];
+        }
+        let [from] = sel.from.as_slice() else {
+            return vec![no(
+                UnminedCode::UnsupportedSource,
+                "the query does not read exactly one source",
+            )];
+        };
+        match (from.joins.as_slice(), &from.relation) {
+            ([], TableFactor::Derived { subquery, .. }) => {
+                vec![self.duplicate_key_wrapped(sel, subquery)]
+            }
+            ([], _) => self.single_table(sel),
+            ([join], relation) => self.anti_join(sel, relation, join),
+            _ => vec![no(
+                UnminedCode::UnsupportedSource,
+                "more than one join is not read",
+            )],
+        }
+    }
+
+    // ------------------------------------------------------------------ duplicate keys
+
+    fn key_columns(&self, sel: &Select, source: &Source) -> Result<Vec<Column>, Decline> {
+        let Some(GroupBy::Items(items)) = &sel.group_by else {
+            return no(
+                UnminedCode::UnsupportedGrouping,
+                "there is no explicit GROUP BY list (GROUP BY ALL, or none)",
+            );
+        };
+        let cols = Columns::single(Some(&source.qualifier));
+        let mut keys = Vec::new();
+        for item in items {
+            let GroupByItem::Expr(e) = item else {
+                return no(
+                    UnminedCode::UnsupportedGrouping,
+                    "ROLLUP, CUBE and GROUPING SETS group more than one way",
+                );
+            };
+            keys.push(column_name(e, &cols).map_err(|_| {
+                Decline::new(
+                    UnminedCode::UnsupportedGrouping,
+                    "GROUP BY holds something that is not a plain column (an expression or a position)",
+                )
+            })?);
+        }
+        let keys = dedupe(keys);
+        if keys.is_empty() {
+            return no(UnminedCode::UnsupportedGrouping, "GROUP BY lists no column");
+        }
+        // BigQuery lets GROUP BY name a select alias: `SELECT UPPER(k) AS k .. GROUP BY k` groups
+        // by the expression, not the column.
+        for item in &sel.projection {
+            if let SelectItem::Expr {
+                expr,
+                alias: Some(alias),
+            } = item
+            {
+                let name = Column::new(alias.value.to_lowercase());
+                if keys.contains(&name) && column_name(expr, &cols).ok().as_ref() != Some(&name) {
+                    return no(
+                        UnminedCode::UnsupportedGrouping,
+                        "a select alias has the name of a grouped column, so what is grouped is not the column",
+                    );
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    fn scope(&self, sel: &Select, source: &Source) -> Result<Predicate, Decline> {
+        match &sel.where_clause {
+            Some(w) => translate(w, &Columns::single(Some(&source.qualifier))),
+            None => Ok(Predicate::True),
+        }
+    }
+
+    fn unique_fact(
+        &self,
+        source: &Source,
+        keys: Vec<Column>,
+        count: &CountKind,
+        scope: Predicate,
+    ) -> Outcome {
+        let matching = match count {
+            CountKind::Rows => Matching::NullSafe,
+            // COUNT(col) skips the groups where col is NULL: the NULL key is never a duplicate.
+            CountKind::Column(counted) => {
+                if keys.as_slice() != std::slice::from_ref(counted) {
+                    return no(
+                        UnminedCode::CountOfColumn,
+                        "COUNT(col) skips rows where col is NULL, which for a key of several columns is a reading no fact can state",
+                    );
+                }
+                Matching::Sql
+            }
+        };
+        recognized(
+            Fact::unique(source.relation.as_str())
+                .columns(keys)
+                .filter(scope)
+                .matching(matching)
+                .build(),
+            Shape::DuplicateKey,
+        )
+    }
+
+    /// `SELECT .. FROM t [WHERE f] GROUP BY k HAVING COUNT(*) > 1`.
+    fn duplicate_key(&self, sel: &Select) -> Outcome {
+        let source = self.single_source(sel)?;
+        let keys = self.key_columns(sel, &source)?;
+        let Some(having) = &sel.having else {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "the grouping has no HAVING, so it lists every group",
+            );
+        };
+        let Some(operand) = threshold_operand(having) else {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "HAVING is not \"more than one row in the group\"",
+            );
+        };
+        let count = count_kind(operand, &source.qualifier)?;
+        let scope = self.scope(sel, &source)?;
+        self.unique_fact(&source, keys, &count, scope)
+    }
+
+    /// `SELECT .. FROM (SELECT k, COUNT(*) AS n FROM t [WHERE f] GROUP BY k) WHERE n > 1`, the shape
+    /// Dataform generates for `uniqueKey`.
+    fn duplicate_key_wrapped(&self, outer: &Select, subquery: &Query) -> Outcome {
+        let Some(w) = &outer.where_clause else {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "the outer query lists every group",
+            );
+        };
+        let conjuncts = split_and(w);
+        let [only] = conjuncts.as_slice() else {
+            return no(
+                UnminedCode::UnrecognizedShape,
+                "a further condition on the grouped rows makes the check partial",
+            );
+        };
+        let alias = match threshold_operand(only).map(Expr::unnested) {
+            Some(Expr::Identifier(i)) => i.value.to_lowercase(),
+            Some(Expr::CompoundIdentifier(parts)) if parts.len() == 2 => {
+                parts[1].value.to_lowercase()
+            }
+            _ => {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "the outer condition is not \"the count is more than one\"",
+                )
+            }
+        };
+        let SetExpr::Select(inner) = plain_query(subquery)? else {
+            return no(
+                UnminedCode::UnsupportedSource,
+                "the derived table is not one select",
+            );
+        };
+        select_basics(inner)?;
+        if inner.having.is_some() {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "a HAVING under the count makes the check partial",
+            );
+        }
+        let source = self.single_source(inner)?;
+        let keys = self.key_columns(inner, &source)?;
+        let counted = inner.projection.iter().find_map(|item| match item {
+            SelectItem::Expr {
+                expr,
+                alias: Some(a),
+            } if a.value.to_lowercase() == alias => Some(expr),
+            _ => None,
+        });
+        let Some(counted) = counted else {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "the tested name is not a COUNT of the derived table",
+            );
+        };
+        let count = count_kind(counted, &source.qualifier)?;
+        let scope = self.scope(inner, &source)?;
+        self.unique_fact(&source, keys, &count, scope)
+    }
+
+    // --------------------------------------------------------------- one table, one WHERE
+
+    fn single_table(&self, sel: &Select) -> Vec<Outcome> {
+        let source = match self.single_source(sel) {
+            Ok(s) => s,
+            Err(d) => return vec![Err(d)],
+        };
+        let Some(w) = &sel.where_clause else {
+            return vec![no(
+                UnminedCode::NoWhere,
+                "the query has no WHERE, so it lists every row",
+            )];
+        };
+        let conjuncts = split_and(w);
+        if conjuncts.iter().any(|c| is_not_in_subquery(c)) {
+            return vec![no(
+                UnminedCode::NotInNullSemantics,
+                "NOT IN (subquery) returns nothing for every row when the subquery holds a NULL, so a passing check proves no inclusion",
+            )];
+        }
+        let exists: Vec<usize> = conjuncts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| not_exists_query(c).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        match exists.as_slice() {
+            [] => self.row_violation(&source, &conjuncts),
+            [at] => {
+                let subquery = not_exists_query(conjuncts[*at]).expect("checked above");
+                let others: Vec<&Expr> = conjuncts
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i != at)
+                    .map(|(_, c)| *c)
+                    .collect();
+                self.not_exists(&source, &others, subquery)
+            }
+            _ => vec![no(
+                UnminedCode::UnrecognizedShape,
+                "more than one NOT EXISTS in one query",
+            )],
+        }
+    }
+
+    /// `SELECT .. FROM t WHERE <violation>`: the listed rows are those where the condition is TRUE.
+    fn row_violation(&self, source: &Source, conjuncts: &[&Expr]) -> Vec<Outcome> {
+        let cols = Columns::single(Some(&source.qualifier));
+        let null_tests: Vec<usize> = conjuncts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| null_test_columns(c, &cols).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        // One conjunct that tests columns for NULL, and filters beside it: every column of the
+        // test is non-null in the rows the other conjuncts select.
+        if let [at] = null_tests.as_slice() {
+            let columns = null_test_columns(conjuncts[*at], &cols).expect("checked above");
+            let others: Vec<&Expr> = conjuncts
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i != at)
+                .map(|(_, c)| *c)
+                .collect();
+            let filter = match conjunction(&others, &cols) {
+                Ok(f) => f,
+                Err(d) => return vec![Err(d)],
+            };
+            return columns
+                .into_iter()
+                .map(|c| {
+                    recognized(
+                        Fact::not_null(source.relation.as_str(), c)
+                            .filter(filter.clone())
+                            .build(),
+                        Shape::NullCheck,
+                    )
+                })
+                .collect();
+        }
+        // A single OR: no row may make any disjunct TRUE, so each disjunct is its own fact.
+        if let [single] = conjuncts {
+            if matches!(
+                single.unnested(),
+                Expr::BinaryOp {
+                    op: BinaryOperator::Or,
+                    ..
+                }
+            ) {
+                return disjuncts(single)
+                    .into_iter()
+                    .map(|d| self.violating(source, d, &cols))
+                    .collect();
+            }
+        }
+        match conjunction(conjuncts, &cols) {
+            Ok(violation) => vec![recognized(
+                Fact::row_predicate(source.relation.as_str(), violation.negate())
+                    .unknown_permitted()
+                    .build(),
+                Shape::RowViolation,
+            )],
+            Err(d) => vec![Err(d)],
+        }
+    }
+
+    /// The fact that `violation` is never TRUE: `NOT violation` is not FALSE.
+    fn violating(&self, source: &Source, violation: &Expr, cols: &Columns<'_>) -> Outcome {
+        if let Some(columns) = null_test_columns(violation, cols) {
+            if let [column] = columns.as_slice() {
+                return recognized(
+                    Fact::not_null(source.relation.as_str(), column.clone()).build(),
+                    Shape::NullCheck,
+                );
+            }
+        }
+        let predicate = translate(violation, cols)?;
+        recognized(
+            Fact::row_predicate(source.relation.as_str(), predicate.negate())
+                .unknown_permitted()
+                .build(),
+            Shape::RowViolation,
+        )
+    }
+
+    // ---------------------------------------------------------------------- anti-joins
+
+    fn inclusion_facts(
+        &self,
+        child: &Source,
+        parent: &Source,
+        pairs: &[(Column, Column)],
+        filters: (Predicate, Predicate),
+        shape: Shape,
+    ) -> Vec<Outcome> {
+        let (child_filter, parent_filter) = filters;
+        let child_columns: Vec<Column> = pairs.iter().map(|(c, _)| c.clone()).collect();
+        let parent_columns: Vec<Column> = pairs.iter().map(|(_, p)| p.clone()).collect();
+        let mut out = vec![recognized(
+            Fact::inclusion(child.relation.as_str(), child_columns.clone())
+                .references(parent.relation.as_str(), parent_columns)
+                .child_filter(child_filter.clone())
+                .parent_filter(parent_filter)
+                .matching(Matching::Sql)
+                .build(),
+            shape,
+        )];
+        // `=` never matches a NULL, so a child row with a NULL key is listed as unmatched: the
+        // check also demands every key column non-null.
+        for column in dedupe(child_columns) {
+            out.push(recognized(
+                Fact::not_null(child.relation.as_str(), column)
+                    .filter(child_filter.clone())
+                    .build(),
+                shape,
+            ));
+        }
+        out
+    }
+
+    /// `child LEFT JOIN parent ON child.k = parent.k [AND parent filter] WHERE parent.k IS NULL
+    /// [AND child filter]`.
+    fn anti_join(&self, sel: &Select, relation: &TableFactor, join: &Join) -> Vec<Outcome> {
+        let result = (|| -> Result<Vec<Outcome>, Decline> {
+            if join.kind != JoinKind::Left || join.natural {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "only a LEFT JOIN, not natural, is read as an anti-join",
+                );
+            }
+            let child = self.source(relation)?;
+            let parent = self.source(&join.relation)?;
+            if child.qualifier == parent.qualifier {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "both sides of the join have the same name, so columns cannot be told apart",
+                );
+            }
+            let mut pairs: Vec<(Column, Column)> = Vec::new();
+            let parent_filter = match &join.constraint {
+                JoinConstraint::On(on) => {
+                    let mut residual: Vec<&Expr> = Vec::new();
+                    for conjunct in split_and(on) {
+                        match key_pair(conjunct, &child.qualifier, &parent.qualifier) {
+                            Some(pair) => pairs.push(pair),
+                            None => residual.push(conjunct),
+                        }
+                    }
+                    conjunction(&residual, &Columns::qualified(&parent.qualifier)).map_err(
+                        |d| {
+                            remap(
+                                d,
+                                UnminedCode::NonKeyJoinCondition,
+                                "the ON clause holds a condition that is neither a column equality nor a filter on the joined table alone",
+                            )
+                        },
+                    )?
+                }
+                JoinConstraint::Using(columns) => {
+                    for c in columns {
+                        let c = Column::new(c.value.to_lowercase());
+                        pairs.push((c.clone(), c));
+                    }
+                    Predicate::True
+                }
+                JoinConstraint::None => {
+                    return no(
+                        UnminedCode::NonKeyJoinCondition,
+                        "the join has no condition",
+                    )
+                }
+            };
+            if pairs.is_empty() {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the join matches on no plain column equality",
+                );
+            }
+            let Some(w) = &sel.where_clause else {
+                return no(
+                    UnminedCode::NoWhere,
+                    "the query has no WHERE, so it lists matched rows too",
+                );
+            };
+            let mut markers = 0;
+            let mut child_conjuncts: Vec<&Expr> = Vec::new();
+            for conjunct in split_and(w) {
+                if is_not_in_subquery(conjunct) {
+                    return no(
+                        UnminedCode::NotInNullSemantics,
+                        "NOT IN (subquery) returns nothing when the subquery holds a NULL",
+                    );
+                }
+                match parent_is_null(conjunct, &parent.qualifier) {
+                    Some(column) => {
+                        // A matched row has the matched key non-null; any other parent column can
+                        // be NULL in a matched row, so `IS NULL` on it lists matches too.
+                        if !pairs.iter().any(|(_, p)| *p == column) {
+                            return no(
+                                UnminedCode::ParentColumnNotJoinKey,
+                                "the NULL test is on a joined column that is not a join key, which a matched row can also have NULL",
+                            );
+                        }
+                        markers += 1;
+                    }
+                    None => child_conjuncts.push(conjunct),
+                }
+            }
+            if markers == 0 {
+                return no(
+                    UnminedCode::UnrecognizedShape,
+                    "there is no `joined.key IS NULL` test, so matched rows are listed too",
+                );
+            }
+            let child_filter =
+                conjunction(&child_conjuncts, &Columns::qualified(&child.qualifier))?;
+            Ok(self.inclusion_facts(
+                &child,
+                &parent,
+                &pairs,
+                (child_filter, parent_filter),
+                Shape::AntiJoin,
+            ))
+        })();
+        result.unwrap_or_else(|d| vec![Err(d)])
+    }
+
+    /// `FROM child WHERE NOT EXISTS (SELECT .. FROM parent WHERE parent.k = child.k [AND ..])`.
+    fn not_exists(&self, child: &Source, others: &[&Expr], subquery: &Query) -> Vec<Outcome> {
+        let result = (|| -> Result<Vec<Outcome>, Decline> {
+            let SetExpr::Select(inner) = plain_query(subquery)? else {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "the NOT EXISTS subquery is not one select",
+                );
+            };
+            select_basics(inner)?;
+            if inner.group_by.is_some() || inner.having.is_some() {
+                return no(
+                    UnminedCode::UnsupportedSelect,
+                    "the NOT EXISTS subquery groups its rows",
+                );
+            }
+            projection_ok(inner)?;
+            let parent = self.single_source(inner)?;
+            if parent.qualifier == child.qualifier {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "the subquery and the outer query use the same name, so columns cannot be told apart",
+                );
+            }
+            let Some(w) = &inner.where_clause else {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the NOT EXISTS subquery is not correlated",
+                );
+            };
+            let mut pairs: Vec<(Column, Column)> = Vec::new();
+            let mut residual: Vec<&Expr> = Vec::new();
+            for conjunct in split_and(w) {
+                match key_pair(conjunct, &child.qualifier, &parent.qualifier) {
+                    Some(pair) => pairs.push(pair),
+                    None => residual.push(conjunct),
+                }
+            }
+            if pairs.is_empty() {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the subquery is correlated by no plain column equality",
+                );
+            }
+            let parent_filter =
+                conjunction(&residual, &Columns::qualified(&parent.qualifier)).map_err(|d| {
+                    remap(
+                        d,
+                        UnminedCode::NonKeyJoinCondition,
+                        "the subquery holds a condition that is neither a column equality with the outer table nor a filter on its own table alone",
+                    )
+                })?;
+            let child_filter = conjunction(others, &Columns::single(Some(&child.qualifier)))?;
+            Ok(self.inclusion_facts(
+                child,
+                &parent,
+                &pairs,
+                (child_filter, parent_filter),
+                Shape::NotExists,
+            ))
+        })();
+        result.unwrap_or_else(|d| vec![Err(d)])
+    }
+
+    // ------------------------------------------------------------------------- EXCEPT
+
+    /// One side of an `EXCEPT`: its table, the columns it selects in order, and its filter.
+    fn except_side(&self, s: &SetExpr) -> Result<(Source, Vec<Column>, Predicate), Decline> {
+        let sel = match s {
+            SetExpr::Select(sel) => sel,
+            SetExpr::Query(q) => match plain_query(q)? {
+                SetExpr::Select(sel) => sel,
+                _ => {
+                    return no(
+                        UnminedCode::UnsupportedSetOperation,
+                        "a side of EXCEPT is not one select",
+                    )
+                }
+            },
+            _ => {
+                return no(
+                    UnminedCode::UnsupportedSetOperation,
+                    "a side of EXCEPT is not one select",
+                )
+            }
+        };
+        select_basics(sel)?;
+        if sel.group_by.is_some() || sel.having.is_some() {
+            return no(
+                UnminedCode::UnsupportedSelect,
+                "a side of EXCEPT groups its rows",
+            );
+        }
+        let source = self.single_source(sel)?;
+        let cols = Columns::single(Some(&source.qualifier));
+        let mut columns = Vec::new();
+        for item in &sel.projection {
+            let SelectItem::Expr { expr, .. } = item else {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "`*` selects columns the query does not name, so they cannot be matched",
+                );
+            };
+            columns.push(column_name(expr, &cols).map_err(|_| {
+                Decline::new(
+                    UnminedCode::UnsupportedProjection,
+                    "a side of EXCEPT selects something that is not a plain column",
+                )
+            })?);
+        }
+        if columns.is_empty() {
+            return no(UnminedCode::UnsupportedProjection, "no column is selected");
+        }
+        let filter = self.scope(sel, &source)?;
+        Ok((source, columns, filter))
+    }
+
+    /// `child-select EXCEPT DISTINCT parent-select`: the child tuples with no null-safe equal
+    /// among the parent tuples. `EXCEPT ALL`: the tuples the child has more often.
+    fn except(&self, quantifier: SetQuantifier, left: &SetExpr, right: &SetExpr) -> Outcome {
+        let (shape, bag) = match quantifier {
+            SetQuantifier::Distinct => (Shape::ExceptDistinct, false),
+            SetQuantifier::All => (Shape::ExceptAll, true),
+            SetQuantifier::None => {
+                return no(
+                    UnminedCode::UnsupportedSetOperation,
+                    "EXCEPT without DISTINCT or ALL",
+                )
+            }
+        };
+        let (child, child_columns, child_filter) = self.except_side(left)?;
+        let (parent, parent_columns, parent_filter) = self.except_side(right)?;
+        if child_columns.len() != parent_columns.len() {
+            return no(
+                UnminedCode::UnsupportedSetOperation,
+                "the two sides of EXCEPT select different numbers of columns",
+            );
+        }
+        let builder = Fact::inclusion(child.relation.as_str(), child_columns)
+            .references(parent.relation.as_str(), parent_columns)
+            .child_filter(child_filter)
+            .parent_filter(parent_filter)
+            // Set operations compare rows with IS NOT DISTINCT FROM.
+            .matching(Matching::NullSafe);
+        recognized(if bag { builder.bag() } else { builder }.build(), shape)
+    }
+}
+
+// --------------------------------------------------------------------------- small readers
+
+/// `NOT EXISTS (subquery)`: the subquery.
+fn not_exists_query(e: &Expr) -> Option<&Query> {
+    match e.unnested() {
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => match expr.unnested() {
+            Expr::Exists(q) => Some(q),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `x NOT IN (subquery)` or `NOT (x IN (subquery))`.
+fn is_not_in_subquery(e: &Expr) -> bool {
+    match e.unnested() {
+        Expr::InSubquery { negated, .. } => *negated,
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => matches!(expr.unnested(), Expr::InSubquery { negated: false, .. }),
+        _ => false,
+    }
+}
+
+/// The operands of an `OR` chain.
+fn disjuncts(e: &Expr) -> Vec<&Expr> {
+    match e.unnested() {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => {
+            let mut out = disjuncts(left);
+            out.extend(disjuncts(right));
+            out
+        }
+        other => vec![other],
+    }
+}
+
+/// The columns of `a IS NULL [OR b IS NULL ...]`, or `None` when `e` is anything else.
+fn null_test_columns(e: &Expr, cols: &Columns<'_>) -> Option<Vec<Column>> {
+    let mut out = Vec::new();
+    for d in disjuncts(e) {
+        match d.unnested() {
+            Expr::IsNull {
+                expr,
+                negated: false,
+            } => out.push(column_name(expr, cols).ok()?),
+            _ => return None,
+        }
+    }
+    Some(dedupe(out))
+}
+
+/// `qualifier.column` of a column reference, lower-cased.
+fn qualified_column(e: &Expr) -> Option<(String, Column)> {
+    match e.unnested() {
+        Expr::CompoundIdentifier(parts) if parts.len() == 2 => Some((
+            parts[0].value.to_lowercase(),
+            Column::new(parts[1].value.to_lowercase()),
+        )),
+        _ => None,
+    }
+}
+
+/// `child.a = parent.b` (either way round): `(a, b)`.
+fn key_pair(e: &Expr, child: &str, parent: &str) -> Option<(Column, Column)> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = e.unnested()
+    else {
+        return None;
+    };
+    let (lq, lc) = qualified_column(left)?;
+    let (rq, rc) = qualified_column(right)?;
+    if lq == child && rq == parent {
+        Some((lc, rc))
+    } else if lq == parent && rq == child {
+        Some((rc, lc))
+    } else {
+        None
+    }
+}
+
+/// `parent.column IS NULL`: the column.
+fn parent_is_null(e: &Expr, parent: &str) -> Option<Column> {
+    match e.unnested() {
+        Expr::IsNull {
+            expr,
+            negated: false,
+        } => {
+            let (q, c) = qualified_column(expr)?;
+            (q == parent).then_some(c)
+        }
+        _ => None,
+    }
+}

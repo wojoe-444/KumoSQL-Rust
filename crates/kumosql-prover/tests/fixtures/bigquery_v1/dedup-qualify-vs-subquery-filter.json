@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "id": "dedup-qualify-vs-subquery-filter",
+  "family": "dedup",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, order_id) = 1",
+  "right_sql": "SELECT order_id FROM (SELECT order_id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC, order_id) AS rn FROM shop.orders) WHERE rn = 1",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","order_date":"DATE"}},
+  "agreement_checks": [
+    {
+      "name": "three customers including a NULL partition",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"order_date":"2024-03-01"},
+          {"order_id":2,"customer_id":10,"order_date":"2024-03-05"},
+          {"order_id":3,"customer_id":11,"order_date":"2024-02-01"},
+          {"order_id":4,"customer_id":null,"order_date":"2024-01-01"},
+          {"order_id":5,"customer_id":null,"order_date":"2024-01-02"}
+        ]
+      },
+      "bag": [[2],[3],[5]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "QUALIFY versus filtering a window column"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "QUALIFY filters after window evaluation, exactly as the outer WHERE does. The NULL customer forms one partition."
+}

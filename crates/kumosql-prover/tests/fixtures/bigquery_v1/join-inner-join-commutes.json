@@ -1,0 +1,45 @@
+{
+  "format_version": 1,
+  "id": "join-inner-join-commutes",
+  "family": "join",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT o.order_id, c.region FROM shop.orders AS o INNER JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT o.order_id, c.region FROM shop.customers AS c INNER JOIN shop.orders AS o ON c.customer_id = o.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "duplicate customer rows keep their multiplicity",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10},
+          {"order_id":2,"customer_id":11}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":11,"region":"US"}
+        ]
+      },
+      "bag": [[1,"EU"],[1,"EU"],[2,"US"]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "join commutativity under bag semantics"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Swapping the join inputs and the ON operands changes nothing, including the multiplicity of duplicated customer rows."
+}

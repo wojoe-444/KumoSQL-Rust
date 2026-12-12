@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "id": "fanout-left-join-count-distinct-order-id",
+  "family": "fanout",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT COUNT(DISTINCT o.order_id) AS n_orders FROM shop.orders AS o LEFT JOIN shop.promotions AS p ON o.order_id = p.order_id",
+  "right_sql": "SELECT COUNT(DISTINCT order_id) AS n_orders FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64"},
+    "shop.promotions": {"order_id":"INT64","promo_code":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "duplicate and NULL order ids with a fanning promotion",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1},
+          {"order_id":1},
+          {"order_id":2},
+          {"order_id":null}
+        ],
+        "shop.promotions": [
+          {"order_id":1,"promo_code":"A"},
+          {"order_id":1,"promo_code":"B"}
+        ]
+      },
+      "bag": [[2]]
+    },
+    {
+      "name": "empty orders",
+      "tables": {"shop.promotions":[{"order_id":1,"promo_code":"A"}]},
+      "bag": [[0]]
+    },
+    {"name":"empty inputs","tables":{},"bag":[[0]]}
+  ],
+  "tags": ["orders_fanout","empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "COUNT(DISTINCT key) ignores fanout"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The LEFT JOIN keeps every order at least once and only adds copies, and COUNT(DISTINCT order_id) counts each value once, so the join is irrelevant. No key or other business fact is needed."
+}

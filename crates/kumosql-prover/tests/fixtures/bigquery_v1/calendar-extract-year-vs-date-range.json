@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "calendar-extract-year-vs-date-range",
+  "family": "calendar",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE EXTRACT(YEAR FROM order_date) = 2024",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "agreement_checks": [
+    {
+      "name": "year edges and NULL date",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"order_date":"2023-12-31"},
+          {"order_id":2,"order_date":"2024-01-01"},
+          {"order_id":3,"order_date":"2024-12-31"},
+          {"order_id":4,"order_date":"2025-01-01"},
+          {"order_id":5,"order_date":null}
+        ]
+      },
+      "bag": [[2],[3]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "calendar year versus an inclusive DATE range"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Valid for a DATE column (schema mode). For a TIMESTAMP column the same BETWEEN would drop most of December 31 (see calendar-timestamp-between-vs-half-open)."
+}

@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "window-partition-key-filter-pushdown",
+  "family": "window",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id, total FROM (SELECT order_id, customer_id, SUM(amount) OVER (PARTITION BY customer_id) AS total FROM shop.orders) WHERE customer_id = 10",
+  "right_sql": "SELECT order_id, SUM(amount) OVER (PARTITION BY customer_id) AS total FROM shop.orders WHERE customer_id = 10",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "several partitions including NULL",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":5},
+          {"order_id":2,"customer_id":10,"amount":7},
+          {"order_id":3,"customer_id":11,"amount":100},
+          {"order_id":4,"customer_id":null,"amount":1}
+        ]
+      },
+      "bag": [[1,12],[2,12]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "filter on the partition key and a window function"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Removing whole partitions does not change the window values of the remaining ones. This differs from filtering on a non-partition column (see window-lag-filter-before-vs-after)."
+}

@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "grouping-count-star-vs-count-column-all-null",
+  "family": "grouping",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT COUNT(*) AS n FROM shop.orders",
+  "right_sql": "SELECT COUNT(amount) AS n FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {"shop.orders":[{"order_id":1,"amount":null},{"order_id":2,"amount":null}]},
+    "left_bag": [[2]],
+    "right_bag": [[0]]
+  },
+  "tags": ["all_null_column"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "COUNT(*) versus COUNT(column)"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "COUNT(column) skips NULLs; the column is NULL in every row."
+}

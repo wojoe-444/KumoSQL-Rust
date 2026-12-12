@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "id": "join-in-subquery-vs-exists",
+  "family": "join",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT c.customer_id FROM shop.customers AS c WHERE c.customer_id IN (SELECT o.customer_id FROM shop.orders AS o)",
+  "right_sql": "SELECT c.customer_id FROM shop.customers AS c WHERE EXISTS (SELECT 1 FROM shop.orders AS o WHERE o.customer_id = c.customer_id)",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64"}
+  },
+  "agreement_checks": [
+    {
+      "name": "NULL keys on both sides",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10},
+          {"order_id":2,"customer_id":null}
+        ],
+        "shop.customers": [{"customer_id":10},{"customer_id":11},{"customer_id":null}]
+      },
+      "bag": [[10]]
+    },
+    {"name":"empty orders","tables":{"shop.customers":[{"customer_id":10}]},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "IN subquery versus correlated EXISTS in a filter"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Inside WHERE an unknown IN result is rejected just like a false one, so IN and EXISTS agree even when NULLs are present. The pair is not interchangeable once negated, where NOT IN and NOT EXISTS treat NULLs differently."
+}
