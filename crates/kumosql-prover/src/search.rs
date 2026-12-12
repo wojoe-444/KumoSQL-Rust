@@ -68,6 +68,8 @@ pub struct TableSpec {
     pub foreign_keys: Vec<ForeignKey>,
     /// Declared functional dependencies: a generated database never violates one.
     pub functional_dependencies: Vec<FunctionalDependency>,
+    /// Scoped row conditions: a generated database that breaks one is not a counterexample.
+    pub row_conditions: Vec<crate::row_conditions::RowCondition>,
 }
 
 /// How hard to search.
@@ -647,6 +649,7 @@ pub fn infer_specs(
                     unique_keys: t.unique_keys.clone(),
                     foreign_keys: t.foreign_keys.clone(),
                     functional_dependencies: t.functional_dependencies.clone(),
+                    row_conditions: t.row_conditions.clone(),
                 }
             }
             other => {
@@ -674,6 +677,7 @@ pub fn infer_specs(
                     functional_dependencies: other
                         .map(|t| t.functional_dependencies.clone())
                         .unwrap_or_default(),
+                    row_conditions: other.map(|t| t.row_conditions.clone()).unwrap_or_default(),
                 }
             }
         };
@@ -1071,6 +1075,14 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
             // the dependency's own violation query is its executable meaning; a query the
             // evaluator cannot run is treated as a violation (never as satisfied)
             match crate::eval::evaluate_sql(&fd.violation_sql(&spec.name), db) {
+                Ok(violations) if violations.rows.is_empty() => {}
+                _ => return false,
+            }
+        }
+        for condition in &spec.row_conditions {
+            // a condition that cannot be replayed on this database counts as broken: a candidate
+            // is only a counterexample when every declared fact is known to hold
+            match crate::eval::evaluate_sql(&condition.check_sql(&spec.name), db) {
                 Ok(violations) if violations.rows.is_empty() => {}
                 _ => return false,
             }

@@ -36,20 +36,38 @@
 //!
 //! A converted or carried fact keeps the assumptions admission left on it
 //! ([`ConvertedFact::conditions`]). [`ProverBridge::notes`] turns them into text for a proof's
-//! assumption list. Under the [exploratory](kumosql_facts::PolicyKind::Exploratory) policy
-//! nothing is authorized: every note says so.
+//! assumption list.
+//!
+//! The [exploratory](kumosql_facts::PolicyKind::Exploratory) policy authorizes nothing, so
+//! [`ProverBridge::apply`] **writes nothing** under it: an exploratory bridge is for inspection
+//! ([`converted`](ProverBridge::converted), [`carried`](ProverBridge::carried),
+//! [`excluded`](ProverBridge::excluded), [`admission`](ProverBridge::admission)), never for a
+//! proof. A schema carries no marks, so a suggestion written into one would be
+//! indistinguishable from a declared key, and a consumer that ignored [`ProverBridge::notes`]
+//! would report an unconditional verdict resting on a guess. Every converted fact is reported
+//! as not applied instead, with the reason. The conditional `contractual` policy still writes
+//! its facts, and its [notes](ProverBridge::notes) list what each still assumes.
+//!
+//! # Claims
+//!
+//! A manifest's own statements of warehouse enforcement and passing checks are claims, not
+//! evidence (see [`crate::authorization`]). [`ProverBridge::from_contracts`] admits only what
+//! the set's [`Authorization`](crate::Authorization) let through, and [`ProverBridge::notes`]
+//! lists every claim that was ignored and every authorized claim the proof relies on.
 //!
 //! No clock, file or network is touched.
 
 use std::collections::BTreeSet;
 
+use crate::authorization::ClaimNote;
+use crate::manifest::ContractSet;
 use kumosql_facts::{
     admit, AdmissionContext, AdmissionReport, Assumption, CmpOp, Conditions, EvidenceTable, Fact,
     FactGraph, FactId, Matching, PolicyKind, Predicate, Reason, ReasonCode, SelectionPolicy,
-    Status, Term, Value,
+    Status, Term, UnknownHandling, Value,
 };
 use kumosql_prover::schema::normalize_table_key;
-use kumosql_prover::{FunctionalDependency, ProverSchema, TableSchema};
+use kumosql_prover::{FunctionalDependency, ProverSchema, RowCondition, TableSchema};
 
 /// A fact in the prover's own vocabulary, table names normalized (lower case, dotted).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +99,20 @@ pub enum ProverFact {
         scope: Vec<String>,
         /// Whether a determinant tuple containing `NULL` still agrees with another one.
         null_safe: bool,
+    },
+    /// `TableSchema::row_conditions`: in every row of `table` where `scope` is TRUE,
+    /// `predicate` is TRUE (or, with `unknown_permitted`, not FALSE). Columns are bare names.
+    RowCondition {
+        /// The table.
+        table: String,
+        /// How a proof names the condition (the fact's description).
+        label: String,
+        /// SQL over the table's columns; `None` is every row.
+        scope: Option<String>,
+        /// SQL over the table's columns.
+        predicate: String,
+        /// `true`: a row may make the predicate UNKNOWN.
+        unknown_permitted: bool,
     },
     /// `TableSchema::foreign_keys`: set inclusion into the whole parent, no uniqueness claim.
     ForeignKey {
@@ -122,13 +154,20 @@ pub struct ConvertedFact {
     /// Evidence labels of the live sources behind it.
     pub labels: Vec<String>,
     /// Alternative assumption sets; the fact holds if any one holds. Empty set: unconditional.
+    /// Under the exploratory policy an assumption-free alternative does **not** make the fact
+    /// authorized: see [`authorized`](Self::authorized).
     pub conditions: Vec<Conditions>,
+    /// May a proof present this fact as established? True only when some alternative assumes
+    /// nothing **and** the policy authorizes proofs (never the exploratory one): exactly
+    /// [`AdmissionReport::authorizes`].
+    pub authorized: bool,
 }
 
 impl ConvertedFact {
-    /// True when some alternative assumes nothing and the policy authorizes proofs.
+    /// True when some alternative assumes nothing and the policy authorizes proofs
+    /// ([`authorized`](Self::authorized)).
     pub fn unconditional(&self) -> bool {
-        self.conditions.iter().any(Conditions::is_unconditional)
+        self.authorized
     }
 }
 
@@ -144,7 +183,8 @@ pub enum CarryReason {
     /// empty `IN` list, a control character in a string). Every other dependency converts, with
     /// its scope, because the schema keeps scoped dependencies.
     FunctionalDependency,
-    /// The schema has no row predicates.
+    /// The prover cannot read the row predicate (a column name or literal outside what it
+    /// reads); the reason is in [`CarriedFact::detail`].
     RowPredicate,
     /// The schema knows nothing of a custom kind.
     Custom,
@@ -171,6 +211,9 @@ pub struct CarriedFact {
     pub labels: Vec<String>,
     /// Alternative assumption sets, as for [`ConvertedFact::conditions`].
     pub conditions: Vec<Conditions>,
+    /// As [`ConvertedFact::authorized`]: a rule that uses a carried fact as an established
+    /// premise must check this, not [`conditions`](Self::conditions) alone.
+    pub authorized: bool,
 }
 
 /// A fact admission did not let through.
@@ -225,7 +268,8 @@ pub struct AppliedFact {
 pub struct ApplyReport {
     /// Facts written, in fact-id order.
     pub applied: Vec<AppliedFact>,
-    /// Facts that could not be written (an ambiguous table spelling).
+    /// Facts that were not written: an ambiguous table spelling, or every converted fact when
+    /// the policy is exploratory (it authorizes nothing).
     pub unresolved: Vec<UnresolvedFact>,
 }
 
@@ -246,10 +290,30 @@ pub struct ProverBridge {
     converted: Vec<ConvertedFact>,
     carried: Vec<CarriedFact>,
     excluded: Vec<ExcludedFact>,
+    claims: Vec<ClaimNote>,
 }
 
 impl ProverBridge {
+    /// Admits a [`ContractSet`] under `policy` and sorts every fact, keeping what the manifest
+    /// claimed about itself next to the verdict: [`notes`](Self::notes) lists every claim of
+    /// enforcement or success that was ignored (not authorized, no stated check, unknown
+    /// population, future date) and every one the caller authorized and the proof now relies on.
+    /// This is the constructor to use for a loaded manifest.
+    pub fn from_contracts(
+        contracts: &ContractSet,
+        policy: SelectionPolicy,
+        ctx: &AdmissionContext,
+    ) -> Self {
+        let mut bridge = Self::build(contracts.graph(), contracts.evidence(), policy, ctx);
+        bridge.claims = contracts.claims().to_vec();
+        bridge
+    }
+
     /// Admits `graph` under `policy` and sorts every fact. Pure and deterministic.
+    ///
+    /// `evidence` is trusted as given. Take it from [`ContractSet::evidence`] (which never
+    /// contains a manifest's unauthorized claims); a table assembled by hand is the caller's
+    /// statement, and no claim notes are kept.
     pub fn build(
         graph: &FactGraph,
         evidence: &EvidenceTable,
@@ -280,7 +344,7 @@ impl ProverBridge {
                 .filter(|e| !e.disabled)
                 .map(|e| e.label.clone())
                 .collect();
-            match classify(fact) {
+            match classify(fact, &decision.description) {
                 Ok(target) => converted.push(ConvertedFact {
                     fact: decision.fact.clone(),
                     description: decision.description.clone(),
@@ -288,6 +352,7 @@ impl ProverBridge {
                     support,
                     labels,
                     conditions: decision.conditions.clone(),
+                    authorized: report.authorizes(&decision.fact),
                 }),
                 Err((reason, detail)) => carried.push(CarriedFact {
                     fact: fact.clone(),
@@ -298,6 +363,7 @@ impl ProverBridge {
                     support,
                     labels,
                     conditions: decision.conditions.clone(),
+                    authorized: report.authorizes(&decision.fact),
                 }),
             }
         }
@@ -306,6 +372,7 @@ impl ProverBridge {
             converted,
             carried,
             excluded,
+            claims: Vec::new(),
         }
     }
 
@@ -336,6 +403,13 @@ impl ProverBridge {
 
     /// Writes the converted facts into `schema` and reports what was written.
     ///
+    /// **Fails closed under the exploratory policy**: it authorizes nothing, so no fact is
+    /// written, `schema` is left exactly as it was (no fact, table or column is added), and
+    /// every converted fact is listed in [`ApplyReport::unresolved`] with the reason. A schema
+    /// has nowhere to say "suggestion", and an unconditional proof must never rest on one,
+    /// whatever the caller does with [`notes`](Self::notes). Prove with live declarations under
+    /// the contractual policy; inspect an exploratory bridge through its accessors.
+    ///
     /// A table is found the way the prover finds it: its normalized dotted name, or the one table
     /// that has the name as a suffix (or the other way round). A name that fits **two** tables
     /// is left unresolved, never guessed. A name that fits none is registered as a new table with
@@ -343,6 +417,18 @@ impl ProverBridge {
     /// fact written twice changes nothing.
     pub fn apply(&self, schema: &mut ProverSchema) -> ApplyReport {
         let mut report = ApplyReport::default();
+        if self.report.policy.kind == PolicyKind::Exploratory {
+            report.unresolved = self
+                .converted
+                .iter()
+                .map(|c| UnresolvedFact {
+                    fact: c.fact.clone(),
+                    description: c.description.clone(),
+                    reason: "the exploratory policy never authorizes a proof, so this suggestion was not written to the schema (admit it under the strict or contractual policy to prove with it)".to_owned(),
+                })
+                .collect();
+            return report;
+        }
         for c in &self.converted {
             let resolved = match &c.target {
                 ProverFact::NotNull { table, column } => {
@@ -369,6 +455,19 @@ impl ProverBridge {
                     dependent: dependent.clone(),
                     scope: scope.clone(),
                     null_safe: *null_safe,
+                }),
+                ProverFact::RowCondition {
+                    table,
+                    label,
+                    scope,
+                    predicate,
+                    unknown_permitted,
+                } => resolve(schema, table).map(|table| ProverFact::RowCondition {
+                    table,
+                    label: label.clone(),
+                    scope: scope.clone(),
+                    predicate: predicate.clone(),
+                    unknown_permitted: *unknown_permitted,
                 }),
                 ProverFact::ForeignKey {
                     table,
@@ -421,6 +520,23 @@ impl ProverBridge {
             {
                 notes.assumptions.push(line);
             }
+        }
+        // Claims the caller authorized are evidence now, but the proof still rests on the
+        // caller's word for them; say so for every fact the proof used.
+        for claim in self
+            .claims
+            .iter()
+            .filter(|c| c.outcome.accepted() && used.contains(&c.fact))
+        {
+            notes.assumptions.push(format!(
+                "{} (authorized by the caller; not checked by KumoSQL)",
+                claim.summary()
+            ));
+        }
+        // Claims that were not evidence: explain, so a manifest that says "enforced" or
+        // "verified" is never silently read as less (or more) than it is.
+        for claim in self.claims.iter().filter(|c| !c.outcome.accepted()) {
+            notes.exclusions.push(claim.summary());
         }
         for e in &self.excluded {
             notes
@@ -540,17 +656,17 @@ fn push_conjuncts(p: &Predicate, out: &mut Vec<String>) -> Option<()> {
                 push_conjuncts(o, out)?;
             }
         }
-        other => out.push(predicate_sql(other)?),
+        other => out.push(scope_sql(other)?),
     }
     Some(())
 }
 
-fn predicate_sql(p: &Predicate) -> Option<String> {
+fn scope_sql(p: &Predicate) -> Option<String> {
     Some(match p {
         Predicate::True => "TRUE".to_owned(),
         Predicate::False => "FALSE".to_owned(),
         Predicate::Compare { cmp, left, right } => {
-            let (l, r) = (term_sql(left)?, term_sql(right)?);
+            let (l, r) = (scope_term_sql(left)?, scope_term_sql(right)?);
             match cmp {
                 CmpOp::Eq => format!("{l} = {r}"),
                 CmpOp::Ne => format!("{l} <> {r}"),
@@ -562,33 +678,33 @@ fn predicate_sql(p: &Predicate) -> Option<String> {
                 CmpOp::Distinct => format!("{l} IS DISTINCT FROM {r}"),
             }
         }
-        Predicate::IsNull { term } => format!("{} IS NULL", term_sql(term)?),
+        Predicate::IsNull { term } => format!("{} IS NULL", scope_term_sql(term)?),
         Predicate::In { term, values } => {
             if values.is_empty() {
                 return None;
             }
-            let list: Option<Vec<String>> = values.iter().map(value_sql).collect();
-            format!("{} IN ({})", term_sql(term)?, list?.join(", "))
+            let list: Option<Vec<String>> = values.iter().map(scope_value_sql).collect();
+            format!("{} IN ({})", scope_term_sql(term)?, list?.join(", "))
         }
-        Predicate::Not { operand } => format!("NOT ({})", predicate_sql(operand)?),
+        Predicate::Not { operand } => format!("NOT ({})", scope_sql(operand)?),
         Predicate::And { operands } => {
             if operands.is_empty() {
                 return Some("TRUE".to_owned());
             }
-            let parts: Option<Vec<String>> = operands.iter().map(predicate_sql).collect();
+            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
             format!("({})", parts?.join(" AND "))
         }
         Predicate::Or { operands } => {
             if operands.is_empty() {
                 return Some("FALSE".to_owned());
             }
-            let parts: Option<Vec<String>> = operands.iter().map(predicate_sql).collect();
+            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
             format!("({})", parts?.join(" OR "))
         }
     })
 }
 
-fn term_sql(t: &Term) -> Option<String> {
+fn scope_term_sql(t: &Term) -> Option<String> {
     match t {
         Term::Column { name } => {
             let n = name.as_str();
@@ -597,11 +713,11 @@ fn term_sql(t: &Term) -> Option<String> {
             }
             Some(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
         }
-        Term::Value { value } => value_sql(value),
+        Term::Value { value } => scope_value_sql(value),
     }
 }
 
-fn value_sql(v: &Value) -> Option<String> {
+fn scope_value_sql(v: &Value) -> Option<String> {
     match v {
         Value::Null => Some("NULL".to_owned()),
         Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
@@ -632,7 +748,7 @@ fn lower(columns: &[kumosql_facts::Column]) -> Option<Vec<String>> {
 }
 
 /// The prover fact an admitted fact states exactly, or why there is none.
-fn classify(fact: &Fact) -> Result<ProverFact, (CarryReason, String)> {
+fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, String)> {
     let scoped = |what: &str| {
         (
             CarryReason::Scoped,
@@ -705,16 +821,105 @@ fn classify(fact: &Fact) -> Result<ProverFact, (CarryReason, String)> {
                 null_safe: d.determinant_matching == Matching::NullSafe,
             })
         }
-        Fact::RowPredicate(_) => Err((
-            CarryReason::RowPredicate,
-            "the schema has no row predicates".to_owned(),
-        )),
+        Fact::RowPredicate(r) => {
+            let unreadable = |why: String| (CarryReason::RowPredicate, why);
+            let scope = if r.scope.filter.is_always() {
+                None
+            } else {
+                Some(predicate_sql(&r.scope.filter).map_err(unreadable)?)
+            };
+            let predicate = predicate_sql(&r.predicate).map_err(unreadable)?;
+            let unknown_permitted = r.unknown == UnknownHandling::Permitted;
+            // the prover reads only the fragment it can prove things about: check it now so a
+            // condition it would drop stays visible as carried, with the reason
+            let mut condition = RowCondition::new(description, scope.as_deref(), &predicate)
+                .map_err(|e| {
+                    unreadable(format!("the prover cannot read this row condition: {e}"))
+                })?;
+            condition.unknown_permitted = unknown_permitted;
+            Ok(ProverFact::RowCondition {
+                table: normalize_table_key(r.scope.relation.as_str()),
+                label: condition.label,
+                scope: condition.scope,
+                predicate: condition.predicate,
+                unknown_permitted,
+            })
+        }
         Fact::Custom(c) => Err((
             CarryReason::Custom,
             format!("the schema does not know the custom kind `{}`", c.kind),
         )),
         _ => Err((CarryReason::Other, "an unknown fact kind".to_owned())),
     }
+}
+
+/// A fact predicate as SQL over bare, quoted column names. Every operator keeps its three-valued
+/// meaning (`IN` with a NULL, `NOT` of UNKNOWN); an empty `IN` list is FALSE as in the facts.
+fn predicate_sql(p: &Predicate) -> Result<String, String> {
+    fn term(t: &Term) -> Result<String, String> {
+        Ok(match t {
+            Term::Column { name } => quote_column(name.as_str())?,
+            Term::Value { value } => value_sql(value)?,
+        })
+    }
+    Ok(match p {
+        Predicate::True => "TRUE".to_owned(),
+        Predicate::False => "FALSE".to_owned(),
+        Predicate::Compare { cmp, left, right } => {
+            let op = match cmp {
+                CmpOp::Eq => "=",
+                CmpOp::Ne => "<>",
+                CmpOp::Lt => "<",
+                CmpOp::Le => "<=",
+                CmpOp::Gt => ">",
+                CmpOp::Ge => ">=",
+                CmpOp::NotDistinct => "IS NOT DISTINCT FROM",
+                CmpOp::Distinct => "IS DISTINCT FROM",
+            };
+            format!("({} {op} {})", term(left)?, term(right)?)
+        }
+        Predicate::IsNull { term: t } => format!("({} IS NULL)", term(t)?),
+        Predicate::In { term: t, values } => {
+            if values.is_empty() {
+                "FALSE".to_owned()
+            } else {
+                let items: Result<Vec<String>, String> = values.iter().map(value_sql).collect();
+                format!("({} IN ({}))", term(t)?, items?.join(", "))
+            }
+        }
+        Predicate::Not { operand } => format!("(NOT {})", predicate_sql(operand)?),
+        Predicate::And { operands } if operands.is_empty() => "TRUE".to_owned(),
+        Predicate::Or { operands } if operands.is_empty() => "FALSE".to_owned(),
+        Predicate::And { operands } => join(operands, "AND")?,
+        Predicate::Or { operands } => join(operands, "OR")?,
+    })
+}
+
+fn join(operands: &[Predicate], op: &str) -> Result<String, String> {
+    let parts: Result<Vec<String>, String> = operands.iter().map(predicate_sql).collect();
+    Ok(format!("({})", parts?.join(&format!(" {op} "))))
+}
+
+fn quote_column(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.chars().any(char::is_control) || name.contains('`') {
+        return Err("a column name the prover does not read".to_owned());
+    }
+    Ok(format!("`{name}`"))
+}
+
+fn value_sql(v: &Value) -> Result<String, String> {
+    Ok(match v {
+        Value::Null => "NULL".to_owned(),
+        Value::Bool(true) => "TRUE".to_owned(),
+        Value::Bool(false) => "FALSE".to_owned(),
+        Value::Int(i) => i.to_string(),
+        Value::Str(s) => {
+            if s.chars().any(char::is_control) {
+                return Err("a string literal with a control character".to_owned());
+            }
+            format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+        }
+    })
 }
 
 /// The key of the one table `name` names in `schema`, the normalized name when none does, or an
@@ -775,6 +980,22 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
                 fd = fd.sql_matching();
             }
             (table, TableSchema::default().with_functional_dependency(fd))
+        }
+        ProverFact::RowCondition {
+            table,
+            label,
+            scope,
+            predicate,
+            unknown_permitted,
+        } => {
+            let mut fragment = TableSchema::default();
+            fragment.row_conditions.push(RowCondition {
+                label: label.clone(),
+                scope: scope.clone(),
+                predicate: predicate.clone(),
+                unknown_permitted: *unknown_permitted,
+            });
+            (table, fragment)
         }
         ProverFact::ForeignKey {
             table,

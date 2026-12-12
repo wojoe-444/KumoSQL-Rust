@@ -1,0 +1,467 @@
+{
+  "format_version": 1,
+  "description": "Cases for scoped row conditions in predicate and expression proofs (#64). Each row-condition premise is declared in the case's prover_schema under row_conditions with label = premise id; the runner replays the check_sql of every declared condition against each instance.",
+  "cases": [
+    {
+      "id": "rc-paid-at-filter-absorption",
+      "title": "A scoped NOT NULL condition absorbs a redundant filter",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "Every paid order has a paid_at, so inside WHERE status = 'paid' the test paid_at IS NOT NULL keeps every row. Without the condition a paid order without paid_at is dropped by the original only.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT id FROM orders WHERE status = 'paid' AND paid_at IS NOT NULL",
+        "proposed": "SELECT id FROM orders WHERE status = 'paid'"
+      },
+      "tables": { "orders": { "columns": ["id", "status", "paid_at"] } },
+      "premises": [
+        {
+          "id": "paid_has_paid_at",
+          "kind": "row_condition",
+          "description": "Every order whose status is 'paid' has a non-NULL paid_at (the predicate must be TRUE).",
+          "violation_sql": "SELECT id FROM orders WHERE status = 'paid' AND (paid_at IS NOT NULL) IS NOT TRUE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "status", "paid_at"],
+            "row_conditions": [{ "label": "paid_has_paid_at", "scope": "status = 'paid'", "predicate": "paid_at IS NOT NULL" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "paid-and-open",
+          "role": "support",
+          "note": "An open order may have no paid_at; it is outside the scope.",
+          "tables": { "orders": [[1, "paid", 5], [2, "open", null]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        },
+        {
+          "id": "paid-without-paid-at",
+          "role": "witness",
+          "note": "The scoped condition is violated and the filters differ.",
+          "tables": { "orders": [[1, "paid", null]] },
+          "violates": ["paid_has_paid_at"],
+          "original": [],
+          "proposed": [[1]]
+        }
+      ]
+    },
+    {
+      "id": "rc-unknown-permitted-check-does-not-absorb-filter",
+      "title": "A CHECK that permits UNKNOWN still lets NULL rows be filtered out",
+      "category": "empty_input",
+      "validity": "invalid",
+      "why": "amount >= 0 as a CHECK (or a Dataform rowCondition) passes a NULL amount, but WHERE amount >= 0 rejects it. Reading the check as 'TRUE for every row' would be unsound.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT id FROM orders WHERE amount >= 0",
+        "proposed": "SELECT id FROM orders"
+      },
+      "tables": { "orders": { "columns": ["id", "amount"] } },
+      "premises": [
+        {
+          "id": "amount_check",
+          "kind": "row_condition",
+          "description": "No order has a negative amount; a NULL amount passes (UNKNOWN is permitted).",
+          "violation_sql": "SELECT id FROM orders WHERE (amount >= 0) IS FALSE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "amount"],
+            "row_conditions": [{ "label": "amount_check", "predicate": "amount >= 0", "unknown_permitted": true }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "null-amount",
+          "role": "counterexample",
+          "note": "The check passes and the filter drops the row.",
+          "tables": { "orders": [[1, null]] },
+          "original": [],
+          "proposed": [[1]]
+        },
+        {
+          "id": "non-null-amount",
+          "role": "support",
+          "note": "With a value the queries agree.",
+          "tables": { "orders": [[1, 5]] },
+          "original": [[1]],
+          "proposed": [[1]]
+        }
+      ]
+    },
+    {
+      "id": "rc-scoped-coalesce-under-where",
+      "title": "COALESCE collapses inside the scope of a guarded NOT NULL condition",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "The query's WHERE puts every row in the scope of paid_has_paid_at, so paid_at is never NULL and COALESCE(paid_at, 0) is paid_at.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT COALESCE(paid_at, 0) AS v FROM orders WHERE status = 'paid'",
+        "proposed": "SELECT paid_at AS v FROM orders WHERE status = 'paid'"
+      },
+      "tables": { "orders": { "columns": ["id", "status", "paid_at"] } },
+      "premises": [
+        {
+          "id": "paid_has_paid_at",
+          "kind": "row_condition",
+          "description": "Every order whose status is 'paid' has a non-NULL paid_at.",
+          "violation_sql": "SELECT id FROM orders WHERE status = 'paid' AND (paid_at IS NOT NULL) IS NOT TRUE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "status", "paid_at"],
+            "row_conditions": [{ "label": "paid_has_paid_at", "scope": "status = 'paid'", "predicate": "paid_at IS NOT NULL" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "paid-and-open",
+          "role": "support",
+          "note": "The open order is filtered out before COALESCE matters.",
+          "tables": { "orders": [[1, "paid", 5], [2, "open", null]] },
+          "original": [[5]],
+          "proposed": [[5]]
+        },
+        {
+          "id": "paid-without-paid-at",
+          "role": "witness",
+          "note": "COALESCE turns the NULL into 0.",
+          "tables": { "orders": [[1, "paid", null]] },
+          "violates": ["paid_has_paid_at"],
+          "original": [[0]],
+          "proposed": [[null]]
+        }
+      ]
+    },
+    {
+      "id": "rc-unscoped-coalesce-needs-the-scope",
+      "title": "The same condition says nothing about rows outside its scope",
+      "category": "filtered_parent",
+      "validity": "invalid",
+      "why": "Without WHERE status = 'paid' an open order with no paid_at is evaluated: COALESCE gives 0, the bare column NULL. The condition holds on that database.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT COALESCE(paid_at, 0) AS v FROM orders",
+        "proposed": "SELECT paid_at AS v FROM orders"
+      },
+      "tables": { "orders": { "columns": ["id", "status", "paid_at"] } },
+      "premises": [
+        {
+          "id": "paid_has_paid_at",
+          "kind": "row_condition",
+          "description": "Every order whose status is 'paid' has a non-NULL paid_at.",
+          "violation_sql": "SELECT id FROM orders WHERE status = 'paid' AND (paid_at IS NOT NULL) IS NOT TRUE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "status", "paid_at"],
+            "row_conditions": [{ "label": "paid_has_paid_at", "scope": "status = 'paid'", "predicate": "paid_at IS NOT NULL" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "open-without-paid-at",
+          "role": "counterexample",
+          "note": "Outside the scope paid_at may be NULL.",
+          "tables": { "orders": [[1, "open", null]] },
+          "original": [[0]],
+          "proposed": [[null]]
+        },
+        {
+          "id": "paid",
+          "role": "support",
+          "note": "A paid order agrees.",
+          "tables": { "orders": [[1, "paid", 5]] },
+          "original": [[5]],
+          "proposed": [[5]]
+        }
+      ]
+    },
+    {
+      "id": "rc-dead-case-arm-from-enum",
+      "title": "An enum condition makes a CASE arm unreachable",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "status is 'open' or 'paid' (TRUE for every row, so never NULL), so the 'void' arm never fires.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT CASE WHEN status = 'void' THEN 1 WHEN status = 'paid' THEN 2 ELSE 3 END AS v FROM orders",
+        "proposed": "SELECT CASE WHEN status = 'paid' THEN 2 ELSE 3 END AS v FROM orders"
+      },
+      "tables": { "orders": { "columns": ["id", "status"] } },
+      "premises": [
+        {
+          "id": "status_enum",
+          "kind": "row_condition",
+          "description": "status is 'open' or 'paid' in every order (NULL is not allowed).",
+          "violation_sql": "SELECT id FROM orders WHERE (status IN ('open', 'paid')) IS NOT TRUE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "status"],
+            "row_conditions": [{ "label": "status_enum", "predicate": "status IN ('open', 'paid')" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "open-and-paid",
+          "role": "support",
+          "note": "Both allowed statuses.",
+          "tables": { "orders": [[1, "open"], [2, "paid"]] },
+          "original": [[3], [2]],
+          "proposed": [[3], [2]]
+        },
+        {
+          "id": "void-order",
+          "role": "witness",
+          "note": "A void order takes the first arm.",
+          "tables": { "orders": [[1, "void"]] },
+          "violates": ["status_enum"],
+          "original": [[1]],
+          "proposed": [[3]]
+        }
+      ]
+    },
+    {
+      "id": "rc-enum-permitting-null-keeps-the-else-arm",
+      "title": "An enum CHECK that permits UNKNOWN does not make the ELSE arm equal to 'open'",
+      "category": "empty_input",
+      "validity": "invalid",
+      "why": "status IN ('open', 'paid') as a CHECK passes a NULL status, which falls through every arm to ELSE 4. Dropping the 'open' test is wrong for it.",
+      "rule_families": ["row_conditions"],
+      "rewrite": {
+        "original": "SELECT CASE WHEN status = 'paid' THEN 2 WHEN status = 'open' THEN 3 ELSE 4 END AS v FROM orders",
+        "proposed": "SELECT CASE WHEN status = 'paid' THEN 2 ELSE 3 END AS v FROM orders"
+      },
+      "tables": { "orders": { "columns": ["id", "status"] } },
+      "premises": [
+        {
+          "id": "status_check",
+          "kind": "row_condition",
+          "description": "No order has a status outside ('open', 'paid'); NULL passes.",
+          "violation_sql": "SELECT id FROM orders WHERE (status IN ('open', 'paid')) IS FALSE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "status"],
+            "row_conditions": [{ "label": "status_check", "predicate": "status IN ('open', 'paid')", "unknown_permitted": true }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "null-status",
+          "role": "counterexample",
+          "note": "NULL passes the check and reaches ELSE.",
+          "tables": { "orders": [[1, null]] },
+          "original": [[4]],
+          "proposed": [[3]]
+        },
+        {
+          "id": "open-and-paid",
+          "role": "support",
+          "note": "Allowed statuses agree.",
+          "tables": { "orders": [[1, "open"], [2, "paid"]] },
+          "original": [[3], [2]],
+          "proposed": [[3], [2]]
+        }
+      ]
+    },
+    {
+      "id": "rc-safe-divide-positive-int-denominator",
+      "title": "SAFE_DIVIDE is plain division for INT64 operands and a positive denominator",
+      "category": "filtered_parent",
+      "validity": "valid",
+      "why": "qty > 0 holds (so qty is never NULL or zero) and both operands are INT64, so a / b can neither divide by zero nor overflow. A nonzero denominator alone would not be enough for NUMERIC or FLOAT64 operands, and a NULL or zero denominator is where the two forms differ.",
+      "rule_families": ["row_conditions", "safe_divide"],
+      "rewrite": {
+        "original": "SELECT SAFE_DIVIDE(amount, qty) AS v FROM orders",
+        "proposed": "SELECT amount / qty AS v FROM orders"
+      },
+      "tables": { "orders": { "columns": ["id", "amount", "qty"] } },
+      "premises": [
+        {
+          "id": "qty_positive",
+          "kind": "row_condition",
+          "description": "qty is greater than zero in every order (NULL is not allowed).",
+          "violation_sql": "SELECT id FROM orders WHERE (qty > 0) IS NOT TRUE",
+          "necessary": false,
+          "unnecessary_reason": "without it the proposed query raises 'division by zero' on qty = 0, an error that a result bag cannot express; the premise is required for exactly that reason",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": {
+            "columns": ["id", "amount", "qty"],
+            "types": { "id": "INT64", "amount": "INT64", "qty": "INT64" },
+            "row_conditions": [{ "label": "qty_positive", "predicate": "qty > 0" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "values-and-nulls",
+          "role": "support",
+          "note": "A NULL numerator gives NULL on both sides.",
+          "tables": { "orders": [[1, 6, 3], [2, null, 2]] },
+          "original": [[2.0], [null]],
+          "proposed": [[2.0], [null]]
+        }
+      ]
+    },
+    {
+      "id": "rc-null-extended-alias-guarded-coalesce",
+      "title": "A row condition on the null-supplying side applies only to real rows",
+      "category": "outer_join_null_extension",
+      "validity": "valid",
+      "why": "customers.name is never NULL, but a LEFT JOIN row with no customer has name NULL. Inside CASE WHEN c.id IS NOT NULL the row is a real customer, so COALESCE(c.name, 'x') is c.name. The NOT NULL id tells real rows from null-extended ones.",
+      "rule_families": ["row_conditions", "null_extension"],
+      "rewrite": {
+        "original": "SELECT o.id, CASE WHEN c.id IS NOT NULL THEN COALESCE(c.name, 'x') END AS n FROM orders o LEFT JOIN customers c ON o.cust = c.id",
+        "proposed": "SELECT o.id, CASE WHEN c.id IS NOT NULL THEN c.name END AS n FROM orders o LEFT JOIN customers c ON o.cust = c.id"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust"] },
+        "customers": { "columns": ["id", "name"] }
+      },
+      "premises": [
+        {
+          "id": "customers_id_not_null",
+          "kind": "not_null",
+          "description": "customers.id is never NULL.",
+          "violation_sql": "SELECT id FROM customers WHERE id IS NULL",
+          "necessary": false,
+          "unnecessary_reason": "the prover uses it to tell real rows from null-extended ones; no corpus database differs without it because a NULL id never joins",
+          "in_prover_schema": true
+        },
+        {
+          "id": "customers_name_present",
+          "kind": "row_condition",
+          "description": "Every customer has a non-NULL name.",
+          "violation_sql": "SELECT id FROM customers WHERE (name IS NOT NULL) IS NOT TRUE",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": { "columns": ["id", "cust"] },
+          "customers": {
+            "columns": ["id", "name"],
+            "not_null": ["id"],
+            "row_conditions": [{ "label": "customers_name_present", "predicate": "name IS NOT NULL" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "matched-and-unmatched",
+          "role": "support",
+          "note": "The unmatched order is null-extended: both queries give NULL.",
+          "tables": { "orders": [[1, 10], [2, 99]], "customers": [[10, "a"]] },
+          "original": [[1, "a"], [2, null]],
+          "proposed": [[1, "a"], [2, null]]
+        },
+        {
+          "id": "customer-without-name",
+          "role": "witness",
+          "note": "The condition is violated: COALESCE shows 'x'.",
+          "tables": { "orders": [[1, 10]], "customers": [[10, null]] },
+          "violates": ["customers_name_present"],
+          "original": [[1, "x"]],
+          "proposed": [[1, null]]
+        }
+      ]
+    },
+    {
+      "id": "rc-null-extended-alias-unguarded-coalesce",
+      "title": "Outside a guard, the null-extended row has no name",
+      "category": "outer_join_null_extension",
+      "validity": "invalid",
+      "why": "Every customer has a name, yet an order without a customer is null-extended and its name is NULL: COALESCE gives 'x', the bare column NULL.",
+      "rule_families": ["row_conditions", "null_extension"],
+      "rewrite": {
+        "original": "SELECT o.id, COALESCE(c.name, 'x') AS n FROM orders o LEFT JOIN customers c ON o.cust = c.id",
+        "proposed": "SELECT o.id, c.name AS n FROM orders o LEFT JOIN customers c ON o.cust = c.id"
+      },
+      "tables": {
+        "orders": { "columns": ["id", "cust"] },
+        "customers": { "columns": ["id", "name"] }
+      },
+      "premises": [
+        {
+          "id": "customers_id_not_null",
+          "kind": "not_null",
+          "description": "customers.id is never NULL.",
+          "violation_sql": "SELECT id FROM customers WHERE id IS NULL",
+          "necessary": false,
+          "unnecessary_reason": "it only lets the prover tell real rows from null-extended ones; the rewrite is invalid with it",
+          "in_prover_schema": true
+        },
+        {
+          "id": "customers_name_present",
+          "kind": "row_condition",
+          "description": "Every customer has a non-NULL name.",
+          "violation_sql": "SELECT id FROM customers WHERE (name IS NOT NULL) IS NOT TRUE",
+          "necessary": false,
+          "unnecessary_reason": "the case is invalid: the counterexample satisfies it",
+          "in_prover_schema": true
+        }
+      ],
+      "prover_schema": {
+        "tables": {
+          "orders": { "columns": ["id", "cust"] },
+          "customers": {
+            "columns": ["id", "name"],
+            "not_null": ["id"],
+            "row_conditions": [{ "label": "customers_name_present", "predicate": "name IS NOT NULL" }]
+          }
+        }
+      },
+      "instances": [
+        {
+          "id": "unmatched-order",
+          "role": "counterexample",
+          "note": "No customer: the null-extended name is NULL although every customer has one.",
+          "tables": { "orders": [[1, 99]], "customers": [] },
+          "original": [[1, "x"]],
+          "proposed": [[1, null]]
+        },
+        {
+          "id": "matched-order",
+          "role": "support",
+          "note": "A matched order agrees.",
+          "tables": { "orders": [[1, 10]], "customers": [[10, "a"]] },
+          "original": [[1, "a"]],
+          "proposed": [[1, "a"]]
+        }
+      ]
+    }
+  ]
+}

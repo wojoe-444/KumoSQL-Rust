@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::fd::{DeterminantMatching, FunctionalDependency};
+use crate::row_conditions::RowCondition;
 
 /// The note every result relying on declared facts carries.
 pub const DECLARED_FACTS_NOTE: &str = "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)";
@@ -53,6 +54,10 @@ pub struct TableSchema {
     /// on duplicate identical rows: it never implies a unique key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functional_dependencies: Vec<FunctionalDependency>,
+    /// Scoped row conditions (ranges, enums, cross-column inequalities, guarded nullability).
+    /// They hold for the rows each one's scope selects; see [`crate::row_conditions`].
+    #[serde(default)]
+    pub row_conditions: Vec<RowCondition>,
 }
 
 impl TableSchema {
@@ -169,6 +174,7 @@ impl TableSchema {
             || !self.unique_keys.is_empty()
             || !self.foreign_keys.is_empty()
             || !self.functional_dependencies.is_empty()
+            || !self.row_conditions.is_empty()
     }
 }
 
@@ -240,6 +246,11 @@ impl ProverSchema {
                 for f in table.functional_dependencies {
                     if !existing.functional_dependencies.contains(&f) {
                         existing.functional_dependencies.push(f);
+                    }
+                }
+                for c in table.row_conditions {
+                    if !existing.row_conditions.contains(&c) {
+                        existing.row_conditions.push(c);
                     }
                 }
             }
@@ -431,6 +442,7 @@ impl ProverSchema {
                     .iter()
                     .filter_map(FunctionalDependency::normalized)
                     .collect(),
+                row_conditions: table.row_conditions,
             };
             schema.add_table(&name, table);
         }

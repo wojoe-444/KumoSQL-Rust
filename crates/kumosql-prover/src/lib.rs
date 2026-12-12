@@ -12,6 +12,8 @@
 //!   [`build_bag_verifier_sql`];
 //! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
 //!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
+//! * [`row_conditions`]: scoped row conditions (ranges, enums, guarded nullability) read by
+//!   predicate and expression proofs, with exact premises and `SAFE_DIVIDE` only when exact;
 //! * [`smt`]: the query-level prover with conditional proofs (NOT NULL, unique and foreign-key
 //!   conditions with `check_sql`) and checked counterexamples;
 //! * [`difference_surface`]: verified "equivalent except when P" predicates;
@@ -45,6 +47,7 @@ pub mod fd;
 pub mod fd_rewrite;
 pub mod lift_subqueries;
 pub mod logic;
+pub mod row_conditions;
 pub mod schema;
 pub mod search;
 pub mod smt;
@@ -72,7 +75,8 @@ pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Tabl
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
 pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
-pub use logic::{Decision, PredicateFacts, Witness};
+pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
+pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{

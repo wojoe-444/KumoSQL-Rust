@@ -1,7 +1,9 @@
 //! The manifest reader and writer: round trips of scoped composite facts, and manifests that
 //! must be refused with a precise error.
 
-use kumosql_contracts::{Contract, ContractError, ContractSet, MANIFEST_SCHEMA};
+use kumosql_contracts::{
+    Authorization, Contract, ContractError, ContractSet, Target, MANIFEST_SCHEMA,
+};
 use kumosql_facts::{
     col, lit, Enforcement, Fact, Matching, Observation, Origin, Population, Predicate, Timestamp,
 };
@@ -132,6 +134,23 @@ fn evidence_survives_the_round_trip() {
         records[0].expires_at,
         Some(Timestamp::from_unix_seconds(1_900_000_000))
     );
+    // the manifest's passing check is kept as a claim, not as evidence, until authorized
+    assert!(records[0].observations.is_empty());
+    assert_eq!(key.observations.len(), 1);
+    assert_eq!(key.observations[0].checked, key.fact.id());
+    assert_eq!(key.observations[0].population, Population::NonEmpty);
+    let mut back = back;
+    back.authorize(Authorization::none().trust_observations(
+        Target::label("orders_key"),
+        Timestamp::from_unix_seconds(1_700_000_001),
+    ))
+    .unwrap();
+    let key = back
+        .contracts()
+        .iter()
+        .find(|c| c.label.as_deref() == Some("orders_key"))
+        .unwrap();
+    let records = back.evidence().records(&key.fact.id());
     assert_eq!(records[0].observations.len(), 1);
     assert_eq!(records[0].observations[0].checked, key.fact.id());
     assert_eq!(records[0].observations[0].population, Population::NonEmpty);
