@@ -219,7 +219,11 @@ fn classify(
         ClaimKind::Enforcement => Support::Enforced,
         ClaimKind::PassingObservation { .. } => Support::Verified,
     };
-    if rank(without.support) > rank(Some(actual)) {
+    // An old pass can qualify a conditional assumption for analysis. Even
+    // when removing it excludes the fact, it established no verification.
+    if actual == Support::Contract {
+        not_applicable(&why_not(&only, label))
+    } else if rank(without.support) > rank(Some(actual)) {
         (
             ClaimRole::Relied,
             "the fact is admitted on the strength of it: without it the fact's support would be weaker"
