@@ -28,6 +28,7 @@
 //!   blocks that writes only when a plan is applied.
 //! * [`malloy_check`] and [`definition_conflicts`]: Malloy keys, joins, columns and ratio measures
 //!   against the evidence held, and one business term defined several ways.
+//! * [`table_profile`]: the grain, column meanings and row filters used to compare definitions.
 //! * [`ratios`]: the loaded project as the ratio check of `kumosql-types` sees it.
 //! * [`schema_file`]: table schemas with nested records, read offline from a file.
 //! * [`actions`]: one record per Dataform action (table, file, tags, refs resolved or not,
@@ -70,7 +71,9 @@ pub mod project_checks;
 pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;
+pub mod sqlutil;
 pub mod sqlx_config;
+pub mod table_profile;
 pub mod templates;
 pub mod transforms;
 pub mod types;
@@ -112,7 +115,7 @@ pub use malloy_model::{
     MalloyFieldRecord, MalloyJoinRecord, MalloyModel, MalloySourceRecord, MalloyUnknown,
     ResolveReport, ResolvedField,
 };
-pub use pipeline::{DraftTrace, Pipeline, ReportOptions};
+pub use pipeline::{DraftTrace, Pipeline, PipelineSql, ReportOptions};
 pub use project_checks::{findings as project_findings, Finding};
 pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
