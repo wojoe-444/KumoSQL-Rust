@@ -116,6 +116,12 @@ pub struct ProveOptions {
     /// Stop each proof attempt after this long (see [`SmtOptions::timeout`]); work that is cut
     /// short is never read as a proof or a refutation. `None` (the default) is no limit.
     pub timeout: Option<std::time::Duration>,
+    /// Prove pairs whose queries compute tie-dependent constructs (positional windows such as
+    /// `ROW_NUMBER`/`LAG`, `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY`, `LIMIT` inside a
+    /// subquery) from the same rows, on the assumption that rows tied on an ordering are broken
+    /// the same way in both queries. Every such proof lists the assumption and the site. Off by
+    /// default, when these constructs stay unproven unless a declared unique key decides them.
+    pub same_tie_breaking: bool,
 }
 
 impl Default for ProveOptions {
@@ -131,6 +137,7 @@ impl Default for ProveOptions {
             oracle_seeds: (0..8).collect(),
             extended_syntax: false,
             timeout: None,
+            same_tie_breaking: false,
         }
     }
 }
@@ -147,6 +154,7 @@ impl std::fmt::Debug for ProveOptions {
             .field("oracle", &self.oracle.is_some())
             .field("extended_syntax", &self.extended_syntax)
             .field("timeout", &self.timeout)
+            .field("same_tie_breaking", &self.same_tie_breaking)
             .finish()
     }
 }
@@ -166,6 +174,7 @@ impl ProveOptions {
             conditional: self.conditional,
             search: self.search,
             timeout: self.timeout,
+            same_tie_breaking: self.same_tie_breaking,
             ..SmtOptions::default()
         }
     }
@@ -248,7 +257,8 @@ pub(crate) fn prove_parsed(
 ) -> EquivalenceResult {
     if dynamic {
         let mut out = if l == r {
-            let (blocking, assumptions) = crate::smt::nondeterminism(l, opts.schema.as_ref());
+            let (blocking, assumptions) =
+                crate::smt::nondeterminism(l, opts.schema.as_ref(), opts.same_tie_breaking);
             if blocking.is_empty() {
                 let mut out = EquivalenceResult::unknown("the queries are identical");
                 out.status = EquivalenceStatus::Proven;

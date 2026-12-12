@@ -653,8 +653,9 @@ fn substitute_ctes(q: &mut Query, defs: &[(String, Query)]) -> CResult<()> {
 #[derive(Debug, Clone, Default)]
 struct Scope {
     sources: Vec<Source>,
-    /// `USING` columns: name -> alias owning the merged column.
-    using: Vec<(String, String)>,
+    /// `USING` columns: name -> the expression the merged column reads (`t1.k`, or
+    /// `COALESCE(t1.k, t2.k)` after a `FULL JOIN`).
+    using: Vec<(String, Expr)>,
     has_using: bool,
 }
 
@@ -861,6 +862,38 @@ impl<'a> Canon<'a> {
                 }
             }
         }
+        // a replaced column is an output name too: GROUP BY, HAVING, QUALIFY and ORDER BY may
+        // read the replaced value under it, which the resolution below does not model
+        let replaced: Vec<String> = s
+            .projection
+            .iter()
+            .flat_map(|item| match item {
+                SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => o
+                    .replace
+                    .iter()
+                    .filter_map(|r| r.alias.as_ref().map(|a| a.value.clone()))
+                    .collect::<Vec<_>>(),
+                SelectItem::Expr { .. } => Vec::new(),
+            })
+            .collect();
+        if !replaced.is_empty() {
+            let mut clauses: Vec<&Expr> = s.having.iter().chain(s.qualify.iter()).collect();
+            clauses.extend(order_by.iter().map(|o| &o.expr));
+            if let Some(GroupBy::Items(items)) = &s.group_by {
+                for item in items {
+                    match item {
+                        GroupByItem::Expr(e) => clauses.push(e),
+                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => clauses.extend(es),
+                        _ => {}
+                    }
+                }
+            }
+            if clauses.iter().any(|e| names_any(e, &replaced)) {
+                return unsupported(
+                    "a column replaced by SELECT * REPLACE is named in GROUP BY, HAVING, QUALIFY or ORDER BY",
+                );
+            }
+        }
         let resolved: Vec<(String, Expr)> = s
             .projection
             .iter()
@@ -914,11 +947,15 @@ impl<'a> Canon<'a> {
     }
 
     fn resolve_wildcard_options(&mut self, options: &mut WildcardOptions) -> CResult<()> {
-        if !options.replace.is_empty() {
-            return unsupported("SELECT * REPLACE");
-        }
         for e in &mut options.except {
             e.value = e.value.to_lowercase();
+        }
+        // the replacing expressions read the FROM items' columns, not select aliases
+        for r in &mut options.replace {
+            self.resolve_expr(&mut r.expr)?;
+            if let Some(a) = &mut r.alias {
+                a.value = a.value.to_lowercase();
+            }
         }
         Ok(())
     }
@@ -1015,9 +1052,6 @@ impl<'a> Canon<'a> {
             match &mut join.constraint {
                 JoinConstraint::On(e) => self.resolve_expr(e)?,
                 JoinConstraint::Using(columns) => {
-                    if join.kind == JoinKind::Full {
-                        return unsupported("FULL JOIN ... USING");
-                    }
                     let scope = self.scopes.last().expect("scope").clone();
                     let left = &scope.sources[..before];
                     let right = &scope.sources[before..];
@@ -1028,41 +1062,58 @@ impl<'a> Canon<'a> {
                     let mut merged = Vec::new();
                     for col in columns.iter() {
                         let c = col.value.to_lowercase();
-                        let owner = if let Some((_, o)) = scope.using.iter().find(|(n, _)| *n == c)
+                        let owner: Expr = if let Some((_, o)) =
+                            scope.using.iter().find(|(n, _)| *n == c)
                         {
                             o.clone()
                         } else if left.len() == 1 {
-                            left[0].alias.clone()
+                            compound(&left[0].alias, &c)
                         } else {
                             let known: Vec<&Source> = left
                                 .iter()
                                 .filter(|s| s.columns.as_ref().is_some_and(|cs| cs.contains(&c)))
                                 .collect();
                             if known.len() == 1 && left.iter().all(|s| s.columns.is_some()) {
-                                known[0].alias.clone()
+                                compound(&known[0].alias, &c)
                             } else {
-                                return unsupported("USING column whose left side is not certain");
+                                return unsupported(
+                                    "USING column whose left side is not certain (declare the columns of the tables in the schema)",
+                                );
                             }
                         };
-                        let r = right[0].alias.clone();
+                        let right_column = compound(&right[0].alias, &c);
                         conjuncts.push(Expr::binary(
-                            compound(&owner, &c),
+                            owner.clone(),
                             BinaryOperator::Eq,
-                            compound(&r, &c),
+                            right_column.clone(),
                         ));
-                        merged.push((
-                            c,
-                            if join.kind == JoinKind::Right {
-                                r
-                            } else {
-                                owner
-                            },
-                        ));
+                        // the merged column: the left column, the right one for RIGHT JOIN,
+                        // the first non-NULL of both for FULL JOIN
+                        let column = match join.kind {
+                            JoinKind::Right => right_column,
+                            JoinKind::Full => {
+                                let mut args = match &owner {
+                                    Expr::Function(f) if f.upper_name() == "COALESCE" => f
+                                        .args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            FunctionArg::Expr(e) => Some(e.clone()),
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    _ => vec![owner],
+                                };
+                                args.push(right_column);
+                                Expr::function("COALESCE", args)
+                            }
+                            _ => owner,
+                        };
+                        merged.push((c, column));
                     }
                     let top = self.top();
-                    for (c, owner) in merged {
+                    for (c, column) in merged {
                         top.using.retain(|(n, _)| *n != c);
-                        top.using.push((c, owner));
+                        top.using.push((c, column));
                     }
                     top.has_using = true;
                     join.constraint = match and_all(conjuncts) {
@@ -1235,10 +1286,22 @@ impl<'a> Canon<'a> {
                 out.extend(lower[1..].iter().map(|p| Ident::new(p.clone())));
                 return Ok(Some(Expr::CompoundIdentifier(out)));
             }
-            if let Some((_, owner)) = scope.using.iter().find(|(c, _)| *c == first) {
-                let mut out = vec![Ident::new(owner.clone())];
-                out.extend(lower.iter().map(|p| Ident::new(p.clone())));
-                return Ok(Some(Expr::CompoundIdentifier(out)));
+            if let Some((_, merged)) = scope.using.iter().find(|(c, _)| *c == first) {
+                // `k` or `k.field`: the merged column, then any fields read from it
+                let mut out = merged.clone();
+                for part in &lower[1..] {
+                    out = match out {
+                        Expr::CompoundIdentifier(mut path) => {
+                            path.push(Ident::new(part.clone()));
+                            Expr::CompoundIdentifier(path)
+                        }
+                        other => Expr::FieldAccess {
+                            expr: Box::new(other),
+                            field: Ident::new(part.clone()),
+                        },
+                    };
+                }
+                return Ok(Some(out));
             }
             let known: Vec<&Source> = scope
                 .sources
@@ -1808,7 +1871,17 @@ impl<'a> Canon<'a> {
                     expr: self.norm_expr(expr)?,
                     alias,
                 },
-                other => other,
+                SelectItem::Wildcard(mut options) => {
+                    self.norm_wildcard_options(&mut options)?;
+                    SelectItem::Wildcard(options)
+                }
+                SelectItem::QualifiedWildcard {
+                    qualifier,
+                    mut options,
+                } => {
+                    self.norm_wildcard_options(&mut options)?;
+                    SelectItem::QualifiedWildcard { qualifier, options }
+                }
             });
         }
         s.projection = projection;
@@ -1892,6 +1965,13 @@ impl<'a> Canon<'a> {
             }
         }
         Ok(s)
+    }
+
+    fn norm_wildcard_options(&mut self, options: &mut WildcardOptions) -> CResult<()> {
+        for r in &mut options.replace {
+            r.expr = self.norm_expr(r.expr.clone())?;
+        }
+        Ok(())
     }
 
     /// `SELECT *` over one base table whose columns the schema declares lists them
@@ -3703,6 +3783,29 @@ impl<'a> Canon<'a> {
 }
 
 // --------------------------------------------------------------------- helpers
+
+/// Whether an expression names one of `names` unqualified (anywhere, subqueries included).
+fn names_any(e: &Expr, names: &[String]) -> bool {
+    struct Names<'a> {
+        names: &'a [String],
+        found: bool,
+    }
+    impl Visitor for Names<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Identifier(id) = expr {
+                if self.names.iter().any(|n| n.eq_ignore_ascii_case(&id.value)) {
+                    self.found = true;
+                }
+            }
+        }
+    }
+    let mut v = Names {
+        names,
+        found: false,
+    };
+    walk_expr(e, &mut v);
+    v.found
+}
 
 fn compound(alias: &str, column: &str) -> Expr {
     Expr::CompoundIdentifier(vec![Ident::new(alias), Ident::new(column)])
