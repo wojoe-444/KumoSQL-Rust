@@ -9,8 +9,10 @@
 //!
 //! [`prove_statements`] does the same for scripts and Dataform SQLX files: blocks other than SQL
 //! must be identical, `${...}` interpolations are masked by content (the same interpolation is
-//! the same opaque name on both sides), `CREATE TABLE/VIEW ... AS` and `INSERT ... SELECT` are
-//! equivalent when their headers match and their queries are, and other statements must be equal.
+//! the same opaque name on both sides). Both entry points require byte-identical source text
+//! for interpolations that can expand to arbitrary SQL. `CREATE TABLE/VIEW ... AS` and
+//! `INSERT ... SELECT` are equivalent when their headers match and their queries are equivalent.
+//! Other statements must be equal.
 //!
 //! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
 //! execution check, never a proof. It compares emitted rows by both `TO_JSON_STRING` (capturing
@@ -216,8 +218,12 @@ impl ProveOptions {
     }
 }
 
-/// SQLX-masked texts, or why they cannot be read.
-fn masked_pair(left: &str, right: &str) -> Result<(String, String, bool), String> {
+/// Mask SQLX for parsing. `identical_source` compares the inputs before SQLX block removal.
+fn masked_pair(
+    left: &str,
+    right: &str,
+    identical_source: bool,
+) -> Result<(String, String, bool), String> {
     if !left.contains("${")
         && !right.contains("${")
         && !left.contains("__sqlx_")
@@ -236,6 +242,15 @@ fn masked_pair(left: &str, right: &str) -> Result<(String, String, bool), String
         || !dynamic_sentinels(right)
             .map_err(|e| e.to_string())?
             .is_empty();
+    // A dynamic expansion can end in a line comment. A newline discarded by the
+    // parser can then decide whether the next clause runs.
+    if dynamic && !identical_source {
+        return Err(
+            "a dynamic SQLX expression can change how surrounding SQL is parsed. \
+             Compile the SQLX before comparing different sources"
+                .into(),
+        );
+    }
     Ok((l, r, dynamic))
 }
 
@@ -264,7 +279,7 @@ fn statement_parser(extended: bool) -> fn(&str) -> kumosql_sql::Result<Vec<State
 
 /// Prove two queries equivalent.
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    let (l_sql, r_sql, dynamic) = match masked_pair(left, right) {
+    let (l_sql, r_sql, dynamic) = match masked_pair(left, right, left == right) {
         Ok(x) => x,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
@@ -283,14 +298,8 @@ pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> Equival
     result
 }
 
-/// Prove two parsed queries equivalent. `dynamic`: they hold masked SQLX expressions that can
-/// expand to any SQL, so only identical queries are proven.
-pub(crate) fn prove_parsed(
-    l: &Query,
-    r: &Query,
-    opts: &ProveOptions,
-    dynamic: bool,
-) -> EquivalenceResult {
+/// For dynamic SQLX, `masked_pair` has already checked that the sources are identical.
+fn prove_parsed(l: &Query, r: &Query, opts: &ProveOptions, dynamic: bool) -> EquivalenceResult {
     if dynamic {
         let mut out = if l == r {
             match crate::smt::check_inputs(l, r, &opts.smt()) {
@@ -497,7 +506,7 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     } else {
         (left.to_string(), right.to_string())
     };
-    let (l_sql, r_sql, dynamic) = match masked_pair(&l_sql, &r_sql) {
+    let (l_sql, r_sql, dynamic) = match masked_pair(&l_sql, &r_sql, left == right) {
         Ok(x) => x,
         Err(reason) => return EquivalenceResult::unknown(reason),
     };
@@ -570,41 +579,45 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
 /// need strict schema compatibility on empty or all-`NULL` results should compare schemas
 /// separately (for example via BigQuery dry-run metadata or `kumosql-types`).
 pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
-    let left = left.trim().trim_end_matches(';').trim();
-    let right = right.trim().trim_end_matches(';').trim();
-    for sql in [left, right] {
+    fn embedded_query(sql: &str) -> Option<String> {
+        let sql = sql.trim();
         if sql.contains("${") {
             return None;
         }
         kumosql_sql::validate_readonly_query(sql).ok()?;
         single_query(sql, "verified", false).ok()?;
+        // Remove only real statement delimiters. A comment can follow the last
+        // delimiter, and both strings and comments can themselves contain ';'.
+        let mut query = sql.to_owned();
+        for token in kumosql_sql::tokenize(sql).ok()?.iter().rev() {
+            if token.text == ";" {
+                query.replace_range(token.span.start..token.span.end, " ");
+            }
+        }
+        Some(query)
     }
+
+    let left = embedded_query(left)?;
+    let right = embedded_query(right)?;
+    // Sibling derived tables keep each histogram out of the other input's
+    // namespace. A preceding WITH left_counts would shadow a real table.
     Some(format!(
-        "WITH
-left_counts AS (
+        "SELECT COUNTIF(COALESCE(left_counts.row_count, 0) != COALESCE(right_counts.row_count, 0)) = 0 AS equivalent
+FROM (
   SELECT TO_JSON_STRING(left_row) AS row_signature, FORMAT('%T', left_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {left}
   ) AS left_row
   GROUP BY row_signature, row_typed
-),
-right_counts AS (
+) AS left_counts
+FULL OUTER JOIN (
   SELECT TO_JSON_STRING(right_row) AS row_signature, FORMAT('%T', right_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {right}
   ) AS right_row
   GROUP BY row_signature, row_typed
-),
-joined_counts AS (
-  SELECT
-    COALESCE(left_counts.row_count, 0) AS left_count,
-    COALESCE(right_counts.row_count, 0) AS right_count
-  FROM left_counts
-  FULL OUTER JOIN right_counts
-    USING (row_signature, row_typed)
-)
-SELECT COUNTIF(left_count != right_count) = 0 AS equivalent
-FROM joined_counts"
+) AS right_counts
+USING (row_signature, row_typed)"
     ))
 }
 
@@ -621,6 +634,40 @@ mod tests {
         let sql = build_bag_verifier_sql("SELECT a FROM t", "SELECT a FROM u;").unwrap();
         assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
         assert!(build_bag_verifier_sql("DELETE FROM t WHERE TRUE", "SELECT 1").is_none());
+    }
+
+    #[test]
+    fn verifier_inputs_cannot_see_the_other_histogram() {
+        for table in [
+            "left_counts",
+            "`LEFT_COUNTS`",
+            "left_counts_1",
+            "right_counts",
+        ] {
+            let input = format!("SELECT 1 AS x FROM {table}");
+            for (left, right) in [
+                ("SELECT 1 AS x", input.as_str()),
+                (input.as_str(), "SELECT 1 AS x"),
+            ] {
+                let sql = build_bag_verifier_sql(left, right).unwrap();
+                let parsed = kumosql_sql::parse_query(&sql).unwrap();
+                assert!(parsed.with.is_none(), "{sql}");
+                assert!(sql.contains(&input), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn verifier_keeps_comments_and_literal_semicolons_on_both_sides() {
+        for comment in ["-- note;", "# note;", "/* note; */"] {
+            let input = format!("SELECT 'λ;' AS x; {comment}");
+            let sql = build_bag_verifier_sql(&input, &input).unwrap();
+            kumosql_sql::parse_query(&sql).unwrap();
+            assert_eq!(sql.matches(comment).count(), 2);
+            assert_eq!(sql.matches("'λ;'").count(), 2);
+            assert!(!sql.contains("AS x;"));
+        }
+        assert!(build_bag_verifier_sql("SELECT 1; -- note\nSELECT 2", "SELECT 1").is_none());
     }
 
     #[test]
