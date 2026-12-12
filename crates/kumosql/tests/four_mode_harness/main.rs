@@ -13,6 +13,7 @@
 //! `KUMOSQL_FOUR_MODE_REPORT` (JSON report path) or `KUMOSQL_FOUR_MODE_FLOOR` (proposed baseline).
 
 mod adapters;
+mod certificates;
 mod evidence;
 mod facts;
 mod format;
@@ -544,4 +545,562 @@ fn a_proof_is_scoped_or_conditional_never_unconditional() {
             }
         }
     }
+}
+
+/// The two #171 synthetic pairs and controls around them, as harness cases. They are not part
+/// of the benchmark: they only show that the certificate path counts what it should.
+fn certificate_controls() -> Vec<Case> {
+    let case = |id: &str, left: &str, right: &str, expected: &str, schema: serde_json::Value| {
+        let text = serde_json::json!({
+            "id": id, "family": "certificate_control", "left_sql": left, "right_sql": right,
+            "expected": expected, "weakest_mode": "schema", "split": "development",
+            "schema": schema, "notes": "Synthetic control for #177, reasoned by hand.",
+        });
+        format::parse_checked(&text.to_string(), "smoke").unwrap()
+    };
+    let orders = serde_json::json!({"orders": {"id": "INT64", "k": "INT64"}});
+    let joined =
+        serde_json::json!({"orders": {"id": "INT64", "k": "INT64"}, "dim": {"k": "INT64"}});
+    let qualified = serde_json::json!({"shop.orders": {"id": "INT64", "k": "INT64"}, "shop.dim": {"k": "INT64"}});
+    vec![
+        case(
+            "control_grouped_left",
+            "SELECT o.id FROM orders o LEFT JOIN (SELECT k FROM dim GROUP BY k) d ON o.k = d.k",
+            "SELECT o.id FROM orders o",
+            "equivalent",
+            joined.clone(),
+        ),
+        // the simpler side first: only the right-to-left direction can record
+        case(
+            "control_weaker_filter",
+            "SELECT id FROM orders WHERE k > 10",
+            "SELECT id FROM orders WHERE k > 10 AND k > 5",
+            "equivalent",
+            orders.clone(),
+        ),
+        // equivalent, but no v1 certificate rule covers it
+        case(
+            "control_outside_scope",
+            "SELECT id FROM orders WHERE k > 10",
+            "SELECT id FROM orders WHERE 10 < k",
+            "equivalent",
+            orders.clone(),
+        ),
+        // the stronger conjunct dropped: different, so nothing may certify it
+        case(
+            "control_stronger_filter_dropped",
+            "SELECT id FROM orders WHERE k > 5 AND k > 10",
+            "SELECT id FROM orders WHERE k > 5",
+            "different",
+            orders,
+        ),
+        // the grouped pair over dataset-qualified tables declared with the same names
+        case(
+            "control_grouped_left_qualified",
+            "SELECT o.id FROM shop.orders o LEFT JOIN (SELECT k FROM shop.dim GROUP BY k) d ON o.k = d.k",
+            "SELECT o.id FROM shop.orders o",
+            "equivalent",
+            qualified,
+        ),
+        // qualified SQL against unqualified declarations: the prover may resolve by suffix, a
+        // certificate looks names up exactly, so this must never certify
+        case(
+            "control_qualified_sql_unqualified_schema",
+            "SELECT id FROM shop.orders WHERE k > 10 AND k > 5",
+            "SELECT id FROM shop.orders WHERE k > 10",
+            "equivalent",
+            joined,
+        ),
+    ]
+}
+
+fn certificate_schema(tables: &[(&str, &[(&str, &str)])]) -> kumosql::prover::ProverSchema {
+    let mut schema = kumosql::prover::ProverSchema::new();
+    for (table, columns) in tables {
+        schema.add_table(
+            table,
+            kumosql::prover::TableSchema::new(columns.iter().map(|(c, _)| *c))
+                .with_types(columns.iter().copied()),
+        );
+    }
+    schema
+}
+
+/// Where a control certified, whether in the denominator (proven) or outside it (unproven).
+type Certified<'a> = (
+    certificates::Direction,
+    &'a kumosql::prover::certificate::Certificate,
+    &'a str,
+    &'a str,
+);
+
+fn certified<'a>(
+    coverage: &'a certificates::Coverage,
+    id: &str,
+    mode: Mode,
+) -> Option<Certified<'a>> {
+    use certificates::Path;
+    if let Some(e) = coverage
+        .entries
+        .iter()
+        .find(|e| e.id == id && e.mode == mode)
+    {
+        let Path::Replayed { direction, .. } = &e.path else {
+            return None;
+        };
+        let (cert, before, after, _) = e.bound.as_ref()?;
+        return Some((*direction, cert, before, after));
+    }
+    let u = coverage
+        .unproved
+        .iter()
+        .find(|u| u.id == id && u.mode == mode)?;
+    u.replays.then_some((
+        u.direction,
+        &u.certificate,
+        u.before.as_str(),
+        u.after.as_str(),
+    ))
+}
+
+fn control_coverage() -> (Vec<Case>, certificates::Coverage) {
+    let cases = certificate_controls();
+    let records = run_suite(&PublicProver, &cases);
+    let coverage = certificates::measure(&cases, &records);
+    (cases, coverage)
+}
+
+#[test]
+fn certificate_coverage_controls_are_live() {
+    use certificates::{Direction, Path};
+    use kumosql::prover::certificate::replay;
+    let (cases, coverage) = control_coverage();
+    println!("{}", coverage.summary());
+    assert!(coverage.problems().is_empty(), "{:?}", coverage.problems());
+    let path = |id: &str, mode: Mode| {
+        coverage
+            .entries
+            .iter()
+            .find(|e| e.id == id && e.mode == mode)
+            .map(|e| &e.path)
+    };
+    // in scope with a schema: recorded and replayed in the direction the rule allows. The prover
+    // need not prove an in-scope pair; if it does not, the certificate is reported outside the
+    // denominator rather than credited, so look in both places.
+    for mode in [Mode::Schema, Mode::Project] {
+        for id in ["control_grouped_left", "control_grouped_left_qualified"] {
+            let found = certified(&coverage, id, mode);
+            assert!(
+                matches!(found, Some((Direction::LeftToRight, ..))),
+                "{id} {mode:?}"
+            );
+        }
+        let filter = certified(&coverage, "control_weaker_filter", mode);
+        assert!(
+            matches!(filter, Some((Direction::RightToLeft, ..))),
+            "{mode:?}"
+        );
+        // the weaker-filter pair is proven, so it is in the denominator and credited there
+        assert!(
+            matches!(
+                path("control_weaker_filter", mode),
+                Some(Path::Replayed { .. })
+            ),
+            "{mode:?}"
+        );
+        assert_eq!(
+            path("control_outside_scope", mode),
+            Some(&Path::OutsideScope),
+            "a proven pair outside the rules is a gap, not a certificate"
+        );
+        // exact table lookup: a suffix match is never certified, proven or not. The harness takes
+        // the case (no name gap), so the check is not vacuous.
+        let suffix = cases
+            .iter()
+            .find(|c| c.id == "control_qualified_sql_unqualified_schema")
+            .unwrap();
+        assert!(modes::input(suffix, mode).is_ok());
+        assert!(certified(&coverage, "control_qualified_sql_unqualified_schema", mode).is_none());
+        if let Some(p) = path("control_qualified_sql_unqualified_schema", mode) {
+            assert_eq!(p, &Path::OutsideScope);
+        }
+        assert!(!coverage
+            .unproved
+            .iter()
+            .any(|u| u.id == "control_qualified_sql_unqualified_schema"));
+    }
+    // without a schema nothing records, so a proof there is a gap and never certified
+    for e in coverage.entries.iter().filter(|e| e.mode == Mode::Sql) {
+        assert_eq!(e.path, Path::NoSchema, "{}", e.id);
+    }
+    // a different pair is neither proven nor certified; only in-scope controls may be certified
+    // without a proof, and problems() already required each to replay and be equivalent
+    assert!(coverage
+        .entries
+        .iter()
+        .all(|e| e.id != "control_stronger_filter_dropped"));
+    for u in &coverage.unproved {
+        assert!(
+            [
+                "control_grouped_left",
+                "control_grouped_left_qualified",
+                "control_weaker_filter"
+            ]
+            .contains(&u.id.as_str()),
+            "{}",
+            u.id
+        );
+    }
+    // the certificates equal, as parsed JSON values, the committed fixtures the #171 Lean trial
+    // reads. This is not byte equality: the files' whitespace and line endings are not compared,
+    // and the Lean adapter decodes the JSON rather than hashing the file.
+    let fixture = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    for (id, text) in [
+        (
+            "control_grouped_left",
+            include_str!("../../../kumosql-prover/tests/fixtures/grouped_left_certificate.json"),
+        ),
+        (
+            "control_weaker_filter",
+            include_str!("../../../kumosql-prover/tests/fixtures/filter_certificate.json"),
+        ),
+    ] {
+        let (_, cert, before, after) = certified(&coverage, id, Mode::Schema).unwrap();
+        assert_eq!(serde_json::to_value(cert).unwrap(), fixture(text), "{id}");
+        // and they bind their inputs: swapped or foreign SQL is refused
+        let options = kumosql::prover::ProveOptions {
+            schema: modes::input(cases.iter().find(|c| c.id == id).unwrap(), Mode::Schema)
+                .unwrap()
+                .schema,
+            ..Default::default()
+        };
+        assert!(replay(cert, after, before, &options).is_err(), "{id}");
+        assert!(
+            replay(cert, before, "SELECT id FROM orders", &options).is_err(),
+            "{id}"
+        );
+    }
+    // the qualified certificate binds qualified names: it is not the unqualified one, and it
+    // does not replay on the unqualified SQL and schema
+    let (_, plain, plain_before, plain_after) =
+        certified(&coverage, "control_grouped_left", Mode::Schema).unwrap();
+    let (_, shop, shop_before, shop_after) =
+        certified(&coverage, "control_grouped_left_qualified", Mode::Schema).unwrap();
+    assert!(
+        plain != shop,
+        "qualified and plain certificates must differ"
+    );
+    let joined = certificate_schema(&[
+        ("orders", &[("id", "INT64"), ("k", "INT64")]),
+        ("dim", &[("k", "INT64")]),
+    ]);
+    let qualified = certificate_schema(&[
+        ("shop.orders", &[("id", "INT64"), ("k", "INT64")]),
+        ("shop.dim", &[("k", "INT64")]),
+    ]);
+    let with = |schema: &kumosql::prover::ProverSchema| kumosql::prover::ProveOptions {
+        schema: Some(schema.clone()),
+        ..Default::default()
+    };
+    replay(shop, shop_before, shop_after, &with(&qualified)).unwrap();
+    assert!(replay(shop, plain_before, plain_after, &with(&joined)).is_err());
+    assert!(replay(shop, shop_before, shop_after, &with(&joined)).is_err());
+    assert!(replay(plain, plain_before, plain_after, &with(&qualified)).is_err());
+    // exact lookup, checked directly so the harness's own name checks cannot make it vacuous:
+    // qualified SQL never records against unqualified declarations, nor the reverse
+    use kumosql::prover::certificate::record;
+    assert!(record(shop_before, shop_after, &with(&joined)).is_err());
+    assert!(record(plain_before, plain_after, &with(&qualified)).is_err());
+    assert!(record(
+        "SELECT id FROM shop.orders WHERE k > 10 AND k > 5",
+        "SELECT id FROM shop.orders WHERE k > 10",
+        &with(&joined)
+    )
+    .is_err());
+    // mismatched options: names off, ordered rows, extended syntax, tie breaking, no schema
+    replay(plain, plain_before, plain_after, &with(&joined)).unwrap();
+    let changes: [fn(&mut kumosql::prover::ProveOptions); 5] = [
+        |o: &mut kumosql::prover::ProveOptions| o.compare_names = false,
+        |o: &mut kumosql::prover::ProveOptions| o.ignore_row_order = false,
+        |o: &mut kumosql::prover::ProveOptions| o.extended_syntax = true,
+        |o: &mut kumosql::prover::ProveOptions| o.same_tie_breaking = true,
+        |o: &mut kumosql::prover::ProveOptions| o.schema = None,
+    ];
+    for change in changes {
+        let mut options = with(&joined);
+        change(&mut options);
+        assert!(replay(plain, plain_before, plain_after, &options).is_err());
+    }
+    // mismatched schema: another type, another column order, a missing table. An unrelated
+    // extra table is not bound, so it does not change the certificate.
+    for schema in [
+        certificate_schema(&[
+            ("orders", &[("id", "INT64"), ("k", "STRING")]),
+            ("dim", &[("k", "INT64")]),
+        ]),
+        certificate_schema(&[
+            ("orders", &[("k", "INT64"), ("id", "INT64")]),
+            ("dim", &[("k", "INT64")]),
+        ]),
+        certificate_schema(&[
+            ("orders", &[("id", "INT64"), ("k", "INT64")]),
+            ("dim", &[("k", "STRING")]),
+        ]),
+        certificate_schema(&[("orders", &[("id", "INT64"), ("k", "INT64")])]),
+    ] {
+        assert!(replay(plain, plain_before, plain_after, &with(&schema)).is_err());
+    }
+    let extra = certificate_schema(&[
+        ("orders", &[("id", "INT64"), ("k", "INT64")]),
+        ("dim", &[("k", "INT64")]),
+        ("unrelated", &[("x", "STRING")]),
+    ]);
+    replay(plain, plain_before, plain_after, &with(&extra)).unwrap();
+}
+
+#[test]
+fn coverage_problems_catch_unreplayable_or_unsafe_recordings() {
+    use certificates::Path;
+    let (_, mut coverage) = control_coverage();
+    assert!(coverage.problems().is_empty());
+    // a recording for an unproven run that does not replay
+    let index = coverage
+        .unproved
+        .iter()
+        .position(|u| u.id == "control_grouped_left")
+        .or((!coverage.unproved.is_empty()).then_some(0));
+    if let Some(i) = index {
+        coverage.unproved[i].replays = false;
+        assert_eq!(coverage.problems().len(), 1, "{:?}", coverage.problems());
+        coverage.unproved[i].replays = true;
+        // and one for a pair that is not expected equivalent
+        coverage.unproved[i].expected = format::Expected::Different;
+        assert_eq!(coverage.problems().len(), 1, "{:?}", coverage.problems());
+        coverage.unproved[i].expected = format::Expected::Equivalent;
+    } else {
+        // the prover now proves every in-scope control: build the unproven entry by hand
+        let (_, cert, before, after) =
+            certified(&coverage, "control_grouped_left", Mode::Schema).unwrap();
+        let fake = certificates::Unproved {
+            id: "control_grouped_left".into(),
+            mode: Mode::Schema,
+            expected: format::Expected::Equivalent,
+            status: "unknown",
+            direction: certificates::Direction::LeftToRight,
+            certificate: cert.clone(),
+            before: before.into(),
+            after: after.into(),
+            replays: false,
+        };
+        coverage.unproved.push(fake);
+        assert_eq!(coverage.problems().len(), 1, "{:?}", coverage.problems());
+        coverage.unproved.pop();
+    }
+    assert!(coverage.problems().is_empty());
+    // a proven run whose recording does not replay
+    let e = coverage
+        .entries
+        .iter_mut()
+        .find(|e| matches!(e.path, Path::Replayed { .. }))
+        .unwrap();
+    e.path = Path::ReplayFailed {
+        direction: certificates::Direction::RightToLeft,
+    };
+    assert_eq!(coverage.problems().len(), 1, "{:?}", coverage.problems());
+    // an empty denominator
+    coverage.entries.clear();
+    assert_eq!(
+        coverage.problems(),
+        vec!["no successful verdict to measure".to_string()]
+    );
+}
+
+/// The fixed benchmark directories, read without the override `corpus_dir` honors.
+fn fixed_benchmark_dirs() -> [(std::path::PathBuf, &'static str); 2] {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    [
+        (format::smoke_dir(), "smoke"),
+        (
+            root.join("../kumosql-prover/tests/fixtures/bigquery_v1"),
+            "corpus",
+        ),
+    ]
+}
+
+/// The committed case inventory of the fixed benchmark: origin -> case ids. It is pinned apart
+/// from the directories, so a case file deleted from disk is still expected. Regenerate it only
+/// as a reviewed change when cases are added or removed on purpose.
+const INVENTORY: &str = include_str!("../fixtures/certificate_coverage_inventory.json");
+
+type Inventory = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+
+fn inventory() -> Inventory {
+    serde_json::from_str(INVENTORY).expect("certificate_coverage_inventory.json")
+}
+
+fn benchmark_problems_with(
+    cases: &[Case],
+    dirs: &[(std::path::PathBuf, &'static str)],
+    override_set: bool,
+    inventory: &Inventory,
+) -> Vec<String> {
+    let dirs: Vec<(&std::path::Path, &'static str)> =
+        dirs.iter().map(|(d, o)| (d.as_path(), *o)).collect();
+    let floor = floor();
+    certificates::benchmark_problems(
+        &dirs,
+        override_set,
+        inventory,
+        cases,
+        floor.keys().map(String::as_str),
+    )
+}
+
+fn benchmark_problems(
+    cases: &[Case],
+    dirs: &[(std::path::PathBuf, &'static str)],
+    override_set: bool,
+) -> Vec<String> {
+    benchmark_problems_with(cases, dirs, override_set, &inventory())
+}
+
+#[test]
+fn the_coverage_baseline_fails_closed_on_a_missing_or_incomplete_benchmark() {
+    let override_set = std::env::var_os("KUMOSQL_FOUR_MODE_CORPUS").is_some();
+    let cases = load();
+    let dirs = fixed_benchmark_dirs();
+    let ok = benchmark_problems(&cases, &dirs, override_set);
+    assert!(ok.is_empty(), "{ok:?}");
+    // an override is refused
+    assert!(!benchmark_problems(&cases, &dirs, true).is_empty());
+    // an absent corpus directory, which `corpus_dir` would silently skip
+    let absent = [
+        dirs[0].clone(),
+        (dirs[1].0.join("no_such_directory"), "corpus"),
+    ];
+    assert!(benchmark_problems(&cases, &absent, false)
+        .iter()
+        .any(|p| p.contains("is missing")));
+    // the corpus not loaded at all, as `load_all` does when the directory is absent
+    let smoke_only: Vec<Case> = load_dir_smoke_only(&cases);
+    let problems = benchmark_problems(&smoke_only, &dirs, false);
+    assert!(
+        problems.iter().any(|p| p.contains("was not loaded")),
+        "{problems:?}"
+    );
+    // one corpus case and one protected smoke case dropped
+    for origin in ["corpus", "smoke"] {
+        let dropped = cases.iter().position(|c| c.origin == origin).unwrap();
+        let mut partial = load();
+        let gone = partial.remove(dropped).id;
+        let problems = benchmark_problems(&partial, &dirs, false);
+        assert!(problems.iter().any(|p| p.contains(&gone)), "{problems:?}");
+    }
+    let protected_smoke = floor()
+        .keys()
+        .find(|id| cases.iter().any(|c| &c.id == *id && c.origin == "smoke"))
+        .unwrap()
+        .clone();
+    let partial: Vec<Case> = load()
+        .into_iter()
+        .filter(|c| c.id != protected_smoke)
+        .collect();
+    assert!(benchmark_problems(&partial, &dirs, false)
+        .iter()
+        .any(|p| p == &format!("protected case {protected_smoke} is missing")));
+    // the inventory is the whole benchmark, origins included
+    let pinned = inventory();
+    assert_eq!(
+        pinned.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["corpus", "smoke"]
+    );
+    assert_eq!(
+        pinned.values().map(|ids| ids.len()).sum::<usize>(),
+        cases.len()
+    );
+    // a case file removed from disk is no longer listed or loaded, so the directory check sees
+    // agreement; with no directory check at all, the inventory alone still reports an
+    // unprotected case of either origin as missing
+    let protected = floor();
+    for origin in ["corpus", "smoke"] {
+        let gone = cases
+            .iter()
+            .find(|c| c.origin == origin && !protected.contains_key(&c.id))
+            .unwrap_or_else(|| panic!("no unprotected {origin} case"))
+            .id
+            .clone();
+        let partial: Vec<Case> = load().into_iter().filter(|c| c.id != gone).collect();
+        let problems = benchmark_problems_with(&partial, &[], false, &pinned);
+        assert_eq!(
+            problems,
+            vec![format!("inventory {origin} case {gone} is missing")],
+            "{origin}"
+        );
+    }
+    // and a case the inventory does not list is reported, as is an origin it does not know
+    let mut short = pinned.clone();
+    let extra = short.get_mut("corpus").unwrap().pop_first().unwrap();
+    assert_eq!(
+        benchmark_problems_with(&cases, &[], false, &short),
+        vec![format!("corpus case {extra} is not in the inventory")]
+    );
+    let mut no_smoke = pinned.clone();
+    no_smoke.remove("smoke");
+    assert!(benchmark_problems_with(&cases, &[], false, &no_smoke)
+        .iter()
+        .any(|p| p.contains("outside the inventory")));
+    assert!(!benchmark_problems_with(&cases, &[], false, &Inventory::new()).is_empty());
+}
+
+fn load_dir_smoke_only(cases: &[Case]) -> Vec<Case> {
+    let keep: std::collections::BTreeSet<&str> = cases
+        .iter()
+        .filter(|c| c.origin == "smoke")
+        .map(|c| c.id.as_str())
+        .collect();
+    load()
+        .into_iter()
+        .filter(|c| keep.contains(c.id.as_str()))
+        .collect()
+}
+
+#[test]
+fn independent_proof_path_coverage_of_proven_verdicts() {
+    let cases = load();
+    let problems = benchmark_problems(
+        &cases,
+        &fixed_benchmark_dirs(),
+        std::env::var_os("KUMOSQL_FOUR_MODE_CORPUS").is_some(),
+    );
+    assert!(
+        problems.is_empty(),
+        "not the fixed benchmark:\n{}",
+        problems.join("\n")
+    );
+    let records = run_suite(&PublicProver, &cases);
+    let coverage = certificates::measure(&cases, &records);
+    println!("{}", coverage.summary());
+    if let Ok(path) = std::env::var("KUMOSQL_CERTIFICATE_COVERAGE_REPORT") {
+        let text = serde_json::to_string_pretty(&coverage.to_json(true)).unwrap();
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));
+    }
+    // a non-vacuous denominator over the whole benchmark
+    assert_eq!(coverage.runs, cases.len() * Mode::ALL.len());
+    let proven = records.iter().filter(|r| r.status == "proven").count();
+    assert_eq!(coverage.entries.len(), proven);
+    // every proven run lands in exactly one class
+    let classes = [
+        "rust_replayed",
+        "rust_replay_failed",
+        "gap_no_schema",
+        "gap_outside_certificate_scope",
+    ];
+    assert_eq!(
+        classes.iter().map(|c| coverage.count(c)).sum::<usize>(),
+        proven
+    );
+    // every recording replays, proven or not; no recording for a pair not expected equivalent;
+    // and the denominator is not empty
+    let problems = coverage.problems();
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }

@@ -195,6 +195,91 @@ The modes follow the run modes of the verdict contract in #96 (`docs/equivalence
 
 The harness tracks the verdicts as they are today. When #96 changes result fields, adapt `score.rs` and `evidence.rs` only.
 
+## Independent proof-path coverage (#177)
+
+Research only. This measures how much of what the prover proves on this benchmark has a proof path outside the prover's own search. It changes no verdict, report field, floor or dependency. It never runs or requires Lean.
+
+```sh
+cargo test -p kumosql --test four_mode_harness coverage -- --nocapture
+```
+
+**The benchmark, fail-closed.** `independent_proof_path_coverage_of_proven_verdicts` measures the fixed benchmark only: the smoke set and `crates/kumosql-prover/tests/fixtures/bigquery_v1`. It looks up both directories by their fixed paths, not through `corpus_dir`, which silently drops a missing corpus. The run fails before measuring if any of these holds:
+
+- `KUMOSQL_FOUR_MODE_CORPUS` is set.
+- The loaded case ids of an origin differ from the committed inventory, `crates/kumosql/tests/fixtures/certificate_coverage_inventory.json`: 32 smoke and 87 `bigquery_v1` ids, generated from the tracked case files at `1179644`. The inventory is pinned apart from the directories, so a case file deleted from disk is still expected, whether or not any floor protects it. A case the inventory does not list, or one from an origin it does not know, fails too. Regenerate the inventory only as a reviewed change when cases are added or removed on purpose.
+- Either directory is missing or empty.
+- The set of file stems for either origin differs from the loaded case IDs. This checks membership, not the association of each ID with its file: swapping two files’ contents can preserve both sets.
+- A case the raw floor (`four_mode_floor.json`) protects is missing.
+
+A missing or partial corpus therefore cannot shrink the denominator. `the_coverage_baseline_fails_closed_on_a_missing_or_incomplete_benchmark` checks each of these conditions. One part of that test removes an unprotected case of each origin with no directory check at all, which is what a file deleted from disk looks like once the listing and the loader agree. The inventory alone must report exactly that case as missing.
+
+**What is counted.** The denominator is every `proven` run, in every mode. Each proven run gets the same SQL, schema and options the prover saw, and the test tries `kumosql::prover::certificate::record` on it. `record` only rewrites the more complex query into the simpler one, so the test tries left to right first, then right to left, and reports the direction. It then calls `certificate::replay` on whatever was recorded. Each proven run lands in exactly one class:
+
+| Class | Meaning |
+|---|---|
+| `rust_replayed` | Rust recorded an exact v1 certificate for the same inputs and replayed it |
+| `rust_replay_failed` | Rust recorded a certificate it cannot replay on the same inputs. This fails the run |
+| `gap_no_schema` | `sql` mode has no schema, and `record` requires one |
+| `gap_outside_certificate_scope` | Neither direction is covered by the v1 rules and the narrow SQL shape they accept. The two rules are dropping a weaker INT64 `>` conjunct and removing an unused LEFT join to a grouped key |
+
+The test also tries `record` on every run that is not proven. A certificate recorded there goes in `recorded_outside_denominator` and is never credited. **Every** recording must replay on the inputs it came from, proven or not, and an unproven recording must be for a pair expected `equivalent`. Otherwise the run fails (`Coverage::problems`). `coverage_problems_catch_unreplayable_or_unsafe_recordings` checks that an unproven recording that does not replay, one for a `different` pair, a proven recording that does not replay and an empty denominator are each reported.
+
+Set `KUMOSQL_CERTIFICATE_COVERAGE_REPORT=<path>` to write the JSON (`kumosql-certificate-coverage-1`). It holds counts by mode, family and harness credit. Only recordings for proven runs include the full certificate, synthetic SQL and layout. Unproven recordings are reported separately without those inputs. Nothing is written unless the variable is set.
+
+**Independent Lean replay.** Lean credit needs two things: the #171 adapter (`experiments/lean-joins`) binds a certificate Rust recorded for a benchmark case, *and* Lean checks that same certificate. The Rust test never does either. It reports only the bound it can prove: Lean cannot replay a certificate that does not exist, so Lean-replayed runs are at most the runs Rust recorded. The two #171 fixtures are not benchmark cases. Replaying them is not coverage, and an adapter that *could* replay a case has not replayed it.
+
+**Controls.** `certificate_coverage_controls_are_live` runs six synthetic control cases through the same suite and `measure` (24 runs). None of them is part of the benchmark.
+
+| Control | Required |
+|---|---|
+| `control_grouped_left`, `control_weaker_filter` (the #171 pairs, the filter one written simpler side first) | In `schema` and `project` mode, each records in the direction its rule allows and replays, whether or not the pair is proven. The certificate equals, as a parsed JSON value, the committed fixture that the Lean trial reads. The bytes are not compared (whitespace, key layout and line endings can differ). The Lean adapter decodes the JSON; it does not hash the file. It does not replay on swapped or foreign SQL |
+| `control_grouped_left_qualified` (the same pair over `shop.orders` and `shop.dim`, declared under those names) | Records and replays. Its certificate differs from the unqualified one and does not replay on the unqualified SQL or schema; the reverse also fails |
+| `control_qualified_sql_unqualified_schema` (`shop.orders` in SQL, `orders` declared) | The harness accepts the case and the prover proves it, which suggests it matched the table by name suffix. It is still `gap_outside_certificate_scope`, because certificates look names up exactly. Called directly, `record` refuses qualified SQL against unqualified declarations, and the reverse |
+| `control_outside_scope` (`k > 10` against `10 < k`) | Proven, and a gap |
+| `control_stronger_filter_dropped` (expected `different`) | Neither proven nor certified |
+| Every `sql`-mode proof | `gap_no_schema` |
+| Mismatched options on the plain grouped certificate | Replay fails with names off, ordered rows, extended syntax, same tie breaking or no schema |
+| Mismatched schema on the plain grouped certificate | Replay fails with a STRING `orders.k` or `dim.k`, reordered `orders` columns, or no `dim`. A table the queries do not read is not bound, so adding one leaves replay unchanged |
+
+Control counts, identical at `15aa16d` and `1179644`: 24 runs, 9 proven (3 distinct cases). Of those, 2 recorded and replayed (`control_weaker_filter` in `schema` and `project`), 3 are no-schema gaps and 4 are out-of-scope gaps. Four certificates were recorded outside the denominator, all replaying and all for equivalent pairs: `control_grouped_left` and `control_grouped_left_qualified`, each in `schema` and `project`.
+
+**Dated observation: the grouped LEFT join control.** On 2026-12-11, at `a1dd04e`, `15aa16d` and `1179644` (`origin/main`), the prover answers `unknown` for the grouped LEFT join controls in `schema` and `project` mode. Rust nevertheless records a v1 certificate for them and replays it. The certificate rules therefore cover a pair the prover's search does not prove, and that certificate earns no coverage credit, because coverage counts proven verdicts only. This describes those commits, not a guarantee. The controls accept either outcome, so a prover that later proves the pair moves it into the denominator instead of failing the test.
+
+### Baseline observed (Windows x64, 2026-12-11)
+
+Measured at `a1dd04e`, `15aa16d` and `1179644` (`origin/main`), with identical results.
+
+| | Runs |
+|---|---|
+| All runs (119 cases × 4 modes: 32 smoke, 87 `bigquery_v1`) | 476 |
+| Proven: the denominator (24 distinct cases, 0 identity pairs) | 57 (42 `credited`, 15 `conditional`) |
+| Rust certificate recorded and replayed | **0** |
+| Gap: no schema | 16 |
+| Gap: outside certificate scope | 41 |
+| Certificates recorded outside the denominator | 0 |
+| Independent Lean replay | **0** (bounded above by 0 Rust certificates) |
+
+| Mode | Proven | No schema | Outside scope | Recorded |
+|---|---|---|---|---|
+| `sql` | 16 | 16 | 0 | 0 |
+| `schema` | 17 | 0 | 17 | 0 |
+| `project` | 18 | 0 | 18 | 0 |
+| `contracts` | 6 | 0 | 6 | 0 |
+
+Proven runs by family, with no-schema and out-of-scope gaps in that order (nothing recorded in any family): calendar 3 (1, 2), dedup 4 (1, 3), deduplication 4 (1, 3), fanout 1 (0, 1), filter 6 (2, 4), filters 10 (3, 7), grouping 5 (1, 4), join 9 (3, 6), joins 3 (1, 2), project 1 (0, 1), projection 2 (0, 2), set_op 3 (1, 2), sets 3 (1, 2), windows 3 (1, 2). The family names are reported as each corpus spells them: the smoke set and `bigquery_v1` use different names for some of the same families.
+
+The Lean figure is exact: no benchmark certificate exists, so Lean has nothing to check. The controls show that the zero comes from the narrow v1 rules, not from a broken path. In a separate local run at `a1dd04e`, the #171 Lean trial (`replay_trial.py --check`, Lean 4.24.0) accepted the two fixture certificates in about 8 s. The controls reproduce those certificates as equal JSON values, not byte for byte. That run only shows the Lean path is live. It is not benchmark coverage.
+
+### Trusted boundaries
+
+- **Shared comparison table.** The denominator, the per-mode classes and the safety check on unproven recordings all read the harness's own table: the cases' hand-written `expected` and `weakest_mode` labels, and the `status` the harness records for each run. This measurement trusts that table and does not derive it again. A mislabelled `equivalent` case would let an unproven recording pass the safety check. The harness's existing witness checks and `bigquery_analyst_fixtures` own those labels.
+- **Comparison options.** The certificate's `Comparison` premise binds only `compare_names` and `ignore_row_order`. Recording and replay refuse extended syntax and same tie breaking. They ignore the time limit and search settings.
+- **The fixture files.** The committed fixture files are shared by the Rust controls and the Lean trial. The Rust control compares JSON values (`main.rs`, the `assert_eq!` on `serde_json::to_value(cert)` against the parsed fixture), not file bytes. They tie the two paths together only for those two inputs.
+- **Shared comparison semantics: `crate::comparison::compare`.** The certificate's `AtMostOneMatch` step reaches `grouped_join_bound` and its `compatible` check in `crates/kumosql-prover/src/plan/bound.rs` (line 24 at `1179644`). That check calls `crate::comparison::compare(Int64, Int64, Int64, SqlEquality)` and requires `at_most_one_group`. The prover's canonical join rules call the same function, in `crates/kumosql-prover/src/canonical/join_rules.rs` (line 426), and read `at_most_one_group` and `coverage_compatible` from it. A wrong entry in that comparison table could therefore make the prover and the certificate path agree on the same wrong grouped-join bound. Rust certificate replay is not independent of it. Only the Lean model, which defines SQL equality and grouping itself, is independent of that table.
+- **Rust certificate path.** It shares the `kumosql_sql` tokenizer, parser and AST with the prover. It lowers queries through its own `plan` module, which the prover's equivalence search does not use. It uses no rule search, sampling, SMT, oracle or declared keys. Its replay checks a claim again in Rust; it is not an independent checker. It binds the layouts of the tables the queries read, looked up by exact name, and nothing else in the schema.
+- **Lean replay.** It would add the #171 Python adapter (binding, hashing, the narrow grammar) and the typed Lean model. It would trust neither Rust's verdict nor the GoogleSQL semantics or errors beyond that model (see `experiments/lean-joins/REPLAY.md`).
+- A replayed certificate states equal bags where both queries succeed. It does not authorize substitution.
+
 ## Known limits
 
 - `weakest_mode` and `expected` are the fixture author's reasoning; the runner treats a proof below `weakest_mode` as wrong, so a mislabeled case fails loudly and needs review. Credit never relabels a fixture or hides a wrong answer: a `wrong` record fails the run whatever its credit.
