@@ -8,6 +8,8 @@ use kumosql_sql::{parse_query, tokenize};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod group_distinct;
+
 /// A claim, not proof authority. Fingerprints contain no SQL but may still be sensitive.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
