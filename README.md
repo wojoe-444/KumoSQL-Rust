@@ -43,7 +43,7 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 
 ## Use from the command line
 
-The `kumosql` command prints offline, deterministic JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment. Download a prebuilt binary from [GitHub Releases](https://github.com/wojoe-444/KumoSQL-Rust/releases) or install it from source:
+The `kumosql` command prints offline, deterministic JSON reports for Dataform actions, column lineage from compiled graphs and scheduled jobs, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment. Download a prebuilt binary from [GitHub Releases](https://github.com/wojoe-444/KumoSQL-Rust/releases) or install it from source:
 
 See the [0.3 testing guide](docs/testing-0.3.md). From the workspace root:
 
