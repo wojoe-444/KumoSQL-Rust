@@ -29,10 +29,8 @@ use super::expr::Expr;
 use super::oracle::{run, Bag, Run, Source};
 use super::rules::Claim;
 
-/// The prover's NaN disclosure (`kumosql_prover::canonical::NAN_ASSUMPTION`).
-pub const NAN_ASSUMPTION: &str = "FLOAT64 values are never NaN";
-/// The prover's error disclosure: runtime errors are not modeled. A compared database here ran without error.
-pub const ERRORS_ASSUMPTION_PREFIX: &str = "runtime errors";
+use kumosql_prover::canonical::ERRORS_ASSUMPTION;
+pub use kumosql_prover::canonical::NAN_ASSUMPTION;
 
 pub fn prover_schema() -> ProverSchema {
     let table = |cols: &[(&str, Ty)]| {
@@ -137,7 +135,10 @@ pub fn witness_db(tables: &ProverTables) -> Result<Db, String> {
                     (_, P::Null) => Value::Null,
                     (Ty::Bool, P::Bool(b)) => Value::Bool(b),
                     (Ty::Int, P::Int(i)) => Value::Int64(i),
-                    (Ty::Float, P::Int(i)) if (i as f64) as i64 == i => Value::Float64(i as f64),
+                    // An i64 round trip would saturate 2^63 back to i64::MAX.
+                    (Ty::Float, P::Int(i)) if (i as f64) as i128 == i128::from(i) => {
+                        Value::Float64(i as f64)
+                    }
                     (Ty::Float, P::Float(f)) => Value::Float64(f),
                     (Ty::Numeric, P::Int(i)) => Value::Numeric(Numeric::from_i64(i)),
                     (Ty::Numeric, P::Numeric(d)) => {
@@ -348,7 +349,7 @@ pub fn classify(
                 let nan = assumptions.iter().any(|a| a == NAN_ASSUMPTION) && nan_on(&d.db);
                 let unchecked = assumptions
                     .iter()
-                    .any(|a| a != NAN_ASSUMPTION && !a.starts_with(ERRORS_ASSUMPTION_PREFIX));
+                    .any(|a| a != NAN_ASSUMPTION && a != ERRORS_ASSUMPTION);
                 if nan {
                     "proven_under_violated_assumption"
                 } else if unchecked {
@@ -385,8 +386,7 @@ pub fn classify(
             // The rewrite verification's own assumptions are not visible here: a NaN on the witness makes the
             // separated verification a case for review rather than a false proof.
             let in_domain = !nan_on(&witness.as_ref().expect("differs").db);
-            if prover == "proven_under_violated_assumption" {
-            } else if in_domain {
+            if in_domain && prover != "proven_under_unchecked_assumption" {
                 findings.push(FindingKind::FalseProof);
             } else {
                 findings.push(FindingKind::NeedsReview);

@@ -528,6 +528,12 @@ fn classifier_distinguishes_false_proofs_bad_witnesses_and_evaluator_failures() 
     };
     let c = classify(Claim::Safe, false, &proof, None, &exec, &nan_on);
     assert!(c.findings.contains(&FindingKind::FalseProof), "{c:?}");
+    let unfamiliar = ProverVerdict::Proven {
+        method: "planted".into(),
+        assumptions: vec!["runtime errors require an additional premise".into()],
+    };
+    let c = classify(Claim::Mutant, false, &unfamiliar, None, &exec, &nan_on);
+    assert_eq!(c.findings, vec![FindingKind::NeedsReview]);
     // The same proof under the NaN assumption, separated on a NaN database, is not.
     let disclosed = ProverVerdict::Proven {
         method: "planted".into(),
@@ -538,6 +544,9 @@ fn classifier_distinguishes_false_proofs_bad_witnesses_and_evaluator_failures() 
         (c.prover, c.findings.clone()),
         ("proven_under_violated_assumption", vec![])
     );
+    // A valid conditional theorem still cannot excuse a separated trusted edit.
+    let c = classify(Claim::Safe, true, &disclosed, None, &exec, &nan_on);
+    assert_eq!(c.findings, vec![FindingKind::NeedsReview]);
     // Separated on a database without NaN, it is a false proof again.
     let no_nan = Db {
         t: vec![db.t[0].clone()],
@@ -623,6 +632,18 @@ fn classifier_distinguishes_false_proofs_bad_witnesses_and_evaluator_failures() 
         &nan_on,
     );
     assert_eq!(c.findings, vec![FindingKind::FalseProof]);
+}
+
+#[test]
+fn witness_conversion_refuses_inexact_integer_to_float_coercion() {
+    let convert = |i| {
+        let row = indexmap::indexmap! { "f".into() => kumosql_prover::Value::Int(i) };
+        tlp::classify::witness_db(&indexmap::indexmap! { "t".into() => vec![row] })
+    };
+    assert!(convert(i64::MIN).is_ok());
+    assert!(convert(1_i64 << 53).is_ok());
+    assert!(convert((1_i64 << 53) + 1).is_err());
+    assert!(convert(i64::MAX).is_err());
 }
 
 #[test]

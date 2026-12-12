@@ -86,7 +86,7 @@ Every step is checked three ways, independently: by its claim, by `prove_equival
 | `unsafe_marked_safe` | A rule claimed safety and a database separates the sides. | only planted |
 | `identity_violation` | The identity fails for a total, deterministic predicate, a guarded twin fails, or the guard oracle disagrees. | 0 |
 | `evaluator_failure` | The evaluator rejected generated SQL with an analysis error. | 0 |
-| `needs_review` | A separated proof rests on an assumption this harness cannot check. | 0 |
+| `needs_review` | A difference involves an unchecked premise, or a trusted pipeline edit changes results where NaN is reachable. A disclosed assumption cannot excuse automatically applying that edit. | 0 |
 
 A proof can list `FLOAT64 values are never NaN` while NaN is within reach on the separating database. That proof is reported as `proven_under_violated_assumption`, not as a false proof. NaN is within reach when the database stores one, or when a FLOAT64 subexpression of `P` is NaN on some row (for example `SAFE_CAST('NaN' AS FLOAT64)`). The check errs towards "reachable": it may hide a false proof, but it never invents one. A counterexample that cannot be loaded, or that fails on the evaluator, is `refuted_unreplayable`, not a bad witness. Step outcomes are `agreed`, `agreed_unverified`, `detected`, `undetected` or `inconclusive`. Mutants carry no claim, so an undetected mutant is a coverage number, not an error. For example, dropping the NULL branch changes nothing when `P` is never NULL.
 
