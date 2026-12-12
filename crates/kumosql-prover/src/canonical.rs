@@ -3692,31 +3692,46 @@ impl<'a> Canon<'a> {
         Ok(Expr::Function(Box::new(f)))
     }
 
-    fn norm_coalesce(&mut self, args: Vec<Expr>) -> CResult<Expr> {
-        let mut out: Vec<Expr> = Vec::new();
-        let mut flat = Vec::new();
-        for a in args {
-            match a {
-                Expr::Function(f)
-                    if f.upper_name() == "COALESCE"
-                        && f.over.is_none()
-                        && f.args.iter().all(|x| matches!(x, FunctionArg::Expr(_))) =>
-                {
-                    for x in f.args {
-                        if let FunctionArg::Expr(e) = x {
-                            flat.push(e);
-                        }
-                    }
-                }
-                other => flat.push(other),
+    fn can_prune_results<'b>(&mut self, results: impl Iterator<Item = &'b Expr> + Clone) -> bool {
+        let mut facts = Vec::new();
+        let safe = crate::util::unchanged_branches(results, |e| {
+            let Expr::CompoundIdentifier(parts) = e else {
+                return false;
+            };
+            let [alias, column] = parts.as_slice() else {
+                return false;
+            };
+            let Some((key, table)) = self.table_of(&alias.value) else {
+                return false;
+            };
+            if table.base_type_of(&column.value).as_deref() != Some("INT64") {
+                return false;
+            }
+            facts.push(format!(
+                "{key}.{} holds INT64 values (declared type)",
+                column.value
+            ));
+            true
+        });
+        if safe {
+            for fact in facts {
+                self.assume(fact);
             }
         }
-        for a in flat {
+        safe
+    }
+
+    fn norm_coalesce(&mut self, args: Vec<Expr>) -> CResult<Expr> {
+        // Keep nested calls intact: each has its own coercion boundary.
+        let prune = args.iter().rev().skip(1).any(is_non_null_literal)
+            && self.can_prune_results(args.iter());
+        let mut out: Vec<Expr> = Vec::new();
+        for a in args {
             if out.contains(&a) || is_null_lit(&a) {
                 self.step("COALESCE arguments deduplicated");
                 continue;
             }
-            let stop = is_non_null_literal(&a);
+            let stop = prune && is_non_null_literal(&a);
             out.push(a);
             if stop {
                 break;
@@ -3759,14 +3774,25 @@ impl<'a> Canon<'a> {
                 None => self.norm_expr(b.condition)?,
             };
             let result = self.norm_expr(b.result)?;
-            if is_false_lit(&condition) || is_null_lit(&condition) {
-                continue;
-            }
-            if is_true_lit(&condition) {
-                else_value = Some(result);
-                break;
-            }
             out.push(CaseWhen { condition, result });
+        }
+        let first_true = out.iter().position(|b| is_true_lit(&b.condition));
+        let unreachable = |b: &CaseWhen| is_false_lit(&b.condition) || is_null_lit(&b.condition);
+        // A typed NULL can still widen an enclosing conditional. Never reduce
+        // to a bare NULL just because the non-NULL result is unreachable.
+        let fallback = match first_true {
+            Some(i) => Some(&out[i].result),
+            None => else_value.as_ref(),
+        };
+        if (first_true.is_some() || out.iter().any(unreachable))
+            && fallback.is_some_and(|e| !is_null_lit(e))
+            && self.can_prune_results(out.iter().map(|b| &b.result).chain(else_value.iter()))
+        {
+            if let Some(i) = first_true {
+                out.truncate(i + 1);
+                else_value = out.pop().map(|b| b.result);
+            }
+            out.retain(|b| !unreachable(b));
         }
         if else_value.as_ref().is_some_and(is_null_lit) {
             else_value = None;

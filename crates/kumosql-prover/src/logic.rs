@@ -379,6 +379,12 @@ impl<'f> Solver<'f> {
         ]
     }
 
+    // Splitting a scalar conditional uses the raw branch values. Keep the
+    // entire term opaque if that would bypass a possible implicit cast.
+    fn can_split<'b>(&self, results: impl Iterator<Item = &'b Expr> + Clone) -> bool {
+        crate::util::unchanged_branches(results, |e| self.facts.integer.contains(&expr_to_sql(e)))
+    }
+
     fn val(&mut self, e: &Expr) -> Val {
         match e.unnested() {
             Expr::Literal(Literal::Null) => vec![(F::True, None)],
@@ -443,7 +449,9 @@ impl<'f> Solver<'f> {
                     })
                     .collect();
                 match (name.as_str(), args) {
-                    ("COALESCE" | "IFNULL", Some(args)) if !args.is_empty() => {
+                    ("COALESCE" | "IFNULL", Some(args))
+                        if !args.is_empty() && self.can_split(args.iter().copied()) =>
+                    {
                         let mut out: Val = Vec::new();
                         let mut pending = F::True;
                         for (i, a) in args.iter().enumerate() {
@@ -465,7 +473,9 @@ impl<'f> Solver<'f> {
                         }
                         self.capped(out, e)
                     }
-                    ("IF", Some(args)) if args.len() == 3 => {
+                    ("IF", Some(args))
+                        if args.len() == 3 && self.can_split(args[1..].iter().copied()) =>
+                    {
                         let (t, _) = self.pred(args[0]);
                         let a = self.val(args[1]);
                         let b = self.val(args[2]);
@@ -487,6 +497,14 @@ impl<'f> Solver<'f> {
                 else_result,
             } => {
                 let mut out = Vec::new();
+                if !self.can_split(
+                    branches
+                        .iter()
+                        .map(|b| &b.result)
+                        .chain(else_result.as_deref()),
+                ) {
+                    return self.opaque_val(e);
+                }
                 let mut earlier = F::True;
                 for b in branches {
                     let (t, _) = self.pred(&b.condition);
@@ -1295,15 +1313,19 @@ mod tests {
 
     #[test]
     fn coalesce_and_case_values() {
-        assert!(eq3("COALESCE(a, 0) > 0", "a > 0").eq(&eq3("COALESCE(a, 0) > 0", "a > 0")));
-        assert!(fe("COALESCE(a, 0) > 0", "a > 0").holds());
-        assert!(!eq3("COALESCE(a, 0) > 0", "a > 0").holds());
+        let mut typed = facts();
+        typed.integer.extend(["a", "b", "c"].map(String::from));
+        let a = parse_expr("COALESCE(a, 0) > 0").unwrap();
+        let b = parse_expr("a > 0").unwrap();
+        assert!(filter_equivalent(&a, &b, &typed).holds());
+        assert!(!equivalent_3vl(&a, &b, &typed).holds());
         assert!(fe("CASE WHEN a > 1 THEN TRUE ELSE FALSE END", "a > 1").holds());
-        assert!(fe(
-            "IF(a > 1, b, c) = 1",
-            "(a > 1 AND b = 1) OR (NOT (a > 1) AND c = 1) OR (a IS NULL AND c = 1)"
-        )
-        .holds());
+        let choice = parse_expr("IF(a > 1, b, c) = 1").unwrap();
+        let split =
+            parse_expr("(a > 1 AND b = 1) OR (NOT (a > 1) AND c = 1) OR (a IS NULL AND c = 1)")
+                .unwrap();
+        assert!(filter_equivalent(&choice, &split, &typed).holds());
+        assert!(!filter_equivalent(&choice, &split, &facts()).holds());
     }
 
     #[test]
