@@ -1,5 +1,5 @@
-//! What the prover may assume about tables: columns, types, NOT NULL columns, unique keys and
-//! foreign keys.
+//! What the prover may assume about tables: columns, types, NOT NULL columns, unique keys, foreign
+//! keys and functional dependencies.
 //!
 //! A fact is used only when it is declared here; every proof step that relies on one lists it in
 //! the result's assumptions (BigQuery does not enforce primary or foreign keys, and Dataform
@@ -15,6 +15,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub use crate::fd::{DeterminantMatching, FunctionalDependency};
 use crate::row_conditions::RowCondition;
 
 /// The note every result relying on declared facts carries.
@@ -49,6 +50,10 @@ pub struct TableSchema {
     pub unique_keys: Vec<Vec<String>>,
     #[serde(default)]
     pub foreign_keys: Vec<ForeignKey>,
+    /// Functional dependencies (null-safe on the dependents; see [`crate::fd`]). A dependency holds
+    /// on duplicate identical rows: it never implies a unique key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functional_dependencies: Vec<FunctionalDependency>,
     /// Scoped row conditions (ranges, enums, cross-column inequalities, guarded nullability).
     /// They hold for the rows each one's scope selects; see [`crate::row_conditions`].
     #[serde(default)]
@@ -124,6 +129,16 @@ impl TableSchema {
         self
     }
 
+    /// Declare a functional dependency (its columns and scope are kept as given, columns lower-cased).
+    pub fn with_functional_dependency(mut self, fd: FunctionalDependency) -> Self {
+        if let Some(fd) = fd.normalized() {
+            if !self.functional_dependencies.contains(&fd) {
+                self.functional_dependencies.push(fd);
+            }
+        }
+        self
+    }
+
     pub fn is_not_null(&self, column: &str) -> bool {
         let column = column.to_lowercase();
         self.not_null.contains(&column)
@@ -158,6 +173,7 @@ impl TableSchema {
         !self.not_null.is_empty()
             || !self.unique_keys.is_empty()
             || !self.foreign_keys.is_empty()
+            || !self.functional_dependencies.is_empty()
             || !self.row_conditions.is_empty()
     }
 }
@@ -225,6 +241,11 @@ impl ProverSchema {
                 for f in table.foreign_keys {
                     if !existing.foreign_keys.contains(&f) {
                         existing.foreign_keys.push(f);
+                    }
+                }
+                for f in table.functional_dependencies {
+                    if !existing.functional_dependencies.contains(&f) {
+                        existing.functional_dependencies.push(f);
                     }
                 }
                 for c in table.row_conditions {
@@ -416,11 +437,47 @@ impl ProverSchema {
                         parent_columns: f.parent_columns.iter().map(|c| c.to_lowercase()).collect(),
                     })
                     .collect(),
+                functional_dependencies: table
+                    .functional_dependencies
+                    .iter()
+                    .filter_map(FunctionalDependency::normalized)
+                    .collect(),
                 row_conditions: table.row_conditions,
             };
             schema.add_table(&name, table);
         }
         Ok(schema)
+    }
+
+    /// What the tie analysis may assume: unique keys, `NOT NULL` columns and functional dependencies.
+    pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {
+        crate::tie_determinism::TieFacts {
+            unique_keys: self.unique_key_map(),
+            types: self
+                .tables
+                .iter()
+                .map(|(k, t)| (k.clone(), t.types.clone().into_iter().collect()))
+                .collect(),
+            not_null: self
+                .tables
+                .iter()
+                .filter(|(_, t)| !t.not_null.is_empty())
+                .map(|(k, t)| (k.clone(), t.not_null.clone()))
+                .collect(),
+            functional_dependencies: self
+                .tables
+                .iter()
+                .filter(|(_, t)| !t.functional_dependencies.is_empty())
+                .map(|(k, t)| (k.clone(), t.functional_dependencies.clone()))
+                .collect(),
+        }
+    }
+
+    /// Whether any table declares a functional dependency.
+    pub fn has_functional_dependencies(&self) -> bool {
+        self.tables
+            .values()
+            .any(|t| !t.functional_dependencies.is_empty())
     }
 
     /// Unique keys per table, in the shape [`crate::tie_determinism::check_tie_determinism`] takes.

@@ -4,11 +4,11 @@
 //! [`SelectionPolicy`] and sorts every fact of the graph into exactly one of:
 //!
 //! * **converted**: admitted, and its meaning is *exactly* what a [`ProverSchema`] fact means
-//!   (a `NOT NULL` column, a unique key, a foreign key). [`ProverBridge::apply`] writes these
+//!   (a `NOT NULL` column, a unique key, a foreign key, a functional dependency with its scope). [`ProverBridge::apply`] writes these
 //!   into a schema; this one function is the conversion both `compare_queries` and the
 //!   pipeline prover use.
 //! * **carried**: admitted, but the schema cannot say it without changing its meaning (a scoped
-//!   fact, a functional dependency, a row predicate, a custom fact). The fact stays available,
+//!   fact, a row predicate, a custom fact). The fact stays available,
 //!   with its conditions, in [`ProverBridge::carried`] for rules that can use it. It is never
 //!   rounded up to something the schema can express.
 //! * **excluded**: not admitted under the policy, with the reasons admission gave (a hypothesis,
@@ -21,6 +21,7 @@
 //! | non-null | `not_null` | the scope is every row |
 //! | unique | `unique_keys` | the scope is every row **and** matching is null-safe (the schema's unique key treats `NULL`s as equal; SQL `UNIQUE` lets `NULL` keys repeat) |
 //! | inclusion | `foreign_keys` | child **and** parent scope are every row; `sql` matching (the schema's key is `MATCH SIMPLE`) or the stronger `null_safe` |
+//! | functional dependency | `functional_dependencies` | always: the scope filter becomes SQL conjuncts and the determinant matching is kept; carried only when the filter has no exact SQL text |
 //!
 //! The schema's `ForeignKey` means set inclusion into the **whole** parent table: "every row
 //! whose columns are all non-`NULL` has a matching parent row". It does not say the parent
@@ -67,12 +68,12 @@ use crate::attribution::{self, ClaimEffect, ClaimRole};
 use crate::authorization::{quoted, ClaimKind, ClaimNote};
 use crate::manifest::ContractSet;
 use kumosql_facts::{
-    admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
-    FactGraph, FactId, Matching, PolicyKind, Reason, ReasonCode, SelectionPolicy, Status,
+    admit, AdmissionContext, AdmissionReport, Assumption, CmpOp, Conditions, EvidenceTable, Fact,
+    FactGraph, FactId, Matching, PolicyKind, Predicate, Reason, ReasonCode, SelectionPolicy,
+    Status, Term, UnknownHandling, Value,
 };
-use kumosql_facts::{CmpOp, Predicate, Term, UnknownHandling, Value};
 use kumosql_prover::schema::normalize_table_key;
-use kumosql_prover::{ProverSchema, RowCondition, TableSchema};
+use kumosql_prover::{FunctionalDependency, ProverSchema, RowCondition, TableSchema};
 
 /// A fact in the prover's own vocabulary, table names normalized (lower case, dotted).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +91,20 @@ pub enum ProverFact {
         table: String,
         /// The key columns (lower case).
         columns: Vec<String>,
+    },
+    /// `TableSchema::functional_dependencies`: rows that agree on the determinant agree on the
+    /// dependent columns (never a key: duplicate identical rows stay legal).
+    FunctionalDependency {
+        /// The table.
+        table: String,
+        /// The determining columns (lower case, possibly none).
+        determinant: Vec<String>,
+        /// The determined columns (lower case).
+        dependent: Vec<String>,
+        /// The rows it is about, as SQL conjuncts over the table's own columns (empty: every row).
+        scope: Vec<String>,
+        /// Whether a determinant tuple containing `NULL` still agrees with another one.
+        null_safe: bool,
     },
     /// `TableSchema::row_conditions`: in every row of `table` where `scope` is TRUE,
     /// `predicate` is TRUE (or, with `unknown_permitted`, not FALSE). Columns are bare names.
@@ -172,7 +187,9 @@ pub enum CarryReason {
     Scoped,
     /// A unique key under SQL matching lets `NULL` keys repeat; the schema's unique key does not.
     SqlMatchingUnique,
-    /// The schema has no functional dependencies.
+    /// A functional dependency whose scope filter cannot be written as exact SQL conjuncts (an
+    /// empty `IN` list, a control character in a string). Every other dependency converts, with
+    /// its scope, because the schema keeps scoped dependencies.
     FunctionalDependency,
     /// The prover cannot read the row predicate (a column name or literal outside what it
     /// reads); the reason is in [`CarriedFact::detail`].
@@ -471,6 +488,19 @@ impl ProverBridge {
                         columns: columns.clone(),
                     })
                 }
+                ProverFact::FunctionalDependency {
+                    table,
+                    determinant,
+                    dependent,
+                    scope,
+                    null_safe,
+                } => resolve(schema, table).map(|table| ProverFact::FunctionalDependency {
+                    table,
+                    determinant: determinant.clone(),
+                    dependent: dependent.clone(),
+                    scope: scope.clone(),
+                    null_safe: *null_safe,
+                }),
                 ProverFact::RowCondition {
                     table,
                     label,
@@ -708,6 +738,107 @@ pub(crate) fn support_of(reasons: &[Reason]) -> Support {
     }
 }
 
+/// A scope filter as SQL conjuncts over unqualified columns (`WHERE` semantics: a row is in scope
+/// when the filter is `TRUE`), or `None` when some part has no exact SQL text.
+fn predicate_conjuncts(p: &Predicate) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    push_conjuncts(p, &mut out)?;
+    Some(out)
+}
+
+fn push_conjuncts(p: &Predicate, out: &mut Vec<String>) -> Option<()> {
+    match p {
+        Predicate::True => {}
+        Predicate::And { operands } => {
+            for o in operands {
+                push_conjuncts(o, out)?;
+            }
+        }
+        other => out.push(scope_sql(other)?),
+    }
+    Some(())
+}
+
+fn scope_sql(p: &Predicate) -> Option<String> {
+    Some(match p {
+        Predicate::True => "TRUE".to_owned(),
+        Predicate::False => "FALSE".to_owned(),
+        Predicate::Compare { cmp, left, right } => {
+            let (l, r) = (scope_term_sql(left)?, scope_term_sql(right)?);
+            match cmp {
+                CmpOp::Eq => format!("{l} = {r}"),
+                CmpOp::Ne => format!("{l} <> {r}"),
+                CmpOp::Lt => format!("{l} < {r}"),
+                CmpOp::Le => format!("{l} <= {r}"),
+                CmpOp::Gt => format!("{l} > {r}"),
+                CmpOp::Ge => format!("{l} >= {r}"),
+                CmpOp::NotDistinct => format!("{l} IS NOT DISTINCT FROM {r}"),
+                CmpOp::Distinct => format!("{l} IS DISTINCT FROM {r}"),
+            }
+        }
+        Predicate::IsNull { term } => format!("{} IS NULL", scope_term_sql(term)?),
+        Predicate::In { term, values } => {
+            if values.is_empty() {
+                return None;
+            }
+            let list: Option<Vec<String>> = values.iter().map(scope_value_sql).collect();
+            format!("{} IN ({})", scope_term_sql(term)?, list?.join(", "))
+        }
+        Predicate::Not { operand } => format!("NOT ({})", scope_sql(operand)?),
+        Predicate::And { operands } => {
+            if operands.is_empty() {
+                return Some("TRUE".to_owned());
+            }
+            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
+            format!("({})", parts?.join(" AND "))
+        }
+        Predicate::Or { operands } => {
+            if operands.is_empty() {
+                return Some("FALSE".to_owned());
+            }
+            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
+            format!("({})", parts?.join(" OR "))
+        }
+    })
+}
+
+fn scope_term_sql(t: &Term) -> Option<String> {
+    match t {
+        Term::Column { name } => {
+            let n = name.as_str();
+            if n.is_empty() || n.chars().any(char::is_control) {
+                return None;
+            }
+            Some(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
+        }
+        Term::Value { value } => scope_value_sql(value),
+    }
+}
+
+fn scope_value_sql(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => Some("NULL".to_owned()),
+        Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Str(s) => {
+            let mut out = String::from("'");
+            for c in s.chars() {
+                match c {
+                    '\\' => out.push_str("\\\\"),
+                    '\'' => out.push_str("\\'"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if c.is_control() => return None,
+                    c => out.push(c),
+                }
+            }
+            out.push('\'');
+            Some(out)
+        }
+    }
+}
+
 fn lower(columns: &[kumosql_facts::Column]) -> Option<Vec<String>> {
     let out: Vec<String> = columns.iter().map(|c| c.as_str().to_lowercase()).collect();
     let distinct: BTreeSet<&String> = out.iter().collect();
@@ -772,10 +903,22 @@ fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, 
                 parent_columns,
             })
         }
-        Fact::FunctionalDependency(_) => Err((
-            CarryReason::FunctionalDependency,
-            "the schema has no functional dependencies".to_owned(),
-        )),
+        Fact::FunctionalDependency(d) => {
+            let unconvertible = || {
+                (
+                    CarryReason::FunctionalDependency,
+                    "its scope filter cannot be written as exact SQL conjuncts".to_owned(),
+                )
+            };
+            let scope = predicate_conjuncts(&d.scope.filter).ok_or_else(unconvertible)?;
+            Ok(ProverFact::FunctionalDependency {
+                table: normalize_table_key(d.scope.relation.as_str()),
+                determinant: lower(&d.determinant).ok_or_else(case)?,
+                dependent: lower(&d.dependent).ok_or_else(case)?,
+                scope,
+                null_safe: d.determinant_matching == Matching::NullSafe,
+            })
+        }
         Fact::RowPredicate(r) => {
             let unreadable = |why: String| (CarryReason::RowPredicate, why);
             let scope = if r.scope.filter.is_always() {
@@ -920,6 +1063,22 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
             table,
             TableSchema::default().with_unique_key(columns.iter().map(String::as_str)),
         ),
+        ProverFact::FunctionalDependency {
+            table,
+            determinant,
+            dependent,
+            scope,
+            null_safe,
+        } => {
+            let mut fd = FunctionalDependency::new(determinant, dependent);
+            for conjunct in scope {
+                fd = fd.scoped(conjunct.clone());
+            }
+            if !null_safe {
+                fd = fd.sql_matching();
+            }
+            (table, TableSchema::default().with_functional_dependency(fd))
+        }
         ProverFact::RowCondition {
             table,
             label,

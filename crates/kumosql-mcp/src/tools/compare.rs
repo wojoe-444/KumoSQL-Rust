@@ -464,6 +464,9 @@ fn apply_contracts(
             ProverFact::UniqueKey { table, columns } => {
                 (table.clone(), "unique".to_string(), columns.clone())
             }
+            // a dependency is never offered as a droppable fact (a proof that uses one lists it
+            // among its own assumptions), so it has no origin entry to keep
+            ProverFact::FunctionalDependency { .. } => continue,
             ProverFact::RowCondition { table, label, .. } => (
                 table.clone(),
                 "row_condition".to_string(),
