@@ -9,12 +9,12 @@ mod tiny_databases;
 
 use std::time::Duration;
 
-use kumosql_prover::eval::Database;
+use kumosql_prover::eval::{Database, Table};
 use kumosql_prover::Value;
 use serde_json::json;
 use tiny_databases::{
-    Bound, Bounds, Column, Finding, Origin, Premise, PremiseState, Preserve, Replay, ShrinkBounds,
-    ShrinkError, Space, SpaceError, TableShape,
+    Bound, Bounds, Column, DifferenceKind, Finding, Origin, Premise, PremiseState, Preserve,
+    Replay, ShrinkBounds, ShrinkError, Space, SpaceError, TableShape,
 };
 
 fn space(tables: Vec<TableShape>, max_rows: usize) -> Space {
@@ -452,6 +452,7 @@ fn a_promotions_fanout_is_found_shrunk_and_replayable() {
             REVENUE_WITH_JOIN,
             REVENUE_PLAIN,
             &d.database,
+            &[],
             &Preserve {
                 holds: vec![],
                 violates: vec![unique.clone()],
@@ -615,8 +616,9 @@ fn a_null_defeats_not_in_to_not_exists_and_the_shrunk_witness_keeps_the_premises
             NOT_IN,
             NOT_EXISTS,
             &d.database,
+            std::slice::from_ref(&a_nn),
             &Preserve {
-                holds: vec![a_nn.clone()],
+                holds: vec![],
                 violates: vec![b_nn.clone()],
             },
             &ShrinkBounds::default(),
@@ -636,6 +638,7 @@ fn a_null_defeats_not_in_to_not_exists_and_the_shrunk_witness_keeps_the_premises
             NOT_IN,
             NOT_EXISTS,
             &d.database,
+            &[],
             &Preserve {
                 holds: vec![b_nn],
                 violates: vec![a_nn],
@@ -659,10 +662,818 @@ fn shrinking_stops_at_its_bound_and_says_it_is_not_minimal() {
         ..ShrinkBounds::default()
     };
     let r = s
-        .shrink(NOT_IN, NOT_EXISTS, start, &Preserve::default(), &tiny)
+        .shrink(NOT_IN, NOT_EXISTS, start, &[], &Preserve::default(), &tiny)
         .unwrap();
     assert_eq!(r.stopped_by, Some(Bound::CaseLimit));
     assert!(!r.one_minimal);
     // the result still differs: shrinking never trades the property for size
     assert_ne!(r.left.rows, r.right.rows);
+}
+
+// ---------------------------------------------------------------------------------------------
+// run-time failures are per database and never agreement
+// ---------------------------------------------------------------------------------------------
+
+fn accounted(c: &tiny_databases::Coverage) -> usize {
+    c.compared + c.skipped_by_premises + c.runtime_errors + c.unsupported_databases
+}
+
+#[test]
+fn a_precision_seed_overflow_is_counted_and_does_not_hide_a_later_witness() {
+    // the `precision` seed holds 2^53; times 1024 that is 2^63, which overflows INT64. The right
+    // side filters that row out first, so only the left query fails there.
+    let s = space(vec![TableShape::new("t", vec![Column::int("x")])], 1);
+    let left = "SELECT x * 1024 AS y FROM t";
+    let right = "SELECT x * 1024 AS y FROM t WHERE x < 2";
+    let found = s.find_difference(left, right, &[]);
+    let d = found
+        .difference()
+        .expect("the later database with x = 2 is a witness");
+    assert_eq!(d.origin, Origin::Enumerated);
+    assert_eq!(d.only_left, vec![vec![Value::Int(2048)]]);
+    assert_eq!(d.coverage.runtime_errors, 1);
+    assert_eq!(d.coverage.one_sided_errors, 1);
+    let first = d.coverage.first_error.as_ref().expect("first error");
+    assert_eq!(first.origin, Origin::Seed("precision"));
+    assert!(first.message.contains("overflow"), "{first:?}");
+    assert_eq!(accounted(&d.coverage), d.coverage.examined);
+
+    // the same failure with nothing to find afterwards is a failure, never agreement
+    let same = s.find_difference(left, left, &[]);
+    match &same {
+        Finding::Failed { message, coverage } => {
+            assert_eq!(coverage.runtime_errors, 1);
+            assert!(coverage.compared > 0);
+            assert!(message.contains("1 of"), "{message}");
+            assert!(message.contains("overflow"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!same.is_agreement());
+}
+
+#[test]
+fn zero_comparisons_are_never_agreement() {
+    let s = one_table(2);
+    // a premise no database satisfies: everything is skipped
+    let never = Premise::new("never", "no database satisfies it", "SELECT 1 AS v");
+    match s.find_difference("SELECT x FROM t", "SELECT x FROM t", &[never]) {
+        Finding::NoComparisons(c) => {
+            assert_eq!(c.compared, 0);
+            assert_eq!(c.skipped_by_premises, c.examined);
+            assert!(c.examined > 0);
+        }
+        other => panic!("{other:?}"),
+    }
+    // a query that fails on every database: nothing compared either
+    match s.find_difference("SELECT 1 / 0 AS n", "SELECT 1 AS n", &[]) {
+        Finding::Failed { message, coverage } => {
+            assert_eq!(coverage.compared, 0);
+            assert_eq!(coverage.runtime_errors, coverage.examined);
+            assert_eq!(coverage.one_sided_errors, coverage.examined);
+            assert!(message.contains("division by zero"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // both sides failing is not one-sided
+    match s.find_difference("SELECT 1 / 0 AS n", "SELECT 2 / 0 AS n", &[]) {
+        Finding::Failed { coverage, .. } => assert_eq!(coverage.one_sided_errors, 0),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_premise_that_fails_at_run_time_skips_that_database_and_is_counted() {
+    let s = one_table(1);
+    // `1 / 0` is evaluated for every row, so the premise errors on every non-empty table
+    let boom = Premise::new("boom", "fails when it has a row", "SELECT 1 / 0 FROM t");
+    match s.find_difference("SELECT x FROM t", "SELECT x FROM t", &[boom]) {
+        Finding::Failed { coverage, message } => {
+            assert_eq!(coverage.compared, 1, "only the empty database is decidable");
+            assert!(coverage.runtime_errors > 0);
+            assert_eq!(accounted(&coverage), coverage.examined);
+            assert!(message.contains("premise boom"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// exact typed comparison
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn comparison_is_exact_not_group_key_rounded() {
+    // the old key rounds to 12 digits and says these are the same value
+    assert_eq!(
+        Value::Float(0.1 + 0.2).group_key(),
+        Value::Float(0.3).group_key()
+    );
+    let s = space(vec![TableShape::new("m", vec![Column::float("x")])], 1);
+    let found = s.find_difference(
+        "SELECT 0.1 + 0.2 AS v FROM m",
+        "SELECT 0.3 AS v FROM m",
+        &[],
+    );
+    let d = found.difference().expect("0.1 + 0.2 is not 0.3");
+    assert_eq!(d.kind, DifferenceKind::Rows);
+    assert!(!d.only_left.is_empty());
+    assert_eq!(d.only_left.len(), d.only_right.len());
+
+    // NUMERIC arithmetic is exact: no difference
+    let exact = s.find_difference(
+        "SELECT NUMERIC '0.1' + NUMERIC '0.2' AS v FROM m",
+        "SELECT NUMERIC '0.3' AS v FROM m",
+        &[],
+    );
+    assert!(exact.is_agreement(), "{exact:?}");
+}
+
+#[test]
+fn multiplicities_and_names_count() {
+    let t = one_table(2);
+    // an identical duplicate is a difference of multiplicity
+    let dup = t.find_difference("SELECT x FROM t", "SELECT DISTINCT x FROM t", &[]);
+    let d = dup.difference().expect("a duplicate row");
+    assert_eq!(d.only_left.len(), 1);
+    assert!(d.only_right.is_empty());
+
+    // equal rows under different names: shape-only, neither agreement nor a row difference
+    match t.find_difference("SELECT x AS a FROM t", "SELECT x AS b FROM t", &[]) {
+        Finding::ShapeOnlyDifference { first, coverage } => {
+            assert_eq!(first.kind, DifferenceKind::ColumnNames);
+            assert!(coverage.shape_only_differences > 0);
+            assert_eq!(coverage.shape_only_differences, coverage.compared);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_int_and_a_float_with_equal_values_differ_in_shape_only() {
+    let t = one_table(1);
+    let found = t.find_difference("SELECT 1 AS v FROM t", "SELECT 1.0 AS v FROM t", &[]);
+    match &found {
+        Finding::ShapeOnlyDifference { first, .. } => {
+            assert_eq!(first.kind, DifferenceKind::ValueTypes)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(found.difference().is_none() && !found.is_agreement());
+    // a real value difference is still a row difference after widening
+    let rows = t.find_difference("SELECT 1 AS v FROM t", "SELECT 2.0 AS v FROM t", &[]);
+    assert_eq!(
+        rows.difference().expect("1 is not 2.0").kind,
+        DifferenceKind::Rows
+    );
+    // and a row difference found after a shape-only one is not hidden by it
+    let both = t.find_difference(
+        "SELECT x AS v FROM t",
+        "SELECT CAST(x AS FLOAT64) AS v FROM t",
+        &[],
+    );
+    assert!(
+        matches!(both, Finding::ShapeOnlyDifference { .. }),
+        "{both:?}"
+    );
+}
+
+#[test]
+fn mixed_if_coercion_is_unsupported_not_compared() {
+    // BigQuery types this column FLOAT64; the evaluator returns INT64 1 and FLOAT64 1.5 as they come
+    let t = one_table(2);
+    let sql = "SELECT IF(x = 1, 1, 1.5) AS v FROM t";
+    let found = t.find_difference(sql, sql, &[]);
+    match &found {
+        Finding::Unsupported { reason, coverage } => {
+            assert!(coverage.unsupported_databases > 0);
+            assert!(
+                coverage.compared > 0,
+                "databases with one branch still compare"
+            );
+            assert_eq!(accounted(coverage), coverage.examined);
+            assert!(reason.contains("mixes value types"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!found.is_agreement());
+}
+
+#[test]
+fn documented_limit_a_typed_null_and_the_schema_are_not_available() {
+    // The evaluator returns a bare NULL, so an INT64 NULL and a STRING NULL look the same. This is
+    // a known blind spot of the support (see the module docs), asserted here so it stays visible:
+    // agreement on such results says nothing about the result schema.
+    let t = one_table(1);
+    let found = t.find_difference(
+        "SELECT CAST(NULL AS INT64) AS v FROM t",
+        "SELECT CAST(NULL AS STRING) AS v FROM t",
+        &[],
+    );
+    assert!(found.is_agreement(), "{found:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// shrinking keeps the assumed premises and rejects malformed input
+// ---------------------------------------------------------------------------------------------
+
+const COUNT: &str = "SELECT COUNT(*) AS n FROM t";
+const ONE: &str = "SELECT 1 AS n";
+
+fn unique_k() -> Premise {
+    Premise::new(
+        "k_unique",
+        "k is unique",
+        "SELECT k FROM t GROUP BY k HAVING COUNT(*) > 1",
+    )
+}
+
+fn t_database(rows: Vec<Vec<Value>>) -> Database {
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["k".into()],
+            rows,
+        },
+    );
+    db
+}
+
+#[test]
+fn shrinking_keeps_the_premises_the_search_assumed() {
+    let s = k_table(2);
+    let unique = unique_k();
+    let start = t_database(vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
+
+    // simplifying the cell 2 to 1 would still differ but would break the assumed premise
+    let kept = s
+        .shrink(
+            COUNT,
+            ONE,
+            &start,
+            std::slice::from_ref(&unique),
+            &Preserve::default(),
+            &ShrinkBounds::default(),
+        )
+        .unwrap();
+    assert_eq!(rows(&kept.database, "t"), rows(&start, "t"));
+    assert!(kept.one_minimal);
+    assert_eq!(kept.cells_simplified, 0);
+
+    // without the premise the same start shrinks into a violation: that is what the guard prevents
+    let unguarded = s
+        .shrink(
+            COUNT,
+            ONE,
+            &start,
+            &[],
+            &Preserve::default(),
+            &ShrinkBounds::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        rows(&unguarded.database, "t"),
+        vec![vec![Value::Int(1)], vec![Value::Int(1)]]
+    );
+
+    // a Difference remembers its assumed premises and shrink_difference applies them
+    let found = s.find_difference(COUNT, ONE, std::slice::from_ref(&unique));
+    let d = found
+        .difference()
+        .expect("two distinct keys: 2 rows is not 1");
+    assert_eq!(d.assumed.len(), 1);
+    assert_eq!(d.assumed[0].id, "k_unique");
+    let via = s
+        .shrink_difference(
+            COUNT,
+            ONE,
+            d,
+            &Preserve::default(),
+            &ShrinkBounds::default(),
+        )
+        .unwrap();
+    assert!(tiny_databases::premise_state(&via.database, &unique) == Ok(PremiseState::Holds));
+}
+
+#[test]
+fn a_premise_cannot_be_required_to_hold_and_to_be_violated() {
+    let s = k_table(2);
+    let unique = unique_k();
+    let start = t_database(vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
+    for (assumed, keep) in [
+        (
+            vec![unique.clone()],
+            Preserve {
+                holds: vec![],
+                violates: vec![unique.clone()],
+            },
+        ),
+        (
+            vec![],
+            Preserve {
+                holds: vec![unique.clone()],
+                violates: vec![unique.clone()],
+            },
+        ),
+    ] {
+        assert_eq!(
+            s.shrink(
+                COUNT,
+                ONE,
+                &start,
+                &assumed,
+                &keep,
+                &ShrinkBounds::default()
+            )
+            .unwrap_err(),
+            ShrinkError::Contradictory("k_unique".into())
+        );
+    }
+    // a start that does not differ is not reproducible
+    let same = t_database(vec![vec![Value::Int(1)]]);
+    assert!(matches!(
+        s.shrink(
+            COUNT,
+            ONE,
+            &same,
+            &[],
+            &Preserve::default(),
+            &ShrinkBounds::default()
+        ),
+        Err(ShrinkError::NotReproducible(_))
+    ));
+}
+
+#[test]
+fn shrinking_rejects_a_malformed_start_without_panicking() {
+    let s = space(
+        vec![
+            TableShape::new("t", vec![Column::key("k").not_null()]),
+            TableShape::new("w", vec![Column::text("s"), Column::float("f")]),
+        ],
+        2,
+    );
+    let ok = |t: Vec<Vec<Value>>, w: Vec<Vec<Value>>| {
+        let mut db = Database::new();
+        db.insert(
+            "t",
+            Table {
+                columns: vec!["k".into()],
+                rows: t,
+            },
+        );
+        db.insert(
+            "w",
+            Table {
+                columns: vec!["s".into(), "f".into()],
+                rows: w,
+            },
+        );
+        db
+    };
+    let good_w = vec![Value::Str("a".into()), Value::Float(0.1)];
+    let good = ok(vec![vec![Value::Int(1)]], vec![good_w.clone()]);
+    s.validate_database(&good).expect("well formed");
+
+    let mut missing = good.clone();
+    missing.tables.shift_remove("w");
+    let mut extra = good.clone();
+    extra.insert("zzz", Table::default());
+    let mut columns = good.clone();
+    columns.tables.get_mut("t").unwrap().columns = vec!["other".into()];
+    let cases: Vec<(&str, Database)> = vec![
+        ("missing table", missing),
+        ("extra table", extra),
+        ("wrong columns", columns),
+        ("empty database", Database::new()),
+        ("short row", ok(vec![vec![]], vec![good_w.clone()])),
+        (
+            "wide row",
+            ok(
+                vec![vec![Value::Int(1), Value::Int(1)]],
+                vec![good_w.clone()],
+            ),
+        ),
+        (
+            "wrong type",
+            ok(vec![vec![Value::Str("1".into())]], vec![good_w.clone()]),
+        ),
+        (
+            "NULL in a NOT NULL column",
+            ok(vec![vec![Value::Null]], vec![good_w.clone()]),
+        ),
+        (
+            "int outside the pool",
+            ok(vec![vec![Value::Int(7)]], vec![good_w.clone()]),
+        ),
+        (
+            "an int in a float column",
+            ok(
+                vec![vec![Value::Int(1)]],
+                vec![vec![Value::Str("a".into()), Value::Int(1)]],
+            ),
+        ),
+        (
+            "a float one ulp off the pool",
+            ok(
+                vec![vec![Value::Int(1)]],
+                vec![vec![Value::Str("a".into()), Value::Float(0.1 + 0.2)]],
+            ),
+        ),
+        (
+            "text outside the pool",
+            ok(
+                vec![vec![Value::Int(1)]],
+                vec![vec![Value::Str("secret-token".into()), Value::Float(0.1)]],
+            ),
+        ),
+    ];
+    for (label, db) in cases {
+        let err = s
+            .shrink(
+                "SELECT k FROM t",
+                "SELECT k FROM t WHERE k < 0",
+                &db,
+                &[],
+                &Preserve::default(),
+                &ShrinkBounds::default(),
+            )
+            .expect_err(label);
+        match err {
+            ShrinkError::Malformed(m) => {
+                assert!(!m.contains("secret-token"), "{label}: values leak: {m}")
+            }
+            other => panic!("{label}: {other:?}"),
+        }
+        assert!(
+            Replay::capture(&s, "SELECT k FROM t", "SELECT k FROM t", &db, &[], "").is_err(),
+            "{label}: capture must reject it too"
+        );
+    }
+}
+
+#[test]
+fn a_misdeclared_space_is_rejected_beyond_size() {
+    let t = |name: &str, cols: Vec<Column>| TableShape::new(name, cols);
+    assert_eq!(
+        Space::new(
+            vec![
+                t("a", vec![Column::key("k")]),
+                t("A", vec![Column::key("k")])
+            ],
+            Default::default()
+        )
+        .unwrap_err(),
+        SpaceError::DuplicateTable("a".into())
+    );
+    assert!(matches!(
+        Space::new(
+            vec![t("a", vec![Column::key("k"), Column::int("K")])],
+            Default::default()
+        ),
+        Err(SpaceError::DuplicateColumn { .. })
+    ));
+    for bad in ["a b", "1a", "t;DROP", "", "a.b", "é"] {
+        assert!(
+            matches!(
+                Space::new(vec![t(bad, vec![Column::key("k")])], Default::default()),
+                Err(SpaceError::BadName(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(matches!(
+        Space::new(
+            vec![t(
+                "a",
+                vec![Column::key("k").with_pool(vec![Value::Str("x".into())])]
+            )],
+            Default::default()
+        ),
+        Err(SpaceError::PoolType { .. })
+    ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// replay validation
+// ---------------------------------------------------------------------------------------------
+
+fn captured_fanout() -> (Space, Replay) {
+    let s = orders_promotions();
+    let d = s.find_difference(REVENUE_WITH_JOIN, REVENUE_PLAIN, &[]);
+    let db = &d.difference().unwrap().database;
+    let r = Replay::capture(
+        &s,
+        REVENUE_WITH_JOIN,
+        REVENUE_PLAIN,
+        db,
+        &[promotion_unique()],
+        "",
+    )
+    .unwrap();
+    (s, r)
+}
+
+#[test]
+fn replay_rejects_malformed_documents_without_panicking() {
+    let (_, replay) = captured_fanout();
+    let doc = replay.to_replay_json();
+    Replay::from_replay_json(&doc).expect("the pristine document parses");
+
+    let mutate = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut d = doc.clone();
+        f(&mut d);
+        d
+    };
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        ("not an object", json!([1, 2])),
+        ("null", json!(null)),
+        ("unknown top-level key", mutate(&|d| d["extra"] = json!(1))),
+        (
+            "missing top-level key",
+            mutate(&|d| {
+                d.as_object_mut().unwrap().remove("left_sql");
+            }),
+        ),
+        (
+            "missing columns key",
+            mutate(&|d| {
+                d.as_object_mut().unwrap().remove("left_columns");
+            }),
+        ),
+        ("wrong format", mutate(&|d| d["format"] = json!("v0"))),
+        ("unknown claim", mutate(&|d| d["claim"] = json!("proved"))),
+        (
+            "witness extra key",
+            mutate(&|d| d["witness"]["extra"] = json!([])),
+        ),
+        (
+            "witness missing bag",
+            mutate(&|d| {
+                d["witness"].as_object_mut().unwrap().remove("right_bag");
+            }),
+        ),
+        (
+            "witness extra table",
+            mutate(&|d| d["witness"]["tables"]["ghost"] = json!([])),
+        ),
+        (
+            "witness missing table",
+            mutate(&|d| {
+                d["witness"]["tables"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("promotions");
+            }),
+        ),
+        (
+            "row missing a column",
+            mutate(&|d| {
+                d["witness"]["tables"]["orders"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("amount");
+            }),
+        ),
+        (
+            "row with an extra column",
+            mutate(&|d| {
+                d["witness"]["tables"]["orders"][0]["bonus"] = json!(1);
+            }),
+        ),
+        (
+            "row not an object",
+            mutate(&|d| d["witness"]["tables"]["orders"][0] = json!([1, 1])),
+        ),
+        (
+            "cell of the wrong type",
+            mutate(&|d| {
+                d["witness"]["tables"]["orders"][0]["amount"] = json!("one");
+            }),
+        ),
+        (
+            "float in an int cell",
+            mutate(&|d| {
+                d["witness"]["tables"]["orders"][0]["amount"] = json!(1.5);
+            }),
+        ),
+        (
+            "non-canonical column type",
+            mutate(&|d| d["schema"]["orders"][0]["type"] = json!("INTEGER")),
+        ),
+        (
+            "unknown column type",
+            mutate(&|d| d["schema"]["orders"][0]["type"] = json!("JSON")),
+        ),
+        (
+            "schema column with extra key",
+            mutate(&|d| d["schema"]["orders"][0]["extra"] = json!(1)),
+        ),
+        (
+            "schema without columns",
+            mutate(&|d| d["schema"]["orders"] = json!([])),
+        ),
+        (
+            "unsafe table name",
+            mutate(&|d| {
+                let o = d["schema"].as_object_mut().unwrap();
+                let cols = o.remove("orders").unwrap();
+                o.insert("orders; DROP TABLE x".into(), cols);
+            }),
+        ),
+        (
+            "tampered setup_sql",
+            mutate(&|d| d["setup_sql"] = json!("DROP TABLE orders;")),
+        ),
+        (
+            "setup_sql with another value",
+            mutate(&|d| {
+                let s = d["setup_sql"].as_str().unwrap().replace("(1, 1)", "(1, 2)");
+                d["setup_sql"] = json!(s);
+            }),
+        ),
+        (
+            "bag row of the wrong width",
+            mutate(&|d| d["witness"]["left_bag"] = json!([[1, 2]])),
+        ),
+        (
+            "bag not an array",
+            mutate(&|d| d["witness"]["left_bag"] = json!("x")),
+        ),
+        (
+            "bag row not an array",
+            mutate(&|d| d["witness"]["left_bag"] = json!([5])),
+        ),
+        (
+            "premise state",
+            mutate(&|d| d["premises"][0]["state"] = json!("maybe")),
+        ),
+        (
+            "premise extra key",
+            mutate(&|d| d["premises"][0]["extra"] = json!(1)),
+        ),
+        (
+            "duplicate premise ids",
+            mutate(&|d| {
+                let p = d["premises"][0].clone();
+                d["premises"].as_array_mut().unwrap().push(p);
+            }),
+        ),
+        (
+            "columns not strings",
+            mutate(&|d| d["left_columns"] = json!([1])),
+        ),
+        ("note not a string", mutate(&|d| d["note"] = json!(null))),
+    ];
+    for (label, bad) in cases {
+        assert!(
+            Replay::from_replay_json(&bad).is_err(),
+            "{label} was accepted"
+        );
+    }
+}
+
+#[test]
+fn replay_validates_a_hand_built_record_before_running_it() {
+    let (_, good) = captured_fanout();
+    let mut bad = good.clone();
+    bad.tables[0].1[0].pop(); // a short row
+    assert!(bad.verify().is_err());
+    let mut bad = good.clone();
+    bad.schema[0].0 = "x; DROP".into();
+    assert!(bad.verify().is_err());
+    let mut bad = good.clone();
+    bad.left_bag = vec![vec![json!(2), json!(2)]]; // wider than the left columns
+    assert!(bad.verify().is_err());
+    good.verify().expect("the original is fine");
+}
+
+#[test]
+fn replay_does_not_depend_on_row_bag_or_table_order_but_counts_multiplicity() {
+    // zeta before alpha in the space, three rows with a duplicate, two distinct results
+    let s = space(
+        vec![
+            TableShape::new("zeta", vec![Column::key("k")]),
+            TableShape::new("alpha", vec![Column::key("k")]),
+        ],
+        3,
+    );
+    let (left, right) = ("SELECT k FROM zeta", "SELECT k FROM zeta WHERE k <> 2");
+    let mut db = Database::new();
+    db.insert(
+        "zeta",
+        Table {
+            columns: vec!["k".into()],
+            rows: vec![
+                vec![Value::Int(2)],
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+            ],
+        },
+    );
+    db.insert(
+        "alpha",
+        Table {
+            columns: vec!["k".into()],
+            rows: vec![vec![Value::Null]],
+        },
+    );
+    let replay = Replay::capture(&s, left, right, &db, &[], "order test").unwrap();
+    assert!(replay.is_difference());
+    replay.verify().unwrap();
+    let doc = replay.to_replay_json();
+    // canonical table order, whatever the declaration order was
+    assert_eq!(replay.schema[0].0, "alpha");
+    assert!(replay.setup_sql().starts_with("CREATE TEMP TABLE alpha"));
+
+    // reverse every bag and every table: the same record
+    let mut shuffled = doc.clone();
+    for side in ["left_bag", "right_bag"] {
+        shuffled["witness"][side].as_array_mut().unwrap().reverse();
+    }
+    shuffled["witness"]["tables"]["zeta"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let back = Replay::from_replay_json(&shuffled).expect("order is irrelevant");
+    back.verify().expect("and still replays");
+    assert_eq!(back.to_replay_json(), doc, "the record is canonical");
+
+    // one copy of a duplicate fewer is a different bag
+    let mut fewer = doc.clone();
+    let l = fewer["witness"]["left_bag"].as_array_mut().unwrap();
+    let at = l.iter().position(|r| r == &json!([2])).unwrap();
+    l.remove(at);
+    assert!(Replay::from_replay_json(&fewer)
+        .unwrap()
+        .verify()
+        .unwrap_err()
+        .contains("left bag"));
+}
+
+#[test]
+fn a_shape_only_replay_says_so_and_keeps_the_93_witness_shape() {
+    let t = one_table(1);
+    let (left, right) = ("SELECT x AS a FROM t", "SELECT x AS b FROM t");
+    let found = t.find_difference(left, right, &[]);
+    let Finding::ShapeOnlyDifference { first, .. } = found else {
+        panic!("{found:?}")
+    };
+    let replay = Replay::capture(&t, left, right, &first.database, &[], "names only").unwrap();
+    assert!(!replay.is_difference());
+    replay.verify().unwrap();
+    let doc = replay.to_replay_json();
+    assert_eq!(doc["claim"], "shape_only_column_names");
+    assert_eq!(doc["left_columns"], json!(["a"]));
+    assert_eq!(doc["right_columns"], json!(["b"]));
+    // the witness itself keeps exactly the #93 members; the bags are equal, honestly
+    let witness = doc["witness"].as_object().unwrap();
+    assert_eq!(
+        witness.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["left_bag", "right_bag", "tables"]
+    );
+    assert_eq!(witness["left_bag"], witness["right_bag"]);
+    Replay::from_replay_json(&doc).unwrap().verify().unwrap();
+
+    // relabelling it as a row difference is caught
+    let mut lie = doc;
+    lie["claim"] = json!("checked_difference");
+    assert!(Replay::from_replay_json(&lie)
+        .unwrap()
+        .verify()
+        .unwrap_err()
+        .contains("claim"));
+}
+
+#[test]
+fn exact_values_survive_a_replay_round_trip_through_json_text() {
+    // 2^53 + 1 is exact as INT64 and lost as FLOAT64; 0.1 + 0.2 is not 0.3
+    let s = space(
+        vec![TableShape::new(
+            "t",
+            vec![Column::int("x"), Column::float("f")],
+        )],
+        1,
+    );
+    let (left, right) = (
+        "SELECT x + 0 AS v FROM t",
+        "SELECT CAST(CAST(x AS FLOAT64) AS INT64) AS v FROM t",
+    );
+    let found = s.find_difference(left, right, &[]);
+    let d = found
+        .difference()
+        .expect("2^53 + 1 does not survive FLOAT64");
+    assert_eq!(d.origin, Origin::Seed("precision"));
+    let replay = Replay::capture(&s, left, right, &d.database, &[], "precision seed").unwrap();
+    replay.verify().unwrap();
+    let text = replay.to_replay_json().to_string();
+    assert!(text.contains("9007199254740993"), "{text}");
+    let back = Replay::from_replay_json(&serde_json::from_str(&text).unwrap()).unwrap();
+    back.verify().unwrap();
+    assert_eq!(back.to_replay_json(), replay.to_replay_json());
+}
+
+fn k_table(max_rows: usize) -> Space {
+    space(vec![TableShape::new("t", vec![Column::key("k")])], max_rows)
 }

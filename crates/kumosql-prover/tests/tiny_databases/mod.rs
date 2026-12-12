@@ -5,16 +5,33 @@
 //! ties, collation and precision, then every bag of up to `max_rows_per_table` rows), runs two
 //! queries on each with the in-repo evaluator and returns a [`Finding`] that never says "proved":
 //!
-//! * [`Finding::Difference`]: both queries ran on one database and the result bags differ. This is a
-//!   checked fact (a counterexample) about the evaluator's semantics.
-//! * [`Finding::AgreementWithinBounds`]: every database of the finite space agreed. Evidence only.
+//! * [`Finding::Difference`]: both queries ran on one database and the result rows differ (exact
+//!   typed values, multiplicities). A checked fact about the evaluator's semantics, not BigQuery's.
+//! * [`Finding::ShapeOnlyDifference`]: only column names or value types differ; the rows agree.
+//! * [`Finding::AgreementWithinBounds`]: every database of the finite space was compared and agreed.
+//!   Evidence only.
+//! * [`Finding::NoComparisons`]: no database was compared (all skipped). Never agreement.
 //! * [`Finding::BoundsReached`]: the case or time bound stopped the search first. Evidence only.
-//! * [`Finding::Unsupported`]: the evaluator refused something (collation, windows, a function...).
-//!   Nothing was learned about the rule.
+//! * [`Finding::Failed`]: a database raised a run-time error; the failures are counted, not hidden.
+//! * [`Finding::Unsupported`]: the evaluator refused something (collation, windows, a function...)
+//!   or a result column mixed value types. Nothing was learned about the rule.
+//!
+//! Comparison is exact: values are compared by type and bit pattern (no `group_key` rounding), with
+//! multiplicities and column names. Known limits of that comparison, all on the conservative side:
+//!
+//! * The evaluator returns untyped values: a typed `NULL` and the result schema are unavailable, so an
+//!   all-`NULL` column cannot be told from an all-`NULL` column of another type.
+//! * Mixed `IF`/`CASE`/`COALESCE` coercion (`IF(c, 1, 1.5)`) is not modelled: a result column holding
+//!   more than one value type on one side makes that database `Unsupported`, never compared.
+//! * Across the two sides, differing numeric types are widened (INT64, NUMERIC, FLOAT64) before rows
+//!   are compared; when that makes the rows equal the finding is shape-only, not a difference.
+//! * Nothing here claims BigQuery fidelity, only that the in-repo evaluator separates two queries.
 //!
 //! [`Space::shrink`] reduces a difference to a one-minimal database that still differs while keeping
-//! chosen premises true (and others false). [`Replay`] exports the result as a SQL fixture and as the
-//! witness JSON `{tables, left_bag, right_bag}` that #93 fixtures use, and re-executes it.
+//! the assumed premises true and chosen premises true or false; it rejects a malformed start.
+//! [`Replay`] exports the result as a SQL fixture and as the witness JSON `{tables, left_bag,
+//! right_bag}` that #93 fixtures use, and re-executes it; a replay document is validated strictly
+//! (keys, schema, setup SQL) and does not depend on row or bag order.
 //!
 //! Import from a test target with
 //!
@@ -27,14 +44,14 @@
 
 #![allow(dead_code)]
 
+use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use kumosql_prover::eval::{
-    bag_difference, evaluate_sql, same_bag, Database, EvalError, Relation, Table,
-};
+use kumosql_prover::eval::{evaluate_sql, Database, EvalError, Relation, Table};
 use kumosql_prover::value::parse_date;
 use kumosql_prover::{ColType, Value};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value as Json};
 
 /// Version of the replay document written by [`Replay::to_replay_json`].
@@ -132,6 +149,18 @@ impl Column {
         self
     }
 
+    /// Values the seed databases use besides the pool (`precision`): they are valid cells too.
+    fn seed_values(&self) -> Vec<Value> {
+        match self.ty {
+            ColType::Float => vec![Value::Float(0.1), Value::Float(0.2), Value::Float(0.3)],
+            ColType::Int if !self.is_key => vec![
+                Value::Int(9_007_199_254_740_992),
+                Value::Int(9_007_199_254_740_993),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
     fn base_value(&self) -> Value {
         self.pool
             .iter()
@@ -205,8 +234,49 @@ impl Default for Bounds {
 pub enum SpaceError {
     NoTables,
     EmptyTable(String),
-    EmptyPool { table: String, column: String },
-    DomainTooLarge { table: String, size: usize },
+    EmptyPool {
+        table: String,
+        column: String,
+    },
+    DomainTooLarge {
+        table: String,
+        size: usize,
+    },
+    /// A table or column name that is not a plain lower-case identifier (it ends up in fixture SQL).
+    BadName(String),
+    DuplicateTable(String),
+    DuplicateColumn {
+        table: String,
+        column: String,
+    },
+    /// A pool value whose type is not the column's type.
+    PoolType {
+        table: String,
+        column: String,
+    },
+}
+
+/// A plain identifier: `[a-z_][a-z0-9_]*`, at most 64 characters. Names are lower-cased by the
+/// constructors, so this is what fixture SQL can safely embed.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+        && name.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether `v` is `NULL` or a value of the declared column type.
+fn value_has_type(v: &Value, ty: ColType) -> bool {
+    matches!(
+        (v, ty),
+        (Value::Null, _)
+            | (Value::Int(_), ColType::Int)
+            | (Value::Float(_), ColType::Float)
+            | (Value::Numeric(_), ColType::Numeric)
+            | (Value::Str(_), ColType::Str)
+            | (Value::Bool(_), ColType::Bool)
+            | (Value::Date(_), ColType::Date)
+    )
 }
 
 /// Why a search or shrink stopped before it finished.
@@ -335,14 +405,37 @@ impl Space {
         if tables.is_empty() {
             return Err(SpaceError::NoTables);
         }
+        let mut seen_tables = BTreeSet::new();
         for t in &tables {
+            if !is_identifier(&t.name) {
+                return Err(SpaceError::BadName(t.name.clone()));
+            }
+            if !seen_tables.insert(t.name.clone()) {
+                return Err(SpaceError::DuplicateTable(t.name.clone()));
+            }
             if t.columns.is_empty() {
                 return Err(SpaceError::EmptyTable(t.name.clone()));
             }
+            let mut seen_columns = BTreeSet::new();
             let mut size = 1usize;
             for c in &t.columns {
+                if !is_identifier(&c.name) {
+                    return Err(SpaceError::BadName(c.name.clone()));
+                }
+                if !seen_columns.insert(c.name.clone()) {
+                    return Err(SpaceError::DuplicateColumn {
+                        table: t.name.clone(),
+                        column: c.name.clone(),
+                    });
+                }
                 if c.pool.is_empty() {
                     return Err(SpaceError::EmptyPool {
+                        table: t.name.clone(),
+                        column: c.name.clone(),
+                    });
+                }
+                if c.pool.iter().any(|v| !value_has_type(v, c.ty)) {
+                    return Err(SpaceError::PoolType {
                         table: t.name.clone(),
                         column: c.name.clone(),
                     });
@@ -552,21 +645,245 @@ enum WalkEnd {
 }
 
 // ---------------------------------------------------------------------------------------------
-// comparing two queries
+// exact comparison of two results
 // ---------------------------------------------------------------------------------------------
 
-/// What was examined before a search ended.
+/// The key of a value for exact comparison: its type and its exact value. Unlike
+/// `Value::group_key` nothing is rounded and an INT64 `1` is not a FLOAT64 `1.0`. Floats compare by
+/// bit pattern (`-0.0` is `0.0`, every NaN is one NaN); NUMERIC ignores trailing zeros.
+pub fn exact_key(v: &Value) -> String {
+    match v {
+        Value::Null => "N".to_string(),
+        Value::Bool(b) => format!("B{}", u8::from(*b)),
+        Value::Int(i) => format!("I{i}"),
+        Value::Float(f) if f.is_nan() => "FNaN".to_string(),
+        Value::Float(f) => {
+            let f = if *f == 0.0 { 0.0 } else { *f };
+            format!("F{:016x}", f.to_bits())
+        }
+        Value::Numeric(d) => format!("D{}", d.normalize()),
+        Value::Str(s) => format!("S{s:?}"),
+        Value::Date(d) => format!("T{d}"),
+    }
+}
+
+/// The key of a row: its width and the length-prefixed exact key of every cell.
+fn exact_row_key(row: &[Value]) -> String {
+    let mut out = format!("{}|", row.len());
+    for v in row {
+        let k = exact_key(v);
+        out.push_str(&format!("{}:{k}", k.len()));
+    }
+    out
+}
+
+fn exact_bag(rows: &[Vec<Value>]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for r in rows {
+        *out.entry(exact_row_key(r)).or_insert(0) += 1;
+    }
+    out
+}
+
+/// The rows of `a` beyond those of `b` (as exact bags), and the other way round.
+fn exact_bag_difference(a: &[Vec<Value>], b: &[Vec<Value>]) -> (Vec<Vec<Value>>, Vec<Vec<Value>>) {
+    fn beyond(a: &[Vec<Value>], b: &[Vec<Value>]) -> Vec<Vec<Value>> {
+        let mut left_over = exact_bag(b);
+        let mut out = Vec::new();
+        for r in a {
+            match left_over.get_mut(&exact_row_key(r)) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => out.push(r.clone()),
+            }
+        }
+        out
+    }
+    (beyond(a, b), beyond(b, a))
+}
+
+/// What kind of difference two results show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DifferenceKind {
+    /// The rows differ (exact typed values or multiplicities).
+    Rows,
+    /// The rows agree; the column names (or, for empty results, the column count) differ.
+    ColumnNames,
+    /// The rows agree once INT64, NUMERIC and FLOAT64 values are widened to a common type, but
+    /// the two sides carry different types. The evaluator has no result schema, so this may only be
+    /// a coercion it does not model.
+    ValueTypes,
+}
+
+/// A result column that holds more than one non-NULL value type, if any.
+fn mixed_column(rows: &[Vec<Value>], width: usize) -> Option<usize> {
+    for c in 0..width {
+        let mut seen: Option<&str> = None;
+        for v in rows
+            .iter()
+            .filter_map(|r| r.get(c))
+            .filter(|v| !v.is_null())
+        {
+            match seen {
+                None => seen = Some(v.type_name()),
+                Some(t) if t != v.type_name() => return Some(c),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Widen numeric columns to the widest numeric type present on either side (INT64 < NUMERIC <
+/// FLOAT64, BigQuery's implicit coercion order). Non-numeric columns are left alone.
+fn widen(a: &mut [Vec<Value>], b: &mut [Vec<Value>], width: usize) {
+    let rank = |v: &Value| match v {
+        Value::Int(_) => Some(1u8),
+        Value::Numeric(_) => Some(2),
+        Value::Float(_) => Some(3),
+        _ => None,
+    };
+    for c in 0..width {
+        let cells = |rows: &[Vec<Value>]| -> Vec<Value> {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .filter(|v| !v.is_null())
+                .cloned()
+                .collect()
+        };
+        let all: Vec<Value> = cells(a).into_iter().chain(cells(b)).collect();
+        if all.iter().any(|v| rank(v).is_none()) {
+            continue;
+        }
+        let top = all.iter().filter_map(rank).max().unwrap_or(0);
+        for row in a.iter_mut().chain(b.iter_mut()) {
+            let Some(cell) = row.get_mut(c) else { continue };
+            *cell = match (&*cell, top) {
+                (Value::Int(i), 3) => Value::Float(*i as f64),
+                (Value::Numeric(d), 3) => d.to_string().parse().map_or(Value::Null, Value::Float),
+                (Value::Int(i), 2) => Value::Numeric(Decimal::from(*i)),
+                _ => continue,
+            };
+        }
+    }
+}
+
+/// Compare two results exactly. `Ok(None)` when they are the same; `Err` when a result column mixes
+/// value types (unsupported IF/CASE/COALESCE coercion), so no faithful comparison exists.
+fn classify(l: &Relation, r: &Relation) -> Result<Option<DifferenceKind>, String> {
+    for (side, rel) in [("left", l), ("right", r)] {
+        if let Some(c) = mixed_column(&rel.rows, rel.columns.len()) {
+            return Err(format!(
+                "the {side} result column {} mixes value types; IF/CASE/COALESCE coercion is not modelled",
+                c + 1
+            ));
+        }
+    }
+    let mut rows_equal = exact_bag(&l.rows) == exact_bag(&r.rows);
+    let mut widened = false;
+    if !rows_equal && l.columns.len() == r.columns.len() {
+        let (mut a, mut b) = (l.rows.clone(), r.rows.clone());
+        widen(&mut a, &mut b, l.columns.len());
+        if exact_bag(&a) == exact_bag(&b) {
+            rows_equal = true;
+            widened = true;
+        }
+    }
+    Ok(if !rows_equal {
+        Some(DifferenceKind::Rows)
+    } else if l.columns != r.columns {
+        Some(DifferenceKind::ColumnNames)
+    } else if widened {
+        Some(DifferenceKind::ValueTypes)
+    } else {
+        None
+    })
+}
+
+/// Both queries on one database.
+enum Pair {
+    Ran(Relation, Relation),
+    /// At least one query failed at run time (the texts of the failures, by side).
+    Failed {
+        left: Option<String>,
+        right: Option<String>,
+    },
+    /// The evaluator refused a query: nothing is learned from this or any database.
+    Refused(String),
+}
+
+fn error_text(e: EvalError) -> String {
+    match e {
+        EvalError::Unsupported(m) | EvalError::Runtime(m) => m,
+    }
+}
+
+fn run_pair(db: &Database, left: &str, right: &str) -> Pair {
+    let l = evaluate_sql(left, db);
+    let r = evaluate_sql(right, db);
+    for e in [&l, &r] {
+        if let Err(EvalError::Unsupported(m)) = e {
+            return Pair::Refused(m.clone());
+        }
+    }
+    match (l, r) {
+        (Ok(l), Ok(r)) => Pair::Ran(l, r),
+        (l, r) => Pair::Failed {
+            left: l.err().map(error_text),
+            right: r.err().map(error_text),
+        },
+    }
+}
+
+/// The result relations when both queries run on `db` and their rows differ exactly.
+fn rows_difference(db: &Database, left: &str, right: &str) -> Option<(Relation, Relation)> {
+    match run_pair(db, left, right) {
+        Pair::Ran(l, r) => match classify(&l, &r) {
+            Ok(Some(DifferenceKind::Rows)) => Some((l, r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// searching
+// ---------------------------------------------------------------------------------------------
+
+/// A database on which something went wrong: where it came from and what happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseError {
+    pub ordinal: usize,
+    pub origin: Origin,
+    /// `"a query"` or `"premise <id>"`, or the unsupported construct for mixed types.
+    pub during: String,
+    pub message: String,
+}
+
+/// What was examined before a search ended. `examined = compared + skipped_by_premises +
+/// runtime_errors + unsupported_databases` once the search ends.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coverage {
-    /// Databases on which both queries ran and were compared.
+    /// Databases looked at (the search's case count).
+    pub examined: usize,
+    /// Databases on which both queries ran and were compared (shape-only differences included).
     pub compared: usize,
     /// Databases that violated an assumed premise and were not compared.
     pub skipped_by_premises: usize,
     /// Seed databases among the compared ones.
     pub seeds_compared: usize,
+    /// Databases on which a query or a premise failed at run time (not compared).
+    pub runtime_errors: usize,
+    /// Of those, databases on which exactly one query failed.
+    pub one_sided_errors: usize,
+    /// Databases whose results cannot be compared faithfully (mixed value types), not compared.
+    pub unsupported_databases: usize,
+    /// Compared databases whose rows agree but whose column names or value types differ.
+    pub shape_only_differences: usize,
+    pub first_error: Option<DatabaseError>,
+    pub first_unsupported: Option<DatabaseError>,
 }
 
-/// A database on which both queries ran and the result bags differ.
+/// A database on which both queries ran and the results differ.
 #[derive(Debug, Clone)]
 pub struct Difference {
     pub database: Database,
@@ -576,25 +893,41 @@ pub struct Difference {
     pub only_right: Vec<Vec<Value>>,
     pub origin: Origin,
     pub ordinal: usize,
+    pub kind: DifferenceKind,
+    /// The premises the search assumed; a shrunk database must keep them.
+    pub assumed: Vec<Premise>,
+    /// What the search had examined when it found this, this database included.
+    pub coverage: Coverage,
 }
 
 /// The outcome of a bounded search. There is deliberately no "proved" variant.
 #[derive(Debug, Clone)]
 pub enum Finding {
-    /// A checked difference: a replayable counterexample.
+    /// A checked difference of rows: a replayable counterexample for the evaluator.
     Difference(Box<Difference>),
-    /// The whole finite space agreed. This is evidence, never a proof: the rule may fail on a
-    /// larger database, other values or semantics the evaluator does not model.
+    /// No rows differed, but column names or value types did (see [`DifferenceKind`]). Not a
+    /// counterexample to row equality and not agreement.
+    ShapeOnlyDifference {
+        first: Box<Difference>,
+        coverage: Coverage,
+    },
+    /// Every database of the finite space was compared and agreed. Evidence, never a proof: the rule
+    /// may fail on a larger database, other values or semantics the evaluator does not model.
     AgreementWithinBounds(Coverage),
+    /// Not a single database was compared (every one was skipped by a premise). Never agreement.
+    NoComparisons(Coverage),
     /// A bound stopped the search before the space was covered; nothing differed so far.
     BoundsReached { bound: Bound, coverage: Coverage },
-    /// The evaluator refused the queries or a premise; the rule was not tested.
+    /// The evaluator refused the queries or a premise, or results could not be compared faithfully;
+    /// the rule was not (fully) tested.
     Unsupported { reason: String, coverage: Coverage },
-    /// A query failed at run time (not a refusal): a defect of the case, not a finding.
+    /// A query or premise failed at run time on some databases; no difference was found on the others.
+    /// `coverage` counts what was compared and what failed.
     Failed { message: String, coverage: Coverage },
 }
 
 impl Finding {
+    /// The row difference, if the search found one.
     pub fn difference(&self) -> Option<&Difference> {
         match self {
             Finding::Difference(d) => Some(d),
@@ -604,36 +937,58 @@ impl Finding {
 
     pub fn coverage(&self) -> Option<&Coverage> {
         match self {
-            Finding::Difference(_) => None,
-            Finding::AgreementWithinBounds(c) => Some(c),
-            Finding::BoundsReached { coverage, .. }
+            Finding::Difference(d) => Some(&d.coverage),
+            Finding::AgreementWithinBounds(c) | Finding::NoComparisons(c) => Some(c),
+            Finding::ShapeOnlyDifference { coverage, .. }
+            | Finding::BoundsReached { coverage, .. }
             | Finding::Unsupported { coverage, .. }
             | Finding::Failed { coverage, .. } => Some(coverage),
         }
     }
+
+    /// Whether the finding may be read as "the finite space agreed". Only one variant can.
+    pub fn is_agreement(&self) -> bool {
+        matches!(self, Finding::AgreementWithinBounds(_))
+    }
 }
 
-/// Run both queries on a database; `Ok(None)` when they agree as bags.
-fn compare(
+#[allow(clippy::too_many_arguments)]
+fn make_difference(
     db: &Database,
-    left: &str,
-    right: &str,
-) -> Result<Option<(Relation, Relation)>, EvalError> {
-    let l = evaluate_sql(left, db)?;
-    let r = evaluate_sql(right, db)?;
-    Ok(if same_bag(&l, &r) { None } else { Some((l, r)) })
+    l: Relation,
+    r: Relation,
+    origin: Origin,
+    ordinal: usize,
+    kind: DifferenceKind,
+    assumed: &[Premise],
+    coverage: &Coverage,
+) -> Difference {
+    let (only_left, only_right) = exact_bag_difference(&l.rows, &r.rows);
+    Difference {
+        database: db.clone(),
+        left: l,
+        right: r,
+        only_left,
+        only_right,
+        origin,
+        ordinal,
+        kind,
+        assumed: assumed.to_vec(),
+        coverage: coverage.clone(),
+    }
 }
 
 impl Space {
     /// Search for a database on which `left` and `right` differ, skipping databases that violate
-    /// any `assumed` premise (they are counted, not compared).
+    /// any `assumed` premise (they are counted, not compared). A failure on one database is counted
+    /// and the search goes on: it never hides a later difference and never counts as agreement.
     pub fn find_difference(&self, left: &str, right: &str, assumed: &[Premise]) -> Finding {
         let started = Instant::now();
         let mut cov = Coverage::default();
         let mut result: Option<Finding> = None;
-        let mut examined = 0usize;
+        let mut shape_only: Option<Box<Difference>> = None;
         let end = self.walk(&mut |ordinal, origin, db| {
-            if examined >= self.bounds.max_cases {
+            if cov.examined >= self.bounds.max_cases {
                 result = Some(Finding::BoundsReached {
                     bound: Bound::CaseLimit,
                     coverage: cov.clone(),
@@ -647,7 +1002,7 @@ impl Space {
                 });
                 return ControlFlow::Break(());
             }
-            examined += 1;
+            cov.examined += 1;
             for p in assumed {
                 match premise_state(db, p) {
                     Ok(PremiseState::Holds) => {}
@@ -655,42 +1010,103 @@ impl Space {
                         cov.skipped_by_premises += 1;
                         return ControlFlow::Continue(());
                     }
-                    Err(e) => {
-                        result = Some(refusal(e, &cov, &format!("premise {}", p.id)));
+                    Err(EvalError::Unsupported(m)) => {
+                        result = Some(Finding::Unsupported {
+                            reason: format!("premise {}: {m}", p.id),
+                            coverage: cov.clone(),
+                        });
                         return ControlFlow::Break(());
+                    }
+                    Err(EvalError::Runtime(m)) => {
+                        // the premise cannot be decided here, so the database cannot be compared
+                        cov.runtime_errors += 1;
+                        cov.first_error.get_or_insert(DatabaseError {
+                            ordinal,
+                            origin,
+                            during: format!("premise {}", p.id),
+                            message: m,
+                        });
+                        return ControlFlow::Continue(());
                     }
                 }
             }
-            match compare(db, left, right) {
-                Ok(None) => {
-                    cov.compared += 1;
-                    if matches!(origin, Origin::Seed(_)) {
-                        cov.seeds_compared += 1;
+            match run_pair(db, left, right) {
+                Pair::Refused(m) => {
+                    result = Some(Finding::Unsupported {
+                        reason: format!("a query: {m}"),
+                        coverage: cov.clone(),
+                    });
+                    ControlFlow::Break(())
+                }
+                Pair::Failed { left: l, right: r } => {
+                    cov.runtime_errors += 1;
+                    if l.is_some() != r.is_some() {
+                        cov.one_sided_errors += 1;
                     }
+                    let message = match (l, r) {
+                        (Some(a), Some(b)) if a != b => format!("left: {a}; right: {b}"),
+                        (Some(a), Some(_)) => a,
+                        (Some(a), None) => format!("left only: {a}"),
+                        (None, Some(b)) => format!("right only: {b}"),
+                        (None, None) => String::new(),
+                    };
+                    cov.first_error.get_or_insert(DatabaseError {
+                        ordinal,
+                        origin,
+                        during: "a query".into(),
+                        message,
+                    });
                     ControlFlow::Continue(())
                 }
-                Ok(Some((l, r))) => {
-                    let (only_left, only_right) = bag_difference(&l, &r);
-                    result = Some(Finding::Difference(Box::new(Difference {
-                        database: db.clone(),
-                        left: l,
-                        right: r,
-                        only_left,
-                        only_right,
-                        origin,
-                        ordinal,
-                    })));
-                    ControlFlow::Break(())
-                }
-                Err(e) => {
-                    result = Some(refusal(e, &cov, "a query"));
-                    ControlFlow::Break(())
-                }
+                Pair::Ran(l, r) => match classify(&l, &r) {
+                    Err(m) => {
+                        cov.unsupported_databases += 1;
+                        cov.first_unsupported.get_or_insert(DatabaseError {
+                            ordinal,
+                            origin,
+                            during: "result comparison".into(),
+                            message: m,
+                        });
+                        ControlFlow::Continue(())
+                    }
+                    Ok(kind) => {
+                        cov.compared += 1;
+                        if matches!(origin, Origin::Seed(_)) {
+                            cov.seeds_compared += 1;
+                        }
+                        match kind {
+                            None => ControlFlow::Continue(()),
+                            Some(DifferenceKind::Rows) => {
+                                let d = make_difference(
+                                    db,
+                                    l,
+                                    r,
+                                    origin,
+                                    ordinal,
+                                    DifferenceKind::Rows,
+                                    assumed,
+                                    &cov,
+                                );
+                                result = Some(Finding::Difference(Box::new(d)));
+                                ControlFlow::Break(())
+                            }
+                            Some(shape) => {
+                                cov.shape_only_differences += 1;
+                                if shape_only.is_none() {
+                                    shape_only = Some(Box::new(make_difference(
+                                        db, l, r, origin, ordinal, shape, assumed, &cov,
+                                    )));
+                                }
+                                ControlFlow::Continue(())
+                            }
+                        }
+                    }
+                },
             }
         });
         match (result, end) {
             (Some(f), _) => f,
-            (None, WalkEnd::Complete) => Finding::AgreementWithinBounds(cov),
+            (None, WalkEnd::Complete) => finish(cov, shape_only),
             (None, _) => Finding::BoundsReached {
                 bound: Bound::CaseLimit,
                 coverage: cov,
@@ -699,16 +1115,46 @@ impl Space {
     }
 }
 
-fn refusal(e: EvalError, cov: &Coverage, what: &str) -> Finding {
-    match e {
-        EvalError::Unsupported(m) => Finding::Unsupported {
-            reason: format!("{what}: {m}"),
-            coverage: cov.clone(),
+/// The finding of a walk that covered the whole space without a row difference. Anything that was
+/// not compared is reported before agreement may be said.
+fn finish(cov: Coverage, shape_only: Option<Box<Difference>>) -> Finding {
+    if let Some(e) = cov.first_error.clone() {
+        let message = format!(
+            "{} of {} databases failed at run time ({} on one side only); {} compared; first failure \
+             on database #{} ({:?}) in {}: {}",
+            cov.runtime_errors,
+            cov.examined,
+            cov.one_sided_errors,
+            cov.compared,
+            e.ordinal,
+            e.origin,
+            e.during,
+            e.message
+        );
+        return Finding::Failed {
+            message,
+            coverage: cov,
+        };
+    }
+    if let Some(e) = cov.first_unsupported.clone() {
+        let reason = format!(
+            "{} of {} databases could not be compared faithfully; first on database #{}: {}",
+            cov.unsupported_databases, cov.examined, e.ordinal, e.message
+        );
+        return Finding::Unsupported {
+            reason,
+            coverage: cov,
+        };
+    }
+    if cov.compared == 0 {
+        return Finding::NoComparisons(cov);
+    }
+    match shape_only {
+        Some(first) => Finding::ShapeOnlyDifference {
+            first,
+            coverage: cov,
         },
-        EvalError::Runtime(m) => Finding::Failed {
-            message: format!("{what}: {m}"),
-            coverage: cov.clone(),
-        },
+        None => Finding::AgreementWithinBounds(cov),
     }
 }
 
@@ -716,8 +1162,8 @@ fn refusal(e: EvalError, cov: &Coverage, what: &str) -> Finding {
 // shrinking
 // ---------------------------------------------------------------------------------------------
 
-/// Premises a shrunk database must keep: `holds` stay true, `violates` stay false (the dropped
-/// premise a witness is meant to show).
+/// Premises a shrunk database must keep besides the assumed ones: `holds` stay true, `violates`
+/// stay false (the dropped premise a witness is meant to show).
 #[derive(Debug, Clone, Default)]
 pub struct Preserve {
     pub holds: Vec<Premise>,
@@ -756,53 +1202,146 @@ pub struct Shrunk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShrinkError {
-    /// The starting database does not have the property (no difference, or a premise is wrong).
+    /// The starting database does not have the property (no row difference, or a premise is wrong).
     NotReproducible(String),
-}
-
-fn total_rows(db: &Database) -> usize {
-    db.tables.values().map(|t| t.rows.len()).sum()
+    /// The starting database does not fit the space (tables, columns, row widths, types, pools).
+    Malformed(String),
+    /// A premise is required to hold and to be violated at once.
+    Contradictory(String),
 }
 
 impl Space {
     fn pool_position(&self, table: &str, col: usize, v: &Value) -> Option<usize> {
+        let key = exact_key(v);
         let t = self.tables.iter().find(|t| t.name == table)?;
-        t.columns[col]
+        t.columns
+            .get(col)?
             .pool
             .iter()
-            .position(|p| p.group_key() == v.group_key())
+            .position(|p| exact_key(p) == key)
     }
 
-    /// Shrink `start` while both queries run, still differ and `keep` stays true.
+    /// Whether `db` is a database of this space: exactly its tables and columns, rows of the right
+    /// width, and every cell a value of its column's pool. Messages name tables, columns and row
+    /// numbers, never values.
+    pub fn validate_database(&self, db: &Database) -> Result<(), String> {
+        if db.tables.len() != self.tables.len() {
+            return Err(format!(
+                "the database has {} tables, the space {}",
+                db.tables.len(),
+                self.tables.len()
+            ));
+        }
+        for shape in &self.tables {
+            let Some(table) = db.tables.get(&shape.name) else {
+                return Err(format!("table {} is missing", shape.name));
+            };
+            let names: Vec<&String> = shape.columns.iter().map(|c| &c.name).collect();
+            if table.columns.iter().ne(names.iter().copied()) {
+                return Err(format!("table {} has the wrong columns", shape.name));
+            }
+            for (ri, row) in table.rows.iter().enumerate() {
+                if row.len() != shape.columns.len() {
+                    return Err(format!(
+                        "table {} row {} has {} cells, expected {}",
+                        shape.name,
+                        ri + 1,
+                        row.len(),
+                        shape.columns.len()
+                    ));
+                }
+                for (c, v) in shape.columns.iter().zip(row) {
+                    if !value_has_type(v, c.ty) {
+                        return Err(format!(
+                            "table {} row {} column {} holds a value of the wrong type",
+                            shape.name,
+                            ri + 1,
+                            c.name
+                        ));
+                    }
+                    let key = exact_key(v);
+                    if !c
+                        .pool
+                        .iter()
+                        .chain(&c.seed_values())
+                        .any(|p| exact_key(p) == key)
+                    {
+                        return Err(format!(
+                            "table {} row {} column {} holds a value outside the column pool",
+                            shape.name,
+                            ri + 1,
+                            c.name
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shrink the database of a [`Difference`] keeping the premises its search assumed.
+    pub fn shrink_difference(
+        &self,
+        left: &str,
+        right: &str,
+        found: &Difference,
+        keep: &Preserve,
+        bounds: &ShrinkBounds,
+    ) -> Result<Shrunk, ShrinkError> {
+        self.shrink(left, right, &found.database, &found.assumed, keep, bounds)
+    }
+
+    /// Shrink `start` while both queries run, still differ in their rows, every `assumed` premise
+    /// (the ones the search ran under) and every `keep.holds` premise stay true and every
+    /// `keep.violates` premise stays false. A start that does not fit the space is `Malformed`, one
+    /// that lacks the property is `NotReproducible`; neither panics.
     pub fn shrink(
         &self,
         left: &str,
         right: &str,
         start: &Database,
+        assumed: &[Premise],
         keep: &Preserve,
         bounds: &ShrinkBounds,
     ) -> Result<Shrunk, ShrinkError> {
+        self.validate_database(start)
+            .map_err(ShrinkError::Malformed)?;
+        let must_hold: Vec<&Premise> = assumed.iter().chain(&keep.holds).collect();
+        for v in &keep.violates {
+            if let Some(h) = must_hold
+                .iter()
+                .find(|h| h.id == v.id || h.violation_sql == v.violation_sql)
+            {
+                return Err(ShrinkError::Contradictory(h.id.clone()));
+            }
+        }
         let started = Instant::now();
         let mut evaluations = 0usize;
         let mut stopped_by = None;
-        let property = |db: &Database, evaluations: &mut usize| -> Option<(Relation, Relation)> {
-            *evaluations += 1;
-            for p in &keep.holds {
-                if premise_state(db, p) != Ok(PremiseState::Holds) {
-                    return None;
+        let property =
+            |db: &Database, evaluations: &mut usize| -> Result<(Relation, Relation), String> {
+                *evaluations += 1;
+                for p in &must_hold {
+                    if premise_state(db, p) != Ok(PremiseState::Holds) {
+                        return Err(format!("premise {} does not hold", p.id));
+                    }
                 }
-            }
-            for p in &keep.violates {
-                if premise_state(db, p) != Ok(PremiseState::Violated) {
-                    return None;
+                for p in &keep.violates {
+                    if premise_state(db, p) != Ok(PremiseState::Violated) {
+                        return Err(format!("premise {} is not violated", p.id));
+                    }
                 }
+                rows_difference(db, left, right)
+                    .ok_or_else(|| "the queries do not differ in their rows".to_string())
+            };
+        let (mut cur_l, mut cur_r) = match property(start, &mut evaluations) {
+            Ok(p) => p,
+            Err(why) => {
+                return Err(ShrinkError::NotReproducible(format!(
+                    "the starting database must differ in rows, satisfy the assumed and `holds` \
+                     premises and violate `violates`: {why}"
+                )))
             }
-            compare(db, left, right).ok().flatten()
-        };
-        let Some((mut cur_l, mut cur_r)) = property(start, &mut evaluations) else {
-            return Err(ShrinkError::NotReproducible(
-                "the starting database must differ, satisfy `holds` and violate `violates`".into(),
-            ));
         };
         let mut cur = start.clone();
         let (mut rows_removed, mut cells_simplified) = (0, 0);
@@ -829,7 +1368,7 @@ impl Space {
                     }
                     let mut cand = cur.clone();
                     cand.tables.get_mut(name).expect("table").rows.remove(i);
-                    if let Some((l, r)) = property(&cand, &mut evaluations) {
+                    if let Ok((l, r)) = property(&cand, &mut evaluations) {
                         cur = cand;
                         (cur_l, cur_r) = (l, r);
                         rows_removed += 1;
@@ -837,30 +1376,28 @@ impl Space {
                     }
                 }
             }
-            // 2. replace cells by an earlier pool value
+            // 2. replace cells by an earlier pool value (the database was validated: every table,
+            //    row width and value is known to the space)
             for name in &names {
+                let shape = self
+                    .tables
+                    .iter()
+                    .find(|t| &t.name == name)
+                    .expect("validated table");
                 for ri in 0..cur.tables[name].rows.len() {
-                    for ci in 0..cur.tables[name].columns.len() {
+                    for ci in 0..shape.columns.len() {
                         let here = cur.tables[name].rows[ri][ci].clone();
-                        let limit = self.pool_position(name, ci, &here).unwrap_or(usize::MAX);
-                        let pool = &self
-                            .tables
-                            .iter()
-                            .find(|t| &t.name == name)
-                            .expect("shape")
-                            .columns[ci]
-                            .pool;
-                        for (pi, v) in pool.iter().enumerate() {
-                            if pi >= limit {
-                                break;
-                            }
+                        let limit = self
+                            .pool_position(name, ci, &here)
+                            .unwrap_or(shape.columns[ci].pool.len());
+                        for v in shape.columns[ci].pool.iter().take(limit) {
                             if let Some(b) = out_of_budget(evaluations) {
                                 stopped_by = Some(b);
                                 break 'outer;
                             }
                             let mut cand = cur.clone();
                             cand.tables.get_mut(name).expect("table").rows[ri][ci] = v.clone();
-                            if let Some((l, r)) = property(&cand, &mut evaluations) {
+                            if let Ok((l, r)) = property(&cand, &mut evaluations) {
                                 cur = cand;
                                 (cur_l, cur_r) = (l, r);
                                 cells_simplified += 1;
@@ -889,42 +1426,108 @@ impl Space {
     }
 }
 
+fn total_rows(db: &Database) -> usize {
+    db.tables.values().map(|t| t.rows.len()).sum()
+}
+
 // ---------------------------------------------------------------------------------------------
 // replay: SQL fixture and witness JSON
 // ---------------------------------------------------------------------------------------------
 
 /// A self-contained, re-executable record of one database and what two queries return on it.
+/// Tables are kept in name order and rows in a canonical order, so equal bags give equal records.
 #[derive(Debug, Clone)]
 pub struct Replay {
-    /// `(table, [(column, BigQuery type)])` in declaration order.
+    /// `(table, [(column, BigQuery type)])`, tables by name, columns in declaration order.
     pub schema: Vec<(String, Vec<(String, String)>)>,
     pub tables: Vec<(String, Vec<Vec<Value>>)>,
     pub left_sql: String,
     pub right_sql: String,
+    /// The result column names of each side (not part of the #93 witness shape).
+    pub left_columns: Vec<String>,
+    pub right_columns: Vec<String>,
     /// Result rows as JSON (the witness encoding), in a canonical order.
     pub left_bag: Vec<Vec<Json>>,
     pub right_bag: Vec<Vec<Json>>,
-    /// The evaluator's verdict on the two bags when the record was made.
-    pub differs: bool,
+    /// How the two results compare on this database: `None` when they are the same.
+    pub difference: Option<DifferenceKind>,
     /// Each premise with the state it has on this database.
     pub premises: Vec<(Premise, PremiseState)>,
     /// Free text: how the database was found (origin, shrinking).
     pub note: String,
 }
 
+fn json_key(r: &[Json]) -> String {
+    Json::Array(r.to_vec()).to_string()
+}
+
 /// Result rows as JSON rows in canonical (sorted) order.
 fn json_bag(rows: &[Vec<Value>]) -> Vec<Vec<Json>> {
-    let mut rows: Vec<Vec<Json>> = rows
-        .iter()
-        .map(|r| r.iter().map(Value::to_json).collect())
-        .collect();
-    rows.sort_by_key(|r| Json::Array(r.clone()).to_string());
+    sorted_bag(
+        rows.iter()
+            .map(|r| r.iter().map(Value::to_json).collect())
+            .collect(),
+    )
+}
+
+fn sorted_bag(mut rows: Vec<Vec<Json>>) -> Vec<Vec<Json>> {
+    rows.sort_by_key(|r| json_key(r));
     rows
 }
 
+fn claim_name(d: Option<DifferenceKind>) -> &'static str {
+    match d {
+        None => "no_difference_on_this_database",
+        Some(DifferenceKind::Rows) => "checked_difference",
+        Some(DifferenceKind::ColumnNames) => "shape_only_column_names",
+        Some(DifferenceKind::ValueTypes) => "shape_only_value_types",
+    }
+}
+
+fn claim_from_name(name: &str) -> Option<Option<DifferenceKind>> {
+    Some(match name {
+        "no_difference_on_this_database" => None,
+        "checked_difference" => Some(DifferenceKind::Rows),
+        "shape_only_column_names" => Some(DifferenceKind::ColumnNames),
+        "shape_only_value_types" => Some(DifferenceKind::ValueTypes),
+        _ => return None,
+    })
+}
+
+/// `CREATE TEMP TABLE` and `INSERT` statements (BigQuery scripting) for a schema and its rows.
+fn setup_script(
+    schema: &[(String, Vec<(String, String)>)],
+    tables: &[(String, Vec<Vec<Value>>)],
+) -> String {
+    let mut out = String::new();
+    for ((name, cols), (_, rows)) in schema.iter().zip(tables) {
+        let defs: Vec<String> = cols.iter().map(|(c, t)| format!("{c} {t}")).collect();
+        out.push_str(&format!(
+            "CREATE TEMP TABLE {name} ({});\n",
+            defs.join(", ")
+        ));
+        if !rows.is_empty() {
+            let values: Vec<String> = rows
+                .iter()
+                .map(|r| {
+                    format!(
+                        "({})",
+                        r.iter().map(Value::to_sql).collect::<Vec<_>>().join(", ")
+                    )
+                })
+                .collect();
+            out.push_str(&format!(
+                "INSERT INTO {name} VALUES {};\n",
+                values.join(", ")
+            ));
+        }
+    }
+    out
+}
+
 impl Replay {
-    /// Execute both queries and every premise on `db` and record the outcome. The record is a
-    /// difference exactly when [`Replay::is_difference`] says so.
+    /// Execute both queries and every premise on `db` and record the outcome. `db` must be a
+    /// database of `space`; both queries must run and their results must be comparable.
     pub fn capture(
         space: &Space,
         left: &str,
@@ -932,16 +1535,33 @@ impl Replay {
         db: &Database,
         premises: &[Premise],
         note: &str,
-    ) -> Result<Replay, EvalError> {
-        let l = evaluate_sql(left, db)?;
-        let r = evaluate_sql(right, db)?;
+    ) -> Result<Replay, String> {
+        space.validate_database(db)?;
+        let (l, r) = match run_pair(db, left, right) {
+            Pair::Ran(l, r) => (l, r),
+            Pair::Refused(m) => return Err(format!("unsupported by the evaluator: {m}")),
+            Pair::Failed { left: a, right: b } => {
+                return Err(format!(
+                    "a query failed at run time (left: {a:?}, right: {b:?})"
+                ))
+            }
+        };
+        let difference = classify(&l, &r)?;
         let mut states = Vec::new();
         for p in premises {
-            states.push((p.clone(), premise_state(db, p)?));
+            if states.iter().any(|(q, _): &(Premise, _)| q.id == p.id) {
+                return Err(format!("premise id {} is used twice", p.id));
+            }
+            states.push((
+                p.clone(),
+                premise_state(db, p).map_err(|e| format!("premise {}: {e}", p.id))?,
+            ));
         }
+        let mut order: Vec<&TableShape> = space.tables.iter().collect();
+        order.sort_by(|a, b| a.name.cmp(&b.name));
         let mut schema = Vec::new();
         let mut tables = Vec::new();
-        for t in &space.tables {
+        for t in order {
             schema.push((
                 t.name.clone(),
                 t.columns
@@ -949,29 +1569,28 @@ impl Replay {
                     .map(|c| (c.name.clone(), c.ty.bigquery_name().to_string()))
                     .collect(),
             ));
-            tables.push((
-                t.name.clone(),
-                db.tables
-                    .get(&t.name)
-                    .map(|x| x.rows.clone())
-                    .unwrap_or_default(),
-            ));
+            let mut rows = db.tables[&t.name].rows.clone();
+            rows.sort_by_key(|r| exact_row_key(r));
+            tables.push((t.name.clone(), rows));
         }
         Ok(Replay {
             schema,
             tables,
             left_sql: left.into(),
             right_sql: right.into(),
+            left_columns: l.columns.clone(),
+            right_columns: r.columns.clone(),
             left_bag: json_bag(&l.rows),
             right_bag: json_bag(&r.rows),
-            differs: !same_bag(&l, &r),
+            difference,
             premises: states,
             note: note.into(),
         })
     }
 
+    /// A checked difference of rows (not merely of column names or types).
     pub fn is_difference(&self) -> bool {
-        self.differs
+        self.difference == Some(DifferenceKind::Rows)
     }
 
     pub fn database(&self) -> Database {
@@ -990,30 +1609,7 @@ impl Replay {
 
     /// `CREATE TEMP TABLE` and `INSERT` statements (BigQuery scripting) that rebuild the database.
     pub fn setup_sql(&self) -> String {
-        let mut out = String::new();
-        for ((name, cols), (_, rows)) in self.schema.iter().zip(&self.tables) {
-            let defs: Vec<String> = cols.iter().map(|(c, t)| format!("{c} {t}")).collect();
-            out.push_str(&format!(
-                "CREATE TEMP TABLE {name} ({});\n",
-                defs.join(", ")
-            ));
-            if !rows.is_empty() {
-                let values: Vec<String> = rows
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "({})",
-                            r.iter().map(Value::to_sql).collect::<Vec<_>>().join(", ")
-                        )
-                    })
-                    .collect();
-                out.push_str(&format!(
-                    "INSERT INTO {name} VALUES {};\n",
-                    values.join(", ")
-                ));
-            }
-        }
-        out
+        setup_script(&self.schema, &self.tables)
     }
 
     /// Exactly the witness shape of the #93 fixtures: `tables` maps a table to an array of row
@@ -1040,8 +1636,10 @@ impl Replay {
         })
     }
 
-    /// The witness plus everything needed to replay it: schema, both queries, `setup_sql` and the
-    /// state of each premise. The `witness` member is [`Replay::to_witness_json`].
+    /// The witness plus everything needed to replay it: schema, both queries and their column names,
+    /// `setup_sql` and the state of each premise. The `witness` member is
+    /// [`Replay::to_witness_json`]; `claim` says what the record shows (a row difference, a
+    /// shape-only difference or no difference).
     pub fn to_replay_json(&self) -> Json {
         let schema: Map<String, Json> = self
             .schema
@@ -1071,10 +1669,12 @@ impl Replay {
             .collect();
         json!({
             "format": REPLAY_FORMAT,
-            "claim": if self.is_difference() { "checked_difference" } else { "no_difference_on_this_database" },
+            "claim": claim_name(self.difference),
             "note": self.note,
             "left_sql": self.left_sql,
             "right_sql": self.right_sql,
+            "left_columns": self.left_columns,
+            "right_columns": self.right_columns,
             "schema": schema,
             "setup_sql": self.setup_sql(),
             "premises": premises,
@@ -1082,99 +1682,243 @@ impl Replay {
         })
     }
 
+    /// Parse a stored record strictly: the format and every key must be exactly the expected ones,
+    /// the schema and rows must agree with each other, the witness tables must be the schema's
+    /// tables, and `setup_sql` must be the setup of that schema and those rows. Anything else is an
+    /// `Err`, never a panic. Row and bag order do not matter.
     pub fn from_replay_json(doc: &Json) -> Result<Replay, String> {
-        if doc["format"] != REPLAY_FORMAT {
-            return Err(format!("unknown replay format {}", doc["format"]));
+        let top = expect_object(
+            doc,
+            "replay",
+            &[
+                "format",
+                "claim",
+                "note",
+                "left_sql",
+                "right_sql",
+                "left_columns",
+                "right_columns",
+                "schema",
+                "setup_sql",
+                "premises",
+                "witness",
+            ],
+        )?;
+        if top["format"] != REPLAY_FORMAT {
+            return Err("unknown replay format".into());
         }
-        let schema_obj = doc["schema"].as_object().ok_or("schema")?;
-        let witness = &doc["witness"];
+        let text = |key: &str| -> Result<String, String> {
+            top[key]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("{key} must be a string"))
+        };
+        let names = |key: &str| -> Result<Vec<String>, String> {
+            top[key]
+                .as_array()
+                .ok_or_else(|| format!("{key} must be an array"))?
+                .iter()
+                .map(|n| {
+                    n.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| format!("{key} must hold strings"))
+                })
+                .collect()
+        };
+        let difference = claim_from_name(&text("claim")?).ok_or("unknown claim")?;
+
+        let schema_obj = top["schema"]
+            .as_object()
+            .ok_or("schema must be an object")?;
+        let witness = expect_object(
+            &top["witness"],
+            "witness",
+            &["tables", "left_bag", "right_bag"],
+        )?;
+        let witness_tables = witness["tables"]
+            .as_object()
+            .ok_or("witness tables must be an object")?;
+        let mut witness_names: Vec<&String> = witness_tables.keys().collect();
+        let mut schema_names: Vec<&String> = schema_obj.keys().collect();
+        witness_names.sort();
+        schema_names.sort();
+        if witness_names != schema_names {
+            return Err("the witness tables are not the schema tables".into());
+        }
         let mut schema = Vec::new();
         let mut tables = Vec::new();
         for (name, cols) in schema_obj {
             let cols: Vec<(String, String)> = cols
                 .as_array()
-                .ok_or("schema columns")?
+                .ok_or("schema columns must be an array")?
                 .iter()
                 .map(|c| {
+                    let o = expect_object(c, "schema column", &["name", "type"])?;
                     Ok((
-                        c["name"].as_str().ok_or("column name")?.to_string(),
-                        c["type"].as_str().ok_or("column type")?.to_string(),
+                        o["name"].as_str().ok_or("column name")?.to_string(),
+                        o["type"].as_str().ok_or("column type")?.to_string(),
                     ))
                 })
-                .collect::<Result<_, &str>>()?;
-            let objs = witness["tables"][name].as_array().ok_or("witness table")?;
+                .collect::<Result<_, String>>()?;
+            let objs = witness_tables[name]
+                .as_array()
+                .ok_or("witness table must be an array")?;
             let mut rows = Vec::new();
             for o in objs {
+                let keys: Vec<&str> = cols.iter().map(|(c, _)| c.as_str()).collect();
+                let o = expect_object(o, "witness row", &keys)?;
                 rows.push(
                     cols.iter()
                         .map(|(c, ty)| value_from_json(ty, &o[c.as_str()]))
                         .collect::<Result<Vec<_>, _>>()?,
                 );
             }
+            rows.sort_by_key(|r| exact_row_key(r));
             tables.push((name.clone(), rows));
             schema.push((name.clone(), cols));
         }
+        // canonical order: by table name (the JSON map's own order is not part of the record)
+        let mut both: Vec<_> = schema.into_iter().zip(tables).collect();
+        both.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
+        let (schema, tables): (Vec<_>, Vec<_>) = both.into_iter().unzip();
+
         let bag = |key: &str| -> Result<Vec<Vec<Json>>, String> {
-            witness[key]
-                .as_array()
-                .ok_or(format!("witness {key}"))?
-                .iter()
-                .map(|r| r.as_array().cloned().ok_or(format!("{key} row")))
-                .collect()
+            Ok(sorted_bag(
+                witness[key]
+                    .as_array()
+                    .ok_or_else(|| format!("witness {key} must be an array"))?
+                    .iter()
+                    .map(|r| {
+                        r.as_array()
+                            .cloned()
+                            .ok_or_else(|| format!("witness {key} rows must be arrays"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            ))
         };
         let mut premises = Vec::new();
-        for p in doc["premises"].as_array().ok_or("premises")? {
-            let state = match p["state"].as_str() {
+        for p in top["premises"]
+            .as_array()
+            .ok_or("premises must be an array")?
+        {
+            let o = expect_object(
+                p,
+                "premise",
+                &["id", "description", "violation_sql", "state"],
+            )?;
+            let state = match o["state"].as_str() {
                 Some("holds") => PremiseState::Holds,
                 Some("violated") => PremiseState::Violated,
-                other => return Err(format!("premise state {other:?}")),
+                _ => return Err("premise state must be \"holds\" or \"violated\"".into()),
             };
             premises.push((
                 Premise::new(
-                    p["id"].as_str().ok_or("premise id")?,
-                    p["description"].as_str().ok_or("premise description")?,
-                    p["violation_sql"].as_str().ok_or("premise sql")?,
+                    o["id"].as_str().ok_or("premise id")?,
+                    o["description"].as_str().ok_or("premise description")?,
+                    o["violation_sql"].as_str().ok_or("premise sql")?,
                 ),
                 state,
             ));
         }
-        Ok(Replay {
+        let replay = Replay {
             schema,
             tables,
-            left_sql: doc["left_sql"].as_str().ok_or("left_sql")?.into(),
-            right_sql: doc["right_sql"].as_str().ok_or("right_sql")?.into(),
+            left_sql: text("left_sql")?,
+            right_sql: text("right_sql")?,
+            left_columns: names("left_columns")?,
+            right_columns: names("right_columns")?,
             left_bag: bag("left_bag")?,
             right_bag: bag("right_bag")?,
-            differs: match doc["claim"].as_str() {
-                Some("checked_difference") => true,
-                Some("no_difference_on_this_database") => false,
-                other => return Err(format!("claim {other:?}")),
-            },
+            difference,
             premises,
-            note: doc["note"].as_str().unwrap_or_default().into(),
-        })
+            note: text("note")?,
+        };
+        replay.check_structure()?;
+        if text("setup_sql")? != replay.setup_sql() {
+            return Err("setup_sql is not the setup of the schema and witness tables".into());
+        }
+        Ok(replay)
     }
 
-    /// Re-execute the record: both queries must return the recorded bags and every premise must
-    /// have the recorded state. A stale or hand-edited fixture fails here.
-    pub fn verify(&self) -> Result<(), String> {
-        let db = self.database();
-        let mut results = Vec::new();
-        for (side, sql, expected) in [
-            ("left", &self.left_sql, &self.left_bag),
-            ("right", &self.right_sql, &self.right_bag),
+    /// The record is internally consistent: identifiers safe for SQL, canonical types, rows as wide
+    /// as their table with values of the column type, bag rows as wide as their result.
+    fn check_structure(&self) -> Result<(), String> {
+        if self.schema.len() != self.tables.len() || self.schema.is_empty() {
+            return Err("the schema and the tables do not match".into());
+        }
+        let mut seen = BTreeSet::new();
+        for ((name, cols), (tname, rows)) in self.schema.iter().zip(&self.tables) {
+            if name != tname || !is_identifier(name) || !seen.insert(name.clone()) {
+                return Err(format!("bad or repeated table name {name}"));
+            }
+            if cols.is_empty() {
+                return Err(format!("table {name} has no columns"));
+            }
+            let mut types = Vec::new();
+            let mut col_names = BTreeSet::new();
+            for (c, ty) in cols {
+                let parsed = ColType::from_bigquery(ty).filter(|t| t.bigquery_name() == ty);
+                match parsed {
+                    Some(t) if is_identifier(c) && col_names.insert(c.clone()) => types.push(t),
+                    _ => return Err(format!("table {name} has a bad column {c} or type {ty}")),
+                }
+            }
+            for row in rows {
+                if row.len() != types.len()
+                    || row.iter().zip(&types).any(|(v, t)| !value_has_type(v, *t))
+                {
+                    return Err(format!(
+                        "table {name} holds a row that does not fit its schema"
+                    ));
+                }
+            }
+        }
+        let mut ids = BTreeSet::new();
+        if !self.premises.iter().all(|(p, _)| ids.insert(p.id.clone())) {
+            return Err("a premise id is used twice".into());
+        }
+        for (side, bag, cols) in [
+            ("left", &self.left_bag, &self.left_columns),
+            ("right", &self.right_bag, &self.right_columns),
         ] {
-            let got = evaluate_sql(sql, &db).map_err(|e| format!("{side}: {e}"))?;
-            if json_bag(&got.rows) != *expected {
+            if bag.iter().any(|r| r.len() != cols.len()) {
+                return Err(format!(
+                    "a {side} bag row is not as wide as the {side} columns"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-execute the record: both queries must return the recorded bags (in any order, with their
+    /// multiplicities) and column names, the results must compare as the claim says and every
+    /// premise must have the recorded state. A stale or hand-edited record fails here.
+    pub fn verify(&self) -> Result<(), String> {
+        self.check_structure()?;
+        let db = self.database();
+        let (l, r) = match run_pair(&db, &self.left_sql, &self.right_sql) {
+            Pair::Ran(l, r) => (l, r),
+            Pair::Refused(m) => return Err(format!("unsupported by the evaluator: {m}")),
+            Pair::Failed { left, right } => {
+                return Err(format!(
+                    "a query failed at run time (left: {left:?}, right: {right:?})"
+                ))
+            }
+        };
+        for (side, got, expected, columns) in [
+            ("left", &l, &self.left_bag, &self.left_columns),
+            ("right", &r, &self.right_bag, &self.right_columns),
+        ] {
+            if got.columns != *columns {
+                return Err(format!("the {side} columns changed: now {:?}", got.columns));
+            }
+            if json_bag(&got.rows) != sorted_bag(expected.clone()) {
                 return Err(format!("the {side} bag changed: now {:?}", got.rows));
             }
-            results.push(got);
         }
-        if same_bag(&results[0], &results[1]) == self.differs {
-            return Err(format!(
-                "the claim changed: differs is now {}",
-                !self.differs
-            ));
+        let now = classify(&l, &r)?;
+        if now != self.difference {
+            return Err(format!("the claim changed: it is now {}", claim_name(now)));
         }
         for (p, expected) in &self.premises {
             let got = premise_state(&db, p).map_err(|e| format!("premise {}: {e}", p.id))?;
@@ -1190,16 +1934,40 @@ fn bag_json(rows: &[Vec<Json>]) -> Json {
     Json::Array(rows.iter().map(|r| Json::Array(r.clone())).collect())
 }
 
+/// `v` as an object whose keys are exactly `keys`: unknown and missing keys are errors.
+fn expect_object<'a>(
+    v: &'a Json,
+    what: &str,
+    keys: &[&str],
+) -> Result<&'a Map<String, Json>, String> {
+    let o = v
+        .as_object()
+        .ok_or_else(|| format!("{what} must be an object"))?;
+    if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+        return Err(format!("{what} has an unknown key {k:?}"));
+    }
+    if let Some(k) = keys.iter().find(|k| !o.contains_key(**k)) {
+        return Err(format!("{what} is missing the key {k:?}"));
+    }
+    Ok(o)
+}
+
 /// A value read from a typed table column.
 fn value_from_json(ty: &str, v: &Json) -> Result<Value, String> {
     if v.is_null() {
         return Ok(Value::Null);
     }
-    let bad = || format!("{v} is not a {ty}");
+    let bad = || format!("a cell is not a {ty}");
     Ok(
         match ColType::from_bigquery(ty).ok_or_else(|| format!("type {ty}"))? {
             ColType::Int => Value::Int(v.as_i64().ok_or_else(bad)?),
-            ColType::Float => Value::Float(v.as_f64().ok_or_else(bad)?),
+            ColType::Float => match v.as_str() {
+                Some("NaN") => Value::Float(f64::NAN),
+                Some("inf") => Value::Float(f64::INFINITY),
+                Some("-inf") => Value::Float(f64::NEG_INFINITY),
+                Some(_) => return Err(bad()),
+                None => Value::Float(v.as_f64().ok_or_else(bad)?),
+            },
             ColType::Numeric => {
                 Value::Numeric(v.as_str().ok_or_else(bad)?.parse().map_err(|_| bad())?)
             }
