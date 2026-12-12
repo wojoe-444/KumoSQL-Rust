@@ -51,6 +51,20 @@ fn plain_select(q: &Query) -> Option<&Select> {
     (s.select_as.is_none() && s.qualify.is_none() && s.window.is_empty()).then_some(&**s)
 }
 
+/// A `GROUP BY` that is not a plain list of grouping expressions (`ROLLUP`, `CUBE`, `GROUPING SETS`,
+/// `()`, `ALL`): it can add grand-total rows with NULL keys that no input row produces, or a row
+/// from an empty input, so a derived table with one is not read as a match test.
+fn has_special_grouping(q: &Query) -> bool {
+    let SetExpr::Select(s) = &q.body else {
+        return false;
+    };
+    match &s.group_by {
+        None => false,
+        Some(GroupBy::Items(items)) => !items.iter().all(|i| matches!(i, GroupByItem::Expr(_))),
+        Some(GroupBy::All) => true,
+    }
+}
+
 fn column_expr<'a>(s: &'a Select, name: &str) -> Option<&'a Expr> {
     s.projection.iter().find_map(|item| match item {
         SelectItem::Expr {
@@ -110,8 +124,13 @@ fn existence_only(q: &Query) -> Query {
                 }
                 _ => false,
             });
-        let grouped = matches!(&s.group_by, Some(GroupBy::Items(items)) if !items.is_empty());
-        if aggregate_free && (grouped || s.distinct) {
+        // Only a plain list of grouping expressions can go. ROLLUP, CUBE, GROUPING SETS and `()`
+        // add grand-total rows (NULL keys) that no input row produces, and `()` makes a row out
+        // of an empty input, so dropping them would change which rows the derived table has.
+        let grouped = matches!(&s.group_by, Some(GroupBy::Items(items))
+            if !items.is_empty() && items.iter().all(|i| matches!(i, GroupByItem::Expr(_))));
+        let other_grouping = s.group_by.is_some() && !grouped;
+        if aggregate_free && !other_grouping && (grouped || s.distinct) {
             if let SetExpr::Select(o) = &mut out.body {
                 o.group_by = None;
                 o.distinct = false;
@@ -198,7 +217,7 @@ impl Canon<'_> {
         else {
             return None;
         };
-        if j.natural {
+        if j.natural || has_special_grouping(subquery) {
             return None;
         }
         let d = alias.value.clone();
