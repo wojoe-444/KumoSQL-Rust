@@ -6,7 +6,7 @@ use crate::error::{Result, SqlError};
 use crate::sqlx::{
     content_sentinel, looks_like_sqlx, mask_sqlx, outside_sql_comments, split_sqlx_sections,
 };
-use crate::token::{Span, Token};
+use crate::token::{Punct, Span, Token};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -54,6 +54,15 @@ fn original_offset(edits: &[Edit], offset: usize) -> usize {
 pub(super) fn tokens(sql: &str, lex: fn(&str) -> Result<Vec<Token>>) -> Result<Vec<Token>> {
     if !sql.contains('{') || !looks_like_sqlx(sql) {
         return lex(sql);
+    }
+
+    // Lineage can deliberately quote an unresolved expression as a single name.
+    // If every brace is in a quoted token or comment, this is already plain SQL.
+    // An active interpolation either fails lexing at '$' or exposes a '{' token.
+    if let Ok(tokens) = lex(sql) {
+        if !tokens.iter().any(|token| token.is_punct(Punct::LBrace)) {
+            return Ok(tokens);
+        }
     }
 
     // Preserve byte positions and separation even when blocks contain non-ASCII JS.

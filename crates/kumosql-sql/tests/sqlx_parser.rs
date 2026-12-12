@@ -107,6 +107,30 @@ fn multi_statement_and_errors_keep_offsets_after_masks() {
 }
 
 #[test]
+fn quoted_lineage_symbols_are_not_masked_a_second_time() {
+    let sql = r#"SELECT `${threshold}`, '${unfinished' FROM `${ref("orders")}` -- ${ignored}"#;
+    let plain = parse_query_plain(sql).unwrap();
+    assert_eq!(parse_query(sql).unwrap(), plain);
+    assert_eq!(parse_query_with_spans(sql).unwrap().value, plain);
+    assert_eq!(
+        parse_script(sql).unwrap().statements,
+        [Statement::Query(Box::new(plain))]
+    );
+    assert!(parse_query_strict(sql).is_err());
+
+    // A real SQLX model still interpolates inside quoted names and literals.
+    for model in [
+        "config {}\nSELECT '${unit}' FROM `events_${suffix}`",
+        "SELECT '${unit}', ${amount} FROM `events_${suffix}`",
+    ] {
+        let printed = query_to_sql(&parse_query(model).unwrap());
+        for marker in ["${unit}", "${suffix}"] {
+            assert!(printed.contains(&content_sentinel(marker)), "{printed}");
+        }
+    }
+}
+
+#[test]
 fn plain_query_round_trips_literal_templates_without_authorizing_execution() {
     let sql = "SELECT '${name}' AS label, '${unfinished' AS text";
     let query = parse_query_plain(sql).unwrap();

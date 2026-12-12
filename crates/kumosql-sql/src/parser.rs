@@ -49,7 +49,9 @@ pub fn parse_statements(sql: &str) -> Result<Vec<Statement>> {
 /// Parse `sql` keeping its tokens, their roles and each statement's span.
 ///
 /// Dataform blocks are skipped and interpolations become opaque, content-derived identifiers
-/// in the AST. No JavaScript runs. Spans always index the input, including any SQLX blocks.
+/// in the AST. Markers confined to SQL quotes or comments are plain SQL unless a
+/// Dataform block or unquoted interpolation is present. No JavaScript runs.
+/// Spans always index the input, including any SQLX blocks.
 /// Printed analysis trees can contain placeholders. Use [`parse_statements_strict`] on
 /// compiled SQL before execution.
 pub fn parse_script(sql: &str) -> Result<ParsedScript> {
