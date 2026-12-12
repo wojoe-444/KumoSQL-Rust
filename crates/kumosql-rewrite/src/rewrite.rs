@@ -392,36 +392,12 @@ struct ProofNotes {
 fn verify_sql(
     before: &str,
     after: &str,
-    dynamic: &[String],
     options: &ProveOptions,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     if layout_only_change(before, after) {
-        if before != after
-            && dynamic
-                .iter()
-                .any(|s| before.contains(s) || after.contains(s))
-        {
-            // layout in the template is not layout in the compiled SQL: an expansion can end in
-            // a line comment, so moving a newline next to it changes what the comment swallows
-            return Err(vec![
-                "the layout changed in a statement holding a Dataform expression other than ref() or self(), \
-                 whose expansion can be a comment; compile the SQLX to prove a change to this statement"
-                    .to_string(),
-            ]);
-        }
         notes.methods.push("layout".to_string());
         return Ok(());
-    }
-    if dynamic
-        .iter()
-        .any(|s| before.matches(s.as_str()).count() != after.matches(s.as_str()).count())
-    {
-        return Err(vec![
-            "a Dataform expression other than ref() or self() was dropped, added or repeated; \
-             compile the SQLX to prove a change to this statement"
-                .to_string(),
-        ]);
     }
     match (
         created_function_calls(before),
@@ -472,19 +448,6 @@ fn verify_sql(
         }
         let old_sql = kumosql_sql::printer::query_to_sql(&old_query);
         let new_sql = kumosql_sql::printer::query_to_sql(&new_query);
-        if !dynamic.is_empty()
-            && dynamic
-                .iter()
-                .any(|s| old_sql.contains(s.as_str()) || new_sql.contains(s.as_str()))
-        {
-            // a masked expression reads as one name, but it can expand to several operators,
-            // a clause or nothing, and can name a CTE the masked text never mentions
-            problems.push(format!(
-                "statement {index}: it holds a Dataform expression other than ref() or self(), \
-                 which can expand to any SQL; compile the SQLX to prove a change to this statement"
-            ));
-            continue;
-        }
         if let Some(t) = unknown_type(&old_query).or_else(|| unknown_type(&new_query)) {
             problems.push(format!(
                 "statement {index}: the query would not run on BigQuery: unknown type {t}"
@@ -565,14 +528,20 @@ fn verify_sqlx(
             kumosql_sql::sqlx::dynamic_sentinels(&old.text),
             kumosql_sql::sqlx::dynamic_sentinels(&new.text),
         );
-        let (Ok(l), Ok(r), Ok(mut dl), Ok(dr)) = masked else {
+        let (Ok(l), Ok(r), Ok(dl), Ok(dr)) = masked else {
             problems.push("SQLX interpolations could not be masked".to_string());
             continue;
         };
-        dl.extend(dr);
-        dl.sort();
-        dl.dedup();
-        if let Err(p) = verify_sql(&l, &r, &dl, options, notes) {
+        // Masking can turn different programs into equal trees. An expansion
+        // ending in a line comment makes even a single newline significant.
+        // Guard changed sections before either layout or AST comparisons.
+        if !dl.is_empty() || !dr.is_empty() {
+            problems.push(
+                "a dynamic Dataform expression can change how surrounding SQL is parsed".into(),
+            );
+            continue;
+        }
+        if let Err(p) = verify_sql(&l, &r, options, notes) {
             problems.extend(p);
         }
     }
@@ -705,7 +674,7 @@ fn verify_inner(
         {
             verify_sqlx(before, after, options, &mut notes)
         } else {
-            verify_sql(before, after, &[], options, &mut notes)
+            verify_sql(before, after, options, &mut notes)
         };
         if let Err(p) = outcome {
             problems.extend(p);
