@@ -26,8 +26,90 @@
 //!
 //! Authorization is an in-memory value built by the calling program. No manifest can grant
 //! itself trust, and nothing here reads a file, a clock or the network.
+//!
+//! # What an authorization binds to
+//!
+//! * [`Target::Label`] binds to a **name**. Edit the fact behind the label and the grant follows
+//!   the name to the new fact; reorder or insert observations and the position
+//!   (`observations[2]`) names a different run. Both drift silently across a reload.
+//! * [`Target::Fact`] binds to the fact's **id**: the grant ends when the fact is edited, and it
+//!   covers every contract that states that fact, including a duplicate added later under
+//!   another label. Prefer it.
+//! * [`Target::All`] covers every contract of the set, **including ones added after the
+//!   authorization**. Use it only for a set your own program produced and will not extend.
+//! * An authorization lives on the in-memory [`ContractSet`](crate::ContractSet). `to_json`
+//!   then `from_json` yields a set with **no** authorization; the caller authorizes the reloaded
+//!   set again, and a claim the new text no longer matches stays a claim.
+//!
+//! Authorizing a claim says the caller vouches for it. Whether a proof then *relied* on it is a
+//! separate question that depends on the policy and the context, answered per claim by
+//! [`ProverBridge::claim_effects`](crate::ProverBridge::claim_effects).
 
 use kumosql_facts::{FactId, Timestamp};
+
+/// Longest part of a label or id quoted in a note, in characters.
+const MAX_QUOTED: usize = 60;
+
+/// `text` as one double-quoted token that cannot break out of the sentence it appears in or of
+/// the Markdown around it: quotes, backslashes, backticks and angle brackets are escaped, and
+/// control, line-separating and invisible formatting characters (bidirectional controls, zero
+/// width characters) are written as `\u{..}`. Long text is cut.
+pub(crate) fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for (n, c) in text.chars().enumerate() {
+        if n >= MAX_QUOTED {
+            out.push('…');
+            break;
+        }
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '`' | '<' | '>' => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
+            c if c.is_control() || (c.is_whitespace() && c != ' ') || invisible(c) => {
+                out.push_str(&format!("\\u{{{:04x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+    )
+}
+
+/// Which claims an evidence rebuild keeps. Attribution re-judges a fact with one claim removed
+/// or with only that claim; everything else (failures, origin, expiry) is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaimMask<'a> {
+    /// Every authorized claim.
+    All,
+    /// Every authorized claim except this one of the contract with this label.
+    Without(&'a str, ClaimKind),
+    /// No authorized claim but this one of the contract with this label.
+    Only(&'a str, ClaimKind),
+}
+
+impl ClaimMask<'_> {
+    pub(crate) fn keeps(&self, label: &str, claim: ClaimKind) -> bool {
+        match *self {
+            ClaimMask::All => true,
+            ClaimMask::Without(l, c) => !(l == label && c == claim),
+            ClaimMask::Only(l, c) => l == label && c == claim,
+        }
+    }
+}
 
 /// Which contracts an authorization names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,8 +238,11 @@ pub enum ClaimKind {
     Enforcement,
     /// The `index`-th observation of the contract, a `passed` one.
     PassingObservation {
-        /// Position in the contract's observation list.
+        /// Position in the contract's observation list. Positions shift when a manifest is
+        /// edited; `observed_at` and the fact id say which run it was.
         index: usize,
+        /// When the run says it happened.
+        observed_at: Timestamp,
     },
 }
 
@@ -186,7 +271,9 @@ impl ClaimOutcome {
 
     fn text(self) -> &'static str {
         match self {
-            ClaimOutcome::Authorized => "accepted: the caller authorized it",
+            ClaimOutcome::Authorized => {
+                "accepted as evidence: the caller authorized it (KumoSQL did not check it)"
+            }
             ClaimOutcome::NotAuthorized => {
                 "ignored: the manifest's own statement is not evidence, and the caller did not authorize it"
             }
@@ -217,14 +304,25 @@ pub struct ClaimNote {
 }
 
 impl ClaimNote {
-    /// One line, structure and labels only.
-    pub fn summary(&self) -> String {
+    /// What the manifest claimed, with the contract's label quoted and the fact identified by its
+    /// id. Labels come from the manifest: they are escaped, never trusted as sentence text.
+    pub fn subject(&self) -> String {
         let what = match self.claim {
             ClaimKind::Enforcement => "claimed warehouse enforcement".to_owned(),
-            ClaimKind::PassingObservation { index } => {
-                format!("claimed passing check (observations[{index}])")
-            }
+            ClaimKind::PassingObservation { index, observed_at } => format!(
+                "claimed passing check (observations[{index}], dated {})",
+                observed_at.0
+            ),
         };
-        format!("contract `{}`: {what} {}", self.label, self.outcome.text())
+        format!(
+            "contract {} (fact {}): {what}",
+            quoted(&self.label),
+            quoted(self.fact.as_str())
+        )
+    }
+
+    /// One line: [`subject`](Self::subject) and what became of the claim.
+    pub fn summary(&self) -> String {
+        format!("{} {}", self.subject(), self.outcome.text())
     }
 }

@@ -200,7 +200,10 @@ fn a_claimed_pass_does_not_verify_until_authorized() {
     assert_eq!(set.claims()[0].outcome, ClaimOutcome::NotAuthorized);
     assert_eq!(
         set.claims()[0].claim,
-        ClaimKind::PassingObservation { index: 0 }
+        ClaimKind::PassingObservation {
+            index: 0,
+            observed_at: at(NOW - 60)
+        }
     );
     // the claim is still readable as written
     assert_eq!(set.contracts()[0].observations.len(), 1);

@@ -824,10 +824,16 @@ fn a_contract_the_caller_enforces_still_proves_what_a_legacy_grain_cannot_under_
     );
     assert!(!rests.contains("enforced by BigQuery"), "{rests}");
     let assumed = listed(&body, "contract_assumptions");
+    // the assumption names the claim relied on (the caller's statement that the warehouse
+    // enforces the key), attributes it to the caller's authorization, and says KumoSQL did not
+    // check it
     assert!(
-        assumed.contains("authorized by the caller; not checked by KumoSQL"),
+        assumed.contains("the caller's statement that the warehouse enforces it")
+            && assumed.contains("authorized by the caller")
+            && assumed.contains("not checked by KumoSQL"),
         "{assumed}"
     );
+    assert!(!assumed.to_lowercase().contains("bigquery"), "{assumed}");
 }
 
 #[test]

@@ -52,13 +52,19 @@
 //! A manifest's own statements of warehouse enforcement and passing checks are claims, not
 //! evidence (see [`crate::authorization`]). [`ProverBridge::from_contracts`] admits only what
 //! the set's [`Authorization`](crate::Authorization) let through, and [`ProverBridge::notes`]
-//! lists every claim that was ignored and every authorized claim the proof relies on.
+//! lists every claim that was ignored, every authorized claim that did nothing here, and the
+//! claims a proof rests on. A claim is named as relied on only when the fact's support gets
+//! worse without it ([`ProverBridge::claim_effects`]); alternates are not singled out and an
+//! uncertain attribution claims nothing. In a manifest, [`Support::Enforced`] and
+//! [`Support::Verified`] mean "the caller authorized a claim", not that KumoSQL or the
+//! warehouse established it.
 //!
 //! No clock, file or network is touched.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::authorization::ClaimNote;
+use crate::attribution::{self, ClaimEffect, ClaimRole};
+use crate::authorization::{quoted, ClaimKind, ClaimNote};
 use crate::manifest::ContractSet;
 use kumosql_facts::{
     admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
@@ -115,9 +121,11 @@ pub enum ProverFact {
 /// How an admitted fact earned its place, best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Support {
-    /// The warehouse enforces it.
+    /// An enforcement record admitted it. For a loaded manifest that record is a claim the
+    /// caller authorized ([`ProverBridge::rests_on_caller_claim`]), not something checked here.
     Enforced,
-    /// A passing, fresh, applicable check of exactly this fact.
+    /// A passing, fresh, applicable check of exactly this fact, recorded as evidence. For a
+    /// loaded manifest it is a claim the caller authorized.
     Verified,
     /// A live declaration or assertion only.
     Contract,
@@ -274,14 +282,18 @@ pub struct ProverBridge {
     carried: Vec<CarriedFact>,
     excluded: Vec<ExcludedFact>,
     claims: Vec<ClaimNote>,
+    effects: Vec<ClaimEffect>,
 }
 
 impl ProverBridge {
     /// Admits a [`ContractSet`] under `policy` and sorts every fact, keeping what the manifest
     /// claimed about itself next to the verdict: [`notes`](Self::notes) lists every claim of
     /// enforcement or success that was ignored (not authorized, no stated check, unknown
-    /// population, future date) and every one the caller authorized and the proof now relies on.
-    /// This is the constructor to use for a loaded manifest.
+    /// population, future date), every authorized claim that did nothing here (stale, over no
+    /// rows, for another snapshot, ignored by the policy) and the claims the proof rests on.
+    /// A claim is named as relied on only when the fact's support gets worse without it; see
+    /// [`claim_effects`](Self::claim_effects). This is the constructor to use for a loaded
+    /// manifest.
     pub fn from_contracts(
         contracts: &ContractSet,
         policy: SelectionPolicy,
@@ -289,7 +301,39 @@ impl ProverBridge {
     ) -> Self {
         let mut bridge = Self::build(contracts.graph(), contracts.evidence(), policy, ctx);
         bridge.claims = contracts.claims().to_vec();
+        let mut actual: BTreeMap<FactId, Option<Support>> = BTreeMap::new();
+        for c in &bridge.converted {
+            actual.insert(c.fact.clone(), Some(c.support));
+        }
+        for c in &bridge.carried {
+            actual.insert(c.id.clone(), Some(c.support));
+        }
+        for e in &bridge.excluded {
+            actual.insert(e.fact.clone(), None);
+        }
+        bridge.effects = attribution::effects(contracts, policy, ctx, &actual);
         bridge
+    }
+
+    /// What every claim the caller authorized did for its fact under this policy and context:
+    /// relied on, one of several equivalent sources, superseded, or of no use (and why). Empty
+    /// for a bridge not made by [`from_contracts`](Self::from_contracts).
+    ///
+    /// A fact whose [`Support`] is `Enforced` or `Verified` rests, in a manifest, on the
+    /// caller's word, and these effects say on which claims. A claim is named
+    /// [`Relied`](crate::ClaimRole::Relied) only when the fact's support gets worse without it;
+    /// when attribution is uncertain no reliance is claimed.
+    pub fn claim_effects(&self) -> &[ClaimEffect] {
+        &self.effects
+    }
+
+    /// True when `fact`'s admitted support rests on a claim the caller authorized (alone or
+    /// together with others), and not on anything KumoSQL or the warehouse established. A
+    /// consumer must not present such a fact as "enforced by the warehouse" or "verified".
+    pub fn rests_on_caller_claim(&self, fact: &FactId) -> bool {
+        self.effects
+            .iter()
+            .any(|e| e.claim.fact == *fact && e.role.supports())
     }
 
     /// Admits `graph` under `policy` and sorts every fact. Pure and deterministic.
@@ -356,6 +400,7 @@ impl ProverBridge {
             carried,
             excluded,
             claims: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -491,22 +536,30 @@ impl ProverBridge {
                 notes.assumptions.push(line);
             }
         }
-        // Claims the caller authorized are evidence now, but the proof still rests on the
-        // caller's word for them; say so for every fact the proof used.
-        for claim in self
-            .claims
-            .iter()
-            .filter(|c| c.outcome.accepted() && used.contains(&c.fact))
-        {
-            notes.assumptions.push(format!(
-                "{} (authorized by the caller; not checked by KumoSQL)",
-                claim.summary()
-            ));
+        // A fact admitted as enforced or verified from a manifest rests on the caller's word.
+        // Name the claims it relies on; when no single claim is necessary say that, and when
+        // attribution is uncertain claim nothing specific. A claim that merely sits next to a
+        // used fact is not "relied on".
+        for fact in self.converted.iter().filter(|c| used.contains(&c.fact)) {
+            self.claim_lines(&fact.fact, fact.support, &mut notes.assumptions);
         }
-        // Claims that were not evidence: explain, so a manifest that says "enforced" or
-        // "verified" is never silently read as less (or more) than it is.
+        // Claims that were not evidence, or were authorized and did nothing: explain, so a
+        // manifest that says "enforced" or "verified" is never silently read as less (or more)
+        // than it is.
         for claim in self.claims.iter().filter(|c| !c.outcome.accepted()) {
             notes.exclusions.push(claim.summary());
+        }
+        for e in &self.effects {
+            let unused = match e.role {
+                ClaimRole::NotApplicable | ClaimRole::Superseded => true,
+                ClaimRole::Unattributed => !used.contains(&e.claim.fact),
+                ClaimRole::Relied | ClaimRole::Shared => false,
+            };
+            if unused {
+                notes
+                    .exclusions
+                    .push(format!("authorized by the caller, {}", e.summary()));
+            }
         }
         for e in &self.excluded {
             notes
@@ -525,6 +578,51 @@ impl ProverBridge {
                 .push(format!("{} was not applied: {}", u.description, u.reason));
         }
         notes
+    }
+
+    /// The assumption lines for a used fact admitted as enforced or verified: which authorized
+    /// claims it rests on. Specific only when a claim is necessary.
+    fn claim_lines(&self, fact: &FactId, support: Support, out: &mut Vec<String>) {
+        let basis = match support {
+            Support::Enforced => "enforced",
+            Support::Verified => "verified",
+            Support::Contract | Support::Derived => return,
+        };
+        let mine = || self.effects.iter().filter(|e| e.claim.fact == *fact);
+        let relied: Vec<&ClaimEffect> = mine().filter(|e| e.role == ClaimRole::Relied).collect();
+        if !relied.is_empty() {
+            for e in relied {
+                let word = match e.claim.claim {
+                    ClaimKind::Enforcement => {
+                        "the caller's statement that the warehouse enforces it"
+                    }
+                    ClaimKind::PassingObservation { .. } => "the claim that this check passed",
+                };
+                out.push(format!(
+                    "{} is relied on: {word}, authorized by the caller and not checked by KumoSQL",
+                    e.claim.subject()
+                ));
+            }
+            return;
+        }
+        let shared: Vec<&ClaimEffect> = mine().filter(|e| e.role == ClaimRole::Shared).collect();
+        if !shared.is_empty() {
+            let mut named: Vec<String> = shared.iter().take(3).map(|e| e.claim.subject()).collect();
+            if shared.len() > 3 {
+                named.push(format!("{} more", shared.len() - 3));
+            }
+            out.push(format!(
+                "fact {} is treated as {basis} on claims authorized by the caller and not checked by KumoSQL: any of {} would suffice, so no single claim is relied on ({})",
+                quoted(fact.as_str()),
+                shared.len(),
+                named.join("; ")
+            ));
+        } else if mine().any(|e| e.role == ClaimRole::Unattributed) {
+            out.push(format!(
+                "fact {} is treated as {basis} on claims authorized by the caller and not checked by KumoSQL; which claim it rests on could not be attributed",
+                quoted(fact.as_str())
+            ));
+        }
     }
 
     fn assumption_line(
@@ -597,7 +695,7 @@ impl ProverBridge {
     }
 }
 
-fn support_of(reasons: &[Reason]) -> Support {
+pub(crate) fn support_of(reasons: &[Reason]) -> Support {
     let has = |code: ReasonCode| reasons.iter().any(|r| r.code == code);
     if has(ReasonCode::AdmittedEnforced) {
         Support::Enforced

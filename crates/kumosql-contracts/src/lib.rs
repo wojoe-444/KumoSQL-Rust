@@ -14,10 +14,12 @@
 //! `kumosql-facts` stays free of the prover, and the prover stays usable without contracts.
 //! See `docs/contracts.md`.
 
+pub mod attribution;
 pub mod authorization;
 pub mod bridge;
 pub mod manifest;
 
+pub use attribution::{ClaimEffect, ClaimRole};
 pub use authorization::{
     Authorization, AuthorizationError, ClaimKind, ClaimNote, ClaimOutcome, Target,
 };
