@@ -1,0 +1,320 @@
+//! Inline query inputs and report projections shared by the binary and language bindings.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use kumosql_pipeline::{templates, ColumnRef, Pipeline, Target, Transform};
+use kumosql_prover::{
+    check_query_ties, containment::check_containment_with_ties, prove_equivalent,
+    smt::SAME_TIE_BREAKING_ASSUMPTION, ContainmentSemantics, ContainmentStatus, EquivalenceStatus,
+    ProveOptions, TieReport,
+};
+use kumosql_rewrite::{apply_rules, canonical_rule_order, VerificationStatus};
+use kumosql_sql::{mask_sqlx, parse_query, restore_sqlx, split_sqlx_sections, sqlx, tokenize};
+use kumosql_types::{run_static_checks_ast, StaticCheckResult};
+use serde::Serialize;
+
+use crate::{CliError, Command, Envelope, ErrorKind};
+
+// Parser errors can include excerpts. Never forward one to the error document or stderr.
+fn invalid_query() -> CliError {
+    CliError::new(
+        ErrorKind::BadInput,
+        "expected one parseable SQL or SQLX query",
+    )
+}
+
+/// The query body only. A standalone draft has no project prefixes or self target.
+/// Do not silently pick a branch of an incremental model or evaluate JavaScript.
+fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
+    if !kumosql_sql::looks_like_sqlx(sql) {
+        return Ok(Cow::Borrowed(sql));
+    }
+    let body = split_sqlx_sections(sql)
+        .map_err(|_| invalid_query())?
+        .into_iter()
+        .filter(|part| !part.is_block())
+        .map(|part| part.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let masked = mask_sqlx(&body).map_err(|_| invalid_query())?;
+    // A reference inside a string or a larger identifier is not a standalone relation.
+    let words: BTreeSet<_> = tokenize(&masked.masked)
+        .map_err(|_| invalid_query())?
+        .into_iter()
+        .filter(|t| t.is_word())
+        .map(|t| t.text)
+        .collect();
+    if masked
+        .restorations
+        .iter()
+        .any(|r| !sqlx::is_relation_reference(&r.original) || !words.contains(&r.token))
+        || masked.refs.iter().any(|r| r.nested || r.target().is_none())
+        || masked.refs.len() != masked.restorations.len()
+    {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            "standalone queries require literal SQLX ref or resolve calls",
+        ));
+    }
+    let rendered = templates::render(
+        &body,
+        &templates::RefResolver::default(),
+        &Target::new("", "", ""),
+        false,
+    );
+    if !rendered.problems.is_empty()
+        || rendered.has_incremental
+        || !mask_sqlx(&rendered.sql)
+            .map_err(|_| invalid_query())?
+            .restorations
+            .is_empty()
+    {
+        return Err(invalid_query());
+    }
+    Ok(Cow::Owned(rendered.sql))
+}
+
+#[derive(Debug, Serialize)]
+pub struct FormatOutput {
+    pub sql: String,
+    pub changed: bool,
+}
+
+/// Format a query, retaining SQLX sections and restoring each interpolation exactly once.
+pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
+    let mut out = String::new();
+    let mut found = false;
+    for part in split_sqlx_sections(sql).map_err(|_| invalid_query())? {
+        if part.is_block() {
+            out.push_str(&part.text);
+            continue;
+        }
+        let masked = mask_sqlx(&part.text).map_err(|_| invalid_query())?;
+        if tokenize(&masked.masked)
+            .map_err(|_| invalid_query())?
+            .is_empty()
+        {
+            out.push_str(&part.text);
+            continue;
+        }
+        if found
+            || masked
+                .restorations
+                .iter()
+                .any(|r| !sqlx::is_relation_reference(&r.original))
+        {
+            return Err(invalid_query());
+        }
+        parse_query(&masked.masked).map_err(|_| invalid_query())?;
+        let formatted = kumosql_sql::format_sql(&masked.masked, &Default::default())
+            .map_err(|_| invalid_query())?;
+        let restored = restore_sqlx(&masked, &formatted).map_err(|_| invalid_query())?;
+        out.push_str(&sqlx::with_preserved_whitespace(&part.text, &restored));
+        found = true;
+    }
+    if !found {
+        return Err(invalid_query());
+    }
+    Ok(Envelope::new(
+        Command::Format,
+        FormatOutput {
+            changed: out != sql,
+            sql: out,
+        },
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct RewriteOutput {
+    pub sql: String,
+    pub changed: bool,
+    pub status: VerificationStatus,
+    pub rules: Vec<String>,
+}
+
+/// Apply a sequence of registered rules. Only return a changed query when verification passed.
+pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, CliError> {
+    parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
+    let rules = if rules.is_empty() {
+        canonical_rule_order()
+    } else {
+        rules.to_vec()
+    };
+    let result = apply_rules(&rules, sql)
+        .map_err(|_| CliError::new(ErrorKind::BadArguments, "unknown rewrite rule"))?;
+    let output = if result.success() {
+        result.sql
+    } else {
+        sql.to_owned()
+    };
+    Ok(Envelope::new(
+        Command::Rewrite,
+        RewriteOutput {
+            changed: output != sql,
+            sql: output,
+            status: result.verification.status,
+            rules,
+        },
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckOutput {
+    #[serde(flatten)]
+    pub checks: StaticCheckResult,
+    pub ties: TieReport,
+}
+
+/// Static checks and tie analysis without a catalog or warehouse.
+pub fn check(sql: &str) -> Result<Envelope<CheckOutput>, CliError> {
+    let query = parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
+    Ok(Envelope::new(
+        Command::Check,
+        CheckOutput {
+            checks: run_static_checks_ast(&query, &Default::default()),
+            ties: check_query_ties(&query, &Default::default()),
+        },
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct LineageColumn {
+    pub name: String,
+    pub sources: BTreeSet<ColumnRef>,
+    pub transform: Transform,
+    pub unknown: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LineageOutput {
+    pub tables: BTreeSet<String>,
+    pub columns: Vec<LineageColumn>,
+    pub conditions: BTreeSet<ColumnRef>,
+    pub opaque: Option<String>,
+    pub unresolved: BTreeSet<String>,
+}
+
+/// Trace the query without registering a model. Keep gaps such as unexpandable stars.
+pub fn lineage(sql: &str) -> Result<Envelope<LineageOutput>, CliError> {
+    let trace = Pipeline::default()
+        .trace_sql(&query_body(sql)?)
+        .map_err(|_| invalid_query())?
+        .traced;
+    Ok(Envelope::new(
+        Command::Lineage,
+        LineageOutput {
+            tables: trace.tables.into_iter().map(|t| t.key).collect(),
+            columns: trace
+                .columns
+                .into_iter()
+                .map(|c| LineageColumn {
+                    name: c.name,
+                    sources: c.sources,
+                    transform: c.transform,
+                    unknown: c.unknown,
+                })
+                .collect(),
+            conditions: trace.conditions,
+            opaque: trace.opaque,
+            unresolved: trace.unresolved,
+        },
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProofOutput<S> {
+    pub status: S,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantics: Option<ContainmentSemantics>,
+    pub reason: String,
+    pub method: Option<String>,
+    pub assumptions: Vec<String>,
+}
+
+// Preserve site-specific assumptions and make an explicit opt-in visible even for an
+// inconclusive comparison or a pair without tie-dependent sites.
+fn assumptions(
+    mut notes: Vec<String>,
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+) -> Vec<String> {
+    if same_tie_breaking
+        && !notes
+            .iter()
+            .any(|s| s.contains(SAME_TIE_BREAKING_ASSUMPTION))
+    {
+        notes.push(SAME_TIE_BREAKING_ASSUMPTION.into());
+    }
+    if kumosql_sql::looks_like_sqlx(left) || kumosql_sql::looks_like_sqlx(right) {
+        notes.push(
+            "only SQLX query bodies are compared, with literal refs resolved as written".into(),
+        );
+    }
+    notes
+}
+
+fn comparison_input(sql: &str) -> Result<Cow<'_, str>, CliError> {
+    let body = query_body(sql)?;
+    parse_query(&body).map_err(|_| invalid_query())?;
+    Ok(body)
+}
+
+/// Compare the results of two standalone queries as bags.
+pub fn prove(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+) -> Result<Envelope<ProofOutput<EquivalenceStatus>>, CliError> {
+    let result = prove_equivalent(
+        &comparison_input(left)?,
+        &comparison_input(right)?,
+        &ProveOptions {
+            same_tie_breaking,
+            ..Default::default()
+        },
+    );
+    Ok(Envelope::new(
+        Command::Prove,
+        ProofOutput {
+            status: result.status,
+            semantics: None,
+            reason: result.reason,
+            method: result.proof_method,
+            assumptions: assumptions(result.assumptions, left, right, same_tie_breaking),
+        },
+    ))
+}
+
+/// Check containment of the first query's rows in the second query.
+pub fn query_containment(
+    narrow: &str,
+    broad: &str,
+    set: bool,
+    same_tie_breaking: bool,
+) -> Result<Envelope<ProofOutput<ContainmentStatus>>, CliError> {
+    let semantics = if set {
+        ContainmentSemantics::Set
+    } else {
+        ContainmentSemantics::Bag
+    };
+    let result = check_containment_with_ties(
+        &comparison_input(narrow)?,
+        &comparison_input(broad)?,
+        None,
+        semantics,
+        &Default::default(),
+        same_tie_breaking,
+    );
+    Ok(Envelope::new(
+        Command::QueryContainment,
+        ProofOutput {
+            status: result.status,
+            semantics: Some(result.semantics),
+            reason: result.reason,
+            method: result.method,
+            assumptions: assumptions(result.assumptions, narrow, broad, same_tie_breaking),
+        },
+    ))
+}

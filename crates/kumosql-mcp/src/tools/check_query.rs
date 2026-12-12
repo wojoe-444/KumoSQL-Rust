@@ -58,7 +58,7 @@ tables (schema snapshot), and, only when dry_run=true and a project is given, Bi
 free dry run (estimated bytes against the byte cap). Every finding names its fix; what could not be checked is listed with the reason. \
 Without dry_run it never touches the network.",
         properties: vec![
-            ("sql", string("The draft SELECT query, written against the project's tables (a table name, dataset.table or a Dataform ${ref(\"table\")}).")),
+            ("sql", string("One SELECT as SQL or Dataform SQLX. No project required. Without one, literal ref/resolve names are used as written.")),
             ("dry_run", boolean("Also ask BigQuery to plan the query (free, reads no data). Needs project. Default false.")),
             ("project", string("With dry_run: the BigQuery project billed for the dry run. Never guessed.")),
             ("refresh", boolean("With dry_run: ask BigQuery again rather than answer from memory. Default false.")),
@@ -182,7 +182,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     let offset = args.offset();
     let mut answer = Answer::new("");
-    let (sql, refs) = crate::sqltext::expand_refs(p, sql, args.str("self_table"))?;
+    let (sql, refs) = crate::sqltext::draft_sql(p, sql, args.str("self_table"), &mut answer)?;
     if sql.contains("${") {
         let left = crate::sqltext::leftover(&sql);
         answer.summary = format!(
@@ -570,6 +570,7 @@ fn static_checks(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>) 
             {
                 Some(key) => crate::context::partitioning(p, &key),
                 // a table outside the project: only its saved BigQuery metadata can say
+                None if p.draft_only => None,
                 None => crate::context::saved_partitioning(p, &written),
             }
         });

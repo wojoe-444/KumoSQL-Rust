@@ -158,6 +158,57 @@ fn containment(
     )
 }
 
+#[pyfunction]
+fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Format { sql })
+}
+
+#[pyfunction]
+fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
+    run(py, Request::Rewrite { sql, rules })
+}
+
+#[pyfunction]
+fn prove(py: Python<'_>, left: String, right: String, same_tie_breaking: bool) -> (i32, String) {
+    run(
+        py,
+        Request::Prove {
+            left,
+            right,
+            same_tie_breaking,
+        },
+    )
+}
+
+#[pyfunction]
+fn check(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Check { sql })
+}
+
+#[pyfunction]
+fn lineage(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Lineage { sql })
+}
+
+#[pyfunction]
+fn query_containment(
+    py: Python<'_>,
+    narrow: String,
+    broad: String,
+    set: bool,
+    same_tie_breaking: bool,
+) -> (i32, String) {
+    run(
+        py,
+        Request::QueryContainment {
+            narrow,
+            broad,
+            set,
+            same_tie_breaking,
+        },
+    )
+}
+
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a
 /// `bad_arguments` error document.
 #[pyfunction]
@@ -200,6 +251,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
+    m.add_function(wrap_pyfunction!(format_sql, m)?)?;
+    m.add_function(wrap_pyfunction!(rewrite, m)?)?;
+    m.add_function(wrap_pyfunction!(prove, m)?)?;
+    m.add_function(wrap_pyfunction!(check, m)?)?;
+    m.add_function(wrap_pyfunction!(lineage, m)?)?;
+    m.add_function(wrap_pyfunction!(query_containment, m)?)?;
     m.add_function(wrap_pyfunction!(json_schema, m)?)?;
     m.add_function(wrap_pyfunction!(command_names, m)?)?;
     Ok(())

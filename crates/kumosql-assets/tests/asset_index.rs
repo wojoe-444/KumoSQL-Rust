@@ -452,6 +452,42 @@ fn since_takes_durations_and_dates() {
 }
 
 #[test]
+fn stale_history_warns_by_default_and_strict_freshness_rejects() {
+    let index = open();
+    let asker = Asker::new(&index, "hide", Some(now() + chrono::Duration::days(7)));
+    for answer in [
+        asker.writers("stg_orders", 0),
+        asker.readers("customer_totals", None, false, true, 0),
+        asker.freshness("stg_orders"),
+        asker.freshness("report"),
+    ] {
+        let answer = answer.unwrap();
+        let bounded = render(&answer, kumosql_assets::answer::MIN_BYTES);
+        assert!(bounded["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Stale job history"));
+        assert!(answer
+            .unknowns()
+            .iter()
+            .any(|(_, reason)| reason.contains("stale job history")));
+    }
+    let strict = asker.with_strict_freshness();
+    for answer in [
+        strict.writers("stg_orders", 0),
+        strict.readers("customer_totals", None, false, true, 0),
+        strict.freshness("stg_orders"),
+        strict.freshness("report"),
+    ] {
+        assert!(answer.is_err_and(|e| e.message.contains("stale job history")));
+    }
+    assert!(Asker::new(&index, "hide", Some(now()))
+        .with_strict_freshness()
+        .writers("stg_orders", 0)
+        .is_ok());
+}
+
+#[test]
 fn a_window_older_than_the_history_is_named() {
     let index = open();
     let asker = Asker::new(&index, "show", Some(now()));

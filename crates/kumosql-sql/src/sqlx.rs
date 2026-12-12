@@ -151,8 +151,15 @@ fn find_balanced_brace(text: &str, opening: usize) -> Result<usize> {
 pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
     let mut pieces = Vec::new();
     let mut cursor = 0;
-    while let Some(caps) = block_re().captures_at(text, cursor) {
+    let mut scan = 0;
+    while let Some(caps) = block_re().captures_at(text, scan) {
         let whole = caps.get(0).expect("match");
+        // A line in a SQL literal, comment or JS template can itself look like a block.
+        // Only scan up to this candidate so we never lex an actual JS block as SQL.
+        scan = scan_sql(text, scan, whole.start(), |_| {});
+        if scan > whole.start() {
+            continue;
+        }
         if whole.start() > cursor {
             pieces.push(SqlxSection {
                 kind: SqlxSectionKind::Sql,
@@ -174,13 +181,21 @@ pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
             ),
         };
         let opening = whole.end() - 1;
-        let closing = find_balanced_brace(text, opening)?;
+        let closing = if kind == SqlxSectionKind::Js {
+            skip_js_braces(text, opening)
+                .filter(|&end| text.as_bytes()[end - 1] == b'}')
+                .map(|end| end - 1)
+                .ok_or_else(|| SqlError::Sqlx("unterminated SQLX block".to_string()))?
+        } else {
+            find_balanced_brace(text, opening)?
+        };
         pieces.push(SqlxSection {
             kind,
             text: text[whole.start()..=closing].to_string(),
             span: Span::new(whole.start(), closing + 1),
         });
         cursor = closing + 1;
+        scan = cursor;
     }
     pieces.push(SqlxSection {
         kind: SqlxSectionKind::Sql,
@@ -194,38 +209,10 @@ pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
 
 /// The closing `}` of the `${` at `opening`.
 fn find_interpolation_end(text: &str, opening: usize) -> Result<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 1;
-    let mut index = opening + 2;
-    let mut quote: Option<u8> = None;
-    while index < bytes.len() {
-        let c = bytes[index];
-        let next = bytes.get(index + 1).copied().unwrap_or(0);
-        if let Some(q) = quote {
-            if c == b'\\' {
-                index += 1;
-            } else if c == q {
-                if next == q {
-                    index += 1;
-                } else {
-                    quote = None;
-                }
-            }
-        } else if c == b'\'' || c == b'"' || c == b'`' {
-            quote = Some(c);
-        } else if c == b'{' {
-            depth += 1;
-        } else if c == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                return Ok(index);
-            }
-        }
-        index += 1;
-    }
-    Err(SqlError::Sqlx(
-        "unterminated SQLX interpolation".to_string(),
-    ))
+    skip_js_braces(text, opening + 1)
+        .filter(|&end| text.as_bytes()[end - 1] == b'}')
+        .map(|end| end - 1)
+        .ok_or_else(|| SqlError::Sqlx("unterminated SQLX interpolation".to_string()))
 }
 
 /// `(start, end)` of every `--` and `/* */` comment in SQL.
@@ -234,31 +221,41 @@ fn find_interpolation_end(text: &str, opening: usize) -> Result<usize> {
 /// `--` inside a string. Quotes inside a comment do not open a string, and comment markers inside
 /// a string or a `${...}` do not open a comment. An unterminated block comment runs to the end.
 pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    scan_sql(sql, 0, sql.len(), |span| spans.push(span));
+    spans
+}
+
+/// Advance to at least `stop`, finishing any comment, quote or interpolation in progress.
+fn scan_sql(
+    sql: &str,
+    mut index: usize,
+    stop: usize,
+    mut comment: impl FnMut((usize, usize)),
+) -> usize {
     let bytes = sql.as_bytes();
     let size = bytes.len();
-    let mut spans = Vec::new();
-    let mut index = 0;
-    while index < size {
+    while index < stop {
         let c = bytes[index];
         // bytes, not `&sql[index..]`: `index` may stand inside a multi-byte character
         let rest = &bytes[index..];
         if rest.starts_with(b"${") {
             match find_interpolation_end(sql, index) {
                 Ok(end) => index = end + 1,
-                Err(_) => return spans,
+                Err(_) => return size,
             }
         } else if rest.starts_with(b"--") {
             let mut end = index;
             while end < size && bytes[end] != b'\r' && bytes[end] != b'\n' {
                 end += 1;
             }
-            spans.push((index, end));
+            comment((index, end));
             index = end;
         } else if rest.starts_with(b"/*") {
             let end = sql[index + 2..]
                 .find("*/")
                 .map_or(size, |e| index + 2 + e + 2);
-            spans.push((index, end));
+            comment((index, end));
             index = end;
         } else if c == b'\'' || c == b'"' || c == b'`' {
             let triple = &bytes[index..(index + 3).min(size)];
@@ -275,7 +272,7 @@ pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
                             index = end + 1;
                             continue;
                         }
-                        Err(_) => return spans,
+                        Err(_) => return size,
                     }
                 }
                 index += if bytes[index] == b'\\' { 2 } else { 1 };
@@ -285,7 +282,7 @@ pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
             index += 1;
         }
     }
-    spans
+    index.min(size)
 }
 
 fn in_spans(spans: &[(usize, usize)], at: usize) -> bool {
@@ -463,7 +460,8 @@ fn when_trailing_re() -> &'static Regex {
 fn clause_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(WHERE|QUALIFY|HAVING|ORDER\s+BY)\b").expect("valid regex")
+        // A JS member like opts.where or a ref named "where" is not a SQL clause.
+        Regex::new(r#"(?i)[`'"]\s*(WHERE|QUALIFY|HAVING|ORDER\s+BY)\s+"#).expect("valid regex")
     })
 }
 
@@ -580,6 +578,20 @@ pub fn restore_sqlx(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
 
 /// [`restore_sqlx`] from the restorations alone.
 pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) -> Result<String> {
+    restore_interpolations(sql, restorations, false)
+}
+
+/// Layout never adds quotes. Keep existing backticks and require the entire placeholder
+/// (including any clause keyword inserted by masking) to match before restoring it.
+pub(crate) fn restore_sqlx_layout(masked: &MaskedSqlx, formatted: &str) -> Result<String> {
+    restore_interpolations(formatted, &masked.restorations, true)
+}
+
+fn restore_interpolations(
+    sql: &str,
+    restorations: &[SqlxRestoration],
+    layout: bool,
+) -> Result<String> {
     for item in restorations {
         let count = sql.matches(item.token.as_str()).count();
         if count != 1 {
@@ -592,14 +604,16 @@ pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) 
     for item in restorations {
         let pattern = Regex::new(&item.pattern)
             .map_err(|e| SqlError::SqlxRestoration(format!("bad restoration pattern: {e}")))?;
-        if item.whole && pattern.find_iter(&restored).count() != 1 {
+        if (layout || item.whole) && pattern.find_iter(&restored).count() != 1 {
             return Err(SqlError::SqlxRestoration(
                 "a rewrite separated a SQLX interpolation from the connective it ends with"
                     .to_string(),
             ));
         }
         // a printer may quote an identifier sentinel inside a table path: restore that spelling first
-        restored = restored.replace(&format!("`{}`", item.token), &item.original);
+        if !layout {
+            restored = restored.replace(&format!("`{}`", item.token), &item.original);
+        }
         restored = pattern
             .replace_all(&restored, regex::NoExpand(&item.original))
             .into_owned();

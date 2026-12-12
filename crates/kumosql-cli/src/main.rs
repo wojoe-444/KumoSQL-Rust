@@ -8,19 +8,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{run, CliError, Command, ErrorKind, Output, Request};
 use malloy_args::{bad_args, TextArgs};
 
-const ABOUT: &str = "Offline, deterministic JSON reports on Dataform projects, Malloy models, \
+const ABOUT: &str =
+    "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
 Malloy serving and saved data profiles";
 
 const LONG_ABOUT: &str =
-    "Offline, deterministic JSON reports on Dataform projects, Malloy models, \
+    "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
 Malloy serving and saved data profiles.
 
-Every command works locally and prints one JSON document to stdout. kumosql has no \
+Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
 no files.";
 
@@ -47,7 +48,7 @@ struct Cli {
     command: Cmd,
 }
 
-/// Flags every analysis command takes.
+/// Flags for commands that read files.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
     /// Table schema file: {"table": {"fields": [...]}} with nested records, or
@@ -127,10 +128,34 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Format SQL or the query body of a SQLX model.
+    Format(Query),
+    /// Apply verified rewrites in canonical order or specify rules in order.
+    Rewrite {
+        #[command(flatten)]
+        query: Query,
+        /// Rule name. Repeat for a sequence of rules.
+        #[arg(long)]
+        rule: Vec<String>,
+    },
+    /// Prove equivalence of two queries.
+    Prove(Pair),
+    /// Run static BigQuery checks and identify tie-dependent results.
+    Check(Query),
+    /// Trace output columns to input tables and columns.
+    Lineage(Query),
+    /// Is the first query contained in the second, including multiplicities by default?
+    QueryContainment {
+        #[command(flatten)]
+        pair: Pair,
+        /// Ignore duplicate rows.
+        #[arg(long)]
+        set: bool,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
-        command: SchemaName,
+        command: Command,
     },
 }
 
@@ -166,29 +191,54 @@ enum MalloySub {
     },
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy)]
-enum SchemaName {
-    Actions,
-    Malloy,
-    MalloyResolve,
-    Transforms,
-    Serve,
-    Containment,
-    Error,
+#[derive(Args, Debug)]
+struct Query {
+    /// SQL or SQLX text. Omit or pass - to read UTF-8 from stdin.
+    #[arg(default_value = "-")]
+    sql: String,
+    #[command(flatten)]
+    output: SqlOutput,
 }
 
-impl SchemaName {
-    fn command(self) -> Command {
-        match self {
-            SchemaName::Actions => Command::Actions,
-            SchemaName::Malloy => Command::Malloy,
-            SchemaName::MalloyResolve => Command::MalloyResolve,
-            SchemaName::Transforms => Command::Transforms,
-            SchemaName::Serve => Command::Serve,
-            SchemaName::Containment => Command::Containment,
-            SchemaName::Error => Command::Error,
-        }
+#[derive(Args, Debug)]
+struct Pair {
+    /// First SQL or SQLX query. Use - on either side for stdin.
+    left: String,
+    /// Second SQL or SQLX query.
+    right: String,
+    /// Assume ties are broken the same way in both queries.
+    #[arg(long)]
+    same_tie_breaking: bool,
+    #[command(flatten)]
+    output: SqlOutput,
+}
+
+#[derive(Args, Debug)]
+struct SqlOutput {
+    /// Run offline (the only mode).
+    #[arg(long)]
+    offline: bool,
+    /// Indent the JSON.
+    #[arg(long)]
+    pretty: bool,
+}
+
+fn input(value: String) -> Result<String, CliError> {
+    if value != "-" {
+        return Ok(value);
     }
+    std::io::read_to_string(std::io::stdin().lock())
+        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
+}
+
+fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
+    if left == "-" && right == "-" {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "only one query can use stdin",
+        ));
+    }
+    Ok((input(left)?, input(right)?))
 }
 
 /// The request and `--pretty`.
@@ -339,12 +389,40 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             },
             common.pretty,
         ),
-        Cmd::Schema { command } => (
-            Request::Schema {
-                command: command.command(),
+        Cmd::Format(q) => (Request::Format { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Rewrite { query, rule } => (
+            Request::Rewrite {
+                sql: input(query.sql)?,
+                rules: rule,
             },
-            false,
+            query.output.pretty,
         ),
+        Cmd::Prove(pair) => {
+            let (left, right) = inputs(pair.left, pair.right)?;
+            (
+                Request::Prove {
+                    left,
+                    right,
+                    same_tie_breaking: pair.same_tie_breaking,
+                },
+                pair.output.pretty,
+            )
+        }
+        Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Lineage(q) => (Request::Lineage { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::QueryContainment { pair, set } => {
+            let (narrow, broad) = inputs(pair.left, pair.right)?;
+            (
+                Request::QueryContainment {
+                    narrow,
+                    broad,
+                    set,
+                    same_tie_breaking: pair.same_tie_breaking,
+                },
+                pair.output.pretty,
+            )
+        }
+        Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
 
@@ -377,7 +455,16 @@ fn main() -> ExitCode {
             }
             let pretty = std::env::args_os().any(|a| a == "--pretty");
             let rendered = e.render().to_string();
-            let message = if std::env::args_os().any(|arg| {
+            // Clap can quote a whole unexpected argument, including a query.
+            let message = if matches!(
+                std::env::args_os()
+                    .nth(1)
+                    .as_deref()
+                    .and_then(|a| a.to_str()),
+                Some("format" | "rewrite" | "prove" | "check" | "lineage" | "query-containment")
+            ) {
+                "invalid query arguments".to_string()
+            } else if std::env::args_os().any(|arg| {
                 matches!(
                     arg.to_string_lossy().split('=').next(),
                     Some("--text" | "--target-sql" | "--buffer")
