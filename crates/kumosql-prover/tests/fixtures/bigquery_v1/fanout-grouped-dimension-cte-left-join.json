@@ -4,8 +4,8 @@
   "family": "fanout",
   "split": "development",
   "expected": "equivalent",
-  "weakest_mode": "sql",
-  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
   "left_sql": "WITH d AS (SELECT customer_id, MIN(region) AS region FROM shop.customers GROUP BY customer_id) SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN d ON o.customer_id = d.customer_id",
   "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
   "schema": {
@@ -43,5 +43,5 @@
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "The CTE has one row per distinct customer_id, so each order matches at most one row under INT64 equality and the LEFT JOIN keeps each order exactly once. The proof comes from the SQL of the CTE alone; no declared key is involved. Compare fanout-upstream-model-grouped-dimension (same grouping behind a project model) and fanout-collated-comparison-defeats-binary-grouped-key."
+  "notes": "The CTE has one row per distinct customer_id, so each order matches at most one row under INT64 equality and the LEFT JOIN keeps each order exactly once. No declared key is involved: the grouping inside the CTE supplies the uniqueness. The weakest mode is schema, not sql, for two reasons that only the column types settle. (1) SUM over FLOAT64 is documented as non-deterministic, so with an unknown amount type the two different join plans could round differently; SUM over INT64 is exact. (2) With an unknown join-key type the key could be a STRING with a column collation, and an equality coarser than the grouping (as in fanout-collated-comparison-defeats-binary-grouped-key) would let one order match several groups; an INT64 key has no collation. Compare fanout-upstream-model-grouped-dimension (same grouping behind a project model)."
 }

@@ -1,11 +1,11 @@
 {
   "format_version": 1,
-  "id": "unknown-key-not-declared-anywhere",
+  "id": "fanout-undeclared-unique-key-left-join",
   "family": "fanout",
   "split": "held_out",
-  "expected": "unknown",
+  "expected": "different",
   "weakest_mode": "sql",
-  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"unknown"},
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
   "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id",
   "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
   "schema": {
@@ -18,7 +18,6 @@
   "settling_facts": [
     {"kind":"unique_key","table":"shop.customers","columns":["customer_id"],"effect":"equivalent"}
   ],
-  "unknown_reason": "undeclared_fact",
   "witness": {
     "tables": {
       "shop.orders": [{"order_id":1,"customer_id":10,"amount":100}],
@@ -46,16 +45,16 @@
       "bag": [[150]]
     }
   ],
-  "tags": ["orders_fanout","conditional"],
+  "tags": ["orders_fanout","undeclared_fact"],
   "provenance": {
     "source": "original",
     "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
-    "technique": "equivalence conditional on a fact no input mode supplies"
+    "technique": "equivalence that needs a unique key no input mode declares"
   },
   "review": {
     "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
     "cross_check": "kumosql-eval (independent of the prover)",
     "independent_reviewer": null
   },
-  "notes": "The only declared contract (order_id NOT NULL) is irrelevant. The pair is equivalent exactly when customers.customer_id is unique (see fanout-declared-unique-key-left-join). The witness duplicates a customer, which no input here rules out and which is not claimed to occur in practice, so the sound answer is unknown plus the fact that would settle it."
+  "notes": "The only declared contract (order_id NOT NULL) is irrelevant. The pair is equivalent exactly when customers.customer_id is unique (see fanout-declared-unique-key-left-join), but no input in this case declares that key and BigQuery does not enforce one. The witness is a database that satisfies every listed fact (order_id is not NULL) and duplicates a customer, so the LEFT JOIN doubles the order and the bags differ: the expected answer is different, not unknown. settling_facts names the declared key that would flip the pair to equivalent."
 }
