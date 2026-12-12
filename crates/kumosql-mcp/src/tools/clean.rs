@@ -1,4 +1,4 @@
-//! `clean_query`: tidy a query with KumoSQL's verified rewrites, and say only what changed.
+//! `clean_query` and `rewrite_query`: verified edits. `format_query`: checked layout changes.
 //!
 //! The cleanup rules (`remove_trivial_predicates`, `remove_redundant_parentheses`,
 //! `deduplicate_ctes`, `remove_unused_ctes`, `remove_redundant_distinct`, and on request
@@ -17,15 +17,14 @@ use std::path::PathBuf;
 
 use similar::TextDiff;
 
-use crate::answer::{clip, Answer, Listing, ToolError};
+use crate::answer::{clip, render, Answer, Listing, ToolError};
 use crate::project::Project;
-use crate::registry::{boolean, integer, string, Args, Tool};
+use crate::registry::{boolean, integer, string, strings, Args, Tool};
 use crate::tools::compare::{run_capped, time_limit, MAX_SECONDS};
 
 const MAX_TEXT: usize = 100_000;
 const DEFAULT_SECONDS: i64 = 20;
 const PAGE: usize = 60;
-const INLINE_LIMIT: usize = 1200;
 pub const SAFE_RULES: &[&str] = &[
     "remove_trivial_predicates",
     "remove_redundant_parentheses",
@@ -43,7 +42,7 @@ redundant DISTINCT; single-use CTE inlining only on request) and get back a smal
 query's meaning. Pass sql (a draft) or table (a model of the project, read from its file; the file is never written). A change that \
 cannot be proven is reported, never offered.",
         properties: vec![
-            ("sql", string("The query text to clean (a draft; Dataform ${...} is left as written).")),
+            ("sql", string("Inline SQL or Dataform SQLX. No project required. References are left as written.")),
             ("table", string("Instead of sql: a model of the project, whose own file is cleaned.")),
             ("inline_ctes", boolean("Also inline CTEs used once as subqueries (reprints the query; default false).")),
             ("time_limit", integer(&format!("Seconds the proofs may take (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
@@ -51,6 +50,39 @@ cannot be proven is reported, never offered.",
         required: &[],
         open_world: false,
         run,
+        assets: None,
+    }
+}
+
+pub fn rewrite_tool() -> Tool {
+    Tool {
+        name: "rewrite_query",
+        title: "Rewrite SQL or SQLX",
+        description: "Apply verified rewrite rules in order to inline SQL or SQLX. Defaults to clean_query's safe rules. Returns only verified changes. No project required.",
+        properties: vec![
+            ("sql", string("The SQL or Dataform SQLX text.")),
+            ("rules", strings("Optional list of distinct rules in order: remove_trivial_predicates, remove_redundant_parentheses, deduplicate_ctes, remove_unused_ctes, remove_redundant_distinct, inline_single_use_ctes, lift_subqueries. For layout use format_query.")),
+            ("time_limit", integer(&format!("Seconds for verification (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
+        ],
+        required: &["sql"],
+        open_world: false,
+        run: rewrite,
+        assets: None,
+    }
+}
+
+pub fn format_tool() -> Tool {
+    Tool {
+        name: "format_query",
+        title: "Format SQL or SQLX",
+        description: "Format inline SQL or Dataform SQLX. Preserves SQLX blocks and literal references. No project required. Returns formatted_sql when it fits and a paged diff for changes.",
+        properties: vec![
+            ("sql", string("The SQL or Dataform SQLX text.")),
+            ("time_limit", integer(&format!("Seconds for formatting (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
+        ],
+        required: &["sql"],
+        open_world: false,
+        run: format_query,
         assets: None,
     }
 }
@@ -174,6 +206,32 @@ fn clean_text(text: &str, rules: &[String]) -> Result<Cleaned, String> {
 }
 
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    apply(p, args, chosen_rules(args.flag("inline_ctes")), false)
+}
+
+fn rewrite(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    let rules = args.strings("rules").unwrap_or_else(|| chosen_rules(false));
+    if rules.is_empty()
+        || rules.iter().enumerate().any(|(i, rule)| {
+            rule == "format_sql"
+                || kumosql_rewrite::get_rule(rule).is_err()
+                || rules[..i].contains(rule)
+        })
+    {
+        return Err(
+            ToolError::new("pass a nonempty list of distinct rewrite rules")
+                .with_next("Omit rules for the cleanup defaults. Use format_query for layout."),
+        );
+    }
+    apply(p, args, rules, true)
+}
+
+fn apply(p: &Project, args: &Args, rules: Vec<String>, rewrite: bool) -> Result<Answer, ToolError> {
+    let failure_verdict = if rewrite {
+        "cannot_rewrite"
+    } else {
+        "cannot_clean"
+    };
     let (sql, table) = (args.str("sql"), args.str("table"));
     if sql.is_some() == table.is_some() {
         return Err(ToolError::new("pass exactly one of sql and table")
@@ -192,7 +250,6 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             "the query is too long (100,000 characters at most)",
         ));
     }
-    let rules = chosen_rules(args.flag("inline_ctes"));
     let began = std::time::Instant::now();
     let (input, chosen) = (text.clone(), rules.clone());
     let outcome = run_capped(seconds, move || clean_text(&input, &chosen));
@@ -204,7 +261,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         Ok(Ok(out)) => out,
         Ok(Err(error)) => {
             answer.summary = format!("Cannot clean: {}.", clip(&error, 160));
-            answer.field("verdict", "cannot_clean");
+            answer.field("verdict", failure_verdict);
             answer.unknown(
                 "whether the rules change anything safely",
                 "the rewrite stopped with an error",
@@ -220,7 +277,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             } else {
                 "Cannot clean: the check failed.".into()
             };
-            answer.field("verdict", "cannot_clean");
+            answer.field("verdict", failure_verdict);
             answer.unknown(
                 "whether the rules change anything safely",
                 if failure == "timeout" {
@@ -237,13 +294,13 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     };
     let changed = out.sql != text;
     if changed && out.success {
-        let diff = unified(&text, &out.sql, &name);
         let total: usize = out.changes.iter().map(|(_, n)| n).sum();
         answer.summary = format!(
-            "Cleaned: {total} change{}, every one proven to keep the query's meaning.",
+            "{} with {total} change{}, every one proven to keep the query's meaning.",
+            if rewrite { "Rewritten" } else { "Cleaned" },
             crate::answer::plural(total)
         );
-        answer.field("verdict", "cleaned");
+        answer.field("verdict", if rewrite { "rewritten" } else { "cleaned" });
         answer.field(
             "changes",
             out.changes
@@ -251,20 +308,30 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
                 .map(|(r, n)| format!("{r} x{n}"))
                 .collect::<Vec<_>>(),
         );
-        answer.count("diff_lines", diff.len());
-        // lines are kept as written (indentation included): a diff that cannot be applied is of no use
-        let listing = Listing::page(&diff, args.offset(), PAGE).primary();
-        answer.list("diff", listing);
-        if sql.is_some() && out.sql.chars().count() <= INLINE_LIMIT {
-            answer.field("cleaned_sql", out.sql.as_str());
-            answer.next("Apply the diff to the original, or take cleaned_sql.");
+        let field = if rewrite {
+            "rewritten_sql"
         } else {
-            answer.next("Apply the diff to the original; nothing was written.");
-        }
+            "cleaned_sql"
+        };
+        output(
+            &mut answer,
+            args,
+            &text,
+            &out.sql,
+            &name,
+            sql.map(|_| field),
+        );
     } else if !changed && out.success {
-        answer.field("verdict", "already_clean");
+        answer.field(
+            "verdict",
+            if rewrite {
+                "unchanged"
+            } else {
+                "already_clean"
+            },
+        );
         if out.left_as_written.is_empty() {
-            answer.summary = "Already clean: the rules found nothing to change.".into();
+            answer.summary = "The rules found nothing to change.".into();
         } else {
             answer.summary = "Nothing changed, but some rules left the text as written.".into();
             answer.unknown(
@@ -289,7 +356,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         answer.next("Edit the query by hand and use compare_queries to check the edit.");
     } else {
         answer.summary = "Cannot clean: a rule could not run on this text.".into();
-        answer.field("verdict", "cannot_clean");
+        answer.field("verdict", failure_verdict);
         let reason = if out.reasons.is_empty() {
             out.status.clone()
         } else {
@@ -300,6 +367,114 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             .next("Fix the syntax and ask again; the text must be one SELECT or a Dataform file.");
     }
     Ok(answer)
+}
+
+/// Never let the renderer truncate or collapse whitespace inside a SQL string.
+fn output(
+    answer: &mut Answer,
+    args: &Args,
+    before: &str,
+    after: &str,
+    name: &str,
+    field: Option<&str>,
+) {
+    if before != after {
+        let diff = unified(before, after, name);
+        answer.count("diff_lines", diff.len());
+        answer.list("diff", Listing::page(&diff, args.offset(), PAGE).primary());
+        answer.next("Apply the diff to the original. Nothing was written.");
+    } else {
+        answer.next("Keep the original text.");
+    }
+    if let Some(key) = field.filter(|_| args.offset() == 0 && after.len() < args.max_bytes()) {
+        answer.field(key, after);
+        if render(answer, args.max_bytes()).get(key) != answer.fields.get(key) {
+            answer.fields.shift_remove(key);
+        }
+    }
+}
+
+fn format_query(_: &Project, args: &Args) -> Result<Answer, ToolError> {
+    let text = args
+        .str("sql")
+        .ok_or_else(|| ToolError::new("supply SQL to format"))?;
+    if text.len() > MAX_TEXT {
+        return Err(ToolError::new(
+            "the query is too long (100,000 characters at most)",
+        ));
+    }
+    let seconds = time_limit(args, DEFAULT_SECONDS)?;
+    let input = text.to_string();
+    let mut answer = Answer::new("");
+    match run_capped(seconds, move || format_text(&input)) {
+        Ok(Some(formatted)) => {
+            if formatted == text {
+                answer.summary = "Already formatted.".into();
+                answer.field("verdict", "already_formatted");
+            } else {
+                answer.summary = "Formatted the SQL and verified the layout change.".into();
+                answer.field("verdict", "formatted");
+            }
+            output(
+                &mut answer,
+                args,
+                text,
+                &formatted,
+                "draft.sql",
+                Some("formatted_sql"),
+            );
+        }
+        failure => {
+            answer.summary = "Cannot safely format this input.".into();
+            answer.field("verdict", "cannot_format");
+            answer.unknown(
+                "layout",
+                if matches!(failure, Err("timeout")) {
+                    "formatting exceeded the time limit"
+                } else {
+                    "the SQL could not be parsed or the layout change could not be verified"
+                },
+            );
+            answer.next("Check the syntax and replace dynamic SQLX expressions with compiled SQL.");
+        }
+    }
+    Ok(answer)
+}
+
+fn format_text(text: &str) -> Option<String> {
+    use kumosql_sql::sqlx::{
+        mask_sqlx, restore_sqlx, split_sqlx_sections, with_preserved_whitespace,
+    };
+
+    let mut result = String::new();
+    let mut has_sql = false;
+    for section in split_sqlx_sections(text).ok()? {
+        if section.is_block() || section.text.trim().is_empty() {
+            result.push_str(&section.text);
+            continue;
+        }
+        let masked = mask_sqlx(&section.text).ok()?;
+        if !masked.opaque_tokens().is_empty() || kumosql_rewrite::has_template_tags(&masked.masked)
+        {
+            return None;
+        }
+        if kumosql_sql::token::tokenize(&masked.masked)
+            .ok()?
+            .is_empty()
+        {
+            result.push_str(&section.text);
+            continue;
+        }
+        has_sql = true;
+        let (formatted, kept) =
+            kumosql_sql::formatting::format_statements(&masked.masked, &Default::default()).ok()?;
+        if kept != 0 || !kumosql_rewrite::layout_only_change(&masked.masked, &formatted) {
+            return None;
+        }
+        let restored = restore_sqlx(&masked, &formatted).ok()?;
+        result.push_str(&with_preserved_whitespace(&section.text, &restored));
+    }
+    has_sql.then_some(result)
 }
 
 #[cfg(test)]

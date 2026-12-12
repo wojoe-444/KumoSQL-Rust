@@ -106,8 +106,8 @@ pub fn tool() -> Tool {
     Tool {
         name: "compare_queries",
         title: "Compare two queries",
-        description: "Is my rewrite still the same query? Runs the equivalence prover on two SELECT queries (written against the project's \
-tables) and answers equivalent (proven, with its assumptions; a proof that needs the project's declared keys or NOT NULL columns names \
+        description: "Is my rewrite still the same query? Compares two SELECT queries as SQL or Dataform SQLX, with or without a project, \
+and answers equivalent (proven, with its assumptions; a proof that needs the project's declared keys or NOT NULL columns names \
 each fact it needs and where it was declared), not equivalent (with a small database on which they differ) or unknown (with the \
 reason). Unknown is not a claim either way. When the answer is not equivalent, the rest of the time limit looks for conditions that \
 would make the queries equivalent (each with a query that checks it; never assumed true) and for a predicate they differ only under, \
@@ -118,6 +118,7 @@ Stops at time_limit seconds.",
             ("right", string("The rewritten query.")),
             ("time_limit", integer(&format!("Seconds the check and its follow-up searches may take together (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
             ("respect_row_order", boolean("Also require the same ORDER BY on both (default false: rows are compared as a bag; the follow-up searches then do not run).")),
+            ("same_tie_breaking", boolean("Assume both queries break ordering ties the same way. Default false. This does not guarantee deterministic results.")),
             ("self_table", string("The project table ${self()} stands for in the queries (optional; without it ${self()} is not read).")),
         ],
         required: &["left", "right"],
@@ -649,17 +650,24 @@ struct Outcome {
     verifier_sql: Option<String>,
 }
 
-fn options(ordered: bool, schema: Option<ProverSchema>, conditional: bool) -> ProveOptions {
+#[derive(Clone, Copy)]
+struct Comparison {
+    ordered: bool,
+    same_tie_breaking: bool,
+}
+
+fn options(mode: Comparison, schema: Option<ProverSchema>, conditional: bool) -> ProveOptions {
     ProveOptions {
-        ignore_row_order: !ordered,
+        ignore_row_order: !mode.ordered,
+        same_tie_breaking: mode.same_tie_breaking,
         schema,
         conditional,
         ..ProveOptions::default()
     }
 }
 
-fn prove_pair(left: &str, right: &str, ordered: bool, schema: &ProverSchema) -> Outcome {
-    let first = prove_equivalent(left, right, &options(ordered, None, false));
+fn prove_pair(left: &str, right: &str, mode: Comparison, schema: &ProverSchema) -> Outcome {
+    let first = prove_equivalent(left, right, &options(mode, None, false));
     let verifier_sql = first.verifier_sql.clone();
     if first.status == EquivalenceStatus::Proven || schema.is_empty() {
         return Outcome {
@@ -668,7 +676,7 @@ fn prove_pair(left: &str, right: &str, ordered: bool, schema: &ProverSchema) -> 
             verifier_sql,
         };
     }
-    let second = prove_equivalent(left, right, &options(ordered, Some(schema.clone()), false));
+    let second = prove_equivalent(left, right, &options(mode, Some(schema.clone()), false));
     if second.status == EquivalenceStatus::Unknown && first.status == EquivalenceStatus::Unknown {
         return Outcome {
             result: first,
@@ -726,14 +734,14 @@ struct Needed {
 fn find_needed(
     left: &str,
     right: &str,
-    ordered: bool,
+    mode: Comparison,
     schema: &ProverSchema,
     deadline: Instant,
 ) -> Needed {
     let all = offered_facts(schema, left, right);
     let proves = |kept: &[FactKey]| {
         let trial = schema_with(schema, &all, kept);
-        let mut opts = options(ordered, Some(trial), false);
+        let mut opts = options(mode, Some(trial), false);
         opts.counterexamples = false;
         prove_equivalent(left, right, &opts).status == EquivalenceStatus::Proven
     };
@@ -805,6 +813,22 @@ fn value(v: &kumosql_prover::Value) -> J {
 
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let mut answer = compare(p, args)?;
+    if args.flag("same_tie_breaking") {
+        // Give the opt-in precedence over the six-item assumption summary, including
+        // on conditional proofs and on paths that never reached the SMT solver.
+        let note = "same_tie_breaking assumes identical handling of ties";
+        let mut items = vec![J::from(note)];
+        if let Some(previous) = answer.lists.shift_remove("assumptions") {
+            let prefix = clip(kumosql_prover::smt::SAME_TIE_BREAKING_ASSUMPTION, 140);
+            items.extend(
+                previous
+                    .items
+                    .into_iter()
+                    .filter(|a| a.as_str() != Some(prefix.as_str())),
+            );
+        }
+        answer.list("assumptions", Listing::new(items).keep(1));
+    }
     keep_sql_whole(&mut answer, args.max_bytes());
     Ok(answer)
 }
@@ -873,17 +897,32 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             )));
         }
     }
+    let seconds = time_limit(args, DEFAULT_SECONDS)?;
     let self_table = args.str("self_table");
-    let (left, left_refs) = crate::sqltext::expand_refs(p, left, self_table)?;
-    let (right, right_refs) = crate::sqltext::expand_refs(p, right, self_table)?;
+    let mut answer = Answer::new("");
+    let (left, left_refs) = crate::sqltext::draft_sql(p, left, self_table, &mut answer)?;
+    let (right, right_refs) = crate::sqltext::draft_sql(p, right, self_table, &mut answer)?;
+    if left.contains("${") || right.contains("${") {
+        answer.summary = "Unknown. A SQLX expression needs compiled SQL.".into();
+        answer.field("verdict", "unknown");
+        answer.unknown(
+            "equivalence",
+            "the SQLX expression could expand to arbitrary SQL",
+        );
+        answer.next("Pass compiled SQL or set self_table for ${self()}.");
+        return Ok(answer);
+    }
     let mut refs: Vec<String> = Vec::new();
     for r in left_refs.into_iter().chain(right_refs) {
         if !refs.contains(&r) {
             refs.push(r);
         }
     }
-    let seconds = time_limit(args, DEFAULT_SECONDS)?;
     let ordered = args.flag("respect_row_order");
+    let mode = Comparison {
+        ordered,
+        same_tie_breaking: args.flag("same_tie_breaking"),
+    };
     let facts = project_facts(p);
     let schema = Arc::new(facts.schema.clone());
 
@@ -891,10 +930,9 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let deadline = began + Duration::from_secs(seconds);
     let outcome = {
         let (l, r, s) = (left.clone(), right.clone(), schema.clone());
-        run_capped(seconds, move || prove_pair(&l, &r, ordered, &s))
+        run_capped(seconds, move || prove_pair(&l, &r, mode, &s))
     };
 
-    let mut answer = Answer::new("");
     answer.field(
         "compared_as",
         if ordered {
@@ -944,14 +982,12 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if result.status == EquivalenceStatus::Proven {
         if outcome.with_facts {
             let (l, r, s) = (left.clone(), right.clone(), schema.clone());
-            needed = search(deadline, move |until| {
-                find_needed(&l, &r, ordered, &s, until)
-            });
+            needed = search(deadline, move |until| find_needed(&l, &r, mode, &s, until));
         }
     } else if searchable {
         let (l, r, s) = (left.clone(), right.clone(), schema.clone());
         let (found, how) = search(deadline, move |_| {
-            let mut opts = options(false, Some((*s).clone()), true);
+            let mut opts = options(mode, Some((*s).clone()), true);
             opts.counterexamples = false;
             conditional_of(&prove_equivalent(&l, &r, &opts))
         });
@@ -963,7 +999,7 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         } else {
             let (l, r) = (left.clone(), right.clone());
             let (found, how) = search(deadline, move |_| {
-                let mut opts = options(false, None, false);
+                let mut opts = options(mode, None, false);
                 opts.counterexamples = false;
                 find_difference_surface(&l, &r, &opts)
                     .filter(|d| d.verified)
@@ -1013,6 +1049,7 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
                 &mut answer,
                 result,
                 outcome.with_facts,
+                mode.same_tie_breaking,
                 needed,
                 &facts,
                 &left,
@@ -1172,6 +1209,7 @@ fn equivalent(
     answer: &mut Answer,
     result: &EquivalenceResult,
     with_facts: bool,
+    same_tie_breaking: bool,
     needed: (Option<Needed>, String),
     facts: &ProjectFacts,
     left: &str,
@@ -1180,10 +1218,11 @@ fn equivalent(
 ) {
     answer.field(
         "proof",
-        if with_facts {
-            "given declared project facts"
-        } else {
-            "unconditional"
+        match (with_facts, same_tie_breaking) {
+            (true, true) => "given declared project facts and same_tie_breaking",
+            (true, false) => "given declared project facts",
+            (false, true) => "given same_tie_breaking",
+            (false, false) => "unconditional",
         },
     );
     answer.field(
@@ -1195,7 +1234,12 @@ fn equivalent(
     );
     let mut rests: Vec<J> = Vec::new();
     if !with_facts {
-        answer.summary = "Equivalent (proven).".into();
+        answer.summary = if same_tie_breaking {
+            "Equivalent assuming both queries break ordering ties the same way."
+        } else {
+            "Equivalent (proven)."
+        }
+        .into();
     } else {
         match needed {
             (Some(found), how) if how == "done" && found.status == "proven" => {

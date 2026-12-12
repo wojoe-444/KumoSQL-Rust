@@ -2,7 +2,7 @@
 //! document, so the binary, tests and other front ends (language bindings) run exactly the same
 //! code.
 //!
-//! Each command function reads local files only and returns an [`Envelope`]: an object whose first
+//! Each command function takes inline text or local paths and returns an [`Envelope`]: an object whose first
 //! keys are `schema` (`kumosql/<command>/v1`) and `kumosql_version`, followed by the report's
 //! fields. [`render`] turns any envelope into the bytes the binary prints. An input that cannot be
 //! used (a missing folder, an unreadable schema file) is a [`CliError`], whose
@@ -15,7 +15,7 @@
 //! ```
 //!
 //! Nothing here opens a network connection, writes a file or reads the environment beyond the
-//! paths given. The analyses live in `kumosql-pipeline` and `kumosql-analysis`; this crate only
+//! paths given. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
@@ -35,6 +35,9 @@ use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTa
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
+mod sql;
+pub use sql::*;
+
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -49,7 +52,7 @@ pub const EXIT_INPUT: i32 = 2;
 // ================================================================================ commands
 
 /// A document kind: one per subcommand, plus the error document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, clap::ValueEnum)]
 pub enum Command {
     Actions,
     Malloy,
@@ -57,22 +60,34 @@ pub enum Command {
     Transforms,
     Serve,
     Containment,
+    Format,
+    Rewrite,
+    Prove,
+    Check,
+    Lineage,
+    QueryContainment,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 7] = [
+    pub const ALL: [Command; 13] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
         Command::Transforms,
         Command::Serve,
         Command::Containment,
+        Command::Format,
+        Command::Rewrite,
+        Command::Prove,
+        Command::Check,
+        Command::Lineage,
+        Command::QueryContainment,
         Command::Error,
     ];
 
-    /// `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, `error`.
+    /// The name accepted by `kumosql schema`.
     pub fn name(self) -> &'static str {
         match self {
             Command::Actions => "actions",
@@ -81,6 +96,12 @@ impl Command {
             Command::Transforms => "transforms",
             Command::Serve => "serve",
             Command::Containment => "containment",
+            Command::Format => "format",
+            Command::Rewrite => "rewrite",
+            Command::Prove => "prove",
+            Command::Check => "check",
+            Command::Lineage => "lineage",
+            Command::QueryContainment => "query-containment",
             Command::Error => "error",
         }
     }
@@ -99,6 +120,12 @@ impl Command {
             Command::Transforms => "kumosql/transforms/v1",
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
+            Command::Format => "kumosql/format/v1",
+            Command::Rewrite => "kumosql/rewrite/v1",
+            Command::Prove => "kumosql/prove/v1",
+            Command::Check => "kumosql/check/v1",
+            Command::Lineage => "kumosql/lineage/v1",
+            Command::QueryContainment => "kumosql/query-containment/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -112,6 +139,14 @@ impl Command {
             Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
+            Command::Format => include_str!("../schemas/v1/format.schema.json"),
+            Command::Rewrite => include_str!("../schemas/v1/rewrite.schema.json"),
+            Command::Prove => include_str!("../schemas/v1/prove.schema.json"),
+            Command::Check => include_str!("../schemas/v1/check.schema.json"),
+            Command::Lineage => include_str!("../schemas/v1/lineage.schema.json"),
+            Command::QueryContainment => {
+                include_str!("../schemas/v1/query-containment.schema.json")
+            }
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -613,8 +648,34 @@ pub enum Request {
         b: String,
         schema: Option<PathBuf>,
     },
+    Format {
+        sql: String,
+    },
+    Rewrite {
+        sql: String,
+        rules: Vec<String>,
+    },
+    Prove {
+        left: String,
+        right: String,
+        same_tie_breaking: bool,
+    },
+    Check {
+        sql: String,
+    },
+    Lineage {
+        sql: String,
+    },
+    QueryContainment {
+        narrow: String,
+        broad: String,
+        set: bool,
+        same_tie_breaking: bool,
+    },
     /// Print a command's JSON Schema.
-    Schema { command: Command },
+    Schema {
+        command: Command,
+    },
 }
 
 /// What to print and how to exit.
@@ -731,6 +792,24 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             b,
             schema,
         } => Output::document(containment(profiles, a, b, schema.as_deref()), pretty),
+        Request::Format { sql } => Output::document(format_sql(sql), pretty),
+        Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
+        Request::Prove {
+            left,
+            right,
+            same_tie_breaking,
+        } => Output::document(prove(left, right, *same_tie_breaking), pretty),
+        Request::Check { sql } => Output::document(check(sql), pretty),
+        Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::QueryContainment {
+            narrow,
+            broad,
+            set,
+            same_tie_breaking,
+        } => Output::document(
+            query_containment(narrow, broad, *set, *same_tie_breaking),
+            pretty,
+        ),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

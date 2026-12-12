@@ -1,5 +1,57 @@
 # Cost and change reports
 
+## Workload and measured costs from inline SQL
+
+Pass named queries and observed jobs directly to the Rust APIs. These calls run locally in memory, without project files, a workspace, or warehouse access.
+
+```rust
+use kumosql::refactor::{costs::{self, ObservedJob}, workload::workload_sql};
+
+let models = [("events", "SELECT 1 AS id"), ("daily", "SELECT id FROM events")];
+let jobs = [ObservedJob::write("daily", 80), ObservedJob::read("daily", 20)];
+
+let usage = workload_sql(models, &jobs);
+assert_eq!(usage.nodes["daily"].builds.jobs, 1);
+assert_eq!(usage.nodes["daily"].reads.jobs, 1);
+let costs = costs::attribute_costs_sql(models, &jobs);
+assert_eq!(costs.nodes["daily"].bytes_billed, 100);
+let report = costs::build_cost_sql(models, &jobs);
+assert_eq!(report["totals"]["attributed"], 100);
+```
+
+Choose the suffix for the first argument. All three operations take a slice of jobs as the second argument.
+
+| Input | Workload | Cost attribution | JSON report |
+| --- | --- | --- | --- |
+| `(name, sql)` pairs | `workload_sql` | `attribute_costs_sql` | `build_cost_sql` |
+| SQL query or script | `workload_script` | `attribute_costs_script` | `build_cost_script` |
+| `(name, sqlx)` pairs | `workload_sqlx` | `attribute_costs_sqlx` | `build_cost_sqlx` |
+
+A single bare query gets the name `query`. A script can declare a source with `CREATE TABLE events (id INT64)` and define a model with `CREATE VIEW daily AS SELECT id FROM events`. SQLX helpers return a `Result` and resolve `config` and `ref()` together. Supply unique action names without paths or extensions. Use the resulting table keys in job records, including any schema set by SQLX.
+
+For example, a read of both a view and its underlying table counts once against the view.
+
+```rust
+use kumosql::refactor::{costs, workload::workload_sqlx};
+
+let actions = [
+    ("events", "config { type: 'table' }\nSELECT 1 AS id"),
+    ("daily", "config { type: 'view' }\nSELECT id FROM ${ref('events')}"),
+];
+let jobs = costs::parse_jobs(
+    r#"[{"referenced_tables":["events","daily"],"total_bytes_billed":20}]"#,
+).unwrap();
+let usage = workload_sqlx(actions, &jobs).unwrap();
+assert_eq!(usage.nodes["daily"].reads.jobs, 1);
+assert_eq!(usage.nodes["events"].reads.jobs, 0);
+```
+
+For exported history, use `costs::parse_jobs(text)` for JSON arrays or JSON Lines, `costs::parse_jobs_csv(text)` for CSV with a header, or `costs::jobs_from_records(&rows)` for JSON values. Supply destinations or referenced tables explicitly. SQL alone cannot establish measured cost. Missing or unreadable billed bytes count as unmeasured, while a recorded zero counts as measured.
+
+The helpers derive the window from job times and report billed bytes using the default target labels. For a custom window, label keys, or price per TiB, pass an in-memory `Pipeline` to `workload::workload`, `costs::attribute_costs`, or `costs::build_cost` with the desired options.
+
+## Change reports
+
 Load the base and proposed projects as `kumosql::pipeline::Pipeline` values. Pass them to `kumosql::refactor::change_report::build_change_report` with `change_report::ReportOptions`. The report combines available evidence about changed definitions, output behavior, downstream consumers, and cost.
 
 Use `kumosql::refactor::costs` to process saved BigQuery job records. Use `kumosql::refactor::ci_check::build_check` for a structured check and `render_comment` for a Markdown review comment.
