@@ -43,6 +43,25 @@ fn lateral_ranges_and_offsets_are_bound_in_source_order() {
 }
 
 #[test]
+fn lateral_arrays_read_reshape_outputs_and_keep_offset_bindings() {
+    let left = "SELECT x AS v, i AS pos FROM sales s
+        PIVOT(SUM(s.units) FOR s.kind IN ('a','b')) p,
+        UNNEST([p.a,p.b]) x WITH OFFSET i";
+    let right = "SELECT y AS v, offset AS pos FROM sales
+        PIVOT(SUM(units) FOR kind IN ('a','b')) q
+        CROSS JOIN UNNEST([q.a,q.b]) y WITH OFFSET";
+    check(left, right, true);
+    check(left, &right.replace("[q.a,q.b]", "[q.b,q.a]"), false);
+
+    let left = "SELECT u.k, x AS v FROM wide UNPIVOT(v FOR k IN (a,b)) u,
+        UNNEST([u.v,u.v+1]) x";
+    let right = "SELECT r.k, y AS v FROM wide UNPIVOT EXCLUDE NULLS (v FOR k IN (a,b)) r
+        CROSS JOIN UNNEST([r.v,r.v+1]) y";
+    check(left, right, true);
+    check(left, &right.replace("EXCLUDE", "INCLUDE"), false);
+}
+
+#[test]
 fn projection_and_filter_rewrites_cross_the_expansion() {
     check(
         "WITH a AS (SELECT id, tags AS items FROM orders WHERE id > 0)

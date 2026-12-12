@@ -44,6 +44,7 @@ pub mod lift;
 pub mod query_optimizer;
 pub mod rewrite;
 pub mod sql_simplify;
+mod sqlx;
 pub mod synthetic_check;
 
 pub use cleanup::{

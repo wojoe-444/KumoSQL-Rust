@@ -1,14 +1,19 @@
-//! Registry of query sources that feed the graph.
+//! Extract table [assets from SQL or SQLX](assets_from_sql), [evaluate a source](evaluate_source)
+//! directly or group sources in a [registry](SourceRegistry).
 //!
 //! A source reports the assets it knows about: table references or repository file paths. It is
 //! enabled only when every reported asset reconciles with a graph identity; otherwise it stays
 //! `not_enabled` and the unmatched count is kept, so the gap is visible instead of ignored. Nothing
 //! here performs network access.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use kumosql_pipeline::graph::reference_label;
-use kumosql_pipeline::Pipeline;
+use kumosql_pipeline::templates::{render, RefResolver};
+use kumosql_pipeline::{ObservedRead, Pipeline, Target};
+use kumosql_sql::ast::{Statement, TableName};
+use kumosql_sql::sqlx::{looks_like_sqlx, split_sqlx_sections, SqlxSectionKind};
 use serde_json::{json, Value};
 
 pub const STATE_ENABLED: &str = "connected";
@@ -25,7 +30,63 @@ pub enum Asset {
     File(String),
 }
 
-/// What a source must provide to be registered.
+/// Unique tables read by a SQL script or the full-refresh query body of a SQLX snippet.
+/// Excludes CTEs, temporary tables and write-only targets. An unreadable script or dynamic
+/// template returns a fixed error, so a partial asset list cannot enable a source.
+pub fn assets_from_sql(sql: &str) -> Result<Vec<Asset>, &'static str> {
+    let statements = kumosql_sql::parse_statements(&query_body(sql)?).map_err(|_| "parse_error")?;
+    let temporary = temporary_tables(&statements);
+    let labels = statements
+        .iter()
+        .flat_map(Statement::referenced_tables)
+        .filter(|table| !is_temporary(table, &temporary))
+        .map(|table| table.dotted());
+    Ok(table_assets(labels))
+}
+
+// Resolve literal refs without evaluating JavaScript or inventing a project or action name.
+pub(crate) fn query_body(text: &str) -> Result<Cow<'_, str>, &'static str> {
+    if !looks_like_sqlx(text) {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut body = String::new();
+    for section in split_sqlx_sections(text).map_err(|_| "parse_error")? {
+        if section.kind == SqlxSectionKind::Sql {
+            body.push_str(&section.text);
+        }
+    }
+    let rendered = render(&body, &RefResolver::default(), &Target::default(), false);
+    // A self() with no action name renders as an empty quoted identifier.
+    if !rendered.problems.is_empty()
+        || rendered.sql.contains("``")
+        || !kumosql_sql::mask_sqlx(&rendered.sql)
+            .map_err(|_| "parse_error")?
+            .restorations
+            .is_empty()
+    {
+        return Err("parse_error");
+    }
+    Ok(Cow::Owned(rendered.sql))
+}
+
+pub(crate) fn temporary_tables(statements: &[Statement]) -> BTreeSet<String> {
+    statements
+        .iter()
+        .filter_map(|s| match s {
+            Statement::CreateTable(c) if c.temporary => Some(c.name.base_name().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn is_temporary(name: &TableName, temp_names: &BTreeSet<String>) -> bool {
+    match &name.dataset {
+        Some(d) => d.starts_with('_'),
+        None => temp_names.contains(&name.name.to_lowercase()),
+    }
+}
+
+/// What a source must provide for direct evaluation or registration.
 pub trait QuerySource {
     fn name(&self) -> &str;
     fn kind(&self) -> &str;
@@ -78,16 +139,44 @@ impl SourceStatus {
 #[derive(Debug, Clone)]
 pub struct ObservedReadsSource {
     pub name: String,
-    records: Vec<Value>,
+    assets: Result<Vec<Asset>, String>,
 }
 
 impl ObservedReadsSource {
     pub fn new(records: Vec<Value>, name: &str) -> Self {
-        ObservedReadsSource {
+        let mut labels = Vec::new();
+        let assets = records
+            .iter()
+            .try_for_each(|record| {
+                let read = ObservedRead::from_json(record).map_err(|e| e.to_string())?;
+                labels.extend(read.destination);
+                labels.extend(read.referenced_tables);
+                Ok(())
+            })
+            .map(|()| table_assets(labels));
+        Self {
             name: name.into(),
-            records,
+            assets,
         }
     }
+
+    /// Directly from typed reads. Retains only destination and referenced table names.
+    pub fn from_reads(reads: &[ObservedRead]) -> Self {
+        let labels = reads
+            .iter()
+            .flat_map(|read| read.destination.iter().chain(&read.referenced_tables));
+        Self {
+            name: "observed reads".into(),
+            assets: Ok(table_assets(labels.cloned())),
+        }
+    }
+}
+
+fn table_assets(labels: impl IntoIterator<Item = String>) -> Vec<Asset> {
+    crate::util::dedup_keep_order(labels.into_iter().filter(|s| !s.is_empty()))
+        .into_iter()
+        .map(Asset::Table)
+        .collect()
 }
 
 impl QuerySource for ObservedReadsSource {
@@ -100,18 +189,7 @@ impl QuerySource for ObservedReadsSource {
     }
 
     fn assets(&self) -> Result<Vec<Asset>, String> {
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for record in &self.records {
-            let read =
-                kumosql_pipeline::ObservedRead::from_json(record).map_err(|e| e.to_string())?;
-            for label in read.destination.iter().chain(read.referenced_tables.iter()) {
-                if !label.is_empty() && seen.insert(label.clone()) {
-                    out.push(Asset::Table(label.clone()));
-                }
-            }
-        }
-        Ok(out)
+        self.assets.clone()
     }
 }
 
@@ -192,7 +270,7 @@ impl SourceRegistry {
     pub fn evaluate(&self, pipeline: &Pipeline) -> Vec<SourceStatus> {
         self.sources
             .iter()
-            .map(|s| evaluate_one(s.as_ref(), pipeline))
+            .map(|s| evaluate_source(s.as_ref(), pipeline))
             .collect()
     }
 
@@ -204,7 +282,8 @@ impl SourceRegistry {
     }
 }
 
-fn evaluate_one(source: &dyn QuerySource, pipeline: &Pipeline) -> SourceStatus {
+/// Evaluate one borrowed source without registering or boxing it.
+pub fn evaluate_source(source: &dyn QuerySource, pipeline: &Pipeline) -> SourceStatus {
     let assets = match source.assets() {
         Ok(a) => a,
         Err(e) => {
@@ -219,9 +298,26 @@ fn evaluate_one(source: &dyn QuerySource, pipeline: &Pipeline) -> SourceStatus {
             }
         }
     };
+    reconcile(source.name(), source.kind(), &assets, pipeline)
+}
+
+/// Check a slice of table and file assets against a pipeline without naming a source.
+///
+/// ```
+/// use kumosql_pipeline::Pipeline;
+/// use kumosql_refactor::query_sources::{assets_from_sql, evaluate_assets};
+/// let models = Pipeline::from_queries([("daily", "SELECT 1 AS id")], None);
+/// let assets = assets_from_sql("SELECT id FROM daily").unwrap();
+/// assert!(evaluate_assets(&assets, &models).enabled());
+/// ```
+pub fn evaluate_assets(assets: &[Asset], pipeline: &Pipeline) -> SourceStatus {
+    reconcile("inline", "assets", assets, pipeline)
+}
+
+fn reconcile(name: &str, kind: &str, assets: &[Asset], pipeline: &Pipeline) -> SourceStatus {
     let mut matched = 0;
     let mut unmatched = Vec::new();
-    for asset in &assets {
+    for asset in assets {
         let (ok, label) = match asset {
             Asset::Table(reference) => (pipeline.resolve(reference).is_some(), reference.clone()),
             Asset::File(path) => (
@@ -254,8 +350,8 @@ fn evaluate_one(source: &dyn QuerySource, pipeline: &Pipeline) -> SourceStatus {
     };
     unmatched.truncate(SAMPLE_LIMIT);
     SourceStatus {
-        name: source.name().into(),
-        kind: source.kind().into(),
+        name: name.into(),
+        kind: kind.into(),
         state: state.into(),
         assets_total: total,
         assets_matched: matched,

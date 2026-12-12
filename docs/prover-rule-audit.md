@@ -59,7 +59,7 @@ Columns: **ID**; **Rule**; **File and symbol**; **Prerequisites** (what must be 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | R-GATE-01 | SQLX masked queries prove only when identical | `equivalence.rs:prove_parsed` (`dynamic`) | Masked sentinels present | "a masked Dataform expression compiles to the same SQL on both sides" | Different queries are `Unknown`. | `equivalence.rs` tests `statements_and_sqlx`; `soundness.rs::sqlx_block_changes_inside_quoted_literals_are_never_proven` | Identical masked queries skip the nondeterminism gate result only when `blocking` is empty (it is run). |
 | R-GATE-02 | One query per side | `equivalence.rs:single_query` | Parses to one `Statement::Query` | none | `Unknown` with the reason. | `equivalence.rs` tests | none |
-| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, table functions, `PIVOT`, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
+| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, table functions, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
 | R-ARRAY-01 | Lateral expansion and membership | `canonical/unnest.rs`, `smt.rs:nondeterminism` | Preserve input order, multiplicity and offset identity. Replace an equality-based existence test only in positive WHERE conjuncts. | Existing tie checks for observed array order | Unsupported layouts or ambiguous bindings refuse normalization. | `tests/unnest.rs` | No general struct layout inference. |
 | R-GATE-04 | Per-row volatility, approximation and sampling block | `volatile.rs:scan_query`, `smt.rs:nondeterminism` | none | none | `Unknown` with the blocking sites. | `smt.rs` test `volatile_calls_block`; `soundness.rs::row_selection_and_volatility` | none |
 | R-GATE-05 | Stable-per-query calls (`CURRENT_DATE`, ...) | `smt.rs:nondeterminism` | none | "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)" | none; proves under the assumption. | indirect | `[untested]` assumption text not asserted. |
@@ -74,6 +74,22 @@ Columns: **ID**; **Rule**; **File and symbol**; **Prerequisites** (what must be 
 ### 2.2 Name resolution (R-RES)
 
 Detail and hazards are in section 10 (N-01 to N-14). One row per rule here.
+
+`canonical/reshape.rs` resolves the input of a `PIVOT` or `UNPIVOT` privately.
+Structural comparison preserves the ordered buckets, aggregate inputs, tuple
+positions, row labels and null policy. Omitting the policy means `EXCLUDE NULLS`.
+The predicate solver can compare filters inside the input. Outer filters see
+only the result binding, which inherits no key or nullability facts.
+
+For a known input layout, a literal `PIVOT` can become a grouped projection.
+The proof records the exact column list assumption when using a declared table.
+Every unused column remains a group key. Each direct-column `SUM`, `AVG`,
+`MIN`, `MAX`, `COUNT` or `COUNTIF` receives a conditional argument with a
+NULL fallback. `COUNT(*)` becomes `COUNTIF` on the bucket predicate.
+A NULL bucket uses `IS NULL`. The input stays unfiltered, preserving duplicate
+rows and unmatched groups. With no keys the aggregate is global, even over
+empty input. Unknown layouts, mixed literal domains, ambiguous output names
+and unsupported aggregate shapes prevent this expansion. See `tests/reshape.rs`.
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |

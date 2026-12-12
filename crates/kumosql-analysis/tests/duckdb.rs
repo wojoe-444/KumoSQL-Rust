@@ -350,6 +350,56 @@ fn a_profile_reports_what_the_data_holds_and_has_no_bytes() {
 }
 
 #[test]
+fn sqlx_binds_and_runs_only_with_explicit_local_relations() {
+    use kumosql_analysis::reconcile::ReconcileExecutor;
+    use kumosql_duckdb::{DuckDb, SqlxBindings};
+    use kumosql_sql::sqlx::RefTarget;
+
+    let cli = cli_or_skip!();
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), ORDERS);
+    let before = std::fs::read(&path).unwrap();
+    let sqlx = "config { type: 'view' }\njs { throw Error('never run'); }\n\
+                SELECT COUNT(*) AS n FROM ${ref('orders')}";
+    let mut duck = open(&cli, &path);
+    assert!(duck.run(sqlx).unwrap_err().to_string().contains("binding"));
+    let mut bindings = SqlxBindings::default();
+    bindings.relations.insert(
+        RefTarget {
+            name: "orders".into(),
+            ..Default::default()
+        },
+        "main.customers".into(),
+    );
+    let mut duck = duck.with_sqlx_bindings(bindings);
+    assert_eq!(duck.columns(sqlx).unwrap()[0].name, "n");
+    assert_eq!(duck.run(sqlx).unwrap()[0]["n"], json!(6));
+    let columns = duck.columns("${ref('orders')}").unwrap();
+    assert_eq!(columns[0].name, "id");
+    for bad in [
+        "config {}\nDELETE FROM orders",
+        "config {}\nSELECT 1; DELETE FROM orders",
+        "config {}\nSELECT * FROM read_csv('private.csv')",
+        "config {}\nSELECT * FROM ${ref('orders')} ${when(flag, 'LIMIT 1')}",
+    ] {
+        assert!(duck.run(bad).is_err(), "{bad}");
+    }
+    let db = DuckDb::open(path.to_str().unwrap(), Some(&cli), 60.0).unwrap();
+    let static_sqlx = "config {}\nSELECT order_id FROM orders ORDER BY order_id;";
+    let columns = db.describe(static_sqlx).unwrap();
+    assert_eq!(columns[0].name, "order_id");
+    let rows = db.run_described(static_sqlx, &columns, 2).unwrap();
+    assert_eq!(
+        (rows.rows.len(), rows.total_rows, rows.truncated),
+        (2, 9, true)
+    );
+    assert_eq!(rows, db.run(static_sqlx, 2).unwrap());
+    assert!(db.describe(sqlx).is_err());
+    assert!(db.run_described(sqlx, &columns, 2).is_err());
+    assert_eq!(before, std::fs::read(&path).unwrap());
+}
+
+#[test]
 fn the_executor_is_read_only_and_contained() {
     let cli = cli_or_skip!();
     let dir = tempfile::tempdir().unwrap();

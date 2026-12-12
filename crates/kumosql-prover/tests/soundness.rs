@@ -352,6 +352,41 @@ fn statements_and_scripts() {
 }
 
 #[test]
+fn dynamic_sqlx_can_comment_out_a_filter() {
+    let filtered = "SELECT 7 AS n FROM ${'(SELECT 1) --'}\n WHERE FALSE";
+    let unfiltered = "SELECT 7 AS n FROM ${'(SELECT 1) --'} WHERE FALSE";
+    let render = |sql: &str| sql.replace("${'(SELECT 1) --'}", "(SELECT 1) --");
+    for prove in [prove_equivalent, prove_statements] {
+        for (left, right) in [(filtered, unfiltered), (unfiltered, filtered)] {
+            let rendered = prove(&render(left), &render(right), &opts());
+            assert_eq!(
+                rendered.status,
+                EquivalenceStatus::NotEquivalent,
+                "{rendered:#?}"
+            );
+
+            let same = prove(left, left, &opts());
+            assert!(same.proven(), "{same:#?}");
+            assert!(same.assumptions.iter().any(|a| a.contains("Dataform")));
+
+            let changed = prove(left, right, &opts());
+            assert_eq!(changed.status, EquivalenceStatus::Unknown, "{changed:#?}");
+        }
+    }
+}
+
+#[test]
+fn dynamic_sqlx_non_query_statements_also_require_source_identity() {
+    // DELETE is checked by statement equality without descending into a query.
+    let left = "config { type: \"operations\" }\nDELETE FROM t WHERE ${'TRUE --'}\n AND FALSE";
+    let right = "config { type: \"operations\" }\nDELETE FROM t WHERE ${'TRUE --'} AND FALSE";
+    let same = prove_statements(left, left, &opts());
+    assert!(same.proven(), "{same:#?}");
+    let changed = prove_statements(left, right, &opts());
+    assert_eq!(changed.status, EquivalenceStatus::Unknown, "{changed:#?}");
+}
+
+#[test]
 fn sqlx_block_changes_inside_quoted_literals_are_never_proven() {
     let cases = [
         (
