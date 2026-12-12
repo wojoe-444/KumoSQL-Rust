@@ -286,3 +286,30 @@ ARRAY<STRUCT<INT64>>[{1}]
         ]
     );
 }
+
+#[test]
+fn shared_sql_across_splits_is_listed_by_case() {
+    use kumosql_googlesql_fixtures::inventory::{related_files_split_apart, shared_sql_held_out};
+    use kumosql_googlesql_fixtures::{Scheme, Split};
+    // Find a development and a held-out stem under the conformance scheme.
+    let dev = (0..)
+        .map(|i| format!("dev_{i}"))
+        .find(|s| Scheme::Conformance.assign(s) == Split::Dev)
+        .unwrap();
+    let held = (0..)
+        .map(|i| format!("held_{i}"))
+        .find(|s| Scheme::Conformance.assign(s) == Split::HeldOut)
+        .unwrap();
+    let body = "[name=a]\nSELECT  1\n--\nARRAY<STRUCT<INT64>>[{1}]\n==\n[name=b]\nSELECT 2\n--\nARRAY<STRUCT<INT64>>[{2}]\n";
+    let other = "[name=c]\nSELECT\n1\n--\nARRAY<STRUCT<INT64>>[{1}]\n==\n[name=d]\nSELECT 3\n--\nARRAY<STRUCT<INT64>>[{3}]\n";
+    let files = vec![
+        parse_file(&format!("{dev}.test"), body).unwrap(),
+        parse_file(&format!("{held}.test"), other).unwrap(),
+    ];
+    let shared = shared_sql_held_out(&files, Scheme::Conformance);
+    assert_eq!(shared.len(), 1);
+    let (held_id, dev_id) = shared.iter().next().unwrap();
+    assert_eq!(held_id.0, format!("{held}/c"));
+    assert_eq!(dev_id.0, format!("{dev}/a"));
+    assert!(related_files_split_apart(&files, Scheme::Conformance).is_empty());
+}

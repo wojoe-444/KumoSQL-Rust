@@ -140,7 +140,7 @@ Leakage across splits is reported, not repaired. Moving files would break the hi
 - Cases with the same SQL (whitespace collapsed) in a held-out and a development file: 5 under `conformance` (1 eligible), 18 under `expected_results` (14 eligible) and 18 under `types` (13 eligible). Most are deliberate pairs that differ only in the file's time zone (`default_timezone_*`, `timestamp_with_default_time_zone{,_2}`). The inventory lists examples.
 - Related files split apart (stems differing by a numeric suffix): `analytic_sum`/`analytic_sum_2` under `conformance`; those two plus `groupby_queries`/`groupby_queries_2` and `timestamp_with_default_time_zone`/`_2` under `expected_results`; `timestamp_with_default_time_zone`/`_2` under `types`.
 
-A scorer that wants a leak-free held-out figure should also report it without these cases. Neither the eligibility rules nor any denominator changes.
+`inventory::shared_sql_held_out(files, scheme)` returns those held-out case IDs, and `inventory::related_files_split_apart` returns the file pairs. A scorer should report its held-out score with and without them. Neither the eligibility rules nor any denominator changes.
 
 ## Limits
 

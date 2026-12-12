@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::case::{FixtureFile, StatementKind};
+use crate::case::{CaseId, FixtureFile, StatementKind};
 use crate::checkout::Revision;
 use crate::classify::{classify_file, Classification, Flag, Reason};
 use crate::manifest::HistoricalSplits;
@@ -106,6 +106,49 @@ fn normalize_sql(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Held-out cases (under `scheme`) whose SQL, with whitespace collapsed, also appears in a
+/// development file, mapped to the first such development case. A scorer reports its held-out
+/// score both with and without these to show how much a development look could have leaked.
+pub fn shared_sql_held_out(files: &[FixtureFile], scheme: Scheme) -> BTreeMap<CaseId, CaseId> {
+    let mut dev_sql: BTreeMap<String, &CaseId> = BTreeMap::new();
+    for file in files
+        .iter()
+        .filter(|f| scheme.assign(&f.stem) == Split::Dev)
+    {
+        for case in &file.cases {
+            dev_sql.entry(normalize_sql(&case.sql)).or_insert(&case.id);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for file in files
+        .iter()
+        .filter(|f| scheme.assign(&f.stem) == Split::HeldOut)
+    {
+        for case in file.cases.iter().filter(|c| !c.sql.trim().is_empty()) {
+            if let Some(dev_id) = dev_sql.get(&normalize_sql(&case.sql)) {
+                out.insert(case.id.clone(), (*dev_id).clone());
+            }
+        }
+    }
+    out
+}
+
+/// Pairs of files on different sides of `scheme` whose stems differ only by a numeric suffix
+/// (`x.test` and `x_2.test`).
+pub fn related_files_split_apart(files: &[FixtureFile], scheme: Scheme) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, a) in files.iter().enumerate() {
+        for b in &files[i + 1..] {
+            let (fa, fb) = (numeric_family(&a.stem), numeric_family(&b.stem));
+            let related = fa == fb || fa == b.stem || fb == a.stem;
+            if related && scheme.assign(&a.stem) != scheme.assign(&b.stem) {
+                out.push((a.name.clone(), b.name.clone()));
+            }
+        }
+    }
+    out
+}
+
 fn numeric_family(stem: &str) -> &str {
     match stem.rsplit_once('_') {
         Some((base, suffix))
@@ -198,17 +241,11 @@ impl Inventory {
             for split in [Split::Dev, Split::HeldOut] {
                 splits.insert(split.as_str(), SplitCounts::default());
             }
-            let mut dev_sql: BTreeMap<String, String> = BTreeMap::new();
-            for (file, _) in &classified {
-                if scheme.assign(&file.stem) == Split::Dev {
-                    for case in &file.cases {
-                        dev_sql
-                            .entry(normalize_sql(&case.sql))
-                            .or_insert_with(|| case.id.0.clone());
-                    }
-                }
-            }
-            let mut leakage = Leakage::default();
+            let shared = shared_sql_held_out(files, scheme);
+            let mut leakage = Leakage {
+                related_files_split_apart: related_files_split_apart(files, scheme),
+                ..Leakage::default()
+            };
             for (file, classes) in &classified {
                 let split = scheme.assign(&file.stem);
                 let counts = splits.get_mut(split.as_str()).expect("both splits present");
@@ -216,29 +253,14 @@ impl Inventory {
                 counts.cases += file.cases.len();
                 for (case, class) in file.cases.iter().zip(classes) {
                     *counts.by_reason.entry(class.reason.as_str()).or_insert(0) += 1;
-                    if split == Split::HeldOut && !case.sql.trim().is_empty() {
-                        if let Some(dev_id) = dev_sql.get(&normalize_sql(&case.sql)) {
-                            leakage.shared_sql_cases += 1;
-                            if class.reason.is_eligible() {
-                                leakage.shared_sql_eligible += 1;
-                            }
-                            if leakage.examples.len() < 20 {
-                                leakage.examples.push((case.id.0.clone(), dev_id.clone()));
-                            }
+                    if let Some(dev_id) = shared.get(&case.id) {
+                        leakage.shared_sql_cases += 1;
+                        if class.reason.is_eligible() {
+                            leakage.shared_sql_eligible += 1;
                         }
-                    }
-                }
-            }
-            let stems: Vec<&str> = files.iter().map(|f| f.stem.as_str()).collect();
-            for (i, a) in stems.iter().enumerate() {
-                for b in &stems[i + 1..] {
-                    let related = numeric_family(a) == numeric_family(b)
-                        || numeric_family(a) == *b
-                        || numeric_family(b) == *a;
-                    if related && scheme.assign(a) != scheme.assign(b) {
-                        leakage
-                            .related_files_split_apart
-                            .push((format!("{a}.test"), format!("{b}.test")));
+                        if leakage.examples.len() < 20 {
+                            leakage.examples.push((case.id.0.clone(), dev_id.0.clone()));
+                        }
                     }
                 }
             }
