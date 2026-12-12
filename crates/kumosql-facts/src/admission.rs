@@ -38,10 +38,10 @@
 //!
 //! # Conflicts
 //!
-//! After admission, [`check_consistency`](crate::check_consistency) runs over every admitted
-//! fact. Facts that directly contradict each other (see the [`consistency`](crate::consistency)
-//! module for what that means and what it does not catch) are **not** admitted: they and every
-//! fact that depends only on them get [`Status::Withheld`]. A fact with a surviving alternative
+//! Ordinary admission checks all initially supported facts with [`crate::check_consistency`].
+//! Plan replay checks independent sources and exports before propagating their decisions.
+//! Contradictory facts and claims exceeding the same-scope consistency budget receive
+//! [`Status::Withheld`], as do facts that depend only on them. A fact with a surviving alternative
 //! derivation stays admitted. Facts that hold only on an empty population are admitted with a
 //! [`AssumptionKind::VacuousPopulation`] assumption, which flows to what depends on them.
 
@@ -50,7 +50,7 @@ use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 
-use crate::consistency::{check_consistency, ConsistencyReport};
+use crate::consistency::{check_for_admission, ConsistencyReport};
 use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
@@ -279,6 +279,8 @@ pub enum ReasonCode {
     SnapshotRequired,
     /// Evidence needed to check for conflicts has no corresponding fact.
     UnresolvedEvidence,
+    /// Same-scope consistency exceeded the expansion limit.
+    ConsistencyLimit,
     /// A check passed over an empty population.
     VacuousObservation,
     /// The policy requires enforcement or a passing check and there is neither.
@@ -316,6 +318,7 @@ impl ReasonCode {
             ReasonCode::StaleObservation => "stale_observation",
             ReasonCode::OtherSnapshot => "other_snapshot",
             ReasonCode::SnapshotRequired => "snapshot_required",
+            ReasonCode::ConsistencyLimit => "consistency_limit",
             ReasonCode::UnresolvedEvidence => "unresolved_evidence",
             ReasonCode::VacuousObservation => "vacuous_observation",
             ReasonCode::NotVerified => "not_verified",
@@ -1445,28 +1448,26 @@ pub(crate) fn admit_replayed(
             true
         });
     }
-    // Keep these constraints separate from positive support. An omitted
-    // export can also feed a checked same-scope conjunction that conflicts
-    // with another claim. Follow those edges in graph order.
-    let mut constraints: BTreeMap<_, _> = first
-        .alternatives
-        .keys()
-        .filter_map(|id| Some((id, graph.fact(id)?)))
-        .collect();
-    if plan.is_some() {
-        constraints.extend(&potential);
-        for id in &order {
-            if removed.contains(id) || constraints.contains_key(id) {
-                continue;
-            }
-            if graph.derivations(id).iter().any(|d| {
-                checked.contains(&d.id) && d.premises.iter().all(|p| constraints.contains_key(p))
-            }) {
-                constraints.insert(id, graph.fact(id).expect("ordered fact"));
-            }
-        }
-    }
-    let consistency = check_consistency(constraints, &nonempty);
+    // Same-scope derivations only rearrange strong conjuncts. Check the
+    // independent sources and trusted plan exports directly, so optional
+    // grouping nodes cannot change the constraints or spend branch budget.
+    // Withholding and vacuity flow to derived facts through propagate.
+    let constraints: BTreeMap<_, _> = if plan.is_some() {
+        sources
+            .clone()
+            .filter(|id| !removed.contains(*id))
+            .filter_map(|id| Some((id, graph.fact(id)?)))
+            .chain(&potential)
+            .collect()
+    } else {
+        first
+            .alternatives
+            .keys()
+            .filter_map(|id| Some((id, graph.fact(id)?)))
+            .collect()
+    };
+    let (consistency, exhausted) = check_for_admission(constraints, &nonempty);
+    removed.extend(exhausted.iter().cloned());
     let claims = sources
         .filter_map(|id| Some((id, graph.fact(id)?)))
         .chain(&potential);
@@ -1554,7 +1555,14 @@ pub(crate) fn admit_replayed(
                 }
             }
             Status::Withheld => {
-                if let Some(list) = partners.get(id) {
+                if exhausted.contains(id) {
+                    reasons.push(reason(
+                        ReasonCode::ConsistencyLimit,
+                        None,
+                        vec![],
+                        "same-scope consistency exceeded the alternative limit",
+                    ));
+                } else if let Some(list) = partners.get(id) {
                     for (detail, others) in list {
                         reasons.push(reason(
                             ReasonCode::Conflicting,
@@ -1572,7 +1580,7 @@ pub(crate) fn admit_replayed(
                         ReasonCode::Withheld,
                         None,
                         culprits,
-                        "every support for this fact rests on facts that contradict each other",
+                        "every support for this fact depends on withheld premises",
                     ));
                 }
             }

@@ -672,8 +672,95 @@ fn deleting_projection_records_cannot_hide_a_checked_conjunction() {
             .collect();
         let r = strict(&partial, &plan, &g, &e);
         assert!(!r.authorizes(&either_null));
-        for (i, d) in trace.steps[0].derived.iter().enumerate() {
-            assert_eq!(r.authorizes(&d.fact), mask & (1 << i) != 0);
+        for d in &trace.steps[0].derived {
+            assert!(!r.authorizes(&d.fact));
+        }
+    }
+}
+
+#[test]
+fn deleting_same_scope_conjunctions_cannot_release_a_projection() {
+    let plan = PropagationPlan::new().with_step(ProjectStep::new("t", "u").column("k", "x"));
+    let row = |p| Fact::row_predicate("u", p).build().unwrap();
+    let null = |c: &str| Predicate::is_null(col(c));
+    let present = |c: &str| Predicate::is_not_null(col(c));
+    for cols in [
+        ["k", "a", "b"],
+        ["k", "b", "a"],
+        ["a", "k", "b"],
+        ["a", "b", "k"],
+        ["b", "k", "a"],
+        ["b", "a", "k"],
+    ] {
+        for width in 2..=3 {
+            let mut base = FactGraph::new();
+            let mut e = EvidenceTable::new();
+            enforce(&mut base, &mut e, nn("t", "x"));
+            let trace = Propagator::new().run(&plan, &mut base);
+            let side = enforce(&mut base, &mut e, nn("u", "side"));
+            for c in cols {
+                if c != "k" {
+                    enforce(&mut base, &mut e, nn("u", c));
+                }
+            }
+            let mut disjunction = null("k").or(null("a"));
+            if width == 3 {
+                disjunction = disjunction.or(null("b"));
+            }
+            let either = enforce(&mut base, &mut e, row(disjunction));
+            // Every subset of the pair, nested conjunction and report record.
+            for mask in 0..8 {
+                let mut g = base.clone();
+                let mut partial = trace.clone();
+                if mask & 4 == 0 {
+                    partial.steps[0].derived.clear();
+                }
+                let mut premises = cols.map(|c| nn("u", c).id()).to_vec();
+                if mask & 1 != 0 {
+                    let pair = g
+                        .derive(
+                            row(present(cols[0]).and(present(cols[1]))),
+                            "and",
+                            premises.drain(..2),
+                        )
+                        .unwrap();
+                    premises.push(pair);
+                }
+                if mask & 2 != 0 {
+                    g.derive(row(Predicate::all(cols.map(present))), "and", premises)
+                        .unwrap();
+                }
+                for nonempty in [true, false] {
+                    let mut ctx = AdmissionContext::new();
+                    if nonempty {
+                        ctx = ctx.with_nonempty(Scope::all("u"));
+                    }
+                    let r = partial.admit_with_plan(&plan, &g, &e, SelectionPolicy::strict(), &ctx);
+                    assert!(r.authorizes(&side));
+                    assert_eq!(r.authorizes(&nn("u", "b").id()), width == 2);
+                    let k = nn("u", "k").id();
+                    for id in [k.clone(), either.clone(), nn("u", "a").id()] {
+                        let d = r.decision(&id).unwrap();
+                        assert!(
+                            !r.authorizes(&id),
+                            "{cols:?} {width} {mask} {nonempty} {id}"
+                        );
+                        if id == k && mask & 4 == 0 {
+                            assert_eq!(d.status, Status::Excluded);
+                        } else if nonempty {
+                            assert_eq!(d.status, Status::Withheld);
+                        } else {
+                            assert_eq!(d.status, Status::Admitted);
+                            assert!(d
+                                .conditions
+                                .iter()
+                                .any(|c| c.assumptions.iter().any(|a| a
+                                    .kinds
+                                    .contains(&AssumptionKind::VacuousPopulation))));
+                        }
+                    }
+                }
+            }
         }
     }
 }

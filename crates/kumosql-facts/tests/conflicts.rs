@@ -373,3 +373,84 @@ fn an_observed_nonempty_population_turns_a_vacuity_into_a_conflict() {
         ConflictKind::ImpossibleConstraint
     );
 }
+
+#[test]
+fn joint_budget_withholds_only_the_connected_claims() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let safe = enforced(
+        &mut g,
+        &mut e,
+        rp("orders", Predicate::is_null(col("side"))),
+    );
+    let mut claims = Vec::new();
+    for i in 0..9 {
+        let p = Predicate::is_null(col("x")).or(Predicate::eq(col("x"), lit(i)));
+        claims.push(enforced(&mut g, &mut e, rp("orders", p)));
+        if i < 7 {
+            continue;
+        }
+        let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+        assert!(r.authorizes(&safe));
+        assert!(r.consistency.conflicts.is_empty() && r.consistency.vacuities.is_empty());
+        for id in &claims {
+            assert_eq!(r.authorizes(id), i == 7);
+            if i == 8 {
+                let d = r.decision(id).unwrap();
+                assert_eq!(d.status, Status::Withheld);
+                assert!(d
+                    .reasons
+                    .iter()
+                    .any(|r| r.code == ReasonCode::ConsistencyLimit));
+            }
+        }
+    }
+}
+
+#[test]
+fn permitted_unknown_does_not_close_a_joint_contradiction() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let a = enforced(&mut g, &mut e, rp("orders", Predicate::is_null(col("a"))));
+    let b = enforced(&mut g, &mut e, rp("orders", Predicate::is_null(col("b"))));
+    let p = Predicate::eq(col("a"), lit(1)).or(Predicate::eq(col("b"), lit(2)));
+    let weak = enforced(
+        &mut g,
+        &mut e,
+        Fact::row_predicate("orders", p.clone())
+            .unknown_permitted()
+            .build()
+            .unwrap(),
+    );
+    let ctx = AdmissionContext::new().with_nonempty(orders());
+    let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
+    for id in [&a, &b, &weak] {
+        assert!(r.authorizes(id));
+    }
+    let strong = enforced(&mut g, &mut e, rp("orders", p));
+    let r = admit(&g, &e, SelectionPolicy::strict(), &ctx);
+    for id in [&a, &b, &strong] {
+        assert!(!r.authorizes(id));
+    }
+    assert!(r.authorizes(&weak));
+}
+
+#[test]
+fn over_budget_filter_only_blocks_its_scope() {
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let filter = Predicate::any((0..257).map(|i| Predicate::eq(col("region"), lit(i))));
+    let f = Fact::not_null("orders", "x")
+        .filter(filter)
+        .build()
+        .unwrap();
+    let scoped = enforced(&mut g, &mut e, f);
+    let safe = enforced(
+        &mut g,
+        &mut e,
+        Fact::not_null("orders", "y").build().unwrap(),
+    );
+    let r = admit(&g, &e, SelectionPolicy::strict(), &AdmissionContext::new());
+    assert!(r.authorizes(&safe));
+    assert_eq!(r.decision(&scoped).unwrap().status, Status::Withheld);
+}
