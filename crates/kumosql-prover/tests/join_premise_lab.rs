@@ -482,15 +482,14 @@ fn minimum_bounded_corpus() {
     }
     assert_eq!(refuted, 65);
     println!("{refuted} refuted");
-    for removed in 0..corpus.len() {
+    for (removed, id) in ids.iter().enumerate() {
         let mut mutant = corpus.clone();
         mutant.remove(removed);
         assert!(
             candidates.iter().any(|candidate| {
                 !candidate.refuters.is_empty() && candidate.replay(&mutant) != Verdict::Refuted
             }),
-            "removing database {} lost no refutations",
-            ids[removed]
+            "removing database {id} lost no refutations"
         );
     }
 
