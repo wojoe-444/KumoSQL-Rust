@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "unknown-limit-without-order-by",
+  "family": "dedup",
+  "split": "development",
+  "expected": "unknown",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"unknown"},
+  "left_sql": "SELECT order_id FROM shop.orders LIMIT 1",
+  "right_sql": "SELECT order_id FROM shop.orders ORDER BY order_id LIMIT 1",
+  "schema": {"shop.orders":{"order_id":"INT64"}},
+  "nondeterministic_sides": ["left"],
+  "unknown_reason": "limit_without_total_order",
+  "agreement_checks": [
+    {"name":"a single row","tables":{"shop.orders":[{"order_id":1}]},"bag":[[1]]}
+  ],
+  "tags": ["nondeterministic"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "LIMIT without a total order"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "With several rows the left query may return any one of them; BigQuery makes no promise that it is the smallest. The pair is neither provably equal nor provably different."
+}

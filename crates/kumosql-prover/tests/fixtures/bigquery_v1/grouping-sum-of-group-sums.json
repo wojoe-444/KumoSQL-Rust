@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "id": "grouping-sum-of-group-sums",
+  "family": "grouping",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT SUM(amount) AS total FROM shop.orders",
+  "right_sql": "SELECT SUM(s) AS total FROM (SELECT customer_id, SUM(amount) AS s FROM shop.orders GROUP BY customer_id)",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "NULL customer group and NULL amounts",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":5},
+          {"order_id":2,"customer_id":10,"amount":7},
+          {"order_id":3,"customer_id":null,"amount":3},
+          {"order_id":4,"customer_id":11,"amount":null}
+        ]
+      },
+      "bag": [[15]]
+    },
+    {
+      "name": "all-NULL amounts",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"amount":null},
+          {"order_id":2,"customer_id":11,"amount":null}
+        ]
+      },
+      "bag": [[null]]
+    },
+    {"name":"empty input","tables":{},"bag":[[null]]}
+  ],
+  "tags": ["empty_input","all_null_column"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "safe rollup of SUM"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "SUM is associative over any partition of the rows; a NULL customer forms its own group. With no non-NULL amount both sides return NULL."
+}

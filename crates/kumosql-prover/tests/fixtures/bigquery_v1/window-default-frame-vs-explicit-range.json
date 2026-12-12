@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "window-default-frame-vs-explicit-range",
+  "family": "window",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id, SUM(amount) OVER (PARTITION BY customer_id ORDER BY order_date) AS running FROM shop.orders",
+  "right_sql": "SELECT order_id, SUM(amount) OVER (PARTITION BY customer_id ORDER BY order_date RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","order_date":"DATE","amount":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "ties inside a partition",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"order_date":"2024-03-01","amount":10},
+          {"order_id":2,"customer_id":10,"order_date":"2024-03-01","amount":20},
+          {"order_id":3,"customer_id":10,"order_date":"2024-03-02","amount":5}
+        ]
+      },
+      "bag": [[1,30],[2,30],[3,35]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "default window frame spelled out"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The default frame when ORDER BY is present is exactly RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW."
+}

@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "array-in-unnest-vs-exists",
+  "family": "array",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE 'promo' IN UNNEST(tags)",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE EXISTS (SELECT 1 FROM UNNEST(tags) AS t WHERE t = 'promo')",
+  "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
+  "agreement_checks": [
+    {
+      "name": "match, empty array, NULL array and non-match",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"tags":["promo","a"]},
+          {"order_id":2,"tags":[]},
+          {"order_id":3,"tags":null},
+          {"order_id":4,"tags":["b"]}
+        ]
+      },
+      "bag": [[1]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "array membership"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Both are true exactly when some array element equals the literal; a NULL array has no elements."
+}

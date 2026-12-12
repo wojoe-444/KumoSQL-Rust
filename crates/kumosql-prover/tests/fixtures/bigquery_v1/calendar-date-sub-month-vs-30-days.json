@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "calendar-date-sub-month-vs-30-days",
+  "family": "calendar",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE order_date >= DATE_SUB(DATE '2024-03-31', INTERVAL 1 MONTH)",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date >= DATE_SUB(DATE '2024-03-31', INTERVAL 30 DAY)",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"order_date":"2024-02-29"},
+        {"order_id":2,"order_date":"2024-03-01"},
+        {"order_id":3,"order_date":"2024-02-28"}
+      ]
+    },
+    "left_bag": [[1],[2]],
+    "right_bag": [[2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "calendar month arithmetic at month end"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "One month before March 31 is clamped to the last day of February (2024-02-29); thirty days before is 2024-03-01."
+}

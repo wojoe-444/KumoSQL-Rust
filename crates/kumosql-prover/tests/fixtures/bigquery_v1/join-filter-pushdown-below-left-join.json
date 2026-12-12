@@ -1,0 +1,42 @@
+{
+  "format_version": 1,
+  "id": "join-filter-pushdown-below-left-join",
+  "family": "join",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT o.order_id, c.region FROM shop.orders AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id WHERE o.status = 'paid'",
+  "right_sql": "SELECT o.order_id, c.region FROM (SELECT order_id, customer_id FROM shop.orders WHERE status = 'paid') AS o LEFT JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64","status":"STRING"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "mixed statuses and a NULL customer",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10,"status":"paid"},
+          {"order_id":2,"customer_id":10,"status":"open"},
+          {"order_id":3,"customer_id":null,"status":"paid"},
+          {"order_id":4,"customer_id":10,"status":null}
+        ],
+        "shop.customers": [{"customer_id":10,"region":"EU"}]
+      },
+      "bag": [[1,"EU"],[3,null]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "filter on the preserved side pushed below an outer join"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "A filter that only reads columns of the preserved side can run before or after the LEFT JOIN. The same move on the null-supplying side is not allowed (see join-on-vs-where-left-join-filter)."
+}

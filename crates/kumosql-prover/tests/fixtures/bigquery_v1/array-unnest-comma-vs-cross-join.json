@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "array-unnest-comma-vs-cross-join",
+  "family": "array",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT o.order_id, t FROM shop.orders AS o, UNNEST(o.tags) AS t",
+  "right_sql": "SELECT o.order_id, t FROM shop.orders AS o CROSS JOIN UNNEST(o.tags) AS t",
+  "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
+  "agreement_checks": [
+    {
+      "name": "empty and NULL arrays produce no rows",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"tags":["a","b"]},
+          {"order_id":2,"tags":[]},
+          {"order_id":3,"tags":null},
+          {"order_id":4,"tags":["a"]}
+        ]
+      },
+      "bag": [[1,"a"],[1,"b"],[4,"a"]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "implicit and explicit correlated UNNEST"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The comma is a CROSS JOIN. An empty array and a NULL array both unnest to zero rows."
+}
