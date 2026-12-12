@@ -101,3 +101,36 @@ deciding whether to extend the trial. Reliance needs a separate decision after
 a second operator family, an actual #106 replay rejecting premise, binding and
 version tampering, and a maintainer-led semantic change costed against Rust-only
 checks. None of those steps is implemented here.
+
+## Combined research replay (#169)
+
+From this directory with the pinned Lean already available, build a fresh
+import directory and check all modules together (PowerShell). This writes
+only temporary compiled modules; remove the printed directory after use.
+
+```powershell
+$env:LEAN_PATH = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))).FullName
+$env:LEAN_PATH
+$modules = 'Count','BagUnion','FilterPush','GroupUnique','NullTruth','Fanout','SemiJoin','KeyTransfer','GuardedFilter'
+foreach ($name in @('Join') + $modules) {
+  lean -DwarningAsError=true -o "$env:LEAN_PATH/$name.olean" "$name.lean"
+  if ($LASTEXITCODE) { throw "Failed: $name" }
+}
+($modules | ForEach-Object { "import $_" }) -join "`n" | lean -DwarningAsError=true --stdin
+if ($LASTEXITCODE) { throw 'Combined import failed' }
+```
+
+Inspect the printed axiom dependencies: only propext, Classical.choice and
+Quot.sound appeared in the combined replay. These are model results, not
+proofs of SQL parsing, lowering, Rust execution or certificate acceptance.
+
+- BagUnion and SemiJoin distinguish bag permutation from list equality.
+  Fanout shows why matching total counts cannot establish bag equality.
+- FilterPush assumes total child predicates. NullTruth distinguishes FALSE
+  from UNKNOWN before WHERE; neither module licenses reordering errors.
+- GroupUnique keeps a first representative to model grouped keys, not a
+  guarantee about arbitrary non-key output columns. KeyTransfer requires
+  coverage of the actual filtered relation when joining against it.
+- GuardedFilter uses unbounded integers. Its threshold implication applies
+  to the same nullable integer expression; a replay checker must still
+  establish column identity, literal range, projection and comparison mode.
