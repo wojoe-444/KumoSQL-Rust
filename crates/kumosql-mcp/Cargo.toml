@@ -19,6 +19,7 @@ kumosql-sql.workspace = true
 kumosql-types.workspace = true
 kumosql-prover.workspace = true
 kumosql-contracts.workspace = true
+kumosql-refactor.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-analysis.workspace = true
 kumosql-duckdb.workspace = true
@@ -36,6 +37,5 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-kumosql-refactor.workspace = true
 kumosql-facts.workspace = true
 indexmap.workspace = true
