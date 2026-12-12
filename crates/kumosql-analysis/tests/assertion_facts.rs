@@ -566,6 +566,51 @@ fn anti_join_near_misses() {
 // ------------------------------------------------------------------------ NOT EXISTS
 
 #[test]
+fn not_exists_projection_must_preserve_empty_input() {
+    // With child = [1] and parent = [], a global aggregate still returns one row.
+    // NOT EXISTS then hides the orphan, even inside a grouped violation check.
+    let mut db = Database::new();
+    for (name, rows) in [("child", vec![vec![Sv::Int(1)]]), ("parent", vec![])] {
+        db.insert(
+            name,
+            Table {
+                columns: vec!["k".to_owned()],
+                rows,
+            },
+        );
+    }
+    for op in ["IS NOT DISTINCT FROM", "="] {
+        let query = |projection: &str| {
+            format!("SELECT c.k, COUNT(*) FROM child AS c WHERE NOT EXISTS (SELECT {projection} FROM parent AS p WHERE p.k {op} c.k) GROUP BY c.k")
+        };
+        // The evaluator supports the scalar COUNT form, but not computed .*.
+        assert!(evaluate_sql(&query("COUNT(*)"), &db)
+            .unwrap()
+            .rows
+            .is_empty());
+        assert_eq!(evaluate_sql(&query("1"), &db).unwrap().rows.len(), 1);
+        for projection in [
+            "(STRUCT(COUNT(*) AS n)).*",
+            "* REPLACE (COUNT(*) AS k)",
+            "p.* REPLACE (COUNT(*) AS k)",
+            "COUNT(*)",
+            "custom_aggregate(p.k)",
+        ] {
+            declined(&query(projection), UnminedCode::UnsupportedProjection);
+        }
+        declined(
+            &format!("SELECT * FROM child c WHERE NOT EXISTS (SELECT 1 FROM parent p WHERE p.k {op} c.k ORDER BY COUNT(*))"),
+            UnminedCode::UnsupportedProjection,
+        );
+        let expected = facts(&query("1"));
+        assert!(!expected.is_empty());
+        for projection in ["*", "p.*", "p.k", "(1) AS n", "p.* REPLACE (1 AS k)"] {
+            assert_eq!(facts(&query(projection)), expected, "{projection}");
+        }
+    }
+}
+
+#[test]
 fn not_exists_matches_anti_join_semantics() {
     let sql =
         "SELECT * FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.id = c.pid)";

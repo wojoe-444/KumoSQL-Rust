@@ -220,6 +220,34 @@ fn projection_ok(sel: &Select) -> Result<(), Decline> {
     Ok(())
 }
 
+// A global aggregate can manufacture a parent row from no matches. Under NOT EXISTS
+// that hides a violation. Even an unfamiliar function could be an aggregate, so
+// accept only simple expressions, including inside wildcards and ORDER BY.
+fn simple_exists_expr(expr: &Expr) -> bool {
+    match expr.unnested() {
+        Expr::Literal(Literal::Interval(interval)) => simple_exists_expr(&interval.value),
+        Expr::Literal(_)
+        | Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::Parameter(_) => true,
+        _ => false,
+    }
+}
+
+fn simple_exists_item(item: &SelectItem) -> bool {
+    let options = match item {
+        SelectItem::Expr { expr, .. } => return simple_exists_expr(expr),
+        SelectItem::Wildcard(options) => options,
+        SelectItem::QualifiedWildcard { qualifier, options } => {
+            if !simple_exists_expr(qualifier) {
+                return false;
+            }
+            options
+        }
+    };
+    options.replace.iter().all(|r| simple_exists_expr(&r.expr))
+}
+
 fn is_int(e: &Expr, text: &str) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Int(t)) if t == text)
 }
@@ -1030,7 +1058,16 @@ impl Reader<'_> {
                     "the NOT EXISTS subquery groups its rows",
                 );
             }
-            projection_ok(inner)?;
+            if !inner.projection.iter().all(simple_exists_item)
+                || !subquery.order_by.iter().all(|o| {
+                    simple_exists_expr(&o.expr) && o.collate.as_ref().is_none_or(simple_exists_expr)
+                })
+            {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "the NOT EXISTS select list or ordering may aggregate empty input",
+                );
+            }
             let parent = self.single_source(inner)?;
             if parent.qualifier == child.qualifier {
                 return no(

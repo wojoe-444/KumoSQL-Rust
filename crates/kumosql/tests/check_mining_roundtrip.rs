@@ -261,6 +261,14 @@ fn f_composite_filtered(o: &str, c: &str) -> Fact {
 fn f_unscoped_inclusion(o: &str, c: &str) -> Fact {
     inclusion(o, c, Predicate::always(), Matching::Sql)
 }
+fn f_guarded_inclusion(o: &str, c: &str) -> Fact {
+    Fact::inclusion(o, ["customer_id"])
+        .references(c, ["customer_id"])
+        .child_filter(Predicate::is_not_null(col("customer_id")))
+        .matching(Matching::Sql)
+        .build()
+        .unwrap()
+}
 fn f_broader_parent(o: &str, c: &str) -> Fact {
     inclusion(
         o,
@@ -442,8 +450,12 @@ fn scenarios() -> Vec<Scenario> {
         vec![f_active_inclusion],
         vec![f_parent_key_not_null],
     ));
-    // Unscoped control: the unscoped obligation against its own check, and against the scoped
-    // check (a stronger intended obligation than what is loaded).
+    // SQL matching already exempts null child keys, even without an explicit guard.
+    all.push(scenario(
+        "explicit_child_key_not_null",
+        vec![f_guarded_inclusion],
+        vec![f_guarded_inclusion],
+    ));
     all.push(scenario(
         "unscoped_control",
         vec![f_unscoped_inclusion],
@@ -735,12 +747,25 @@ fn run(s: &Scenario) -> Run {
                 .rows
                 .is_empty()
         });
-        let loaded_pass = loaded_sql.iter().all(|q| {
-            evaluate_sql(q, db)
+        // Evaluate every assertion even after a sibling fails. A failing non-null
+        // check could otherwise mask an inclusion that wrongly implies non-null.
+        let mut loaded_pass = true;
+        for (key, q) in assertion_keys.iter().zip(&loaded_sql) {
+            let passes = evaluate_sql(q, db)
                 .expect("loaded SQL evaluates")
                 .rows
-                .is_empty()
-        });
+                .is_empty();
+            loaded_pass &= passes;
+            if !passes || w.strengthening.is_some() {
+                continue;
+            }
+            if let Some(m) = mined
+                .iter()
+                .find(|m| &m.origin.model == key && !m.fact.holds_in(inst).unwrap())
+            {
+                w.strengthening = Some(format!("{key} passes but {:?} fails on {inst:?}", m.id));
+            }
+        }
         let intended_holds = intended.iter().all(|f| f.holds_in(inst).unwrap());
         let recovered_holds = recovered.iter().all(|f| f.holds_in(inst).unwrap());
         let note = || format!("{inst:?}");
@@ -908,5 +933,18 @@ fn an_equivalent_but_differently_written_scope_is_a_different_fact() {
     let r = find("equivalent_parent_key_not_null");
     assert_eq!(r.outcome(), Outcome::Equivalent);
     assert!(r.declined.is_empty());
+    assert!(!r.exact());
+}
+
+#[test]
+fn explicit_sql_child_guard_round_trips_to_the_unscoped_id() {
+    let r = find("explicit_child_key_not_null");
+    let control = find("unscoped_control");
+    assert_eq!(r.outcome(), Outcome::Equivalent);
+    assert!(r.declined.is_empty());
+    assert_eq!(r.mined.len(), 1);
+    assert_eq!(r.mined[0].id, control.intended_ids[0]);
+    assert_ne!(r.mined[0].id, r.intended_ids[0]);
+    assert_eq!(r.admitted_recovered, 1);
     assert!(!r.exact());
 }
