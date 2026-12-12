@@ -25,8 +25,8 @@
 //! JSON list of entries in the data folder, each `{left, right, columns, whole, status,
 //! explanation, evidence, verified_at}`.
 //!
-//! Every function takes the data folder explicitly, so tests (and the UI) never touch a user's
-//! real declarations by accident.
+//! [`validate_candidate`] checks a proposed entry in memory. File operations take the data
+//! folder explicitly.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -531,23 +531,32 @@ fn conflict(items: &[Equivalence], new: &Equivalence) -> Option<String> {
     None
 }
 
-/// Save an entry in `dir`.
+/// Validate and normalize a proposed entry against existing declarations without I/O.
 ///
-/// An `equal` declaration is one per `right` table, with no cycles (a table cannot be defined
-/// through itself). An entry that repeats or contradicts a saved one is refused.
-pub fn add(dir: &Path, item: &Json) -> Result<Equivalence, EquivalenceError> {
-    let new = parse(item)?;
-    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut equal, mut crosswalk) = (load(dir), records(dir));
+/// Supply all statuses, as returned by [`load_all`] or previous successful validations.
+/// Only the candidate is parsed. Acceptance checks consistency, without proving an equality.
+pub fn validate_candidate(
+    existing: &[Equivalence],
+    candidate: &Equivalence,
+) -> Result<Equivalence, EquivalenceError> {
+    let new = parse(&candidate.to_json())?;
+    check_add(existing, &new)?;
+    Ok(new)
+}
+
+fn check_add(existing: &[Equivalence], new: &Equivalence) -> Result<(), EquivalenceError> {
     if new.is_equal() {
-        if equal.iter().any(|old| old.right == new.right) {
+        if existing
+            .iter()
+            .any(|old| old.is_equal() && old.right == new.right)
+        {
             return Err(invalid(format!(
                 "{} already has an equivalence; remove it first",
                 new.right.as_deref().unwrap_or("")
             )));
         }
         if reaches(
-            &equal,
+            existing,
             new.left.as_deref().unwrap_or(""),
             new.right.as_deref().unwrap_or(""),
         ) {
@@ -558,20 +567,32 @@ pub fn add(dir: &Path, item: &Json) -> Result<Equivalence, EquivalenceError> {
             )));
         }
     }
-    let all: Vec<Equivalence> = equal.iter().chain(&crosswalk).cloned().collect();
-    if let Some(why) = conflict(&all, &new) {
+    if let Some(why) = conflict(existing, new) {
         return Err(invalid(why));
     }
-    if all.len() >= MAX_DECLARATIONS {
+    if existing.len() >= MAX_DECLARATIONS {
         return Err(invalid("too many equivalences"));
     }
-    if new.is_equal() {
-        equal.push(new.clone());
-        save(dir, EQUAL_FILE, &equal)?;
+    Ok(())
+}
+
+/// Save an entry in `dir`.
+///
+/// An `equal` declaration is one per `right` table, with no cycles (a table cannot be defined
+/// through itself). An entry that repeats or contradicts a saved one is refused.
+pub fn add(dir: &Path, item: &Json) -> Result<Equivalence, EquivalenceError> {
+    let new = parse(item)?;
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = load_all(dir);
+    check_add(&all, &new)?;
+    let file = if new.is_equal() {
+        EQUAL_FILE
     } else {
-        crosswalk.push(new.clone());
-        save(dir, CROSSWALK_FILE, &crosswalk)?;
-    }
+        CROSSWALK_FILE
+    };
+    all.retain(|old| old.is_equal() == new.is_equal());
+    all.push(new.clone());
+    save(dir, file, &all)?;
     Ok(new)
 }
 
