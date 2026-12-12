@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use kumosql_sql::js::{module_exports, JsValue};
 use kumosql_sql::sqlx::{
-    mask_sqlx, parse_sqlx_config, split_sqlx_sections, SqlxConfig, SqlxDependency, SqlxSectionKind,
+    mask_sqlx, parse_sqlx_config, split_sqlx_sections, sql_comment_spans, SqlxConfig,
+    SqlxDependency, SqlxSectionKind,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -551,46 +552,52 @@ impl Project<'_> {
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
         let mut declared_dependencies: Vec<Target> = Vec::new();
-        let note_refs = |refs: &[Target],
-                         problems_in: &[(String, String)],
-                         deps: &mut Vec<Target>,
-                         problems: &mut Vec<(String, String)>| {
-            for r in refs {
-                if !deps.contains(r) {
-                    deps.push(r.clone());
+        let mut render_variants = |text: &str, allow_incremental: bool| {
+            let full = render(text, &resolver, &asset.target, false);
+            let incremental = (allow_incremental && full.has_incremental)
+                .then(|| render(text, &resolver, &asset.target, true));
+            for rendered in std::iter::once(&full).chain(&incremental) {
+                for target in &rendered.refs {
+                    if !dependencies.contains(target) {
+                        dependencies.push(target.clone());
+                    }
+                }
+                for problem in &rendered.problems {
+                    if !problems.contains(problem) {
+                        problems.push(problem.clone());
+                    }
                 }
             }
-            for p in problems_in {
-                if !problems.contains(p) {
-                    problems.push(p.clone());
-                }
-            }
+            (full, incremental)
         };
-        let full = render(&asset.body, &resolver, &asset.target, false);
-        note_refs(&full.refs, &full.problems, &mut dependencies, &mut problems);
-        let incremental = full
-            .has_incremental
-            .then(|| render(&asset.body, &resolver, &asset.target, true));
-        if let Some(inc) = &incremental {
-            note_refs(&inc.refs, &inc.problems, &mut dependencies, &mut problems);
-        }
-        let operations_of = |texts: &[String],
-                             deps: &mut Vec<Target>,
-                             problems: &mut Vec<(String, String)>|
-         -> Vec<String> {
-            let mut out = Vec::new();
+        let (full, incremental) = render_variants(&asset.body, true);
+        // Each operation can have its own condition even when the query has none.
+        let mut operations_of = |texts: &[String]| {
+            let mut full_ops = Vec::new();
+            let mut incremental_ops = None;
             for text in texts {
-                let rendered = render(text, &resolver, &asset.target, false);
-                note_refs(&rendered.refs, &rendered.problems, deps, problems);
-                let (masked, _, _) = mask(&rendered.sql);
+                let (full, inc) = render_variants(text, asset.kind == ModelKind::Incremental);
+                let (masked, _, _) = mask(&full.sql);
+                if let Some(inc) = inc {
+                    let ops = incremental_ops.get_or_insert_with(|| full_ops.clone());
+                    let (sql, _, _) = mask(&inc.sql);
+                    if !sql.trim().is_empty() {
+                        ops.push(sql);
+                    }
+                } else if let Some(ops) = &mut incremental_ops {
+                    if !masked.trim().is_empty() {
+                        ops.push(masked.clone());
+                    }
+                }
                 if !masked.trim().is_empty() {
-                    out.push(masked);
+                    full_ops.push(masked);
                 }
             }
-            out
+            let incremental_ops = incremental_ops.filter(|ops| *ops != full_ops);
+            (full_ops, incremental_ops)
         };
-        let pre = operations_of(&asset.pre, &mut dependencies, &mut problems);
-        let post = operations_of(&asset.post, &mut dependencies, &mut problems);
+        let (pre, incremental_pre) = operations_of(&asset.pre);
+        let (post, incremental_post) = operations_of(&asset.post);
         for dependency in &asset.config.dependencies {
             let found = match dependency {
                 SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
@@ -644,14 +651,16 @@ impl Project<'_> {
         for dependency in &dependencies {
             self.reads_output.push((key.clone(), dependency.clone()));
         }
-        let mut body = full.sql;
-        if asset.kind == ModelKind::Operations {
-            let separator = Regex::new(r"(?m)^[ \t]*---[ \t]*\r?$").expect("valid regex");
-            body = separator.replace_all(&body, ";").into_owned();
-        }
-        let (sql, masked, tokens) = mask(&body);
+        let mask_body = |body: &str| {
+            if asset.kind == ModelKind::Operations && body.contains("---") {
+                mask(&replace_operation_separators(body))
+            } else {
+                mask(body)
+            }
+        };
+        let (sql, masked, tokens) = mask_body(&full.sql);
         let incremental_query = incremental.as_ref().and_then(|inc| {
-            let (text, _, _) = mask(&inc.sql);
+            let (text, _, _) = mask_body(&inc.sql);
             (text.trim() != sql.trim()).then_some(text)
         });
         let config = &asset.config;
@@ -690,6 +699,8 @@ impl Project<'_> {
         model.dependencies = dependencies;
         model.pre_operations = pre;
         model.post_operations = post;
+        model.incremental_pre_operations = incremental_pre;
+        model.incremental_post_operations = incremental_post;
         model.incremental_conditions = incremental
             .map(|i| i.incremental_conditions)
             .unwrap_or_default();
@@ -742,6 +753,26 @@ impl Project<'_> {
         }
         self.models.insert(key, model);
     }
+}
+
+/// A standalone `---` is a SQL line comment. Only consider whole comment spans so
+/// matching lines inside literals and block comments stay intact.
+fn replace_operation_separators(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut cursor = 0;
+    for (start, end) in sql_comment_spans(sql) {
+        if sql[start..end].trim_end_matches([' ', '\t']) != "---" {
+            continue;
+        }
+        let prefix = sql[cursor..start].trim_end_matches([' ', '\t']);
+        if prefix.ends_with('\n') || (cursor == 0 && prefix.is_empty()) {
+            out.push_str(prefix);
+            out.push(';');
+            cursor = end;
+        }
+    }
+    out.push_str(&sql[cursor..]);
+    out
 }
 
 /// `(masked sql, originals, sentinels)`: comment templates defused, the rest masked.
@@ -2058,6 +2089,60 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn operation_separators_preserve_multiline_literals_and_comments() {
+        for (nl, separator) in [("\n", "---"), ("\r\n", " \t--- \t")] {
+            for quote in ["'''", "\"\"\""] {
+                let first = format!("SELECT {quote}a{nl}---{nl}b{quote} AS msg");
+                let second = format!("/* note{nl}---{nl}*/{nl}SELECT 2 ---");
+                let source =
+                    format!("config {{type:'operations'}}{nl}{first}{nl}{separator}{nl}{second}");
+                let project = load_from_files(
+                    &files(&[
+                        (
+                            "workflow_settings.yaml",
+                            "defaultProject: p\ndefaultDataset: d\ndefaultLocation: US\n",
+                        ),
+                        ("definitions/report.sqlx", &source),
+                    ]),
+                    None,
+                )
+                .unwrap();
+                let sql = &project.models["p.d.report"].sql;
+                assert_eq!(sql, &format!("{nl}{first}{nl};{nl}{second}"));
+                assert_eq!(kumosql_sql::parse_statements(sql).unwrap().len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn operation_separators_apply_to_each_rendered_body() {
+        let project = load_from_files(
+            &files(&[(
+                "definitions/report.sqlx",
+                r#"config {type:'operations'}
+SELECT '''a
+---
+b''' AS msg
+---
+SELECT ${when(incremental(), "2", "1")}"#,
+            )]),
+            None,
+        )
+        .unwrap();
+        let model = project.models.values().next().unwrap();
+        for (sql, value) in [
+            (&model.sql, 1),
+            (model.incremental_query.as_ref().unwrap(), 2),
+        ] {
+            assert_eq!(
+                sql.trim(),
+                format!("SELECT '''a\n---\nb''' AS msg\n;\nSELECT {value}")
+            );
+            assert_eq!(kumosql_sql::parse_statements(sql).unwrap().len(), 2);
+        }
     }
 
     #[test]

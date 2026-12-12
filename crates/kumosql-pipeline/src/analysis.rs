@@ -892,7 +892,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 ));
             }
             let incremental_index = model.pre_operations.len() + model.post_operations.len();
-            if index == incremental_index && model.is_query() {
+            // Only a compiled graph's incremental_sql can supply a query here.
+            // SQLX incremental operations are side scripts even without a query variant.
+            if index == incremental_index && !model.incremental_sql.is_empty() && model.is_query() {
                 if let Some(p) = prepare(&extra) {
                     incremental_prepared.insert(key.clone(), p);
                 }

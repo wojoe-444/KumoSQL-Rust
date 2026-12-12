@@ -197,6 +197,147 @@ fn loads_targets_defaults_and_kinds() {
         .contains("café"));
 }
 
+fn operation_project(model: &str) -> Pipeline {
+    let files = [
+        (
+            "workflow_settings.yaml".into(),
+            "defaultProject: p\ndefaultDataset: d\ndefaultLocation: US\n".into(),
+        ),
+        (
+            "definitions/archive.sqlx".into(),
+            "config {type:'table'}\nSELECT 1 AS id".into(),
+        ),
+        (
+            "definitions/changes.sqlx".into(),
+            "config {type:'table'}\nSELECT 2 AS id".into(),
+        ),
+        ("definitions/report.sqlx".into(), model.into()),
+    ]
+    .into();
+    load_from_files(&files, None).unwrap()
+}
+
+#[test]
+fn incremental_pre_operations_keep_both_branches_without_a_query_condition() {
+    let p = operation_project(
+        r#"config {type: "incremental", dependencies: ["archive"]}
+pre_operations {
+  ${when(incremental(), `SELECT id FROM ${ref("changes")} WHERE id > 0`, `SELECT id FROM ${ref("archive")}`)}
+}
+SELECT 1 AS id"#,
+    );
+    let model = &p.models["p.d.report"];
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert_eq!(model.incremental_query, None);
+    assert!(model.incremental_conditions.is_empty());
+    assert_eq!(
+        model.pre_operations[0].trim(),
+        "SELECT id FROM `p.d.archive`"
+    );
+    assert_eq!(
+        model.incremental_pre_operations.as_ref().unwrap()[0].trim(),
+        "SELECT id FROM `p.d.changes` WHERE id > 0"
+    );
+    assert_eq!(model.incremental_post_operations, None);
+    // A filter in a side statement does not filter the model's output.
+    assert!(p.model_filters("p.d.report").unwrap().rows.is_empty());
+    assert_eq!(
+        model
+            .dependencies
+            .iter()
+            .map(Target::key)
+            .collect::<Vec<_>>(),
+        ["p.d.archive", "p.d.changes"]
+    );
+    assert_eq!(
+        p.upstream()["p.d.report"],
+        BTreeSet::from(["p.d.archive".into(), "p.d.changes".into()])
+    );
+}
+
+#[test]
+fn incremental_post_operations_include_incremental_only_reads() {
+    let p = operation_project(
+        r#"config {type: "incremental"}
+SELECT 1 AS id
+post_operations {
+  ${when(incremental(), `SELECT id FROM ${ref("changes")} JOIN ${resolve("archive")} USING (id)`)}
+}"#,
+    );
+    let model = &p.models["p.d.report"];
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(model.post_operations.is_empty());
+    assert_eq!(model.incremental_pre_operations, None);
+    assert_eq!(model.incremental_query, None);
+    assert_eq!(
+        model.incremental_post_operations.as_ref().unwrap()[0].trim(),
+        "SELECT id FROM `p.d.changes` JOIN `p.d.archive` USING (id)"
+    );
+    assert_eq!(model.dependencies, [p.models["p.d.changes"].target.clone()]);
+    assert!(p.table_reads()["p.d.report"].contains("p.d.archive"));
+}
+
+#[test]
+fn incremental_operations_deduplicate_refs_and_report_missing_targets_once() {
+    let p = operation_project(
+        r#"config {type: "incremental"}
+pre_operations {
+  ${when(incremental(), `SELECT id FROM ${ref("absent")}`, `SELECT id FROM ${ref("changes")}`)}
+}
+SELECT id FROM ${ref("changes")}
+post_operations {
+  ${when(incremental(), `SELECT id FROM ${ref("absent")}`)}
+}"#,
+    );
+    let model = &p.models["p.d.report"];
+    assert_eq!(
+        model
+            .dependencies
+            .iter()
+            .map(Target::key)
+            .collect::<Vec<_>>(),
+        ["p.d.changes", "p.d.absent"]
+    );
+    let missing: Vec<_> = p
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "missing_ref")
+        .collect();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].model, "p.d.report");
+    assert!(missing[0].message.contains("absent"));
+}
+
+#[test]
+fn incremental_operations_distinguish_skipped_from_unchanged_blocks() {
+    let p = operation_project(
+        r#"config {type: "incremental"}
+pre_operations { ${when(!incremental(), `SELECT id FROM ${ref("archive")}`)} }
+SELECT 1 AS id
+post_operations { SELECT id FROM ${ref("changes")} }"#,
+    );
+    let model = &p.models["p.d.report"];
+    assert_eq!(model.pre_operations.len(), 1);
+    assert_eq!(model.incremental_pre_operations, Some(vec![]));
+    assert_eq!(model.post_operations.len(), 1);
+    assert_eq!(model.incremental_post_operations, None);
+    assert_eq!(model.scripts().count(), 2);
+}
+
+#[test]
+fn incremental_operations_ignore_unreachable_branches_on_regular_tables() {
+    let p = operation_project(
+        r#"config {type: "table"}
+pre_operations { ${when(incremental(), `SELECT id FROM ${ref("absent")}`)} }
+SELECT 1 AS id"#,
+    );
+    let model = &p.models["p.d.report"];
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert!(model.dependencies.is_empty());
+    assert_eq!(model.incremental_pre_operations, None);
+    assert_eq!(model.scripts().count(), 0);
+}
+
 #[test]
 fn graph_order_and_lineage() {
     let dir = project();
