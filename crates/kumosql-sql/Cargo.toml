@@ -18,3 +18,4 @@ indexmap.workspace = true
 encoding_rs.workspace = true
 sha2.workspace = true
 hex.workspace = true
+similar.workspace = true

@@ -124,6 +124,7 @@ pub struct Project {
     /// The inputs beyond [`Settings`] (job SQL, asset index, rules, results, data folder).
     pub inputs: Arc<Inputs>,
     saved: Saved,
+    pub(crate) load_saved_profiles_and_equivalences: bool,
     profiles: OnceLock<BTreeMap<String, TableProfile>>,
     roles: OnceLock<BTreeMap<String, TableRole>>,
     downstream: OnceLock<BTreeMap<String, BTreeSet<String>>>,
@@ -162,6 +163,14 @@ impl Project {
         Project::with_saved(pipeline, settings, Saved::default())
     }
 
+    /// Use only the pipeline for tools that normally supplement it with saved profiles
+    /// or crosswalks. Callers must still select tools that need no other external inputs.
+    pub fn without_saved_profiles_and_equivalences(pipeline: Pipeline) -> Self {
+        let mut project = Self::new(pipeline, Arc::new(Settings::default()));
+        project.load_saved_profiles_and_equivalences = false;
+        project
+    }
+
     pub fn with_saved(pipeline: Pipeline, settings: Arc<Settings>, saved: Saved) -> Self {
         Project {
             draft_only: false,
@@ -169,6 +178,7 @@ impl Project {
             settings,
             inputs: Arc::new(Inputs::default()),
             saved,
+            load_saved_profiles_and_equivalences: true,
             profiles: OnceLock::new(),
             roles: OnceLock::new(),
             downstream: OnceLock::new(),
@@ -788,6 +798,9 @@ impl Project {
 
     /// The saved profile rows and key observations, read again only when a file changed.
     fn saved_profiles(&self) -> (Arc<Vec<Value>>, Arc<Vec<KeyObservation>>) {
+        if !self.load_saved_profiles_and_equivalences {
+            return Default::default();
+        }
         let signature = self.profile_signature();
         let mut cached = match self.profile_rows.lock() {
             Ok(guard) => guard,

@@ -68,6 +68,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -251,6 +260,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -290,6 +305,17 @@ dependencies = [
  "const-oid",
  "pem-rfc7468",
  "zeroize",
+]
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -648,6 +674,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-assets"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "crc32fast",
+ "encoding_rs",
+ "flate2",
+ "hex",
+ "indexmap",
+ "kumosql-core",
+ "kumosql-pipeline",
+ "kumosql-refactor",
+ "kumosql-sql",
+ "rand 0.8.8",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "similar",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "kumosql-bq"
 version = "0.3.0"
 dependencies = [
@@ -681,11 +733,14 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "kumosql-analysis",
+ "kumosql-assets",
  "kumosql-checks",
  "kumosql-contracts",
  "kumosql-facts",
+ "kumosql-mcp",
  "kumosql-pipeline",
  "kumosql-prover",
+ "kumosql-refactor",
  "kumosql-rewrite",
  "kumosql-sql",
  "kumosql-types",
@@ -759,6 +814,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-mcp"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "indexmap",
+ "kumosql-analysis",
+ "kumosql-assets",
+ "kumosql-bq",
+ "kumosql-contracts",
+ "kumosql-core",
+ "kumosql-duckdb",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-refactor",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+]
+
+[[package]]
 name = "kumosql-pipeline"
 version = "0.3.0"
 dependencies = [
@@ -811,6 +892,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-refactor"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "csv",
+ "hex",
+ "indexmap",
+ "kumosql-analysis",
+ "kumosql-bq",
+ "kumosql-contracts",
+ "kumosql-core",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "uuid",
+]
+
+[[package]]
 name = "kumosql-rewrite"
 version = "0.3.0"
 dependencies = [
@@ -823,7 +928,6 @@ dependencies = [
  "kumosql-sql",
  "serde",
  "serde_json",
- "similar",
 ]
 
 [[package]]
@@ -839,6 +943,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "similar",
  "thiserror 2.0.21",
 ]
 
@@ -1274,6 +1379,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rsa"
@@ -1983,6 +2097,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
 ]
 
 [[package]]
