@@ -403,14 +403,15 @@ fn join_profile_inline_matches_files_and_needs_no_project() {
     assert_eq!(server.session.counters().builds, 0);
 
     let f = common::fixture();
-    write(f.root(), "l.json", &text(&left));
-    write(f.root(), "r.json", &text(&right));
+    write(f.root(), "first.json", &text(&left));
+    write(f.root(), "second.json", &text(&right));
     let p = common::project(&f, false);
     let files = ask(
         &p,
         "join_profile",
         json!({
-            "left": "l", "right": "r", "keys": "id", "left_file": "l.json", "right_file": "r.json"
+            "left": "first", "right": "second", "keys": "id",
+            "left_file": "first.json", "right_file": "second.json"
         }),
     );
     for side in ["left", "right"] {
