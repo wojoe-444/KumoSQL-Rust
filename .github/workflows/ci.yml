@@ -42,55 +42,64 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-  test:
-    name: test (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu
-            os: ubuntu-latest
-            toolchain: stable
-            informational: false
-          - name: windows-msvc
-            os: windows-latest
-            toolchain: stable-x86_64-pc-windows-msvc
-            informational: false
-          # The toolchain the project is developed on. Reported but not blocking while hosted-runner MSYS2 setups
-          # vary; see README.md, "Windows".
-          - name: windows-gnu
-            os: windows-latest
-            toolchain: stable-x86_64-pc-windows-gnu
-            informational: true
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.informational }}
+  test-ubuntu:
+    name: test (ubuntu)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: stable
+      - run: cargo test --locked --workspace --all-features
+
+  # Pull requests run Ubuntu only; Windows MSVC runs on main and manual runs.
+  test-windows-msvc:
+    name: test (windows-msvc)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: stable-x86_64-pc-windows-msvc
+      - run: cargo test --locked --workspace --all-features
+
+  windows-gnu:
+    name: test (windows-gnu)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
       # rustup's windows-gnu toolchain ships a MinGW linker but no dlltool, which the standard library's import
       # libraries need. MSYS2's binutils provide it.
-      - if: matrix.name == 'windows-gnu'
-        uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
           install: mingw-w64-ucrt-x86_64-binutils
-      - if: matrix.name == 'windows-gnu'
-        shell: msys2 {0}
+      - shell: msys2 {0}
         run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
-      - if: matrix.name == 'windows-gnu'
-        run: dlltool --version
+      - run: dlltool --version
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.toolchain }}
+          key: stable-x86_64-pc-windows-gnu
       - run: cargo test --locked --workspace --all-features
 
   # ubuntu and windows build and test the CLI in the jobs above; this covers macOS and checks that
   # the binary stays free of the HTTPS transport.
   cli-macos:
     name: cli (macos)
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

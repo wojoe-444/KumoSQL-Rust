@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "invalid-dangling-where",
+  "family": "filter",
+  "split": "development",
+  "expected": "invalid",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"invalid","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE",
+  "right_sql": "SELECT order_id FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64"}},
+  "invalid_side": "left",
+  "invalid_kind": "syntax",
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "syntax error"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The left query is cut off after WHERE. A syntax error needs no schema and must never be reported as inequivalence."
+}

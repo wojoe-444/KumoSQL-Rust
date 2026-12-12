@@ -447,6 +447,76 @@ impl<'a> JsParser<'a> {
         }
     }
 
+    /// The byte range of the value read since `start`, without trailing whitespace.
+    fn value_range(&self, start: usize) -> std::ops::Range<usize> {
+        start..start + self.text[start..self.pos].trim_end().len()
+    }
+
+    /// `(key, value range)` of each entry of the object starting here (as [`Self::literal`] reads
+    /// one), a later entry of a repeated key after the earlier.
+    fn entry_ranges(&mut self) -> Option<Vec<(String, std::ops::Range<usize>)>> {
+        self.skip_trivia();
+        if self.peek()? != '{' {
+            return None;
+        }
+        self.pos += 1;
+        let mut entries = Vec::new();
+        loop {
+            self.skip_trivia();
+            if self.peek()? == '}' {
+                self.pos += 1;
+                return Some(entries);
+            }
+            let key_start = self.pos;
+            let key = self.key()?;
+            self.skip_trivia();
+            let range = if self.peek() == Some(':') {
+                self.pos += 1;
+                self.skip_trivia();
+                let start = self.pos;
+                self.value()?;
+                self.value_range(start)
+            } else if self.lenient && matches!(self.peek(), Some(',') | Some('}')) {
+                key_start..self.pos.min(key_start + key.len())
+            } else {
+                return None;
+            };
+            entries.push((key, range));
+            self.skip_trivia();
+            match self.peek()? {
+                ',' => self.pos += 1,
+                '}' => {}
+                _ => return None,
+            }
+        }
+    }
+
+    /// The byte range of each item of the array starting here.
+    fn item_ranges(&mut self) -> Option<Vec<std::ops::Range<usize>>> {
+        self.skip_trivia();
+        if self.peek()? != '[' {
+            return None;
+        }
+        self.pos += 1;
+        let mut items = Vec::new();
+        loop {
+            self.skip_trivia();
+            if self.peek()? == ']' {
+                self.pos += 1;
+                return Some(items);
+            }
+            let start = self.pos;
+            self.value()?;
+            items.push(self.value_range(start));
+            self.skip_trivia();
+            match self.peek()? {
+                ',' => self.pos += 1,
+                ']' => {}
+                _ => return None,
+            }
+        }
+    }
+
     fn key(&mut self) -> Option<String> {
         let c = self.peek()?;
         if c == '\'' || c == '"' {
@@ -508,6 +578,34 @@ pub fn parse_lenient(text: &str, index: usize) -> Option<(JsValue, usize)> {
     };
     let value = parser.value()?;
     Some((value, parser.pos))
+}
+
+/// Where each entry of the object literal at byte `index` is written, read leniently as
+/// [`parse_lenient`] does: `(key, byte range of its value)` in source order. `None` when the object
+/// is not readable.
+pub fn lenient_object_ranges(
+    text: &str,
+    index: usize,
+) -> Option<Vec<(String, std::ops::Range<usize>)>> {
+    JsParser {
+        text,
+        pos: index,
+        lenient: true,
+        depth: 0,
+    }
+    .entry_ranges()
+}
+
+/// Where each item of the array literal at byte `index` is written (see
+/// [`lenient_object_ranges`]); `None` when the array is not readable.
+pub fn lenient_array_ranges(text: &str, index: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    JsParser {
+        text,
+        pos: index,
+        lenient: true,
+        depth: 0,
+    }
+    .item_ranges()
 }
 
 // ------------------------------------------------------------------------ modules

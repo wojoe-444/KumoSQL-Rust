@@ -11,7 +11,7 @@ use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
 use kumosql_refactor::pipeline_equivalence::{
     prove_models, stored_rows_differ, Equivalence, ProveModelsOptions,
 };
-use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
+use kumosql_refactor::project_reduction::{reduce_project, FileChange, ReduceOptions};
 use kumosql_refactor::reduction_app::{parse_request, reduction_payload, ReductionJob};
 use kumosql_refactor::refactor::{
     classify, parse_classes, search, Classes, SearchOptions, Selection,
@@ -602,6 +602,77 @@ fn project_reduction_is_a_verified_patch_that_writes_nothing() {
     let applied = read_project_files(copy.path());
     assert!(!applied.contains_key("definitions/unused.sqlx"));
     assert!(applied["definitions/report.sqlx"].contains("${ref(\"orders\")}"));
+}
+
+#[test]
+fn project_reduction_apply_refuses_stale_or_conflicting_files_without_partial_writes() {
+    let dir = reduction_project();
+    let before = read_project_files(dir.path());
+    let result = reduce_project(dir.path(), &["report".into()], &reduce_options()).unwrap();
+    assert!(result.verified, "{}", result.to_json());
+
+    let copy_project = || {
+        let copy = TempDir::new().unwrap();
+        for (path, text) in &before {
+            write(copy.path(), path, text);
+        }
+        copy
+    };
+
+    // 1. User edited a file slated for modification -> conflict, nothing written or deleted.
+    let copy_mod = copy_project();
+    write(
+        copy_mod.path(),
+        "definitions/report.sqlx",
+        "config { type: \"table\" }\n-- user edit\nSELECT id FROM ${ref(\"stage\")}\n",
+    );
+    let expected_mod = read_project_files(copy_mod.path());
+    let err = result.apply(copy_mod.path()).unwrap_err();
+    assert!(err.0.contains("definitions/report.sqlx"), "{}", err.0);
+    assert_eq!(read_project_files(copy_mod.path()), expected_mod);
+
+    // 2. User edited a file slated for deletion -> conflict, nothing written or deleted.
+    let copy_del = copy_project();
+    write(
+        copy_del.path(),
+        "definitions/unused.sqlx",
+        "config { type: \"table\" }\n-- user edit\nSELECT id, 1 AS extra FROM ${ref(\"orders\")}\n",
+    );
+    let expected_del = read_project_files(copy_del.path());
+    let err = result.apply(copy_del.path()).unwrap_err();
+    assert!(err.0.contains("definitions/unused.sqlx"), "{}", err.0);
+    assert_eq!(read_project_files(copy_del.path()), expected_del);
+
+    // 3. A file slated for deletion was already removed -> conflict, other files untouched.
+    let copy_missing = copy_project();
+    fs::remove_file(copy_missing.path().join("definitions/unused.sqlx")).unwrap();
+    let expected_missing = read_project_files(copy_missing.path());
+    let err = result.apply(copy_missing.path()).unwrap_err();
+    assert!(err.0.contains("definitions/unused.sqlx"), "{}", err.0);
+    assert_eq!(read_project_files(copy_missing.path()), expected_missing);
+
+    // 4. A file already exists at a planned addition path -> conflict, nothing written or deleted.
+    let copy_add = copy_project();
+    write(
+        copy_add.path(),
+        "definitions/shared_orders.sqlx",
+        "config { type: \"view\" }\n-- pre-existing user file\nSELECT 1 AS keep_me\n",
+    );
+    let expected_add = read_project_files(copy_add.path());
+    let mut with_add = result.clone();
+    with_add.files.push(FileChange {
+        path: "definitions/shared_orders.sqlx".into(),
+        action: "add".into(),
+        before: String::new(),
+        after: "config { type: \"view\" }\nSELECT id FROM ${ref(\"orders\")}\n".into(),
+    });
+    let err = with_add.apply(copy_add.path()).unwrap_err();
+    assert!(
+        err.0.contains("definitions/shared_orders.sqlx"),
+        "{}",
+        err.0
+    );
+    assert_eq!(read_project_files(copy_add.path()), expected_add);
 }
 
 #[test]

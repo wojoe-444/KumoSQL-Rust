@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "id": "grouping-count-star-vs-count-key-contract",
+  "family": "grouping",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"equivalent"},
+  "left_sql": "SELECT COUNT(*) AS n FROM shop.orders",
+  "right_sql": "SELECT COUNT(order_id) AS n FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64"}},
+  "contracts": [
+    {"kind":"not_null","table":"shop.orders","columns":["order_id"]}
+  ],
+  "agreement_checks": [
+    {
+      "name": "rows satisfying the contract",
+      "tables": {"shop.orders":[{"order_id":1},{"order_id":2}]},
+      "bag": [[2]]
+    },
+    {"name":"empty input","tables":{},"bag":[[0]]}
+  ],
+  "below_mode_witness": {"tables":{"shop.orders":[{"order_id":1},{"order_id":null}]},"left_bag":[[2]],"right_bag":[[1]]},
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "COUNT(*) versus COUNT of a NOT NULL column"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Equal exactly when order_id is never NULL. Only a declared NOT NULL contract supplies that; the below-mode witness has a NULL order_id."
+}

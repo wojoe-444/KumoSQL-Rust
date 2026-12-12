@@ -1,0 +1,16 @@
+#!/bin/sh
+# Validate the checked-out commit only. Never modify lockfiles.
+set -eu
+head=$(git rev-parse HEAD)
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ "$local_sha" = "$head" ] || continue
+    [ -f bindings/python/Cargo.toml ] || continue
+    if ! git diff --quiet HEAD -- Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml' bindings/python/Cargo.toml bindings/python/Cargo.lock; then
+        echo "Skipping lockfile preflight because local manifests or locks differ from HEAD." >&2
+        exit 0
+    fi
+    for manifest in Cargo.toml bindings/python/Cargo.toml; do
+        cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null
+    done
+    break
+done

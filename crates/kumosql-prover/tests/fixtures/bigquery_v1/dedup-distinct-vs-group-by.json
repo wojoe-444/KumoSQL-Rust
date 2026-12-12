@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "id": "dedup-distinct-vs-group-by",
+  "family": "dedup",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT DISTINCT customer_id FROM shop.orders",
+  "right_sql": "SELECT customer_id FROM shop.orders GROUP BY customer_id",
+  "schema": {"shop.orders":{"customer_id":"INT64"}},
+  "agreement_checks": [
+    {
+      "name": "duplicates and NULLs",
+      "tables": {
+        "shop.orders": [
+          {"customer_id":10},
+          {"customer_id":10},
+          {"customer_id":null},
+          {"customer_id":null}
+        ]
+      },
+      "bag": [[10],[null]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "DISTINCT versus GROUP BY"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Both treat NULLs as equal and keep one row per distinct value."
+}

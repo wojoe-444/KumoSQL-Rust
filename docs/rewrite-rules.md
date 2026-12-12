@@ -4,4 +4,34 @@ Use `kumosql::prover::prove_equivalent` for a direct equivalence check and `Prov
 
 `kumosql::prover::smt::prove_equivalent_smt` exposes the constraint-based prover and accepts a timeout and exact-arithmetic options. The optional Z3 and SQLSolver interfaces are under `kumosql::prover::z3` and `kumosql::prover::sqlsolver`.
 
+## When a join can disappear
+
+See [comparison guarantees](comparison-guarantees.md) for the Rust API, calling examples and resolution boundary.
+
+Consider removing the join from this query while preserving every copy of each order.
+
+```sql
+SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id
+```
+
+- **At most one match.** If both columns are declared `INT64` and `customers.id` is unique, each order produces exactly one output row. A missing match or NULL probe produces a padded row. Extra filters in `ON` can only reduce matches. For a composite key, equality must pin every component. A grouped or distinct derived table needs the same comparison check before an inner join can become `EXISTS`.
+- **At least one match.** Converting LEFT to INNER needs a preserved child with non-NULL foreign-key columns and an exact match between the foreign key and the full `ON` predicate. An additional filter can exclude the referenced row. Duplicate parents are fine for this conversion because both joins keep every match.
+- **Exactly one match.** Removing an unused INNER join needs both guarantees. A nullable child can disappear and two matching parents can duplicate an order.
+
+The prover checks resolved column operands before simplifying expressions. It accepts matching declared base types among `INT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME` and `TIMESTAMP`, including recognized aliases. Supply both types with `TableSchema::with_types`. Conditional retries can supply missing keys and nullability but cannot supply comparison semantics. These schema-assisted proofs depend on the declarations holding in the data.
+
+The check declines computed operands, casts, mixed or missing types, NULL-safe comparisons, floats and strings. The schema cannot distinguish column collations. For example, `COLLATE(o.customer_id, 'und:ci') = c.id` can match both `ABC` and `abc` despite ordinary string uniqueness. A FLOAT64 probe at 2^53 can match distinct INT64 keys 9007199254740992 and 9007199254740993. Even a constant-true `IF` choosing an integer column can promote it to FLOAT64 through the unused branch. A refusal alone supplies no counterexample.
+
+The guard looks up two declared types per candidate equality. Matching a composite foreign key of width k uses O(k) temporary references and at most O(k²) pair comparisons per candidate key. It reads no table data. Run `cargo test --offline -p kumosql-prover --test join_comparisons` for the offline boundary cases.
+
+## Why a refactor stays unproven
+
+An unproven result carries its reason. Three causes are the caller's to settle:
+
+- **No schema.** Without declared columns the prover cannot tell which table owns a `USING` column when several tables precede the join, or whether a `GROUP BY` name is a select alias or a column. Declare the tables with `ProverSchema` and `TableSchema` (columns, and unique keys where they hold) and pass it with `ProveOptions::with_schema`.
+- **Tie-dependent results.** `ROW_NUMBER`, `LAG`, `FIRST_VALUE` and other positional windows, `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY`, and `LIMIT` inside a subquery return different rows when ties break differently. They are proven when a declared unique key covers the ordering. When the data has no such key, set `ProveOptions::same_tie_breaking` to prove a pair that computes them from the same rows on the assumption that tied rows break the same way in both queries. Each such proof lists that assumption and the site it covers. Volatile calls (`RAND`, sampling, approximate aggregates) are never covered.
+- **Unsupported constructs.** `UNNEST`, `PIVOT`/`UNPIVOT`, `NATURAL JOIN` and a few others are not normalized yet, so a query that holds one is not proven even when the change leaves it untouched.
+
+`SELECT * REPLACE` and `FULL JOIN ... USING` are normalized. A name replaced by `REPLACE` that is then read by `GROUP BY`, `HAVING`, `QUALIFY` or `ORDER BY` is not proven.
+
 Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence. The result contains the resulting SQL and the verification of each step. Check `success()` before accepting the output. Use `check_idempotence` to test that a second application leaves the result unchanged.

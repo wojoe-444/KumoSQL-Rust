@@ -36,6 +36,8 @@
 mod join_rules;
 mod union_rules;
 
+use join_rules::JoinNeed;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -653,8 +655,9 @@ fn substitute_ctes(q: &mut Query, defs: &[(String, Query)]) -> CResult<()> {
 #[derive(Debug, Clone, Default)]
 struct Scope {
     sources: Vec<Source>,
-    /// `USING` columns: name -> alias owning the merged column.
-    using: Vec<(String, String)>,
+    /// `USING` columns: name -> the expression the merged column reads (`t1.k`, or
+    /// `COALESCE(t1.k, t2.k)` after a `FULL JOIN`).
+    using: Vec<(String, Expr)>,
     has_using: bool,
 }
 
@@ -798,7 +801,15 @@ impl<'a> Canon<'a> {
         self.scopes.push(Scope::default());
         let result = self.resolve_select_inner(s, order_by);
         self.scopes.pop();
-        result
+        result?;
+        // Inspect resolved operands once, before normalization can erase a coercion
+        // (e.g. IF(TRUE, int_key, float_value)) or inline a computed projection.
+        if self.unresolved.is_empty() {
+            self.left_to_inner_by_foreign_key(s);
+            self.eliminate_joins(s, order_by);
+            self.derived_joins_to_exists(s, order_by);
+        }
+        Ok(())
     }
 
     fn resolve_select_inner(
@@ -861,6 +872,38 @@ impl<'a> Canon<'a> {
                 }
             }
         }
+        // a replaced column is an output name too: GROUP BY, HAVING, QUALIFY and ORDER BY may
+        // read the replaced value under it, which the resolution below does not model
+        let replaced: Vec<String> = s
+            .projection
+            .iter()
+            .flat_map(|item| match item {
+                SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => o
+                    .replace
+                    .iter()
+                    .filter_map(|r| r.alias.as_ref().map(|a| a.value.clone()))
+                    .collect::<Vec<_>>(),
+                SelectItem::Expr { .. } => Vec::new(),
+            })
+            .collect();
+        if !replaced.is_empty() {
+            let mut clauses: Vec<&Expr> = s.having.iter().chain(s.qualify.iter()).collect();
+            clauses.extend(order_by.iter().map(|o| &o.expr));
+            if let Some(GroupBy::Items(items)) = &s.group_by {
+                for item in items {
+                    match item {
+                        GroupByItem::Expr(e) => clauses.push(e),
+                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => clauses.extend(es),
+                        _ => {}
+                    }
+                }
+            }
+            if clauses.iter().any(|e| names_any(e, &replaced)) {
+                return unsupported(
+                    "a column replaced by SELECT * REPLACE is named in GROUP BY, HAVING, QUALIFY or ORDER BY",
+                );
+            }
+        }
         let resolved: Vec<(String, Expr)> = s
             .projection
             .iter()
@@ -914,11 +957,15 @@ impl<'a> Canon<'a> {
     }
 
     fn resolve_wildcard_options(&mut self, options: &mut WildcardOptions) -> CResult<()> {
-        if !options.replace.is_empty() {
-            return unsupported("SELECT * REPLACE");
-        }
         for e in &mut options.except {
             e.value = e.value.to_lowercase();
+        }
+        // the replacing expressions read the FROM items' columns, not select aliases
+        for r in &mut options.replace {
+            self.resolve_expr(&mut r.expr)?;
+            if let Some(a) = &mut r.alias {
+                a.value = a.value.to_lowercase();
+            }
         }
         Ok(())
     }
@@ -1015,9 +1062,6 @@ impl<'a> Canon<'a> {
             match &mut join.constraint {
                 JoinConstraint::On(e) => self.resolve_expr(e)?,
                 JoinConstraint::Using(columns) => {
-                    if join.kind == JoinKind::Full {
-                        return unsupported("FULL JOIN ... USING");
-                    }
                     let scope = self.scopes.last().expect("scope").clone();
                     let left = &scope.sources[..before];
                     let right = &scope.sources[before..];
@@ -1028,41 +1072,58 @@ impl<'a> Canon<'a> {
                     let mut merged = Vec::new();
                     for col in columns.iter() {
                         let c = col.value.to_lowercase();
-                        let owner = if let Some((_, o)) = scope.using.iter().find(|(n, _)| *n == c)
+                        let owner: Expr = if let Some((_, o)) =
+                            scope.using.iter().find(|(n, _)| *n == c)
                         {
                             o.clone()
                         } else if left.len() == 1 {
-                            left[0].alias.clone()
+                            compound(&left[0].alias, &c)
                         } else {
                             let known: Vec<&Source> = left
                                 .iter()
                                 .filter(|s| s.columns.as_ref().is_some_and(|cs| cs.contains(&c)))
                                 .collect();
                             if known.len() == 1 && left.iter().all(|s| s.columns.is_some()) {
-                                known[0].alias.clone()
+                                compound(&known[0].alias, &c)
                             } else {
-                                return unsupported("USING column whose left side is not certain");
+                                return unsupported(
+                                    "USING column whose left side is not certain (declare the columns of the tables in the schema)",
+                                );
                             }
                         };
-                        let r = right[0].alias.clone();
+                        let right_column = compound(&right[0].alias, &c);
                         conjuncts.push(Expr::binary(
-                            compound(&owner, &c),
+                            owner.clone(),
                             BinaryOperator::Eq,
-                            compound(&r, &c),
+                            right_column.clone(),
                         ));
-                        merged.push((
-                            c,
-                            if join.kind == JoinKind::Right {
-                                r
-                            } else {
-                                owner
-                            },
-                        ));
+                        // the merged column: the left column, the right one for RIGHT JOIN,
+                        // the first non-NULL of both for FULL JOIN
+                        let column = match join.kind {
+                            JoinKind::Right => right_column,
+                            JoinKind::Full => {
+                                let mut args = match &owner {
+                                    Expr::Function(f) if f.upper_name() == "COALESCE" => f
+                                        .args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            FunctionArg::Expr(e) => Some(e.clone()),
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    _ => vec![owner],
+                                };
+                                args.push(right_column);
+                                Expr::function("COALESCE", args)
+                            }
+                            _ => owner,
+                        };
+                        merged.push((c, column));
                     }
                     let top = self.top();
-                    for (c, owner) in merged {
+                    for (c, column) in merged {
                         top.using.retain(|(n, _)| *n != c);
-                        top.using.push((c, owner));
+                        top.using.push((c, column));
                     }
                     top.has_using = true;
                     join.constraint = match and_all(conjuncts) {
@@ -1235,10 +1296,22 @@ impl<'a> Canon<'a> {
                 out.extend(lower[1..].iter().map(|p| Ident::new(p.clone())));
                 return Ok(Some(Expr::CompoundIdentifier(out)));
             }
-            if let Some((_, owner)) = scope.using.iter().find(|(c, _)| *c == first) {
-                let mut out = vec![Ident::new(owner.clone())];
-                out.extend(lower.iter().map(|p| Ident::new(p.clone())));
-                return Ok(Some(Expr::CompoundIdentifier(out)));
+            if let Some((_, merged)) = scope.using.iter().find(|(c, _)| *c == first) {
+                // `k` or `k.field`: the merged column, then any fields read from it
+                let mut out = merged.clone();
+                for part in &lower[1..] {
+                    out = match out {
+                        Expr::CompoundIdentifier(mut path) => {
+                            path.push(Ident::new(part.clone()));
+                            Expr::CompoundIdentifier(path)
+                        }
+                        other => Expr::FieldAccess {
+                            expr: Box::new(other),
+                            field: Ident::new(part.clone()),
+                        },
+                    };
+                }
+                return Ok(Some(out));
             }
             let known: Vec<&Source> = scope
                 .sources
@@ -1808,7 +1881,17 @@ impl<'a> Canon<'a> {
                     expr: self.norm_expr(expr)?,
                     alias,
                 },
-                other => other,
+                SelectItem::Wildcard(mut options) => {
+                    self.norm_wildcard_options(&mut options)?;
+                    SelectItem::Wildcard(options)
+                }
+                SelectItem::QualifiedWildcard {
+                    qualifier,
+                    mut options,
+                } => {
+                    self.norm_wildcard_options(&mut options)?;
+                    SelectItem::QualifiedWildcard { qualifier, options }
+                }
             });
         }
         s.projection = projection;
@@ -1834,9 +1917,6 @@ impl<'a> Canon<'a> {
         };
 
         self.left_to_inner_by_rejection(&mut s);
-        self.left_to_inner_by_foreign_key(&mut s);
-        self.derived_joins_to_exists(&mut s, order_by)?;
-        self.eliminate_joins(&mut s, order_by);
         self.flatten_inner_joins(&mut s)?;
         if self.unresolved.is_empty() {
             loop {
@@ -1892,6 +1972,13 @@ impl<'a> Canon<'a> {
             }
         }
         Ok(s)
+    }
+
+    fn norm_wildcard_options(&mut self, options: &mut WildcardOptions) -> CResult<()> {
+        for r in &mut options.replace {
+            r.expr = self.norm_expr(r.expr.clone())?;
+        }
+        Ok(())
     }
 
     /// `SELECT *` over one base table whose columns the schema declares lists them
@@ -2158,7 +2245,13 @@ impl<'a> Canon<'a> {
 
     /// Pairs `(child alias, child column, parent column)` when `on` is a conjunction of
     /// equalities between preserved base columns and columns of `parent`.
-    fn key_equalities(&self, on: &Expr, parent: &str) -> Option<Vec<(String, String, String)>> {
+    fn key_equalities(
+        &self,
+        on: &Expr,
+        parent: &str,
+        need: JoinNeed,
+        facts: &mut Vec<String>,
+    ) -> Option<Vec<(String, String, String)>> {
         let mut pairs = Vec::new();
         for c in split_conjuncts(on) {
             let Expr::BinaryOp {
@@ -2176,13 +2269,14 @@ impl<'a> Canon<'a> {
             if l.len() != 2 || r.len() != 2 {
                 return None;
             }
-            let (child, parent_col) = if r[0] == parent && l[0] != parent {
-                (l, r[1].clone())
+            let (child, parent_col, key, probe) = if r[0] == parent && l[0] != parent {
+                (l, r[1].clone(), right, left)
             } else if l[0] == parent && r[0] != parent {
-                (r, l[1].clone())
+                (r, l[1].clone(), left, right)
             } else {
                 return None;
             };
+            facts.push(self.join_comparison(key, probe, need)?);
             pairs.push((child[0].clone(), child[1].clone(), parent_col));
         }
         (!pairs.is_empty()).then_some(pairs)
@@ -2204,14 +2298,19 @@ impl<'a> Canon<'a> {
             if schema.resolve_key(&fk.parent).as_deref() != Some(parent_key.as_str()) {
                 continue;
             }
-            if fk.columns.len() != pairs.len() {
+            if fk.columns.len() != pairs.len() || fk.parent_columns.len() != pairs.len() {
                 continue;
             }
-            let matches = fk
-                .columns
-                .iter()
-                .zip(&fk.parent_columns)
-                .all(|(c, p)| pairs.iter().any(|(_, cc, pc)| cc == c && pc == p));
+            // Consume each pair once. Repeated FK columns must not hide a
+            // residual ON predicate that could reject the referenced row.
+            let mut remaining: Vec<_> = pairs.iter().collect();
+            let matches = fk.columns.iter().zip(&fk.parent_columns).all(|(c, p)| {
+                let Some(i) = remaining.iter().position(|(_, cc, pc)| cc == c && pc == p) else {
+                    return false;
+                };
+                remaining.swap_remove(i);
+                true
+            });
             if !matches || !fk.columns.iter().all(|c| child_table.is_not_null(c)) {
                 continue;
             }
@@ -2233,23 +2332,29 @@ impl<'a> Canon<'a> {
             return;
         }
         for t in &mut s.from {
-            let mut preserved: Vec<String> = factor_aliases(&t.relation);
+            let mut preserved = preserved_base(&t.relation);
             let mut changes = Vec::new();
             for (i, j) in t.joins.iter().enumerate() {
                 let right = factor_aliases(&j.relation);
                 if j.kind == JoinKind::Left && right.len() == 1 && is_base(&j.relation) {
                     if let JoinConstraint::On(on) = &j.constraint {
-                        if let Some(pairs) = self.key_equalities(on, &right[0]) {
+                        let mut types = Vec::new();
+                        if let Some(pairs) =
+                            self.key_equalities(on, &right[0], JoinNeed::Coverage, &mut types)
+                        {
                             if preserved.contains(&pairs[0].0) {
                                 if let Some(facts) = self.foreign_key_match(&pairs, &right[0]) {
-                                    changes.push((i, facts));
+                                    types.extend(facts);
+                                    changes.push((i, types));
                                 }
                             }
                         }
                     }
                 }
                 match j.kind {
-                    JoinKind::Inner | JoinKind::Cross => preserved.extend(right),
+                    JoinKind::Inner | JoinKind::Cross => {
+                        preserved.extend(preserved_base(&j.relation))
+                    }
                     JoinKind::Right | JoinKind::Full => preserved.clear(),
                     JoinKind::Left => {}
                 }
@@ -2265,7 +2370,7 @@ impl<'a> Canon<'a> {
     }
 
     fn eliminate_joins(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {
-        if self.opts.schema.is_none() || !self.unresolved.is_empty() {
+        if self.opts.schema.is_none() {
             return;
         }
         if s.projection
@@ -2277,7 +2382,7 @@ impl<'a> Canon<'a> {
         loop {
             let mut done = None;
             'outer: for (ti, t) in s.from.iter().enumerate() {
-                let mut preserved: Vec<String> = factor_aliases(&t.relation);
+                let mut preserved = preserved_base(&t.relation);
                 for (ji, j) in t.joins.iter().enumerate() {
                     let right = factor_aliases(&j.relation);
                     if right.len() == 1 && is_base(&j.relation) {
@@ -2292,7 +2397,9 @@ impl<'a> Canon<'a> {
                         }
                     }
                     match j.kind {
-                        JoinKind::Inner | JoinKind::Cross => preserved.extend(right),
+                        JoinKind::Inner | JoinKind::Cross => {
+                            preserved.extend(preserved_base(&j.relation))
+                        }
                         JoinKind::Right | JoinKind::Full => preserved.clear(),
                         JoinKind::Left => {}
                     }
@@ -2349,6 +2456,7 @@ impl<'a> Canon<'a> {
             JoinKind::Left => {
                 // at most one match: the ON pins every column of a unique key of b
                 let mut pinned: Vec<String> = Vec::new();
+                let mut facts = Vec::new();
                 for c in split_conjuncts(on) {
                     if let Expr::BinaryOp {
                         left,
@@ -2359,24 +2467,31 @@ impl<'a> Canon<'a> {
                         for (x, other) in [(left, right), (right, left)] {
                             if let Some(p) = column_parts(x.unnested()) {
                                 if p.len() == 2 && p[0] == b && !reads_alias(other, b) {
-                                    pinned.push(p[1].clone());
+                                    if let Some(fact) =
+                                        self.join_comparison(x, other, JoinNeed::Multiplicity)
+                                    {
+                                        facts.push(fact);
+                                        pinned.push(p[1].clone());
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 let key = b_table.key_within(&pinned)?;
-                Some(vec![format!(
+                facts.push(format!(
                     "({}) is unique in {b_key} (declared key)",
                     key.join(", ")
-                )])
+                ));
+                Some(facts)
             }
             JoinKind::Inner => {
-                let pairs = self.key_equalities(on, b)?;
+                let mut facts = Vec::new();
+                let pairs = self.key_equalities(on, b, JoinNeed::Both, &mut facts)?;
                 if !preserved.contains(&pairs[0].0) {
                     return None;
                 }
-                let mut facts = self.foreign_key_match(&pairs, b)?;
+                facts.extend(self.foreign_key_match(&pairs, b)?);
                 let parent_cols: Vec<String> = pairs.iter().map(|p| p.2.clone()).collect();
                 let key = b_table.key_within(&parent_cols)?;
                 facts.push(format!(
@@ -3612,31 +3727,46 @@ impl<'a> Canon<'a> {
         Ok(Expr::Function(Box::new(f)))
     }
 
-    fn norm_coalesce(&mut self, args: Vec<Expr>) -> CResult<Expr> {
-        let mut out: Vec<Expr> = Vec::new();
-        let mut flat = Vec::new();
-        for a in args {
-            match a {
-                Expr::Function(f)
-                    if f.upper_name() == "COALESCE"
-                        && f.over.is_none()
-                        && f.args.iter().all(|x| matches!(x, FunctionArg::Expr(_))) =>
-                {
-                    for x in f.args {
-                        if let FunctionArg::Expr(e) = x {
-                            flat.push(e);
-                        }
-                    }
-                }
-                other => flat.push(other),
+    fn can_prune_results<'b>(&mut self, results: impl Iterator<Item = &'b Expr> + Clone) -> bool {
+        let mut facts = Vec::new();
+        let safe = crate::util::unchanged_branches(results, |e| {
+            let Expr::CompoundIdentifier(parts) = e else {
+                return false;
+            };
+            let [alias, column] = parts.as_slice() else {
+                return false;
+            };
+            let Some((key, table)) = self.table_of(&alias.value) else {
+                return false;
+            };
+            if table.base_type_of(&column.value).as_deref() != Some("INT64") {
+                return false;
+            }
+            facts.push(format!(
+                "{key}.{} holds INT64 values (declared type)",
+                column.value
+            ));
+            true
+        });
+        if safe {
+            for fact in facts {
+                self.assume(fact);
             }
         }
-        for a in flat {
+        safe
+    }
+
+    fn norm_coalesce(&mut self, args: Vec<Expr>) -> CResult<Expr> {
+        // Keep nested calls intact: each has its own coercion boundary.
+        let prune = args.iter().rev().skip(1).any(is_non_null_literal)
+            && self.can_prune_results(args.iter());
+        let mut out: Vec<Expr> = Vec::new();
+        for a in args {
             if out.contains(&a) || is_null_lit(&a) {
                 self.step("COALESCE arguments deduplicated");
                 continue;
             }
-            let stop = is_non_null_literal(&a);
+            let stop = prune && is_non_null_literal(&a);
             out.push(a);
             if stop {
                 break;
@@ -3679,14 +3809,25 @@ impl<'a> Canon<'a> {
                 None => self.norm_expr(b.condition)?,
             };
             let result = self.norm_expr(b.result)?;
-            if is_false_lit(&condition) || is_null_lit(&condition) {
-                continue;
-            }
-            if is_true_lit(&condition) {
-                else_value = Some(result);
-                break;
-            }
             out.push(CaseWhen { condition, result });
+        }
+        let first_true = out.iter().position(|b| is_true_lit(&b.condition));
+        let unreachable = |b: &CaseWhen| is_false_lit(&b.condition) || is_null_lit(&b.condition);
+        // A typed NULL can still widen an enclosing conditional. Never reduce
+        // to a bare NULL just because the non-NULL result is unreachable.
+        let fallback = match first_true {
+            Some(i) => Some(&out[i].result),
+            None => else_value.as_ref(),
+        };
+        if (first_true.is_some() || out.iter().any(unreachable))
+            && fallback.is_some_and(|e| !is_null_lit(e))
+            && self.can_prune_results(out.iter().map(|b| &b.result).chain(else_value.iter()))
+        {
+            if let Some(i) = first_true {
+                out.truncate(i + 1);
+                else_value = out.pop().map(|b| b.result);
+            }
+            out.retain(|b| !unreachable(b));
         }
         if else_value.as_ref().is_some_and(is_null_lit) {
             else_value = None;
@@ -3703,6 +3844,29 @@ impl<'a> Canon<'a> {
 }
 
 // --------------------------------------------------------------------- helpers
+
+/// Whether an expression names one of `names` unqualified (anywhere, subqueries included).
+fn names_any(e: &Expr, names: &[String]) -> bool {
+    struct Names<'a> {
+        names: &'a [String],
+        found: bool,
+    }
+    impl Visitor for Names<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Identifier(id) = expr {
+                if self.names.iter().any(|n| n.eq_ignore_ascii_case(&id.value)) {
+                    self.found = true;
+                }
+            }
+        }
+    }
+    let mut v = Names {
+        names,
+        found: false,
+    };
+    walk_expr(e, &mut v);
+    v.found
+}
 
 fn compound(alias: &str, column: &str) -> Expr {
     Expr::CompoundIdentifier(vec![Ident::new(alias), Ident::new(column)])
@@ -3929,6 +4093,16 @@ fn is_base(f: &TableFactor) -> bool {
             ..
         }
     )
+}
+
+/// A nested join may already have NULL-extended a child, and a historical
+/// snapshot need not satisfy a foreign key against the current parent.
+fn preserved_base(f: &TableFactor) -> Vec<String> {
+    if is_base(f) {
+        factor_aliases(f)
+    } else {
+        Vec::new()
+    }
 }
 
 /// The aliases a FROM factor introduces.
@@ -4717,6 +4891,7 @@ mod tests {
             .with_table(
                 "orders",
                 TableSchema::new(["id", "customer_id", "amount"])
+                    .with_types([("customer_id", "INT64")])
                     .with_not_null(["id", "customer_id"])
                     .with_unique_key(["id"])
                     .with_foreign_key(["customer_id"], "customers", ["id"]),
@@ -4724,6 +4899,7 @@ mod tests {
             .with_table(
                 "customers",
                 TableSchema::new(["id", "name"])
+                    .with_types([("id", "INT64")])
                     .with_not_null(["id"])
                     .with_unique_key(["id"]),
             );

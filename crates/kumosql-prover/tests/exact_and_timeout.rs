@@ -309,8 +309,15 @@ fn exact_arithmetic_combines_with_the_other_proofs() {
         "SELECT o.id + 1 + 2 AS s FROM o JOIN c ON o.cid = c.id",
         "SELECT o.id + 3 AS s FROM o",
     );
-    assert!(plain(a, b).conditions.is_empty());
-    let r = exact(a, b);
+    assert!(exact(a, b).conditions.is_empty());
+    let schema = ProverSchema::new()
+        .with_table(
+            "o",
+            TableSchema::new(["id", "cid"]).with_types([("cid", "INT64")]),
+        )
+        .with_table("c", TableSchema::new(["id"]).with_types([("id", "INT64")]));
+    assert!(run(a, b, false, None, Some(&schema)).conditions.is_empty());
+    let r = run(a, b, true, None, Some(&schema));
     assert_eq!(r.status, SmtStatus::NotEquivalent, "{r:#?}");
     assert!(r.counterexample.is_some());
     assert!(r

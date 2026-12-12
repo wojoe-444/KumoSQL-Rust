@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "array-agg-distinct-vs-all",
+  "family": "array",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id, ARRAY_AGG(DISTINCT sku ORDER BY sku) AS skus FROM shop.order_items GROUP BY order_id",
+  "right_sql": "SELECT order_id, ARRAY_AGG(sku ORDER BY sku) AS skus FROM shop.order_items GROUP BY order_id",
+  "schema": {"shop.order_items":{"order_id":"INT64","sku":"STRING","qty":"INT64"}},
+  "witness": {
+    "tables": {"shop.order_items":[{"order_id":1,"sku":"a","qty":1},{"order_id":1,"sku":"a","qty":2}]},
+    "left_bag": [[1,["a"]]],
+    "right_bag": [[1,["a","a"]]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "ARRAY_AGG DISTINCT"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The same SKU on two lines is collapsed only by DISTINCT."
+}

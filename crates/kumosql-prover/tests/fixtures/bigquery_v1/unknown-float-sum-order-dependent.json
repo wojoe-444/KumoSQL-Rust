@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "unknown-float-sum-order-dependent",
+  "family": "grouping",
+  "split": "held_out",
+  "expected": "unknown",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"unknown","project":"unknown","contracts":"unknown"},
+  "left_sql": "SELECT SUM(amount) AS total FROM shop.orders",
+  "right_sql": "SELECT SUM(amount) AS total FROM (SELECT amount FROM shop.orders ORDER BY amount DESC)",
+  "schema": {"shop.orders":{"order_id":"INT64","amount":"FLOAT64"}},
+  "unknown_reason": "float_summation_order",
+  "inexact_sides": ["left","right"],
+  "tags": ["nondeterministic"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "floating-point aggregation order"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "BigQuery does not fix the summation order of FLOAT64 values, so the last bits of the two sums may differ even though the result is mathematically equal. Needs the FLOAT64 type."
+}

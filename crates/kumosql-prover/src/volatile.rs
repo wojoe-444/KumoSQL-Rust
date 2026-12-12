@@ -374,6 +374,14 @@ pub struct Nondeterminism {
 impl Nondeterminism {
     /// Calls that block every proof: per-row volatility, approximations, sampling.
     pub fn blocking(&self) -> Vec<String> {
+        let mut out = self.hard_blocking();
+        out.extend(self.tie_dependent());
+        out
+    }
+
+    /// Calls no assumption about ties can make provable: per-row volatility, approximations,
+    /// sampling.
+    pub fn hard_blocking(&self) -> Vec<String> {
         let mut out = Vec::new();
         out.extend(self.per_row.iter().map(|s| format!("volatile call {s}")));
         out.extend(
@@ -381,15 +389,19 @@ impl Nondeterminism {
                 .iter()
                 .map(|s| format!("approximate aggregate {s}")),
         );
-        out.extend(
-            self.order_dependent
-                .iter()
-                .map(|s| format!("order-dependent aggregate {s}")),
-        );
         if self.sampling {
             out.push("TABLESAMPLE picks random rows".to_string());
         }
         out
+    }
+
+    /// Aggregates whose value depends on how ties are broken (`ANY_VALUE`, `ARRAY_AGG` without a
+    /// deciding `ORDER BY`, ...).
+    pub fn tie_dependent(&self) -> Vec<String> {
+        self.order_dependent
+            .iter()
+            .map(|s| format!("order-dependent aggregate {s}"))
+            .collect()
     }
 }
 

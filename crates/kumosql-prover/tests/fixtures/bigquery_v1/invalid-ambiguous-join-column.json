@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "invalid-ambiguous-join-column",
+  "family": "join",
+  "split": "development",
+  "expected": "invalid",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT customer_id FROM shop.orders AS o JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT o.customer_id FROM shop.orders AS o JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "invalid_side": "left",
+  "invalid_kind": "analysis",
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "ambiguous name"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "customer_id exists in both tables, so the unqualified reference is ambiguous."
+}

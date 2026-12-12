@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "id": "calendar-date-trunc-month-vs-range",
+  "family": "calendar",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE DATE_TRUNC(order_date, MONTH) = DATE '2024-02-01'",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE order_date >= DATE '2024-02-01' AND order_date < DATE '2024-03-01'",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "agreement_checks": [
+    {
+      "name": "month edges, leap day and NULL date",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"order_date":"2024-01-31"},
+          {"order_id":2,"order_date":"2024-02-01"},
+          {"order_id":3,"order_date":"2024-02-29"},
+          {"order_id":4,"order_date":"2024-03-01"},
+          {"order_id":5,"order_date":null}
+        ]
+      },
+      "bag": [[2],[3]]
+    },
+    {"name":"empty input","tables":{},"bag":[]}
+  ],
+  "tags": ["empty_input"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "month truncation versus a half-open range"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Needs the DATE type of order_date (schema mode). February 2024 has 29 days, so the leap day is inside both ranges."
+}

@@ -1,0 +1,17 @@
+[package]
+name = "kumosql-checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-row BigQuery violation SQL, standalone check scripts and Dataform assertions generated from kumosql-facts, with exact NULL, scope and multiplicity semantics; text only, nothing is executed"
+
+[dependencies]
+kumosql-facts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+kumosql-prover.workspace = true

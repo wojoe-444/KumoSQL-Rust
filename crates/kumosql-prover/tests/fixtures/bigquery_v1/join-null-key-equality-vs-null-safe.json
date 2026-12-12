@@ -1,0 +1,41 @@
+{
+  "format_version": 1,
+  "id": "join-null-key-equality-vs-null-safe",
+  "family": "join",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT o.order_id, c.region FROM shop.orders AS o JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT o.order_id, c.region FROM shop.orders AS o JOIN shop.customers AS c ON o.customer_id IS NOT DISTINCT FROM c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":null},
+        {"order_id":2,"customer_id":10}
+      ],
+      "shop.customers": [
+        {"customer_id":null,"region":"XX"},
+        {"customer_id":10,"region":"EU"}
+      ]
+    },
+    "left_bag": [[2,"EU"]],
+    "right_bag": [[1,"XX"],[2,"EU"]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "NULL keys in join conditions"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "NULL = NULL is NULL, so the ordinary equality never matches the NULL keys; IS NOT DISTINCT FROM does."
+}

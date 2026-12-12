@@ -43,6 +43,7 @@
 
 pub mod actions;
 pub(crate) mod analysis;
+mod assertion_scope;
 pub mod boundary;
 pub mod column_docs;
 pub mod coverage;

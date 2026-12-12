@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "calendar-isoweek-vs-week-start",
+  "family": "calendar",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id, DATE_TRUNC(order_date, WEEK) AS wk FROM shop.orders",
+  "right_sql": "SELECT order_id, DATE_TRUNC(order_date, ISOWEEK) AS wk FROM shop.orders",
+  "schema": {"shop.orders":{"order_id":"INT64","order_date":"DATE"}},
+  "witness": {
+    "tables": {"shop.orders":[{"order_id":1,"order_date":"2024-03-10"}]},
+    "left_bag": [[1,"2024-03-10"]],
+    "right_bag": [[1,"2024-03-04"]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "week start day"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "WEEK starts on Sunday and ISOWEEK on Monday. 2024-03-10 is a Sunday."
+}
