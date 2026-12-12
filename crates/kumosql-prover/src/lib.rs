@@ -38,6 +38,7 @@ pub mod difference_surface;
 pub mod equivalence;
 pub mod eval;
 pub mod exact;
+mod input_checks;
 pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.

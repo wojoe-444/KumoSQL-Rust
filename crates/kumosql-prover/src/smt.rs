@@ -630,6 +630,11 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
 }
 
 fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    for (query, side) in [(l, "left"), (r, "right")] {
+        if let Err(reason) = crate::input_checks::check(query, opts.schema, side) {
+            return SmtEquivalenceResult::unknown(reason);
+        }
+    }
     let (lb, la) = nondeterminism(l, opts.schema, opts.same_tie_breaking);
     let (rb, ra) = nondeterminism(r, opts.schema, opts.same_tie_breaking);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
@@ -667,6 +672,15 @@ fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalen
             && rn.iter().all(|n| !n.is_empty())
             && ln != rn
         {
+            if ln.iter().zip(&rn).enumerate().any(|(i, (a, b))| {
+                a != b
+                    && (crate::input_checks::unresolved_label(l, i, opts.schema)
+                        || crate::input_checks::unresolved_label(r, i, opts.schema))
+            }) {
+                return SmtEquivalenceResult::unknown(
+                    "cannot validate differing implicit output names without declared columns",
+                );
+            }
             let mut out = SmtEquivalenceResult::unknown(format!(
                 "the queries name their output columns differently ({} vs {})",
                 ln.join(", "),
