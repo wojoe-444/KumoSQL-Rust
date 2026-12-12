@@ -95,6 +95,8 @@ Pinning a snapshot with `AdmissionContext::on_snapshot` makes it the subject of 
 
 An exact failure from an enabled source blocks the conclusion before consistency checks and propagation, even for derived-only facts or multiple paths. Only snapshot policy ignores a failure explicitly tied to a different known snapshot. A missing snapshot cannot establish that exception. Expiry and age limits on positive evidence never erase a violation. Positive records can seed only given facts.
 
+Snapshot policy requires a nonblank context snapshot for every decision, including premise-free filter guarantees. Supply a complete, trusted evidence table for the proof. The graph must resolve each applicable failed check to its fact. A fact ID alone cannot identify the scope or predicate. An unresolved failure excludes all claims with `unresolved_evidence`. The same safeguard applies to an unresolved qualifying input when checking predicate failures, because it could hide a contributor. Disabled records and failures known to belong to another snapshot under snapshot policy do not trigger this safeguard.
+
 Admission also excludes each graph fact that alone implies the failed fact under the checked conjunction rules below. For example, a failed `NOT NULL(x)` rules out both `x IS NOT NULL` and `x IS NOT NULL AND y IS NOT NULL` in the same scope. The latter cannot support even its `y` conjunct, though independent evidence for `y` survives.
 
 A failed conjunction does not identify the false conjunct. If qualifying givens together cover all its terms in the exact same scope, admission withholds every given supplying any required term. A `Conflicting` reason lists the failed fact IDs. These evidence conflicts appear in decisions, separately from the row consistency report. Incomplete coverage leaves the individual claims alone.
@@ -115,16 +117,70 @@ A derived fact is admitted when a checked derivation has only admitted premises 
 
 ### Contradictions, vacuity and withheld conclusions
 
-After admission, `check_consistency` runs over every admitted fact.
+Admission checks consistency before it recomputes final support. During plan replay it checks qualifying sources and independently reconstructed exports together. A checked same-scope derivation can only rearrange existing conjuncts, so adding or deleting such a node cannot change this input. Reconstructed exports supply no positive support.
+
+Within each exact scope the checker splits strong constraints and the filter at top-level ANDs, deduplicates terms and groups them by shared columns, including indirect connections. OR and NOT stay intact. For example, `k IS NOT NULL`, `a IS NOT NULL` and `k IS NULL OR a IS NULL` cannot all hold on a row. No conjunction node is needed. An independent claim about `b` stays separate. The checker flags every contributor to an impossible group, which can include redundant constraints. It does not search subsets for a minimal conflict.
+
+Each group has a budget of 256 alternatives. Admission withholds contributors to an over-budget group with `ConsistencyLimit` and recomputes dependent support. Exhaustion alone establishes neither conflict nor vacuity, so the standalone `check_consistency` report lists only proven findings.
 
 * **Conflict**: facts that cannot all be true of a **nonempty** population: an impossible range (`x > 5 AND x < 3`, also `x > 5 AND x < 6` over `INT64`), `NOT NULL` against `IS NULL`, two row predicates on overlapping scopes, an inclusion into a parent scope that can hold no row. Nonemptiness comes from `AdmissionContext::with_nonempty(scope)` or a passing observation recorded with `Population::NonEmpty`; a hint matches a fact scope when relation and normalized filter are equal. Conflicting facts are **withheld**, and so is every conclusion whose every support goes through them. A conclusion with a surviving alternative stays admitted.
 * **Vacuity**: the same contradiction without a known nonempty population, or a scope that can contain no row. The facts hold only because nothing is in scope. They are admitted but carry a `VacuousPopulation` assumption that flows to what depends on them, and are listed in `AdmissionReport::consistency.vacuities`, apart from conflicts. A vacuous passing observation is never verification.
 
-**Limits of consistency checking.** The check is one-sided and bounded. It can prove "no row can satisfy this", never "this is consistent": `Satisfiability::NotRefuted` only means no direct contradiction was found. It handles column-versus-literal comparisons, `IS [NOT] NULL`, `IN`/`NOT IN`, `AND`/`OR`/`NOT` (expanded to at most 256 alternatives), whole-number range tightening, a column against itself, and a column comparison next to its complement. It does **not** handle transitive column-to-column order, mixed value types in one column (left alone), contradictions that need three or more facts at once, row predicates that permit `UNKNOWN`, uniqueness or functional dependencies, custom facts (beyond their scopes), or any live data. Pairwise checking is quadratic in the number of row constraints per relation. A missed contradiction means a proof may rest on inconsistent premises; callers who need more run a solver over the same facts.
+**Limits of consistency checking.** The check is one-sided and bounded. It can prove "no row can satisfy this", never "this is consistent": `Satisfiability::NotRefuted` only means no direct contradiction was found. It handles column-versus-literal comparisons, `IS [NOT] NULL`, `IN`/`NOT IN`, `AND`/`OR`/`NOT` (expanded to at most 256 alternatives), whole-number range tightening, a column against itself, and a column comparison next to its complement. It does **not** handle transitive column-to-column order, mixed value types in one column (left alone), joint checks beyond pairs across distinct scopes, row predicates that permit `UNKNOWN`, uniqueness or functional dependencies, custom facts (beyond their scopes), or any live data. Pairwise checking is quadratic in the number of row constraints per relation. A missed contradiction means a proof may rest on inconsistent premises; callers who need more run a solver over the same facts.
 
 ### Privacy
 
 Explanations contain fact descriptions, evidence labels and structural text, never row values. Labels are caller-chosen: use an assertion or file name, not data, and never credentials. Admission performs no I/O and reads no clock.
+
+## Propagation
+
+`kumosql_facts::propagation` carries facts through query structure. It is **independent of project loading**: a query is described as data (`Step`: `Project`, `Filter`, `Group`, `Union`, `Join`, `Opaque`, naming relations, column maps and predicates), so this crate never reads SQL, a project or a catalog. The bridge that turns parsed queries and lineage into steps lives in `kumosql_pipeline::fact_propagation` (`plan_query`, `plan_pipeline`, `propagate_pipeline`).
+
+Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`. Use `lost_without` and `explain` to inspect structural dependencies. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `join_fanout`, `join_may_drop_rows`, `join_null_extension`, `join_input_absent`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
+
+| Step | Carried | Dropped or weakened |
+|---|---|---|
+| Project | facts whose columns all survive unchanged (renames, aliases) | any fact reading a hidden column or an opaque expression |
+| Filter (`WHERE`, `QUALIFY`, `LIMIT`, `DISTINCT`) | keys, FDs, non-null; row predicates strengthened by the condition; null-rejecting conditions add non-null; `col = literal` adds a constant-column FD; inclusion with the filtered relation as the **child** | inclusion with the filtered relation as the **parent**, unless the filter is exact, reads only parent key columns and each conjunct already holds on the child side |
+| Group (`GROUP BY`, global aggregate) | key uniqueness (null-safe); non-null and FDs among keys; bag inclusion weakens to set | anything reading an aggregate or a hidden key |
+| Union (`ALL`, `DISTINCT`) | non-null (all branches); disjunction of row conditions; uniqueness only with unique branches **and** provable pairwise disjointness on the key; inclusion as child (all branches, set) or parent (one branch); `DISTINCT` adds all-column uniqueness | FDs, scoped and custom facts; bag inclusion into `UNION DISTINCT` |
+| Join (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, semi, anti) | each input's facts renamed; on a null-extended side, row predicates and non-null are **guarded** (`key IS NULL OR P`), uniqueness is null-extended; inclusions as child (bag becomes set under fanout) or as parent when every row is kept; a key of one side stays a key only when the other side is unique on the equated columns (`JoinRule`) | facts mentioning a hidden column; with a fanout the left key (`join_fanout`); an unmodeled residual disables coverage (`join_may_drop_rows`, `join_null_extension`, `join_input_absent`) |
+| Opaque (incremental models, `INTERSECT`/`EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, recursive CTEs, unresolved lineage) | nothing | everything |
+
+The driver orders steps by the relations they read, skips cycles and relations with several producers (`SkippedStep`), and still runs steps downstream of them. Soundness is tested against the reference evaluator on random executed plans (`tests/propagation_soundness.rs`, including tests that show the harness catches an unsound rule) and against the #55 fixture corpus (`kumosql-pipeline/tests/fact_propagation_fixtures.rs`).
+
+### Admission with a trusted plan
+
+`FactGraph::supported` describes structural reachability. Plain `admit` cannot establish cross-relation transfers or premise-free filter guarantees. To replay a subset of the table above, supply the current resolved plan independently of the recorded report.
+
+```rust
+let trace = Propagator::new().run(&plan, &mut graph);
+let decisions = trace.admit_with_plan(&plan, &graph, &evidence, policy, &ctx);
+```
+
+The caller vouches for relation identities, resolved columns, types and the plan's correspondence to the actual query. Keep the plan and predicates local. The report stores a versioned SHA-256 digest of the entire serialized plan. Changing even an unrelated step invalidates replay. Missing fingerprints, cycles and duplicate producers disable replay. The digest detects stale input and provides no authentication. Replay separately checks the scheduled step, exact graph edge, scopes, column bindings, matching semantics and conclusion. Unsupported edges receive no extra authority. Independent support can still qualify.
+
+Replay carries all-row uniqueness and non-null facts through complete filters without deduplication and projections containing only direct bindings with unique output names. It can establish the exact TRUE filter predicate and non-nullness from strict comparisons or explicit IS NOT NULL in positive conjunctions. A filter guarantee needs a matching recorded edge. Evidence stays on its original fact. Admission rechecks policy, failures and conflicts, and carries each surviving path's assumptions. Use `authorizes` for unconditional decisions.
+
+For contradictions, vacuity and joint failures, admission independently follows non-null columns and filter guarantees through the supported plan steps. A missing report record, graph edge or intermediate node cannot hide those contributions. Qualifying evidence on a resolved fact counts as a possible contributor even if the graph omitted its given flag and no check failed. These additional claims can only withhold support or require a vacuity assumption. They cannot create decisions or authorize missing edges. Regenerate reports created before the v3 replay digest.
+
+Pass a complete, trusted evidence table scoped to this proof. With `admit_with_plan`, the graph must resolve every qualifying evidence ID even when there are no failed checks. An ID alone cannot identify which claims might conflict, so an unresolved qualifying input excludes all claims with `unresolved_evidence`. Disabled records and positive records that do not qualify under the selected policy do not trigger this safeguard. Intermediate facts without evidence need no graph node for conflict reconstruction.
+
+This is a bounded precursor to #106. It excludes scoped transfers, expression projections, partial filters, grouping, unions, joins, dependencies and inclusions. It does not bind SQL, schema or comparison options outside the plan. Rebuild the trusted plan after those change. Bump the replay digest domain on rule corrections and regenerate reports. Serialized decisions are for inspection only. Rerun admission for each new context.
+
+### Joins
+
+`propagation::JoinRule` (the default join rule) and `propagation::JoinAnalysis` share one analysis of a `JoinStep`. A `JoinStep` carries the equi pairs, the one-sided `ON` conjuncts (`left_condition`, `right_condition`, input column names), an optional cross-side residual, and the kind. No new fact kind is needed: coverage is an `Inclusion` plus non-null child columns, "at most one match" is a `Unique` on the equated columns of the other side, and conclusions are ordinary derivations with exact premise ids.
+
+`JoinAnalysis` answers, per side, with the supporting facts and the first missing premise:
+
+- `matches(side)` returns separate lower (`Zero`/`Scoped`/`AtLeastOne`) and upper (`Unbounded`/`AtMostOne`) bounds, and `cardinality(side)` returns `ZeroOrOne`, `ExactlyOne`, `OneOrMore` or `Unknown`;
+- `preserves_rows(side)` (can the join drop rows of this input?), `avoids_fanout(side)` (can it duplicate them?), `avoids_null_extension(side)`, `preserves_grain(side)` and `grain(side)`;
+- `output_keys()` lists keys of the output, and `explain()` renders structure only, never row values.
+
+Soundness rules: both sides are tracked; a left join can duplicate left rows; facts on a null-extended side are guarded unless an inclusion collapses the outer join to an inner join; a parent filter in `ON` must be contained in the inclusion's parent scope; inclusion is not uniqueness and mutual inclusion is not uniqueness; `NULL` keys never match, so coverage needs non-null child columns. Soundness is tested against an independent executor on random joins of every kind (`tests/join_soundness.rs`, trial count via `JOIN_TRIALS`, including a test that shows the harness catches an unsound rule) and against the #55 fixture corpus.
+
+Unsupported (nothing is concluded): composing inclusions, non-emptiness (so cross joins preserve nothing), functional-dependency-based uniqueness, equalities other than `=`, alias closure of equated keys, `NOT IN` as an anti join, and anti joins claiming row preservation. The pipeline bridge splits `ON` conjuncts into equi pairs, one-sided conditions and residual text; it does not yet emit semi or anti steps from `EXISTS` / `IN`.
 
 ## Where facts come from
 

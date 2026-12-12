@@ -498,8 +498,17 @@ impl Reader<'_> {
             )];
         };
         match (from.joins.as_slice(), &from.relation) {
-            ([], TableFactor::Derived { subquery, .. }) => {
-                vec![self.duplicate_key_wrapped(sel, subquery)]
+            (
+                [],
+                TableFactor::Derived {
+                    subquery, alias, ..
+                },
+            ) => {
+                vec![self.duplicate_key_wrapped(
+                    sel,
+                    subquery,
+                    alias.as_ref().map(|a| a.value.as_str()),
+                )]
             }
             ([], _) => self.single_table(sel),
             ([join], relation) => self.anti_join(sel, relation, join),
@@ -683,7 +692,12 @@ impl Reader<'_> {
 
     /// `SELECT .. FROM (SELECT k, COUNT(*) AS n FROM t [WHERE f] GROUP BY k) WHERE n > 1`, the shape
     /// Dataform generates for `uniqueKey`.
-    fn duplicate_key_wrapped(&self, outer: &Select, subquery: &Query) -> Outcome {
+    fn duplicate_key_wrapped(
+        &self,
+        outer: &Select,
+        subquery: &Query,
+        qualifier: Option<&str>,
+    ) -> Outcome {
         let Some(w) = &outer.where_clause else {
             return no(
                 UnminedCode::UnsupportedHaving,
@@ -697,18 +711,18 @@ impl Reader<'_> {
                 "a further condition on the grouped rows makes the check partial",
             );
         };
-        let alias = match threshold_operand(only).map(Expr::unnested) {
-            Some(Expr::Identifier(i)) => i.value.to_lowercase(),
-            Some(Expr::CompoundIdentifier(parts)) if parts.len() == 2 => {
-                parts[1].value.to_lowercase()
-            }
-            _ => {
-                return no(
-                    UnminedCode::UnsupportedHaving,
-                    "the outer condition is not \"the count is more than one\"",
-                )
-            }
+        let Some(operand) = threshold_operand(only) else {
+            return no(
+                UnminedCode::UnsupportedHaving,
+                "the outer condition is not \"the count is more than one\"",
+            );
         };
+        let alias = column_name(operand, &Columns::single(qualifier)).map_err(|_| {
+            Decline::new(
+                UnminedCode::UnsupportedHaving,
+                "the tested name is not a column of the derived table",
+            )
+        })?;
         let SetExpr::Select(inner) = plain_query(subquery)? else {
             return no(
                 UnminedCode::UnsupportedSource,
@@ -724,13 +738,33 @@ impl Reader<'_> {
         }
         let source = self.single_source(inner)?;
         let keys = self.key_columns(inner, &source)?;
-        let counted = inner.projection.iter().find_map(|item| match item {
-            SelectItem::Expr {
-                expr,
-                alias: Some(a),
-            } if a.value.to_lowercase() == alias => Some(expr),
-            _ => None,
-        });
+        // A projected struct can share the range variable's name. Without a schema
+        // we cannot distinguish its field from a qualified reference to the count.
+        let qualified = matches!(operand.unnested(), Expr::CompoundIdentifier(_));
+        let mut counted = None;
+        for item in &inner.projection {
+            let SelectItem::Expr { expr, .. } = item else {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "a wildcard can hide a conflicting name",
+                );
+            };
+            let Some(name) = item.output_name() else {
+                continue;
+            };
+            if qualified && qualifier.is_some_and(|q| name.eq_ignore_ascii_case(q)) {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "the qualifier also names a projected column",
+                );
+            }
+            if name.to_lowercase() == alias.as_str() && counted.replace(expr).is_some() {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "the tested name is ambiguous",
+                );
+            }
+        }
         let Some(counted) = counted else {
             return no(
                 UnminedCode::UnsupportedHaving,

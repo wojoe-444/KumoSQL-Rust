@@ -10,6 +10,8 @@ description = "Whole-pipeline analysis for Dataform projects and folders of BigQ
 [dependencies]
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
+# Fact propagation rules (pure data; independent of project loading).
+kumosql-facts.workspace = true
 # Only the offline parts (schema fields, identity of tables): the HTTP transport stays out.
 kumosql-bq.workspace = true
 # Ratio and partition-pruning rules (pure SQL analysis; no transport).
@@ -31,3 +33,5 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Executes the #55 conditional-proof fixtures to check propagated facts against real results.
+kumosql-prover.workspace = true
