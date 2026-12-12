@@ -107,6 +107,23 @@ After admission, `check_consistency` runs over every admitted fact.
 
 Explanations contain fact descriptions, evidence labels and structural text, never row values. Labels are caller-chosen: use an assertion or file name, not data, and never credentials. Admission performs no I/O and reads no clock.
 
+## Propagation
+
+`kumosql_facts::propagation` carries facts through query structure. It is **independent of project loading**: a query is described as data (`Step`: `Project`, `Filter`, `Group`, `Union`, `Join`, `Opaque`, naming relations, column maps and predicates), so this crate never reads SQL, a project or a catalog. The bridge that turns parsed queries and lineage into steps lives in `kumosql_pipeline::fact_propagation` (`plan_query`, `plan_pipeline`, `propagate_pipeline`).
+
+Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`, so a derived fact inherits the assumptions of its exact premises, and `lost_without` / `explain` give the premise path. Every input fact of a step is either a premise of a recorded derivation or listed in `PropagationReport::dropped` with a `DropReason` (`code()` is stable): `hidden_column`, `opaque_expression`, `parent_filter_may_destroy_inclusion`, `not_preserved`, `scope_not_carried`, `branch_missing`, `branches_not_disjoint`, `join_not_modeled`, `incremental_boundary`, `unmodeled_step` and others. Unknown over wrong: anything not proven to carry is dropped.
+
+| Step | Carried | Dropped or weakened |
+|---|---|---|
+| Project | facts whose columns all survive unchanged (renames, aliases) | any fact reading a hidden column or an opaque expression |
+| Filter (`WHERE`, `QUALIFY`, `LIMIT`, `DISTINCT`) | keys, FDs, non-null; row predicates strengthened by the condition; null-rejecting conditions add non-null; `col = literal` adds a constant-column FD; inclusion with the filtered relation as the **child** | inclusion with the filtered relation as the **parent**, unless the filter is exact, reads only parent key columns and each conjunct already holds on the child side |
+| Group (`GROUP BY`, global aggregate) | key uniqueness (null-safe); non-null and FDs among keys; bag inclusion weakens to set | anything reading an aggregate or a hidden key |
+| Union (`ALL`, `DISTINCT`) | non-null (all branches); disjunction of row conditions; uniqueness only with unique branches **and** provable pairwise disjointness on the key; inclusion as child (all branches, set) or parent (one branch); `DISTINCT` adds all-column uniqueness | FDs, scoped and custom facts; bag inclusion into `UNION DISTINCT` |
+| Join | nothing yet. `JoinPlaceholderRule` drops with `join_not_modeled`; implement `PropagationRule` for `Step::Join` and register it with `Propagator::with_rule` (issue #62) | everything |
+| Opaque (incremental models, `INTERSECT`/`EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, recursive CTEs, unresolved lineage) | nothing | everything |
+
+The driver orders steps by the relations they read, skips cycles and relations with several producers (`SkippedStep`), and still runs steps downstream of them. Soundness is tested against the reference evaluator on random executed plans (`tests/propagation_soundness.rs`, including tests that show the harness catches an unsound rule) and against the #55 fixture corpus (`kumosql-pipeline/tests/fact_propagation_fixtures.rs`).
+
 ## Extension points
 
 1. **A new fact kind without changing this crate.** Use `Fact::custom("vendor/kind")` with `scopes` and JSON `parameters`. Identity, serialization, graph membership and explanations work; `check` returns `UnsupportedKind`. Parameters sort object keys for identity, so document the parameter schema where the kind is defined.
