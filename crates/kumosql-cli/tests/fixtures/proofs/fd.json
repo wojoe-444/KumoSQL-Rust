@@ -1,0 +1,14 @@
+{
+  "schema": "kumosql/contracts/v1",
+  "contracts": [
+    {
+      "id": "a_determines_b",
+      "fact": {
+        "kind": "functional_dependency",
+        "relation": "t",
+        "determinant": ["a"],
+        "dependent": ["b"]
+      }
+    }
+  ]
+}

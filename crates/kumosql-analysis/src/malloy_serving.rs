@@ -3296,6 +3296,7 @@ fn to_eval(value: &kumosql_prover::Value) -> kumosql_eval::Value {
             None => E::Null,
         },
         V::Str(s) => E::String(s.clone()),
+        V::Array(a) => E::Array(a.iter().map(to_eval).collect()),
         V::Date(days) => E::Date(epoch + chrono::Duration::days(i64::from(*days))),
     }
 }
@@ -3314,6 +3315,7 @@ fn from_eval(value: &kumosql_eval::Value) -> kumosql_prover::Value {
             None => V::Str(format!("\u{0}NUMERIC:{d}")),
         },
         E::String(s) => V::Str(s.clone()),
+        E::Array(a) => V::Array(a.iter().map(from_eval).collect()),
         E::Date(d) => match i32::try_from(d.signed_duration_since(epoch).num_days()) {
             Ok(days) => V::Date(days),
             Err(_) => V::Str(format!("\u{0}DATE:{d}")),
@@ -3687,6 +3689,18 @@ pub fn check_serving_path(
     schema: Option<&SchemaFile>,
     options: ServingOptions,
 ) -> Result<ServingReport, MalloyInputError> {
+    check_serving_path_with_sql(run_file, target, pipeline, schema, options, None)
+}
+
+/// Like [`check_serving_path`], with optional target SQL when no project model is available.
+pub fn check_serving_path_with_sql(
+    run_file: &Path,
+    target: &str,
+    pipeline: Option<&Pipeline>,
+    schema: Option<&SchemaFile>,
+    options: ServingOptions,
+    target_sql: Option<&str>,
+) -> Result<ServingReport, MalloyInputError> {
     if !run_file.is_file() {
         return Err(MalloyInputError(format!(
             "{} is not a file: pass the .malloy file holding the run: statements",
@@ -3704,7 +3718,7 @@ pub fn check_serving_path(
         target: target.to_string(),
         pipeline,
         schema,
-        target_sql: None,
+        target_sql: target_sql.map(str::to_owned),
         target_grain: None,
         options,
     };

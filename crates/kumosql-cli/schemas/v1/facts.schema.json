@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/facts.schema.json",
+  "title": "kumosql facts",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "mined", "unmined", "unread", "manifest"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/facts/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "mined": {"type": "array", "items": {"$ref": "#/$defs/mined"}},
+    "unmined": {"type": "array", "items": {"$ref": "#/$defs/unmined"}},
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {"file": {"type": "string"}, "code": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "required": ["schema", "contracts"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "kumosql/contracts/v1"},
+        "contracts": {"type": "array", "items": {"$ref": "#/$defs/contract"}}
+      }
+    }
+  },
+  "$defs": {
+    "mined": {
+      "type": "object",
+      "required": ["fact", "id", "origin", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "fact": {
+          "type": "object",
+          "required": ["fact"],
+          "properties": {
+            "fact": {
+              "enum": [
+                "unique",
+                "not_null",
+                "inclusion",
+                "functional_dependency",
+                "row_predicate",
+                "custom"
+              ]
+            }
+          }
+        },
+        "id": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"},
+        "origin": {
+          "type": "object",
+          "required": ["model", "source", "shape"],
+          "additionalProperties": false,
+          "properties": {
+            "model": {"type": "string"},
+            "source": {"type": "string"},
+            "path": {"type": "string"},
+            "config_key": {"type": "string"},
+            "span": {"type": "object"},
+            "parent": {"type": "string"},
+            "shape": {"type": "string"}
+          }
+        },
+        "status": {"enum": ["enabled", "disabled", "unknown"]}
+      }
+    },
+    "unmined": {
+      "type": "object",
+      "required": ["model", "source", "code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "source": {"type": "string"},
+        "path": {"type": "string"},
+        "config_key": {"type": "string"},
+        "span": {"type": "object"},
+        "code": {"type": "string"},
+        "detail": {"type": "string"}
+      }
+    },
+    "contract": {
+      "type": "object",
+      "required": ["id", "origin", "enforcement", "fact"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "origin": {"const": "asserted"},
+        "enforcement": {"const": "detective"},
+        "disabled": {"type": "boolean"},
+        "fact": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "enum": [
+                "unique",
+                "not_null",
+                "inclusion",
+                "functional_dependency",
+                "row_predicate",
+                "custom"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

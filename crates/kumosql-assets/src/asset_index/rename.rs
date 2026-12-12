@@ -935,6 +935,72 @@ pub struct PlanOptions {
 /// A reference record and the tables it may name.
 type RowAssets = (RefRow, BTreeSet<String>);
 
+const BUFFER_SOURCE: &str = "files:memory:files";
+type Buffers<'a> = BTreeMap<String, &'a str>;
+
+// Validate the whole scan, including files that had no old references. Otherwise a missing
+// file or a new reference in a changed file could make a partial check look clean.
+fn verified_buffers<'a>(
+    index: &AssetIndex,
+    files: &'a BTreeMap<String, String>,
+) -> Result<Buffers<'a>, RenameError> {
+    if !index.data.sources.contains_key(BUFFER_SOURCE)
+        || index
+            .reference_gaps()
+            .iter()
+            .any(|g| g.source == BUFFER_SOURCE)
+    {
+        return err("a complete in-memory reference scan is required");
+    }
+    let mut buffers = BTreeMap::new();
+    let mut keys = BTreeSet::new();
+    let mut budget = R::MAX_TOTAL_BYTES;
+    for (raw, text) in files {
+        let path = R::normalize_in_memory_path(raw);
+        if path.is_empty() || R::in_skipped_dir(&path) || file_kind(&path).is_none() {
+            continue;
+        }
+        if !keys.insert(key_of(Path::new(&path))) {
+            return err("two buffers resolve to the same label");
+        }
+        budget -= text.len() as i64;
+        if buffers.len() >= R::MAX_FILES || budget < 0 || text.len() as u64 > R::MAX_FILE_BYTES {
+            return err("the buffers exceed the reference scan limits");
+        }
+        let Some(row) = index
+            .data
+            .files
+            .get(&(BUFFER_SOURCE.to_string(), path.clone()))
+        else {
+            return err(format!("{path} was not indexed; rescan the buffers"));
+        };
+        if !row.scanned || row.sha256 != R::sha256(text.as_bytes()) {
+            return err(format!(
+                "{path} changed or was not scanned; rescan the buffers"
+            ));
+        }
+        buffers.insert(path, text.as_str());
+    }
+    for row in index
+        .data
+        .files
+        .values()
+        .filter(|f| f.source == BUFFER_SOURCE)
+    {
+        if !buffers.contains_key(&row.path) {
+            return err(format!("missing indexed buffer {}", row.path));
+        }
+    }
+    Ok(buffers)
+}
+
+fn path_exists(buffers: Option<&Buffers<'_>>, path: &Path) -> bool {
+    match buffers {
+        Some(files) => files.contains_key(&posix(path)),
+        None => path.exists(),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PlanFile {
     path: PathBuf,
@@ -951,8 +1017,12 @@ struct PlanFile {
 }
 
 impl PlanFile {
-    fn load(&mut self) {
-        let Ok(data) = std::fs::read(&self.path) else {
+    fn load(&mut self, buffers: Option<&Buffers<'_>>) {
+        let data = match buffers {
+            Some(files) => files.get(&self.label).map(|text| text.as_bytes().to_vec()),
+            None => std::fs::read(&self.path).ok(),
+        };
+        let Some(data) = data else {
             self.stale = "cannot be read now (moved or deleted since the index read it)".into();
             return;
         };
@@ -973,6 +1043,7 @@ impl PlanFile {
 
 struct Planner<'a> {
     index: &'a AssetIndex,
+    buffers: Option<&'a Buffers<'a>>,
     renames: Vec<Rename>,
     by_asset: BTreeMap<String, Rename>,
     options: PlanOptions,
@@ -999,6 +1070,10 @@ impl Planner<'_> {
             .filter_map(|r| {
                 data.sources
                     .get(&r.source)
+                    .filter(|s| match self.buffers {
+                        Some(_) => s.id == BUFFER_SOURCE && r.kind != "workbook_relation",
+                        None => !s.is_in_memory(),
+                    })
                     .map(|s| (r.clone(), s.location.clone()))
             })
             .collect();
@@ -1041,7 +1116,11 @@ impl Planner<'_> {
                 self.workbook(&row, &location, s);
                 continue;
             }
-            let absolute = absolute_file(&location, &row.path);
+            let absolute = if self.buffers.is_some() {
+                PathBuf::from(&row.path)
+            } else {
+                absolute_file(&location, &row.path)
+            };
             let key = key_of(&absolute);
             match files.get_mut(&key) {
                 Some(file) => {
@@ -1072,7 +1151,7 @@ impl Planner<'_> {
         }
         for file in files.values_mut() {
             if file.stale.is_empty() {
-                file.load();
+                file.load(self.buffers);
             }
         }
         let keys: Vec<String> = files.keys().cloned().collect();
@@ -1250,7 +1329,7 @@ impl Planner<'_> {
                     file.label
                 );
                 self.refuse(item, reason);
-            } else if target.exists() && target_key != key_of(&file.path) {
+            } else if path_exists(self.buffers, &target) && target_key != key_of(&file.path) {
                 let reason = format!(
                     "{} cannot be renamed to {new_name}: a file of that name already exists",
                     file.label
@@ -1428,7 +1507,10 @@ impl Planner<'_> {
                 ..verdict
             };
         }
-        if resolved.as_ref().is_some_and(|r| r.exists()) {
+        if resolved
+            .as_ref()
+            .is_some_and(|r| path_exists(self.buffers, r))
+        {
             return Verdict {
                 action: "keep".into(),
                 edits: Vec::new(),
@@ -1621,7 +1703,8 @@ impl Planner<'_> {
         if self.options.edit_generated && written.iter().any(|f| f.generated) {
             warnings.push("generated files are edited by hand (--edit-generated): regenerate them when you can".to_string());
         }
-        let gap_rows = self.index.reference_gaps();
+        let mut gap_rows = self.index.reference_gaps();
+        gap_rows.retain(|g| (g.source == BUFFER_SOURCE) == self.buffers.is_some());
         let mut unknown: Vec<Value> = gap_rows
             .iter()
             .take(20)
@@ -1631,9 +1714,14 @@ impl Planner<'_> {
             unknown.push(json!({"what": format!("{} more reference gap(s)", gap_rows.len() - 20),
                                 "reason": "more unscanned or unreadable files in the index were omitted from this list"}));
         }
-        unknown.push(json!({"what": "files outside the ingested folders",
-                            "reason": "only the files the index searched are planned; --check searches the same folders again, so a reference added since the index read them is caught there"}));
-        let roots = index_roots(self.index);
+        let roots = if self.buffers.is_some() {
+            unknown.push(json!({"what": "other sources", "reason": "this preview covers only the supplied reference buffers"}));
+            Vec::new()
+        } else {
+            unknown.push(json!({"what": "files outside the ingested folders",
+                                "reason": "only the files the index searched are planned; --check searches the same folders again, so a reference added since the index read them is caught there"}));
+            index_roots(self.index)
+        };
         let all_targets: Vec<Target> = targets.values().cloned().collect();
         let others = others(&all_targets, &self.renames);
         let by_hand = self.check_by_hand();
@@ -1693,6 +1781,7 @@ impl Planner<'_> {
                         .data
                         .sources
                         .get(&d.source)
+                        .filter(|s| self.buffers.is_none() || s.id == BUFFER_SOURCE)
                         .map(|s| (d.path.clone(), d.kind.clone(), s.location.clone()))
                 })
                 .collect::<BTreeSet<_>>()
@@ -1771,17 +1860,56 @@ pub fn make_plan(
     pairs: &[(String, String)],
     options: PlanOptions,
 ) -> Result<Value, RenameError> {
+    plan_with(index, pairs, options, None)
+}
+
+/// Preview edits for the buffers indexed by [`super::ingest::rescan_references_in_memory`].
+/// Supply the complete, unchanged scan. The preview has no disk plan version or writable
+/// file paths and is rejected by [`apply_plan`]. Offsets count characters after any UTF-8 BOM.
+pub fn make_plan_in_memory(
+    index: &AssetIndex,
+    pairs: &[(String, String)],
+    files: &BTreeMap<String, String>,
+    options: PlanOptions,
+) -> Result<Value, RenameError> {
+    let buffers = verified_buffers(index, files)?;
+    let mut preview = plan_with(index, pairs, options, Some(&buffers))?;
+    preview.as_object_mut().unwrap().remove("rename_asset_plan");
+    preview["virtual_preview"] = json!(true);
+    preview["index"] = Value::Null;
+    for entry in preview["files"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("file");
+    }
+    Ok(preview)
+}
+
+fn plan_with(
+    index: &AssetIndex,
+    pairs: &[(String, String)],
+    options: PlanOptions,
+    buffers: Option<&Buffers<'_>>,
+) -> Result<Value, RenameError> {
     let targets: BTreeMap<String, Target> = name_targets(index)
         .into_iter()
         .map(|t| (t.asset.clone(), t))
         .collect();
     let renames = resolve_pairs(Some(index), pairs, Some(&targets), false)?;
-    let by_asset = renames
+    let by_asset: BTreeMap<String, Rename> = renames
         .iter()
         .flat_map(|r| r.keys().into_iter().map(move |k| (k, r.clone())))
         .collect();
+    if buffers.is_none()
+        && index
+            .data
+            .refs
+            .iter()
+            .any(|r| r.source == BUFFER_SOURCE && by_asset.contains_key(&r.asset))
+    {
+        return err("virtual references require make_plan_in_memory with the scanned buffers");
+    }
     let planner = Planner {
         index,
+        buffers,
         renames,
         by_asset,
         options,
@@ -1814,7 +1942,12 @@ fn index_workbooks(index: &AssetIndex, keys: &[String]) -> Vec<PathBuf> {
         .iter()
         .filter(|r| r.kind == "workbook_relation" && keys.contains(&r.asset))
     {
-        if let Some(source) = index.data.sources.get(&r.source) {
+        if let Some(source) = index
+            .data
+            .sources
+            .get(&r.source)
+            .filter(|s| !s.is_in_memory())
+        {
             let file = absolute_file(&source.location, &r.path);
             out.insert(key_of(&file), file);
         }
@@ -1875,6 +2008,11 @@ fn with_reason(label: &Value, reason: String) -> Value {
 pub fn apply_plan(plan: &Value) -> Value {
     let empty =
         || json!({"applied": false, "written": [], "renamed": [], "patched": [], "failed": []});
+    if plan.get("virtual_preview").is_some() {
+        let mut out = empty();
+        out["refused"] = json!([{"reason": "a virtual preview cannot be applied to disk"}]);
+        return out;
+    }
     if plan.get("ready").and_then(Value::as_bool) != Some(true) {
         let mut out = empty();
         let refused = plan
@@ -2182,6 +2320,43 @@ pub fn check(
     workbooks: &[PathBuf],
     options: CheckOptions,
 ) -> Value {
+    check_sources(renames, roots, others, workbooks, options, None)
+}
+
+/// Check a complete virtual scan for residual references without consulting disk.
+/// After editing buffers, call [`super::ingest::rescan_references_in_memory`] again
+/// to establish the new hashes. Missing or stale buffers are an error.
+pub fn index_check_in_memory(
+    index: &AssetIndex,
+    pairs: &[(String, String)],
+    files: &BTreeMap<String, String>,
+    options: CheckOptions,
+) -> Result<Value, RenameError> {
+    let buffers = verified_buffers(index, files)?;
+    let targets: BTreeMap<String, Target> = name_targets(index)
+        .into_iter()
+        .map(|t| (t.asset.clone(), t))
+        .collect();
+    let renames = resolve_pairs(Some(index), pairs, Some(&targets), true)?;
+    let others = others(&targets.into_values().collect::<Vec<_>>(), &renames);
+    Ok(check_sources(
+        &renames,
+        &[PathBuf::from("memory:files")],
+        &others,
+        &[],
+        options,
+        Some(&buffers),
+    ))
+}
+
+fn check_sources(
+    renames: &[Rename],
+    roots: &[PathBuf],
+    others: &[Target],
+    workbooks: &[PathBuf],
+    options: CheckOptions,
+    buffers: Option<&Buffers<'_>>,
+) -> Value {
     let mut targets: Vec<Target> = renames.iter().map(Rename::target).collect();
     targets.extend(others.iter().cloned());
     let book = NameBook::new(targets.iter());
@@ -2199,11 +2374,19 @@ pub fn check(
     for root in roots {
         let next = numbers.len() + 1;
         let s = *numbers.entry(posix(root)).or_insert(next);
-        if !root.exists() {
-            not_searched.push(json!({"s": s, "path": posix(root), "reason": "the folder is gone"}));
-            continue;
-        }
-        for (path, relative) in R::files_under(root) {
+        let entries = match buffers {
+            Some(files) => files
+                .keys()
+                .map(|p| (PathBuf::from(p), p.clone()))
+                .collect(),
+            None if !root.exists() => {
+                not_searched
+                    .push(json!({"s": s, "path": posix(root), "reason": "the folder is gone"}));
+                continue;
+            }
+            None => R::files_under(root),
+        };
+        for (path, relative) in entries {
             let key = key_of(&path);
             if !seen.insert(key.clone()) {
                 continue;
@@ -2220,16 +2403,21 @@ pub fn check(
                 not_searched.push(json!({"s": s, "path": relative, "reason": "more files or bytes than one search reads; later files were not searched"}));
                 break;
             }
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if size > R::MAX_FILE_BYTES {
-                not_searched.push(json!({"s": s, "path": relative, "reason": "larger than 2 MB"}));
-                continue;
-            }
-            let data = match std::fs::read(&path) {
-                Ok(d) => d,
-                Err(e) => {
-                    not_searched.push(json!({"s": s, "path": relative, "reason": format!("cannot be read ({e})")}));
+            let data = if let Some(buffers) = buffers {
+                buffers[&relative].as_bytes().to_vec()
+            } else {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if size > R::MAX_FILE_BYTES {
+                    not_searched
+                        .push(json!({"s": s, "path": relative, "reason": "larger than 2 MB"}));
                     continue;
+                }
+                match std::fs::read(&path) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        not_searched.push(json!({"s": s, "path": relative, "reason": format!("cannot be read ({e})")}));
+                        continue;
+                    }
                 }
             };
             files += 1;
@@ -2287,7 +2475,8 @@ pub fn check(
                         } else {
                             resolve_link(&path, &target)
                         };
-                        if has_scheme(&target) || resolved.is_some_and(|r| r.exists()) {
+                        if has_scheme(&target) || resolved.is_some_and(|r| path_exists(buffers, &r))
+                        {
                             verdict = Verdict {
                                 action: "keep".into(),
                                 edits: Vec::new(),
@@ -2345,8 +2534,11 @@ pub fn check(
         }
     }
     let books_seen = found_books.len();
-    let (books_left, book_problems) =
-        workbooks_left(&found_books.into_values().collect::<Vec<_>>(), renames);
+    let (books_left, book_problems) = workbooks_left(
+        &found_books.into_values().collect::<Vec<_>>(),
+        renames,
+        buffers,
+    );
     not_searched.extend(book_problems);
     // A path that could not be searched (a folder that is gone, an unreadable file or workbook,
     // a search cut short) may still hold an old name, so the check cannot pass over it.
@@ -2449,17 +2641,26 @@ fn same_table(key: &str, rename: &Rename) -> bool {
             .eq(parts.iter().copied())
 }
 
-fn workbooks_left(files: &[PathBuf], renames: &[Rename]) -> (Vec<Value>, Vec<Value>) {
+fn workbooks_left(
+    files: &[PathBuf],
+    renames: &[Rename],
+    buffers: Option<&Buffers<'_>>,
+) -> (Vec<Value>, Vec<Value>) {
     let mut left: Vec<Value> = Vec::new();
     let mut problems = Vec::new();
     let mut sorted: Vec<&PathBuf> = files.iter().collect();
     sorted.sort_by_key(|p| posix(p));
     sorted.dedup();
     for file in sorted {
-        if !file.exists() {
-            continue; // a workbook that is gone reads nothing
-        }
-        let view = match crate::bi_workbook::open_workbook(file) {
+        let book = match buffers {
+            Some(buffers) => {
+                let label = posix(file);
+                crate::bi_workbook::read_workbook(buffers[&label].as_bytes(), &label)
+            }
+            None if !file.exists() => continue, // a workbook that is gone reads nothing
+            None => crate::bi_workbook::open_workbook(file),
+        };
+        let view = match book {
             Ok(book) => book.view(),
             Err(e) => {
                 problems.push(json!({"path": posix(file), "reason": format!("workbook not read: {}", crate::answer::clip(&e.0, 160))}));
@@ -2473,8 +2674,15 @@ fn workbooks_left(files: &[PathBuf], renames: &[Rename]) -> (Vec<Value>, Vec<Val
                 };
                 for rename in renames {
                     if same_table(&name.key, rename) {
-                        let item = json!({"file": posix(file), "datasource": entry.datasource, "relation": table.relation,
-                                          "table": rename.old, "command": workbook_command(file, &entry.datasource, rename)});
+                        let mut item = json!({"datasource": entry.datasource, "relation": table.relation,
+                                          "table": rename.old});
+                        if buffers.is_some() {
+                            item["path"] = json!(posix(file));
+                        } else {
+                            item["file"] = json!(posix(file));
+                            item["command"] =
+                                json!(workbook_command(file, &entry.datasource, rename));
+                        }
                         if !left.contains(&item) {
                             left.push(item);
                         }
@@ -2493,6 +2701,9 @@ pub fn plan_check(
     roots: &[PathBuf],
     options: CheckOptions,
 ) -> Result<Value, RenameError> {
+    if plan.get("virtual_preview").is_some() {
+        return err("use index_check_in_memory for a virtual preview");
+    }
     let renames: Vec<Rename> = plan
         .get("renames")
         .and_then(Value::as_array)
@@ -2556,6 +2767,15 @@ pub fn index_check(
         .collect();
     let renames = resolve_pairs(Some(index), pairs, Some(&targets), true)?;
     let keys: Vec<String> = renames.iter().flat_map(Rename::keys).collect();
+    if roots.is_empty()
+        && index
+            .data
+            .refs
+            .iter()
+            .any(|r| r.source == BUFFER_SOURCE && keys.contains(&r.asset))
+    {
+        return err("virtual references require index_check_in_memory with the scanned buffers");
+    }
     let all: Vec<Target> = targets.values().cloned().collect();
     let others = others(&all, &renames);
     let roots: Vec<PathBuf> = if roots.is_empty() {

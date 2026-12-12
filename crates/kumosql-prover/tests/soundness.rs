@@ -330,6 +330,40 @@ fn declared_facts() {
 }
 
 #[test]
+fn routine_names_keep_their_case_in_queries_and_scripts() {
+    for (a, b) in [
+        ("SELECT d.f(1) AS x", "SELECT d.F(1) AS x"),
+        ("SELECT f(1) AS x", "SELECT F(1) AS x"),
+        ("SELECT `d.f`(1)", "SELECT `d.F`(1)"),
+    ] {
+        for prove in [prove_equivalent, prove_statements] {
+            assert!(!prove(a, b, &opts()).proven(), "{a} -> {b}");
+        }
+    }
+    for (definitions, a, b) in [
+        (
+            "CREATE TEMP FUNCTION f(x INT64) AS (x); CREATE TEMP FUNCTION F(x INT64) AS (x+1);",
+            "SELECT f(1)",
+            "SELECT F(1)",
+        ),
+        (
+            "CREATE TEMP FUNCTION abs(x INT64) AS (x);",
+            "SELECT abs(-1)",
+            "SELECT ABS(-1)",
+        ),
+    ] {
+        let left = format!("{definitions} {a}");
+        let right = format!("{definitions} {b}");
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            let result = prove_statements(a, b, &opts());
+            assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+        }
+        assert!(prove_statements(&left, &left, &opts()).proven());
+    }
+    assert!(prove_statements("SELECT abs(-1)", "SELECT ABS(-1)", &opts()).proven());
+}
+
+#[test]
 fn statements_and_scripts() {
     let r = prove_statements(
         "CREATE OR REPLACE VIEW d.v AS SELECT a FROM t WHERE NOT (a = 1 OR a = 2)",

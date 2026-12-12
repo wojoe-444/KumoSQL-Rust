@@ -1782,6 +1782,7 @@ impl<'a> Asker<'a> {
                     .data
                     .sources
                     .get(&f.source)
+                    .filter(|s| !s.is_in_memory())
                     .map(|s| (f, s.location.clone()))
             })
             .collect();
