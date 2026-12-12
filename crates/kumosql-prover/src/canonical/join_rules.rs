@@ -17,6 +17,14 @@
 
 use super::union_rules::columns_read;
 use super::*;
+use crate::comparison::{compare, Domain, Relation};
+
+#[derive(Clone, Copy)]
+pub(super) enum JoinNeed {
+    Coverage,
+    Multiplicity,
+    Both,
+}
 
 /// `d.column` as the lower-case column name.
 fn d_column(e: &Expr, d: &str) -> Option<String> {
@@ -224,7 +232,7 @@ impl Canon<'_> {
         let negated = match j.kind {
             JoinKind::Inner => {
                 let inner = plain_select(subquery)?;
-                // Equality has to preserve distinct group keys. Coercing an INT64 key to
+                // Two TRUE matches must imply group equivalence. Coercing an INT64 key to
                 // FLOAT64, for example, can make two groups equal to the same probe value.
                 // The entire ON moves into EXISTS. Even after covering the key, an
                 // unchecked residual can lose a coercion when its IF/CASE is folded.
@@ -241,8 +249,11 @@ impl Canon<'_> {
                                 (None, Some(c)) if !reads_alias(left, &d) => (c, left),
                                 _ => return None,
                             };
-                            assumptions
-                                .push(self.join_comparison(column_expr(inner, &column)?, probe)?);
+                            assumptions.push(self.join_comparison(
+                                column_expr(inner, &column)?,
+                                probe,
+                                JoinNeed::Multiplicity,
+                            )?);
                             Some(column)
                         }
                         _ => None,
@@ -329,13 +340,30 @@ impl Canon<'_> {
         })
     }
 
-    /// The same exact scalar domain gives both distinction-preserving equality
-    /// and reflexive equality on non-NULL values. STRING lacks collation
-    /// metadata and FLOAT64 admits NaN. Never infer a domain from the other side.
-    pub(super) fn join_comparison(&self, key: &Expr, probe: &Expr) -> Option<String> {
+    /// Keep the #91 admission boundary. The legacy schema lacks resolved
+    /// comparison types for mixed operands and a collation for STRING.
+    pub(super) fn join_comparison(
+        &self,
+        key: &Expr,
+        probe: &Expr,
+        need: JoinNeed,
+    ) -> Option<String> {
         let (k, kt) = self.join_key_type(key)?;
         let (p, pt) = self.join_key_type(probe)?;
-        (kt == pt).then(|| format!("join columns {k} and {p} have the same {kt} type (declared)"))
+        let key_domain = Domain::from_base_type(&kt);
+        let probe_domain = Domain::from_base_type(&pt);
+        if key_domain != probe_domain || matches!(key_domain, Domain::Unknown | Domain::Float64) {
+            return None;
+        }
+        let g = compare(key_domain, probe_domain, key_domain, Relation::SqlEquality);
+        let admitted = match need {
+            JoinNeed::Coverage => g.coverage_compatible.established(),
+            JoinNeed::Multiplicity => g.at_most_one_group.established(),
+            JoinNeed::Both => {
+                g.coverage_compatible.established() && g.at_most_one_group.established()
+            }
+        };
+        admitted.then(|| format!("join columns {k} and {p} have the same {kt} type (declared)"))
     }
 
     fn join_key_type(&self, expr: &Expr) -> Option<(String, String)> {
@@ -348,17 +376,6 @@ impl Canon<'_> {
         let (table_name, table) = self.table_of(&alias.value)?;
         let name = column.value.to_lowercase();
         let kind = table.base_type_of(&name)?;
-        matches!(
-            kind.as_str(),
-            "INT64"
-                | "NUMERIC"
-                | "BIGNUMERIC"
-                | "BOOL"
-                | "DATE"
-                | "DATETIME"
-                | "TIME"
-                | "TIMESTAMP"
-        )
-        .then(|| (format!("{table_name}.{name}"), kind))
+        Some((format!("{table_name}.{name}"), kind))
     }
 }

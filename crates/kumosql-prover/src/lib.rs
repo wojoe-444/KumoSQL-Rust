@@ -31,6 +31,7 @@
 
 pub mod canonical;
 mod closed;
+pub mod comparison;
 pub mod containment;
 pub mod deadline;
 pub mod difference_surface;

@@ -6,6 +6,8 @@ Use `kumosql::prover::prove_equivalent` for a direct equivalence check and `Prov
 
 ## When a join can disappear
 
+See [comparison guarantees](comparison-guarantees.md) for the Rust API, calling examples and resolution boundary.
+
 Consider removing the join from this query while preserving every copy of each order.
 
 ```sql
