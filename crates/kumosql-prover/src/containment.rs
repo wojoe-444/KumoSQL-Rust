@@ -259,6 +259,11 @@ fn root_select(q: &Query) -> Option<&Select> {
     }
 }
 
+/// Does `q` keep only some of its rows by position (`LIMIT`/`OFFSET`, pipe `LIMIT`)?
+fn selects_rows_by_position(q: &Query) -> bool {
+    q.limit.is_some() || q.pipes.iter().any(|p| matches!(p, PipeOperator::Limit(_)))
+}
+
 fn stronger_filter(
     n: &Query,
     b: &Query,
@@ -273,6 +278,24 @@ fn stronger_filter(
     };
     let nc = canonicalize_query(n, &copts).ok()?;
     let bc = canonicalize_query(b, &copts).ok()?;
+    // A narrower filter only narrows the result when nothing after the filter picks rows by
+    // position or by chance. `LIMIT`/`OFFSET` keep the first rows of whatever the filter leaves
+    // (`a > 10 ... LIMIT 5` and `a > 5 ... LIMIT 5` can be disjoint), and a per-row volatile
+    // call (`RAND() < 0.5`) draws afresh in each query, so two copies of it are not one
+    // predicate and a "contradiction" between draws is not one. Both sides are checked: a limit
+    // or a draw on either breaks the argument.
+    if [n, b, &nc.query, &bc.query]
+        .into_iter()
+        .any(selects_rows_by_position)
+    {
+        return None;
+    }
+    for q in [n, b] {
+        let (blocking, _) = crate::smt::nondeterminism(q, opts.schema, opts.same_tie_breaking);
+        if !blocking.is_empty() {
+            return None;
+        }
+    }
     let alignment = align(&nc, &bc, opts.schema)?;
     let root = root_select(&nc.query)?;
     let aggregated = root.group_by.is_some()
@@ -318,6 +341,9 @@ fn stronger_filter(
     if !narrowed {
         return None;
     }
+    // the predicate procedure orders FLOAT64 values totally (a < b, a = b or a > b for non-NULL
+    // values), which NaN breaks; the `equal` proof records the same assumption
+    assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());
     assumptions.extend(nc.assumptions.iter().cloned());
     assumptions.extend(bc.assumptions.iter().cloned());
     assumptions.push(crate::canonical::ERRORS_ASSUMPTION.to_string());
@@ -407,5 +433,126 @@ mod tests {
             None,
         );
         assert!(r.contained(), "{r:?}");
+    }
+
+    fn assert_not_proven(narrow: &str, broad: &str) {
+        let r = check_containment(narrow, broad, None);
+        assert!(!r.contained(), "{narrow} in {broad}: {r:?}");
+    }
+
+    #[test]
+    fn limit_and_offset_defeat_a_stronger_filter() {
+        // a = 6..15: the first five rows above 10 and the first five above 5 are disjoint
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5 OFFSET 2",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a OFFSET 2",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a OFFSET 2",
+        );
+        assert_not_proven(
+            "FROM t |> WHERE a > 10 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+            "FROM t |> WHERE a > 5 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+        );
+    }
+
+    #[test]
+    fn filters_after_an_inner_limit_stay_monotone() {
+        // positive control: the filter runs on the limited rows, so a stronger one keeps a subset
+        let r = check_containment(
+            "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 10",
+            "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 5",
+            None,
+        );
+        // the inner LIMIT is judged by the equality prover, so only the absence of a
+        // false `Contained` for the limited root is required above; this one may be proven
+        assert_ne!(r.status, ContainmentStatus::NotContained, "{r:?}");
+    }
+
+    #[test]
+    fn per_row_volatile_conjuncts_block_a_stronger_filter() {
+        // independent draws: the narrow draw can keep a row the broad draw drops
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 AND RAND() < 0.5",
+            "SELECT a FROM t WHERE a > 5 AND RAND() < 0.5",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10",
+            "SELECT a FROM t WHERE a > 5 AND RAND() < 0.5",
+        );
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 AND RAND() < 0.5",
+            "SELECT a FROM t WHERE a > 5",
+        );
+        // two draws are not one predicate: this "contradiction" can be satisfied
+        assert_not_proven(
+            "SELECT a FROM t WHERE RAND() < 0.5 AND NOT (RAND() < 0.5)",
+            "SELECT a FROM t WHERE a > 100",
+        );
+        assert_not_proven(
+            "SELECT a, RAND() AS r FROM t WHERE a > 10",
+            "SELECT a, RAND() AS r FROM t WHERE a > 5",
+        );
+    }
+
+    #[test]
+    fn stronger_filter_controls_without_limits_or_volatility() {
+        for (n, b) in [
+            (
+                "SELECT a FROM t WHERE a > 10",
+                "SELECT a FROM t WHERE a > 5",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 ORDER BY a",
+                "SELECT a FROM t WHERE a > 5 ORDER BY a",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 AND b < 3",
+                "SELECT a FROM t WHERE a > 5 AND b < 3",
+            ),
+        ] {
+            let r = check_containment(n, b, None);
+            assert!(r.contained(), "{n}: {r:?}");
+            assert_eq!(
+                r.method.as_deref(),
+                Some("stronger filter over the same rows")
+            );
+        }
+    }
+
+    #[test]
+    fn stronger_filter_discloses_the_nan_assumption() {
+        // (a < 5 OR a >= 5) is TRUE for every non-NULL value only if FLOAT64 has no NaN
+        for broad in [
+            "SELECT a FROM t WHERE (a < 5 OR a >= 5) AND b > 5",
+            "SELECT a FROM t WHERE (a <= 5 OR a > 5) AND b > 5",
+            "SELECT a FROM t WHERE a = a AND b > 5",
+        ] {
+            let r = check_containment(
+                "SELECT a FROM t WHERE a IS NOT NULL AND b > 10",
+                broad,
+                None,
+            );
+            assert!(r.contained(), "{broad}: {r:?}");
+            assert!(
+                r.assumptions
+                    .iter()
+                    .any(|a| a == crate::canonical::NAN_ASSUMPTION),
+                "{broad}: {r:?}"
+            );
+        }
     }
 }
