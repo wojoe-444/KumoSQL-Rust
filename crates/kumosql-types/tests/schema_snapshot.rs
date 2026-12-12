@@ -75,6 +75,28 @@ fn lookups_refuse_ambiguous_bare_names() {
 }
 
 #[test]
+fn snapshot_analysis_warns_and_strict_freshness_fails_closed() {
+    let mut snapshot = parse_schema_snapshot(CSV, None, "test", None).unwrap();
+    let at = snapshot.exported_at.unwrap();
+    assert_eq!(snapshot.freshness_warning(at + 60.0, 60.0), None);
+    assert!(snapshot.require_freshness(at + 60.0, 60.0).is_ok());
+    let warning = snapshot.freshness_warning(at + 61.0, 60.0).unwrap();
+    assert!(warning.contains("stale schema snapshot"));
+    assert_eq!(
+        snapshot.require_freshness(at + 61.0, 60.0).unwrap_err().0,
+        warning
+    );
+    assert!(snapshot.columns_of("sales.orders").is_some());
+    assert!(snapshot.columns_of("orders").is_none());
+    assert!(snapshot.require_freshness(at - 1.0, 60.0).is_err());
+    assert!(snapshot.require_freshness(at, f64::NAN).is_err());
+    snapshot.exported_at = None;
+    assert!(snapshot.require_freshness(at, 60.0).is_err());
+    snapshot.modified_at = Some(at);
+    assert!(snapshot.require_freshness(at, 60.0).is_ok());
+}
+
+#[test]
 fn export_time_and_age() {
     let s = parse_schema_snapshot(CSV, None, "test", None).unwrap();
     // the latest export timestamp in the file

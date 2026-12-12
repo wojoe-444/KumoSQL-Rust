@@ -655,7 +655,7 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
             rendered.push_str(&section.text);
             continue;
         }
-        match kumosql_sql::restore_sqlx(&masked, &result.sql) {
+        match kumosql_sql::sqlx::restore_sqlx_after_rewrite(&masked, &result.sql) {
             Ok(restored) => {
                 rendered.push_str(&kumosql_sql::sqlx::with_preserved_whitespace(
                     &section.text,

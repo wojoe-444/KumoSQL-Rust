@@ -2,7 +2,8 @@
 
 use kumosql_sql::sqlx::{
     dynamic_sentinels, is_relation_reference, is_table_reference, mask_sqlx_by_content,
-    restore_sqlx_interpolations, sql_comment_spans, RefFunction, SqlxSectionKind,
+    restore_sqlx_after_rewrite, restore_sqlx_interpolations, sql_comment_spans, RefFunction,
+    SqlxSectionKind,
 };
 use kumosql_sql::{
     looks_like_sqlx, mask_sqlx, parse_sqlx_config, parse_statements, restore_sqlx,
@@ -189,8 +190,12 @@ fn relation_count_changes_restore_every_copy_and_leave_existing_names_alone() {
         for copies in 0..=3 {
             let source = format!("SELECT * FROM `{token}`").repeat(copies);
             assert_eq!(
-                restore_sqlx_interpolations(&source, &m.restorations).unwrap(),
+                restore_sqlx_after_rewrite(&m, &source).unwrap(),
                 format!("SELECT * FROM {call}").repeat(copies)
+            );
+            assert_eq!(
+                restore_sqlx_interpolations(&source, &m.restorations).is_ok(),
+                copies == 1
             );
         }
     }
@@ -214,6 +219,8 @@ fn computed_or_partial_calls_still_require_exactly_one_copy() {
         assert_eq!(m.opaque_tokens().len(), 1, "{expr}");
         assert!(restore_sqlx(&m, "").is_err());
         assert!(restore_sqlx(&m, &m.masked.repeat(2)).is_err());
+        assert!(restore_sqlx_after_rewrite(&m, "").is_err());
+        assert!(restore_sqlx_after_rewrite(&m, &m.masked.repeat(2)).is_err());
         if expr.contains("notctx") || expr.contains("other.ctx") {
             assert!(m.refs.is_empty());
         }

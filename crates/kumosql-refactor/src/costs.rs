@@ -1,7 +1,8 @@
 //! Attribute measured job cost to pipeline graph nodes and edges.
 //!
-//! Input is a list of [`ObservedJob`] records from an exported job history (JSON, JSON lines or
-//! CSV). Nothing here touches the network.
+//! Use [`attribute_costs_sql`] or [`build_cost_sql`] with named SQL queries and [`ObservedJob`]s.
+//! [`parse_jobs`] reads JSON or JSON lines in memory and [`parse_jobs_csv`] reads CSV text.
+//! Nothing here touches the network.
 //!
 //! Measured and estimated cost are separate: a [`Cost`] has a [`CostSource`] and refuses to be added
 //! to a cost of the other source, so planner bytes never leak into measured totals. A job whose
@@ -322,6 +323,24 @@ fn text_of(value: Option<&Value>) -> String {
 }
 
 impl ObservedJob {
+    /// A measured read of one table. Only billed bytes are known.
+    pub fn read(table: impl Into<String>, bytes_billed: u64) -> Self {
+        Self {
+            referenced_tables: vec![Value::String(table.into())],
+            total_bytes_billed: Some(bytes_billed),
+            ..Self::default()
+        }
+    }
+
+    /// A measured write to a model or source. Only billed bytes are known.
+    pub fn write(table: impl Into<String>, bytes_billed: u64) -> Self {
+        Self {
+            destination_table: Some(Value::String(table.into())),
+            total_bytes_billed: Some(bytes_billed),
+            ..Self::default()
+        }
+    }
+
     /// From a job-history export row or an API job resource. Measured fields that are absent or
     /// unreadable stay `None`: the job is unmeasured, not free.
     pub fn from_record(record: &Value) -> ObservedJob {
@@ -432,33 +451,37 @@ impl ObservedJob {
 /// The raw rows of an exported job history: a JSON array, JSON lines, or CSV (fields as exported).
 pub fn read_job_records(path: &Path) -> Result<Vec<Value>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let is_csv = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
     if is_csv {
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(true)
-            .from_reader(text.as_bytes());
-        let headers = reader.headers().map_err(|e| e.to_string())?.clone();
-        let mut out = Vec::new();
-        for row in reader.records() {
-            let row = row.map_err(|e| e.to_string())?;
-            let map: Map<String, Value> = headers
-                .iter()
-                .zip(row.iter())
-                .map(|(h, v)| (h.to_string(), json!(v)))
-                .collect();
-            out.push(Value::Object(map));
-        }
-        return Ok(out);
+        parse_csv_records(&text)
+    } else {
+        parse_records_text(&text)
     }
-    parse_records_text(text)
+}
+
+fn parse_csv_records(text: &str) -> Result<Vec<Value>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = csv::Reader::from_reader(text.as_bytes());
+    let headers = reader.headers().map_err(|e| e.to_string())?.clone();
+    let mut out = Vec::new();
+    for row in reader.records() {
+        let row = row.map_err(|e| e.to_string())?;
+        let map: Map<String, Value> = headers
+            .iter()
+            .zip(row.iter())
+            .map(|(h, v)| (h.to_string(), json!(v)))
+            .collect();
+        out.push(Value::Object(map));
+    }
+    Ok(out)
 }
 
 /// Rows from JSON array or JSON-lines text.
 pub fn parse_records_text(text: &str) -> Result<Vec<Value>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let stripped = text.trim();
     if stripped.starts_with('[') {
         return match serde_json::from_str::<Value>(stripped).map_err(|e| e.to_string())? {
@@ -472,12 +495,24 @@ pub fn parse_records_text(text: &str) -> Result<Vec<Value>, String> {
         .collect()
 }
 
+/// Convert in-memory export rows or BigQuery job resources into observations.
+pub fn jobs_from_records(records: &[Value]) -> Vec<ObservedJob> {
+    records.iter().map(ObservedJob::from_record).collect()
+}
+
+/// Parse a JSON array or JSON lines containing job records, entirely in memory.
+pub fn parse_jobs(text: &str) -> Result<Vec<ObservedJob>, String> {
+    Ok(jobs_from_records(&parse_records_text(text)?))
+}
+
+/// Parse CSV job records with a header row, entirely in memory.
+pub fn parse_jobs_csv(text: &str) -> Result<Vec<ObservedJob>, String> {
+    Ok(jobs_from_records(&parse_csv_records(text)?))
+}
+
 /// Load an exported job history: a JSON array, JSON lines, or CSV file.
 pub fn load_jobs(path: &Path) -> Result<Vec<ObservedJob>, String> {
-    Ok(read_job_records(path)?
-        .iter()
-        .map(ObservedJob::from_record)
-        .collect())
+    Ok(jobs_from_records(&read_job_records(path)?))
 }
 
 /// Where one job's cost went, and how that was decided.
@@ -566,6 +601,76 @@ pub fn outermost(upstream: &BTreeMap<String, BTreeSet<String>>, refs: &[String])
         })
         .cloned()
         .collect()
+}
+
+/// Attribute jobs to inline `(name, sql)` models using the default labels and observed window.
+///
+/// ```
+/// use kumosql_refactor::costs::{attribute_costs_sql, ObservedJob};
+///
+/// let jobs = [ObservedJob::write("daily", 80), ObservedJob::read("daily", 20)];
+/// let costs = attribute_costs_sql([("daily", "SELECT 1 AS id")], &jobs);
+/// assert_eq!(costs.nodes["daily"].bytes_billed, 100);
+/// ```
+pub fn attribute_costs_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> CostAttribution {
+    attribute_costs(
+        &Pipeline::from_queries(models, None),
+        jobs,
+        DEFAULT_LABEL_KEYS,
+        None,
+    )
+}
+
+/// Like [`attribute_costs_sql`] for a query or script. A single unnamed query is called `query`.
+pub fn attribute_costs_script(sql: &str, jobs: &[ObservedJob]) -> CostAttribution {
+    attribute_costs(&Pipeline::from_sql(sql), jobs, DEFAULT_LABEL_KEYS, None)
+}
+
+/// Like [`attribute_costs_sql`] for `(name, sqlx)` definitions. SQLX config can override the name.
+pub fn attribute_costs_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> kumosql_pipeline::Result<CostAttribution> {
+    Ok(attribute_costs(
+        &inline_sqlx(models)?,
+        jobs,
+        DEFAULT_LABEL_KEYS,
+        None,
+    ))
+}
+
+// Give the in-memory loader a stem for each action so it can resolve config and ref() together.
+pub(crate) fn inline_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+) -> kumosql_pipeline::Result<Pipeline> {
+    use kumosql_pipeline::{load_from_files, PipelineError, ASSET_FAILURE_CODES};
+
+    let mut files = BTreeMap::new();
+    for (name, sqlx) in models {
+        let name = name.as_ref();
+        if name.is_empty() || name.contains(['/', '\\']) {
+            return Err(PipelineError::Invalid("expected a SQLX action name".into()));
+        }
+        if files.insert(format!("{name}.sqlx"), sqlx.into()).is_some() {
+            return Err(PipelineError::Invalid("duplicate SQLX action name".into()));
+        }
+    }
+    let pipeline = load_from_files(&files, None)?;
+    // The report cannot expose loader diagnostics. Refuse incomplete definitions
+    // instead of charging a fallback target or silently dropping a model.
+    if let Some(problem) = pipeline.diagnostics.iter().find(|d| {
+        ASSET_FAILURE_CODES.contains(&d.code.as_str())
+            || matches!(d.code.as_str(), "config_unreadable" | "invalid_config")
+    }) {
+        return Err(PipelineError::Load(format!(
+            "inline SQLX: {}",
+            problem.code
+        )));
+    }
+    Ok(pipeline)
 }
 
 /// Join job cost to graph nodes and record exercised edges.
@@ -752,6 +857,35 @@ pub struct CostOptions {
     pub region: Option<String>,
     pub label_keys: Option<Vec<String>>,
     pub window: Option<(Option<String>, Option<String>)>,
+}
+
+/// Build a billed-byte JSON report for `(name, sql)` models. Use [`build_cost`] for custom pricing.
+pub fn build_cost_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> Value {
+    build_cost(
+        &Pipeline::from_queries(models, None),
+        jobs,
+        &CostOptions::default(),
+    )
+}
+
+/// Like [`build_cost_sql`] for a query or script, including DDL and views.
+pub fn build_cost_script(sql: &str, jobs: &[ObservedJob]) -> Value {
+    build_cost(&Pipeline::from_sql(sql), jobs, &CostOptions::default())
+}
+
+/// Like [`build_cost_sql`] for `(name, sqlx)` definitions.
+pub fn build_cost_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    jobs: &[ObservedJob],
+) -> kumosql_pipeline::Result<Value> {
+    Ok(build_cost(
+        &inline_sqlx(models)?,
+        jobs,
+        &CostOptions::default(),
+    ))
 }
 
 /// The `/api/cost` payload for real job history.

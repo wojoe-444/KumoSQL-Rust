@@ -3,7 +3,7 @@
 //! Mirrors `kumo_sql_prover.sqlx` and `sqlx_fragments`. A SQLX file splits into `config`, `js`,
 //! `pre_operations`, `post_operations` and `input "name"` blocks (kept byte for byte) and SQL
 //! sections. `${...}` interpolations in SQL are masked with SQL-safe sentinels for parsing and
-//! restored afterwards. Only standalone literal relation calls may be dropped or repeated.
+//! restored afterwards. Only AST rewrites may drop or repeat literal relation calls.
 //!
 //! Dataform leaves a `${...}` inside a `--` or `/* */` comment as text, so those are never masked
 //! or read as references. A `#` comment is not one of them: `@dataform/cli` 3.0.71 evaluates
@@ -563,18 +563,43 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
     })
 }
 
-/// Put interpolations back. Rewrites may remove or duplicate standalone pure
-/// relation references. Every other expression must survive exactly once.
+/// Put interpolations back, requiring exactly one copy of each placeholder.
 pub fn restore_sqlx(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
     restore_sqlx_interpolations(rewritten, &masked.restorations)
 }
 
 /// [`restore_sqlx`] from the restorations alone.
 pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) -> Result<String> {
+    restore_interpolations(sql, restorations, false)
+}
+
+/// An AST rewrite may remove or duplicate a standalone literal relation call.
+/// Dynamic expressions and synthetic clauses must still survive exactly once.
+pub fn restore_sqlx_after_rewrite(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
+    let restored = restore_interpolations(rewritten, &masked.restorations, true)?;
+    static SENTINEL: OnceLock<Regex> = OnceLock::new();
+    let sentinel =
+        SENTINEL.get_or_init(|| Regex::new(r"(?i)__sqlx_token_\d+__").expect("valid regex"));
+    if sentinel
+        .find_iter(&restored)
+        .any(|m| !masked.original.contains(m.as_str()))
+    {
+        return Err(SqlError::SqlxRestoration(
+            "unrestored SQLX placeholder".into(),
+        ));
+    }
+    Ok(restored)
+}
+
+fn restore_interpolations(
+    sql: &str,
+    restorations: &[SqlxRestoration],
+    rewrite: bool,
+) -> Result<String> {
     let mut restored = sql.to_string();
     for item in restorations {
         let count = sql.matches(item.token.as_str()).count();
-        if count != 1 && (item.whole || !is_table_reference(&item.original)) {
+        if count != 1 && (!rewrite || item.whole || !is_table_reference(&item.original)) {
             return Err(SqlError::SqlxRestoration(format!(
                 "SQLX interpolation placeholder was lost or duplicated during rewriting ({count} copies found; expected one)"
             )));
