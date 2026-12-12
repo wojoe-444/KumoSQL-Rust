@@ -194,7 +194,14 @@ let (schema, report) = bridge.to_schema();      // or bridge.apply(&mut existing
 let notes = bridge.notes(&report);              // residual assumptions and exclusions, as text
 ```
 
-The caller chooses the policy; there is no default. Under every policy a failed check excludes a fact, a disabled or expired source is ignored, and a check of another fact or scope, of another snapshot, a stale one or one over no rows never counts as verification. A **hypothesis is never adopted**: only the exploratory policy admits one, and it never authorizes (`bridge.admission().authorizes(id)` is always false), so `apply` writes nothing under it and `notes().exclusions` lists every fact as not applied. Only admitted facts reach the prover. Everything else is listed:
+`ProverBridge::for_analysis(&set, &ctx)` uses the default one-day observation window.
+Supply the current time in `ctx`. An authorized, matching pass over a nonempty
+population that qualifies except for age leaves a `stale_observation` assumption
+in `bridge.notes(&applied).assumptions`. Keep those notes with the result.
+For strict freshness, pass `SelectionPolicy::strict().with_max_observation_age(86_400)`
+to `from_contracts`. Explicit policies retain their own admission rules.
+
+Under every policy a failed check excludes a fact, a disabled or expired source is ignored, and a check of another fact or scope, of another snapshot, a stale one or one over no rows never counts as verification. A **hypothesis is never adopted**: only the exploratory policy admits one, and it never authorizes (`bridge.admission().authorizes(id)` is always false), so `apply` writes nothing under it and `notes().exclusions` lists every fact as not applied. Only admitted facts reach the prover. Everything else is listed:
 
 | Bucket | Meaning |
 | --- | --- |
