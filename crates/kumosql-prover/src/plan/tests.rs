@@ -391,3 +391,122 @@ fn warm_cost() {
         start.elapsed() / 10000
     );
 }
+
+fn items_catalog() -> Catalog {
+    let mut c = catalog();
+    // `o.items` is an unrelated physical table whose k is INT64, unlike the outer array's.
+    for t in ["parents", "o.items", "items", "other.items"] {
+        c.tables
+            .insert(source(t), vec![("k".into(), Some(Domain::Int64))]);
+    }
+    c
+}
+
+fn lower_items(sql: &str) -> Result<Plan<'static>> {
+    let query = Box::leak(Box::new(parse_query(sql).unwrap()));
+    Plan::lower(query, &items_catalog()).map(|(p, _)| p)
+}
+
+#[test]
+fn derived_tables_do_not_bind_enclosing_range_paths_to_physical_tables() {
+    for sql in [
+        // The reported grandparent case: o.items is the outer array, not the catalog table.
+        "SELECT 1 FROM parents o WHERE EXISTS (SELECT 1 FROM (SELECT x.k FROM o.items x) p JOIN (SELECT DISTINCT k FROM dim) d ON p.k=d.k)",
+        // An intermediate expression subquery does not hide the enclosing range.
+        "SELECT 1 FROM parents o WHERE EXISTS (SELECT 1 FROM dim d WHERE EXISTS (SELECT 1 FROM (SELECT x.k FROM o.items x) p))",
+        // Same-level siblings are declined, not guessed, including through nesting.
+        "SELECT 1 FROM parents o JOIN (SELECT x.k FROM o.items x) p ON o.k=p.k",
+        "SELECT 1 FROM parents o JOIN (SELECT 1 AS one FROM dim d WHERE EXISTS (SELECT 1 FROM (SELECT x.k FROM O.items x) p)) q ON o.k=q.one",
+    ] {
+        assert_eq!(lower_items(sql).err(), Some(Barrier::Factor), "{sql}");
+    }
+}
+
+#[test]
+fn derived_tables_keep_enclosing_scopes_and_unrelated_tables() {
+    let p = lower_items(
+        "SELECT 1 FROM parents o WHERE EXISTS (SELECT 1 FROM (SELECT d.K FROM dim d WHERE d.K=o.k) p)",
+    )
+    .unwrap();
+    assert!(p.expressions.iter().any(|e| matches!(
+        e.kind,
+        Scalar::Ref {
+            binding: BindingId(0),
+            depth: 1,
+            ..
+        }
+    )));
+    for sql in [
+        // Ordinary sibling and ordinary physical table, as in the reported query.
+        "SELECT 1 FROM parents o WHERE EXISTS (SELECT 1 FROM (SELECT x.k FROM items x) p JOIN (SELECT DISTINCT k FROM dim) d ON p.k=d.K)",
+        "SELECT 1 FROM parents o JOIN (SELECT x.k FROM items x) p ON o.k=p.k",
+        // A path whose first part is no visible range variable stays a physical table.
+        "SELECT 1 FROM parents o WHERE EXISTS (SELECT 1 FROM (SELECT x.k FROM other.items x) p)",
+        "SELECT 1 FROM parents o JOIN (SELECT x.k FROM other.items x) p ON o.k=p.k",
+    ] {
+        let p = lower_items(sql).unwrap_or_else(|b| panic!("{sql}: {b:?}"));
+        let physical = source(if sql.contains("other.items") {
+            "other.items"
+        } else {
+            "items"
+        });
+        let scan = p
+            .nodes
+            .iter()
+            .find(|n| matches!(&n.op, Op::Scan(_, s) if *s == physical))
+            .unwrap_or_else(|| panic!("{sql}"));
+        assert!(!scan.open);
+        assert!(matches!(
+            p.slots[scan.slots[0].0].ty,
+            Type::Known(Domain::Int64)
+        ));
+    }
+}
+
+/// Coercions of each ON equality, relative to (probe, key), plus whether probe is on the left.
+fn oriented(on: &str) -> Vec<(bool, Coercion)> {
+    let sql =
+        format!("SELECT o.K FROM orders o JOIN (SELECT DISTINCT K, price FROM dim) d ON {on}");
+    let query = parse_query(&sql).unwrap();
+    let (p, root) = Plan::lower(&query, &catalog()).unwrap();
+    let Op::Project(join) = p.nodes[root.0].op else {
+        panic!()
+    };
+    let Op::Join {
+        left, right, on, ..
+    } = p.nodes[join.0].op
+    else {
+        panic!()
+    };
+    let (left, right) = (&p.nodes[left.0], &p.nodes[right.0]);
+    let mut out = vec![];
+    p.equalities(on, left, right, &mut out).unwrap();
+    out.into_iter()
+        .map(|(probe, key, _, c)| (left.slots.contains(&probe) && right.slots.contains(&key), c))
+        .collect()
+}
+
+#[test]
+fn coercion_follows_probe_and_key_not_operand_order() {
+    use Coercion::*;
+    // o.K is INT64 and o.price FLOAT64, as are d.K and d.price.
+    for (on, expected) in [
+        ("o.K=d.K", Identity),
+        ("d.K=o.K", Identity),
+        ("o.price=d.K", RightToFloat),
+        ("d.K=o.price", RightToFloat),
+        ("o.K=d.price", LeftToFloat),
+        ("d.price=o.K", LeftToFloat),
+    ] {
+        assert_eq!(oriented(on), [(true, expected)], "{on}");
+    }
+    // Widening is not yet an acceptable match, in either orientation.
+    for on in ["o.price=d.K", "d.K=o.price", "o.K=d.price", "d.price=o.K"] {
+        assert_eq!(
+            bound(&format!(
+                "SELECT o.K FROM orders o JOIN (SELECT DISTINCT K, price FROM dim) d ON {on}"
+            )),
+            None
+        );
+    }
+}
