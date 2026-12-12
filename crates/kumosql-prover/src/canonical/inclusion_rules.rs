@@ -48,6 +48,10 @@ struct Request {
     guard: Vec<Expr>,
 }
 
+/// The child alias, the `(child column, parent column)` equalities and the parent-only conjuncts of
+/// a join condition.
+type JoinShape = (String, Vec<(String, String)>, Vec<Expr>);
+
 /// `(alias, column)` of an `alias.column` reference.
 fn col_ref(e: &Expr) -> Option<(String, String)> {
     match e.unnested() {
@@ -199,11 +203,7 @@ impl Canon<'_> {
     /// between one other alias's columns and columns of `parent` plus conjuncts over `parent`
     /// alone. Any other conjunct (a condition between two other tables, a comparison other than
     /// `=`, an equality to an expression) makes it `None`.
-    fn join_shape(
-        &self,
-        on: &Expr,
-        parent: &str,
-    ) -> Option<(String, Vec<(String, String)>, Vec<Expr>)> {
+    fn join_shape(&self, on: &Expr, parent: &str) -> Option<JoinShape> {
         let mut child: Option<String> = None;
         let mut pairs = Vec::new();
         let mut residual = Vec::new();

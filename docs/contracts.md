@@ -100,7 +100,7 @@ The caller chooses the policy; there is no default. Under every policy a failed 
 | Bucket | Meaning |
 | --- | --- |
 | `converted()` | admitted and exactly expressible: written to the schema by `apply` |
-| `carried()` | admitted but not expressible. Kept with its conditions for rules that can use it, never rounded to something the schema can state |
+| `carried()` | admitted but not a schema *table* fact. Kept with its conditions for rules that can use it, never rounded to something the schema can state. An inclusion with a filter on either side is also written by `apply` to `ProverSchema::inclusions`, exactly, with its scopes (see [Inclusion-based join rewrites](inclusion-rewrites.md)) |
 | `excluded()` | not admitted (or withheld for a conflict) with admission's reasons |
 | `ApplyReport::unresolved` | converted, but the table name fits several tables of the schema |
 
@@ -112,7 +112,7 @@ The caller chooses the policy; there is no default. Under every policy a failed 
 | unique | `unique_keys` | every row is in scope **and** matching is `null_safe` (a schema key treats `NULL`s as equal; SQL `UNIQUE` lets `NULL` keys repeat) |
 | inclusion | `foreign_keys` | child **and** parent are unfiltered; `sql` matching (the schema's key is `MATCH SIMPLE`) or the stronger `null_safe` |
 
-A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child, a filtered parent, a non-null-safe unique key, functional dependencies, row predicates and custom facts are **carried**, not converted.
+A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child or parent (kept as a scoped inclusion, see above), a non-null-safe unique key, functional dependencies, row predicates and custom facts are **carried**, not converted.
 
 ### Tables
 
@@ -132,5 +132,5 @@ The pipeline's own facts (assertions, declarations, schema snapshot) enter as be
 * Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.
 * A manifest's `observations` and `origin` are its author's statements. The bridge trusts them exactly as far as the policy does; nothing here runs a check. Produce evidence with your own checks.
 * Implication between facts: a scoped fact never substitutes for an unscoped one and a stronger check never covers a weaker claim. A contract is used only when exactly its own fact is admitted.
-* Facts the schema cannot express (scoped facts, functional dependencies, row predicates, SQL-matching keys) are carried but not yet used by any prover rule.
+* Facts the schema cannot express (scoped facts other than inclusions, functional dependencies, row predicates, SQL-matching keys) are carried but not yet used by any prover rule. Scoped inclusions are used only by the rewrites of [inclusion-rewrites.md](inclusion-rewrites.md).
 * Consistency checking is the bounded one described in [facts.md](facts.md).

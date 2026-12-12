@@ -43,11 +43,13 @@
 use std::collections::BTreeSet;
 
 use kumosql_facts::{
-    admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
-    FactGraph, FactId, Matching, PolicyKind, Reason, ReasonCode, SelectionPolicy, Status,
+    admit, AdmissionContext, AdmissionReport, Assumption, CmpOp, Conditions, EvidenceTable, Fact,
+    FactGraph, FactId, InclusionMultiplicity, Matching, PolicyKind, Predicate, Reason, ReasonCode,
+    SelectionPolicy, Status, Term, Value,
 };
+use kumosql_prover::inclusion::{InclusionMatching, InclusionMultiplicity as ProverMultiplicity};
 use kumosql_prover::schema::normalize_table_key;
-use kumosql_prover::{ProverSchema, TableSchema};
+use kumosql_prover::{InclusionFact, ProverSchema, TableSchema};
 
 /// A fact in the prover's own vocabulary, table names normalized (lower case, dotted).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +155,10 @@ pub struct CarriedFact {
     pub labels: Vec<String>,
     /// Alternative assumption sets, as for [`ConvertedFact::conditions`].
     pub conditions: Vec<Conditions>,
+    /// A scoped inclusion the prover can state exactly (see [`kumosql_prover::InclusionFact`]).
+    /// [`ProverBridge::apply`] writes it to the schema's `inclusions`; it stays listed as
+    /// carried because the schema's *table* facts cannot say it.
+    pub prover_inclusion: Option<InclusionFact>,
 }
 
 /// A fact admission did not let through.
@@ -209,6 +215,8 @@ pub struct ApplyReport {
     pub applied: Vec<AppliedFact>,
     /// Facts that could not be written (an ambiguous table spelling).
     pub unresolved: Vec<UnresolvedFact>,
+    /// Carried facts written to the schema as scoped inclusions.
+    pub applied_inclusions: Vec<FactId>,
 }
 
 /// Text for a proof: what it still assumes, and what was left out and why.
@@ -272,6 +280,7 @@ impl ProverBridge {
                     conditions: decision.conditions.clone(),
                 }),
                 Err((reason, detail)) => carried.push(CarriedFact {
+                    prover_inclusion: prover_inclusion(fact, &labels),
                     fact: fact.clone(),
                     id: decision.fact.clone(),
                     description: decision.description.clone(),
@@ -369,6 +378,27 @@ impl ProverBridge {
                 }),
             }
         }
+        for c in &self.carried {
+            let Some(fact) = &c.prover_inclusion else {
+                continue;
+            };
+            let (Ok(child), Ok(parent)) =
+                (resolve(schema, &fact.child), resolve(schema, &fact.parent))
+            else {
+                report.unresolved.push(UnresolvedFact {
+                    fact: c.id.clone(),
+                    description: c.description.clone(),
+                    reason: "a table name of the inclusion fits several tables of the schema"
+                        .to_owned(),
+                });
+                continue;
+            };
+            let mut fact = fact.clone();
+            fact.child = child;
+            fact.parent = parent;
+            schema.add_inclusion(fact);
+            report.applied_inclusions.push(c.id.clone());
+        }
         report
     }
 
@@ -391,12 +421,27 @@ impl ProverBridge {
                 notes.assumptions.push(line);
             }
         }
+        for c in self
+            .carried
+            .iter()
+            .filter(|c| applied.applied_inclusions.contains(&c.id))
+        {
+            if let Some(line) =
+                self.assumption_line(&c.id, &c.description, &c.conditions, exploratory)
+            {
+                notes.assumptions.push(line);
+            }
+        }
         for e in &self.excluded {
             notes
                 .exclusions
                 .push(format!("{} was not used: {}", e.description, e.summary()));
         }
-        for c in &self.carried {
+        for c in self
+            .carried
+            .iter()
+            .filter(|c| !applied.applied_inclusions.contains(&c.id))
+        {
             notes.exclusions.push(format!(
                 "{} was not given to the prover as a schema fact: {} (kept as an admitted fact)",
                 c.description, c.detail
@@ -571,6 +616,109 @@ fn classify(fact: &Fact) -> Result<ProverFact, (CarryReason, String)> {
         )),
         _ => Err((CarryReason::Other, "an unknown fact kind".to_owned())),
     }
+}
+
+/// The prover's scoped inclusion for an inclusion fact, when it states exactly what the fact says.
+fn prover_inclusion(fact: &Fact, labels: &[String]) -> Option<InclusionFact> {
+    let Fact::Inclusion(i) = fact else {
+        return None;
+    };
+    let mut out = InclusionFact::new(
+        &normalize_table_key(i.child.relation.as_str()),
+        lower(&i.child_columns)?,
+        &normalize_table_key(i.parent.relation.as_str()),
+        lower(&i.parent_columns)?,
+    )
+    .with_matching(match i.matching {
+        Matching::Sql => InclusionMatching::Sql,
+        Matching::NullSafe => InclusionMatching::NullSafe,
+    })
+    .with_multiplicity(match i.multiplicity {
+        InclusionMultiplicity::Set => ProverMultiplicity::Set,
+        InclusionMultiplicity::Bag => ProverMultiplicity::Bag,
+    });
+    if !i.child.filter.is_always() {
+        out = out.with_child_filter(predicate_sql(&i.child.filter)?);
+    }
+    if !i.parent.filter.is_always() {
+        out = out.with_parent_filter(predicate_sql(&i.parent.filter)?);
+    }
+    if !labels.is_empty() {
+        out = out.with_label(labels.join(", "));
+    }
+    out.validate().ok()?;
+    Some(out)
+}
+
+fn term_sql(t: &Term) -> Option<String> {
+    Some(match t {
+        Term::Column { name } => {
+            let n = name.as_str().to_lowercase();
+            if n.contains('`') || n.chars().any(char::is_control) {
+                return None;
+            }
+            format!("`{n}`")
+        }
+        Term::Value { value } => match value {
+            Value::Null => "NULL".to_owned(),
+            Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
+            Value::Int(i) => i.to_string(),
+            Value::Str(s) => {
+                if s.chars().any(char::is_control) {
+                    return None;
+                }
+                format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+            }
+        },
+    })
+}
+
+/// A predicate as SQL text with the same three-valued meaning. `None` for anything this does not
+/// know how to write exactly.
+fn predicate_sql(p: &Predicate) -> Option<String> {
+    Some(match p {
+        Predicate::True => "TRUE".to_owned(),
+        Predicate::False => "FALSE".to_owned(),
+        Predicate::Compare { cmp, left, right } => {
+            let op = match cmp {
+                CmpOp::Eq => "=",
+                CmpOp::Ne => "<>",
+                CmpOp::Lt => "<",
+                CmpOp::Le => "<=",
+                CmpOp::Gt => ">",
+                CmpOp::Ge => ">=",
+                CmpOp::NotDistinct => "IS NOT DISTINCT FROM",
+                CmpOp::Distinct => "IS DISTINCT FROM",
+            };
+            format!("({} {op} {})", term_sql(left)?, term_sql(right)?)
+        }
+        Predicate::IsNull { term } => format!("({} IS NULL)", term_sql(term)?),
+        Predicate::In { term, values } => {
+            if values.is_empty() {
+                return None;
+            }
+            let list: Option<Vec<String>> = values
+                .iter()
+                .map(|v| term_sql(&Term::Value { value: v.clone() }))
+                .collect();
+            format!("({} IN ({}))", term_sql(term)?, list?.join(", "))
+        }
+        Predicate::Not { operand } => format!("(NOT {})", predicate_sql(operand)?),
+        Predicate::And { operands } => {
+            if operands.is_empty() {
+                return Some("TRUE".to_owned());
+            }
+            let parts: Option<Vec<String>> = operands.iter().map(predicate_sql).collect();
+            format!("({})", parts?.join(" AND "))
+        }
+        Predicate::Or { operands } => {
+            if operands.is_empty() {
+                return Some("FALSE".to_owned());
+            }
+            let parts: Option<Vec<String>> = operands.iter().map(predicate_sql).collect();
+            format!("({})", parts?.join(" OR "))
+        }
+    })
 }
 
 /// The key of the one table `name` names in `schema`, the normalized name when none does, or an
