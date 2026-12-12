@@ -5,20 +5,13 @@ name: Python wheels
 # installed and tested against the `kumosql` binary built from the same commit, on the oldest and
 # a current Python.
 #
-# A pull request that touches the bindings or the crates builds and tests only. A `v*` tag also
-# attaches the wheels and the sdist to the GitHub Release for that tag, and publishes them to PyPI
-# through trusted publishing, but only when the repository variable PYPI_PUBLISH is 'true'.
-# Nothing is published until the owner configures PyPI (see docs/python.md, "Releases").
+# Check bindings on every PR. Build all distributions for packaging changes, main,
+# manual runs and tags. Only version tags publish, with PyPI gated by PYPI_PUBLISH.
 
 on:
   pull_request:
-    paths:
-      - "bindings/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/wheels.yml"
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -27,13 +20,34 @@ permissions:
 
 concurrency:
   group: wheels-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
 jobs:
+  packaging:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        shell: bash
+        run: |
+          # Compare the merge tree with the base. Build on diff errors too.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --quiet HEAD^1 HEAD -- bindings .github/workflows/wheels.yml Cargo.toml ':(glob)crates/*/Cargo.toml'; then
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # The bindings crate is its own Cargo workspace (it needs Python to link its tests), so the
   # main CI does not cover it.
   check:
@@ -82,6 +96,8 @@ jobs:
         run: LD_LIBRARY_PATH="$pythonLocation/lib" cargo test --locked
 
   build:
+    needs: packaging
+    if: needs.packaging.outputs.full == 'true'
     name: wheel (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -155,6 +171,8 @@ jobs:
           if-no-files-found: error
 
   sdist:
+    needs: packaging
+    if: needs.packaging.outputs.full == 'true'
     name: sdist
     runs-on: ubuntu-latest
     steps:
