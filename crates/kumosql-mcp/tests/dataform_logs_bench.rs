@@ -1,6 +1,6 @@
 //! The agent floor of the Python reference (`tools/agent_floor.py`, `benchmarks/results/agent-floor.json`) on the
-//! largest public Dataform project in its fixtures: GoogleCloudPlatform/security-analytics, 107 `.sqlx` files (106
-//! models), vendored in `tests/fixtures/security-analytics`.
+//! largest public Dataform project in its fixtures: a Google Cloud Logging sample, 107 `.sqlx` files (106
+//! models), vendored in `tests/fixtures/dataform-logs`.
 //!
 //! Standard analyst questions ("what is this table", "where does this column come from", "what breaks if I drop
 //! it", "does one like it exist") are asked of the agent-facing server in process, each as the calls an agent makes
@@ -27,7 +27,7 @@ fn latency_bound() -> Duration {
 }
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/security-analytics")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dataform-logs")
 }
 
 fn load(profiles: &Path) -> (Project, Duration) {
@@ -402,7 +402,7 @@ fn analyst_questions_on_the_big_project_stay_inside_their_bounds() {
     assert_eq!(
         project.pipeline.models.len(),
         106,
-        "models of security-analytics"
+        "models of dataform-logs"
     );
     let chosen = choose(&project);
     let mut problems = Vec::new();
