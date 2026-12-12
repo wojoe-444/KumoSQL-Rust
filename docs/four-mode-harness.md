@@ -6,7 +6,7 @@ An offline Rust integration test measures what the prover decides from BigQuery 
 cargo test -p kumosql --test four_mode_harness -- --nocapture
 ```
 
-The test is local and offline: no warehouse, hosted service or telemetry. It writes files only when you set `KUMOSQL_FOUR_MODE_REPORT` (the JSON report path) or `KUMOSQL_FOUR_MODE_FLOOR` (a proposed baseline path). `KUMOSQL_FOUR_MODE_CORPUS` names another directory of case files to load in place of the shared corpus, so a candidate corpus can be scored without copying it into the tree; a directory that is missing or holds a bad file fails the run. The mixed-dialect [prover canary](testing.md#shared-prover-canary) stays a separate regression suite and is not changed.
+The test is local and offline: no warehouse, hosted service or telemetry. It writes files only when you set `KUMOSQL_FOUR_MODE_REPORT` (the JSON report path) or `KUMOSQL_FOUR_MODE_FLOOR` (a proposed baseline path). `KUMOSQL_FOUR_MODE_CORPUS` names another directory of case files to load in place of the shared corpus, so a candidate corpus can be scored without copying it into the tree; a directory that is missing or holds a bad file fails the run. The mixed-dialect [prover canary](testing.md#shared-prover-canary) runs separately. It checks that GoogleSQL refuses bare Calcite `EXCEPT` before testing the equivalent `EXCEPT DISTINCT` spelling against the original proof floors.
 
 ## Input modes
 
