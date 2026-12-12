@@ -37,6 +37,67 @@ fn sources(p: &Pipeline, table: &str, column: &str) -> Vec<String> {
 
 const SETTINGS: &str = "defaultProject: p\ndefaultDataset: d\n";
 
+#[test]
+fn date_parts_are_syntax_only_in_date_part_positions() {
+    for input in [None, Some(schema(&[("events", &["d", "month"])]))] {
+        let p = Pipeline::from_queries(
+            [
+                (
+                    "summary",
+                    "SELECT DATE_TRUNC(e.d, MONTH) AS result, \
+                    DATE_DIFF(d, d, WEEK(MONDAY)) AS weeks, \
+                    DATE_TRUNC(month, YEAR) AS first_day, COALESCE(d, month) AS fallback \
+                    FROM events e",
+                ),
+                ("report", "SELECT result FROM summary"),
+            ],
+            input,
+        );
+        for (table, column, expected) in [
+            ("summary", "result", vec!["d"]),
+            ("report", "result", vec!["d"]),
+            ("summary", "weeks", vec!["d"]),
+            ("summary", "first_day", vec!["month"]),
+            ("summary", "fallback", vec!["d", "month"]),
+        ] {
+            let trace = p.trace_column(&ColumnRef::new(table, column));
+            assert!(trace.complete(), "{trace:?}");
+            assert_eq!(
+                trace.sources,
+                expected
+                    .into_iter()
+                    .map(|c| ColumnRef::new("events", c))
+                    .collect()
+            );
+        }
+    }
+}
+
+#[test]
+fn unnest_struct_fields_shadow_outer_columns_in_array_subqueries() {
+    for input in [
+        None,
+        Some(schema(&[("events", &["flag"])])),
+        Some(schema(&[("events", &["flag", "line", "enabled"])])),
+    ] {
+        for prefix in ["", "x."] {
+            let sql = format!(
+                "SELECT ARRAY(SELECT {prefix}line FROM \
+                 UNNEST([STRUCT('X' AS line, e.flag AS enabled)]) AS x \
+                 WHERE {prefix}enabled) AS result FROM events e"
+            );
+            let p = Pipeline::from_queries([("summary", sql.as_str())], input.clone());
+            let trace = p.trace_column(&ColumnRef::new("summary", "result"));
+            assert!(trace.complete(), "{trace:?}");
+            assert_eq!(
+                trace.sources,
+                BTreeSet::from([ColumnRef::new("events", "flag")])
+            );
+            assert_eq!(p.consumed_columns()["summary"], trace.sources);
+        }
+    }
+}
+
 fn project() -> Pipeline {
     let f = files(&[
         ("workflow_settings.yaml", SETTINGS),
