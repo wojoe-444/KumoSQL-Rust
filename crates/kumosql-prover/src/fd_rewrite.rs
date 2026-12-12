@@ -308,29 +308,7 @@ impl Ctx<'_> {
                 } else {
                     self.schema.table(&name.dotted()).cloned()
                 };
-                let mut facts = SourceFacts {
-                    alias,
-                    label: name.dotted(),
-                    ..SourceFacts::default()
-                };
-                if let Some(t) = &table {
-                    facts.keys = t
-                        .unique_keys
-                        .iter()
-                        .map(|k| {
-                            (
-                                k.clone(),
-                                format!(
-                                    "({}) is unique in {} (declared key)",
-                                    k.join(", "),
-                                    name.dotted()
-                                ),
-                            )
-                        })
-                        .collect();
-                    facts.declared = t.functional_dependencies.clone();
-                    facts.not_null = t.not_null.iter().cloned().collect();
-                }
+                let facts = SourceFacts::base(alias, name.dotted(), table.as_ref());
                 out.push((facts, table));
             }
             TableFactor::Derived { alias, .. } => out.push((
@@ -503,7 +481,14 @@ impl Ctx<'_> {
         let mut exprs: Vec<Expr> = Vec::new();
         for item in items {
             match item {
-                GroupByItem::Expr(e) => exprs.push(resolve_ordinal(e, s)),
+                GroupByItem::Expr(e) => {
+                    let resolved = resolve_ordinal(e, s);
+                    if fd::shadows_input(&resolved, s) {
+                        self.decline(label, "GROUP BY name may refer to a SELECT alias");
+                        return;
+                    }
+                    exprs.push(resolved);
+                }
                 _ => {
                     self.decline(label, "GROUP BY uses ROLLUP, CUBE or GROUPING SETS");
                     return;
@@ -966,11 +951,13 @@ mod tests {
             .with_table(
                 "t",
                 TableSchema::new(["a", "b", "c"])
+                    .with_types([("a", "INT64")])
                     .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
             )
             .with_table(
                 "u",
                 TableSchema::new(["id", "x", "y"])
+                    .with_types([("id", "INT64")])
                     .with_unique_key(["id"])
                     .with_not_null(["id"]),
             )
@@ -1079,7 +1066,10 @@ mod tests {
 
     #[test]
     fn group_by_never_loses_its_last_column() {
-        let s = ProverSchema::new().with_table("t", TableSchema::new(["a", "b"]));
+        let s = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["a", "b"]).with_types([("a", "INT64"), ("b", "INT64")]),
+        );
         let r = simplify_sql(
             "SELECT a, COUNT(*) AS n FROM t WHERE a = 1 GROUP BY a",
             &s,
@@ -1095,7 +1085,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             r.sql(),
-            "SELECT a, ANY_VALUE(b) AS b, COUNT(*) AS n FROM t WHERE a = 1 AND b = 2 GROUP BY a"
+            "SELECT a, MAX(b) AS b, COUNT(*) AS n FROM t WHERE a = 1 AND b = 2 GROUP BY a"
         );
     }
 
@@ -1191,5 +1181,86 @@ mod tests {
         )
         .unwrap();
         assert!(!r.changed());
+    }
+
+    #[test]
+    fn regression_comparison_domains() {
+        // Distinct integer keys can both equal the same FLOAT64.
+        let i = 1_i64 << 53;
+        assert_eq!(i as f64, (i + 1) as f64);
+        let schema = ProverSchema::new()
+            .with_table(
+                "t",
+                TableSchema::new(["f", "i", "s", "v", "x"]).with_types([
+                    ("f", "FLOAT64"),
+                    ("i", "INT64"),
+                    ("s", "STRING"),
+                    ("v", "STRING"),
+                ]),
+            )
+            .with_table(
+                "u",
+                TableSchema::new(["id", "b"])
+                    .with_types([("id", "INT64")])
+                    .with_unique_key(["id"]),
+            );
+        let changed = |sql| {
+            simplify_sql(sql, &schema, &SimplifyOptions::default())
+                .unwrap()
+                .changed()
+        };
+        for sql in [
+            "SELECT f,i FROM t WHERE f=i GROUP BY f,i",
+            "SELECT x,i FROM t WHERE i=9007199254740992.0 GROUP BY x,i",
+            "SELECT x,i FROM t WHERE x=i GROUP BY x,i",
+            "SELECT s,v FROM t WHERE s=v GROUP BY s,v",
+            "SELECT x,s FROM t WHERE s='private' GROUP BY x,s",
+            "SELECT x,i FROM t WHERE i=@p GROUP BY x,i",
+            "SELECT t.f,u.b FROM t JOIN u ON t.f=u.id GROUP BY t.f,u.b",
+            "SELECT t.f,u.b FROM t LEFT JOIN u ON t.f=u.id GROUP BY t.f,u.b",
+        ] {
+            assert!(!changed(sql), "{sql}");
+        }
+        assert!(changed(
+            "SELECT t.i,u.b FROM t LEFT JOIN u ON t.i=u.id GROUP BY t.i,u.b"
+        ));
+    }
+
+    #[test]
+    fn regression_group_alias() {
+        assert!(!simplify("SELECT c AS a,b FROM t GROUP BY a,b").changed());
+    }
+
+    #[test]
+    fn regression_null_extension() {
+        let mut s = schema();
+        s.table_mut("t").unwrap().functional_dependencies =
+            vec![FunctionalDependency::new([] as [&str; 0], ["b"])];
+        let sql = "SELECT u.x,t.b FROM u LEFT JOIN t ON u.id=t.a GROUP BY u.x,t.b";
+        assert!(!simplify_sql(sql, &s, &SimplifyOptions::default())
+            .unwrap()
+            .changed());
+    }
+
+    #[test]
+    fn regression_premises() {
+        let mut s = schema();
+        s.table_mut("t").unwrap().functional_dependencies =
+            vec![FunctionalDependency::new(["a"], ["b"])
+                .sql_matching()
+                .scoped("c = 'private'")];
+        let r = simplify_sql(
+            "SELECT a,b FROM t WHERE c = 'private' AND a IS NOT NULL GROUP BY a,b",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert!(r.changed());
+        let proof = r.premises().join(" ");
+        assert!(
+            !proof.contains("private")
+                && proof.contains("t.a NOT NULL by filter")
+                && proof.contains("table FD #1")
+        );
     }
 }

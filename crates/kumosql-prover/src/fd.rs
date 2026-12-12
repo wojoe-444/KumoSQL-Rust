@@ -37,8 +37,11 @@
 //! * deterministic functions, lazily: [`Closure::determines_expr`] accepts `f(x)` when `x` is
 //!   determined and `f` is deterministic.
 //!
+//! Equality rules (including join pairs) require identical known scalar domains. STRING
+//! comparisons are skipped because the schema cannot verify collation.
+//!
 //! The null-supplying side of an outer join keeps a declared dependency or key only when its
-//! determinant columns are `NOT NULL` in the table: a null-extended row agrees with a real row on a
+//! determinant is nonempty and its columns are `NOT NULL` in the table: a null-extended row agrees with a real row on a
 //! `NULL` determinant but not on the dependents.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,7 +122,7 @@ impl FunctionalDependency {
         let scope = if self.scope.is_empty() {
             String::new()
         } else {
-            format!(" where {}", self.scope.join(" and "))
+            " within the declared scope".to_string()
         };
         let matching = match self.determinant_matching {
             DeterminantMatching::NullSafe => "",
@@ -566,6 +569,8 @@ pub struct SourceFacts {
     pub keys: Vec<(Vec<String>, String)>,
     /// Declared functional dependencies of a base table.
     pub declared: Vec<FunctionalDependency>,
+    /// Known BigQuery types by lower-case column name. Unknown domains cannot prove equality.
+    pub types: BTreeMap<String, String>,
     /// Columns declared `NOT NULL` in the base table.
     pub not_null: BTreeSet<String>,
     /// Rules a subquery or CTE source exposes.
@@ -578,6 +583,51 @@ pub struct SourceFacts {
     pub null_supplied: bool,
     /// Nothing may be derived from this source (a table function, a nested join, `UNNEST`).
     pub opaque: bool,
+}
+
+impl SourceFacts {
+    pub(crate) fn base(
+        alias: String,
+        label: String,
+        table: Option<&crate::schema::TableSchema>,
+    ) -> Self {
+        let mut facts = Self {
+            alias,
+            label,
+            ..Self::default()
+        };
+        if let Some(t) = table {
+            facts.keys = t
+                .unique_keys
+                .iter()
+                .map(|k| {
+                    let basis = format!(
+                        "({}) is unique in {} (declared key)",
+                        k.join(", "),
+                        facts.label
+                    );
+                    (k.clone(), basis)
+                })
+                .collect();
+            facts.declared = t.functional_dependencies.clone();
+            facts.not_null = t.not_null.iter().cloned().collect();
+            facts.types = t.types.clone().into_iter().collect();
+        }
+        facts
+    }
+}
+
+// GROUP BY names can refer to SELECT aliases, which take precedence over input columns.
+// Refuse shadowing before attributing a grouping element to a source.
+pub(crate) fn shadows_input(e: &Expr, s: &Select) -> bool {
+    let Expr::Identifier(id) = e.unnested() else {
+        return false;
+    };
+    s.projection.iter().any(|item| matches!(item,
+        SelectItem::Expr {expr, alias: Some(alias)}
+        if alias.value.eq_ignore_ascii_case(&id.value)
+            && !matches!(expr.unnested(), Expr::Identifier(col) if col.value.eq_ignore_ascii_case(&id.value))
+    ))
 }
 
 /// How many sources a `FROM` factor contributes when flattened (a nested join one per table).
@@ -654,6 +704,46 @@ impl Resolver<'_> {
             }
             _ => None,
         }
+    }
+
+    // Only accept identical known comparison domains. In particular, conversion to FLOAT64
+    // can collapse distinct integers. STRING needs collation metadata we do not have.
+    fn domain(&self, e: &Expr) -> Option<&str> {
+        let Some((idx, name)) = self.column(e) else {
+            return Some(match e.unnested() {
+                Expr::Literal(Literal::Int(_)) => "INT64",
+                Expr::Literal(Literal::Float(_)) => "FLOAT64",
+                Expr::Literal(Literal::Numeric(_)) => "NUMERIC",
+                Expr::Literal(Literal::BigNumeric(_)) => "BIGNUMERIC",
+                Expr::Literal(Literal::Bool(_)) => "BOOL",
+                Expr::Literal(Literal::Date(_)) => "DATE",
+                Expr::Literal(Literal::Datetime(_)) => "DATETIME",
+                Expr::Literal(Literal::Time(_)) => "TIME",
+                Expr::Literal(Literal::Timestamp(_)) => "TIMESTAMP",
+                Expr::Literal(Literal::Bytes(_)) => "BYTES",
+                _ => return None,
+            });
+        };
+        let ty = self.sources[idx].types.get(&name)?.as_str();
+        matches!(
+            ty,
+            "INT64"
+                | "FLOAT64"
+                | "NUMERIC"
+                | "BIGNUMERIC"
+                | "BOOL"
+                | "DATE"
+                | "DATETIME"
+                | "TIME"
+                | "TIMESTAMP"
+                | "BYTES"
+        )
+        .then_some(ty)
+    }
+
+    fn compatible(&self, left: &Expr, right: &Expr) -> bool {
+        self.domain(left)
+            .is_some_and(|ty| self.domain(right) == Some(ty))
     }
 
     fn element(&self, e: &Expr) -> Option<String> {
@@ -832,15 +922,21 @@ pub fn select_rules(select: &Select, sources: &[SourceFacts]) -> FdSet {
         let el = |c: &str| format!("{a}.{c}");
         // keys: key -> every column
         for (cols, basis) in &s.keys {
-            if s.null_supplied && !cols.iter().all(|c| s.not_null.contains(c)) {
+            if s.null_supplied && (cols.is_empty() || !cols.iter().all(|c| s.not_null.contains(c)))
+            {
                 continue;
             }
-            set.add_key(cols.iter().map(|c| el(c)), a, basis.clone());
+            let premise = if s.null_supplied {
+                format!("{basis}, ({}) NOT NULL in the base table", cols.join(", "))
+            } else {
+                basis.clone()
+            };
+            set.add_key(cols.iter().map(|c| el(c)), a, premise);
         }
         // declared dependencies, with their scope respected
         if !s.declared.is_empty() {
             let applied = scope_texts(select, sources, idx);
-            for fd in &s.declared {
+            for (index, fd) in s.declared.iter().enumerate() {
                 let Some(fd) = fd.normalized() else { continue };
                 let scope_ok = fd
                     .scope
@@ -856,13 +952,30 @@ pub fn select_rules(select: &Select, sources: &[SourceFacts]) -> FdSet {
                 {
                     continue;
                 }
-                if s.null_supplied && !fd.determinant.iter().all(|c| s.not_null.contains(c)) {
+                if s.null_supplied
+                    && (fd.determinant.is_empty()
+                        || !fd.determinant.iter().all(|c| s.not_null.contains(c)))
+                {
                     continue;
+                }
+                let mut premise = fd.text(&s.label);
+                if !fd.scope.is_empty() {
+                    premise.push_str(&format!(" [table FD #{}]", index + 1));
+                }
+                if s.null_supplied || fd.determinant_matching == DeterminantMatching::Sql {
+                    for col in &fd.determinant {
+                        let basis = if s.not_null.contains(col) {
+                            "in the base table"
+                        } else {
+                            "by filter"
+                        };
+                        premise.push_str(&format!(", {} NOT NULL {basis}", el(col)));
+                    }
                 }
                 set.add(
                     fd.determinant.iter().map(|c| el(c)),
                     fd.dependent.iter().map(|c| el(c)),
-                    fd.text(&s.label),
+                    premise,
                 );
             }
         }
@@ -885,27 +998,21 @@ pub fn select_rules(select: &Select, sources: &[SourceFacts]) -> FdSet {
                 left,
                 op: BinaryOperator::Eq,
                 right,
-            } => {
+            } if resolver.compatible(left, right) => {
                 let (l, r) = (resolver.element(left), resolver.element(right));
                 match (l, r) {
                     (Some(l), Some(r)) => {
-                        let text = format!("{l} = {r} is a filter condition");
+                        let text = format!("a filter equates {l} and {r}");
                         set.add([l.clone()], [r.clone()], text.clone());
                         set.add([r], [l], text);
                     }
                     (Some(e), None) | (None, Some(e)) => {
-                        let other = if resolver.element(left).is_some() {
-                            right
-                        } else {
-                            left
-                        };
-                        if crate::util::is_constant(other) && !crate::util::is_null_lit(other) {
-                            set.add(
-                                Vec::<String>::new(),
-                                [e.clone()],
-                                format!("a filter fixes {e} to one value"),
-                            );
-                        }
+                        // The domain check accepts only columns and typed literals.
+                        set.add(
+                            Vec::<String>::new(),
+                            [e.clone()],
+                            format!("a filter fixes {e} to one value"),
+                        );
                     }
                     (None, None) => {}
                 }
@@ -943,11 +1050,15 @@ pub fn select_rules(select: &Select, sources: &[SourceFacts]) -> FdSet {
             } = c.unnested()
             {
                 match (resolver.column(left), resolver.column(right)) {
-                    (Some((li, lc)), Some((ri, rc))) if li == idx && ri != idx => {
+                    (Some((li, lc)), Some((ri, rc)))
+                        if li == idx && ri != idx && resolver.compatible(left, right) =>
+                    {
                         pairs.push((lc, format!("{}.{rc}", sources[ri].alias)));
                         continue;
                     }
-                    (Some((li, lc)), Some((ri, rc))) if ri == idx && li != idx => {
+                    (Some((li, lc)), Some((ri, rc)))
+                        if ri == idx && li != idx && resolver.compatible(left, right) =>
+                    {
                         pairs.push((rc, format!("{}.{lc}", sources[li].alias)));
                         continue;
                     }

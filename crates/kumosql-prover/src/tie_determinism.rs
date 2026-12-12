@@ -24,7 +24,8 @@
 //!   column the `SELECT` reads (its projection, window arguments and `QUALIFY`) lies in the closure
 //!   of the `PARTITION BY` and `ORDER BY` columns. `ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY
 //!   updated_at DESC) = 1` is then deterministic when `(order_id, updated_at) -> customer_id`, whichever
-//!   tied row is numbered first. Not applied to aggregated selects or to `SELECT *`;
+//!   tied row is numbered first. Excluded for multiple positional windows,
+//!   aggregated selects and `SELECT *`;
 //! * `ANY_VALUE(x)` is deterministic when the group's columns determine `x`, and an order-free
 //!   `ARRAY_AGG`/`STRING_AGG` too (every element is the same value);
 //! * `ORDER BY ... LIMIT` is deterministic when the ordering columns determine every output column.
@@ -36,7 +37,7 @@
 //! determinant is `NOT NULL`. Float columns are not special-cased: values that compare equal but are
 //! distinguishable (`0.0` and `-0.0`) are treated as equal, as `GROUP BY` does.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
@@ -99,6 +100,8 @@ pub struct TieFacts {
     /// `NOT NULL` columns. Needed to use a key or a dependency on the null-supplying side of an
     /// outer join.
     pub not_null: HashMap<String, Vec<String>>,
+    /// Column types by table. Include tables without facts to disambiguate short names.
+    pub types: HashMap<String, HashMap<String, String>>,
     /// Declared functional dependencies.
     pub functional_dependencies: HashMap<String, Vec<FunctionalDependency>>,
 }
@@ -152,37 +155,36 @@ pub fn check_query_ties(q: &Query, unique_keys: &HashMap<String, Vec<Vec<String>
 
 /// [`check_query_ties`] with declared functional dependencies and `NOT NULL` columns.
 pub fn check_query_ties_with(q: &Query, facts: &TieFacts) -> TieReport {
-    let normalize = |k: &String| crate::schema::normalize_table_key(k);
+    // Resolve a single table across all kinds of evidence, including tables without keys.
+    let mut schema = crate::schema::ProverSchema::new();
+    for (name, keys) in &facts.unique_keys {
+        let mut table = crate::schema::TableSchema::default();
+        for key in keys {
+            table = table.with_unique_key(key);
+        }
+        schema.add_table(name, table);
+    }
+    for (name, cols) in &facts.not_null {
+        schema.add_table(
+            name,
+            crate::schema::TableSchema::default().with_not_null(cols),
+        );
+    }
+    for (name, deps) in &facts.functional_dependencies {
+        let mut table = crate::schema::TableSchema::default();
+        for dep in deps {
+            table = table.with_functional_dependency(dep.clone());
+        }
+        schema.add_table(name, table);
+    }
+    for (name, types) in &facts.types {
+        schema.add_table(
+            name,
+            crate::schema::TableSchema::default().with_types(types),
+        );
+    }
     let mut a = Analyzer {
-        keys: facts
-            .unique_keys
-            .iter()
-            .map(|(k, v)| {
-                (
-                    normalize(k),
-                    v.iter()
-                        .map(|key| key.iter().map(|c| c.to_lowercase()).collect())
-                        .collect(),
-                )
-            })
-            .collect(),
-        not_null: facts
-            .not_null
-            .iter()
-            .map(|(k, v)| (normalize(k), v.iter().map(|c| c.to_lowercase()).collect()))
-            .collect(),
-        fds: facts
-            .functional_dependencies
-            .iter()
-            .map(|(k, v)| {
-                (
-                    normalize(k),
-                    v.iter()
-                        .filter_map(FunctionalDependency::normalized)
-                        .collect(),
-                )
-            })
-            .collect(),
+        schema,
         report: TieReport::default(),
         ctes: Vec::new(),
         last_out: None,
@@ -220,9 +222,7 @@ struct OutInfo {
 type CteEntry = (String, Vec<Key>, Vec<NamedRule>);
 
 struct Analyzer {
-    keys: Vec<(String, Vec<Vec<String>>)>,
-    not_null: Vec<(String, Vec<String>)>,
-    fds: Vec<(String, Vec<FunctionalDependency>)>,
+    schema: crate::schema::ProverSchema,
     report: TieReport,
     /// CTE name -> output keys (column names) and dependencies per scope.
     ctes: Vec<Vec<CteEntry>>,
@@ -230,24 +230,7 @@ struct Analyzer {
     last_out: Option<OutInfo>,
 }
 
-/// The entry for `key` in a list keyed by normalized table name: the exact name, else the one
-/// entry that has the spelling as a suffix (or the other way round).
-fn lookup<'a, T>(items: &'a [(String, T)], key: &str) -> Option<&'a T> {
-    if let Some((_, v)) = items.iter().find(|(n, _)| n == key) {
-        return Some(v);
-    }
-    let hits: Vec<&(String, T)> = items
-        .iter()
-        .filter(|(n, _)| n.ends_with(&format!(".{key}")) || key.ends_with(&format!(".{n}")))
-        .collect();
-    (hits.len() == 1).then(|| &hits[0].1)
-}
-
 impl Analyzer {
-    fn table_keys(&self, name: &TableName) -> Vec<Vec<String>> {
-        lookup(&self.keys, &name.key()).cloned().unwrap_or_default()
-    }
-
     fn cte_info(&self, name: &str) -> Option<(Vec<Key>, Vec<NamedRule>)> {
         for scope in self.ctes.iter().rev() {
             if let Some((_, k, r)) = scope.iter().find(|(n, _, _)| n == name) {
@@ -255,33 +238,6 @@ impl Analyzer {
             }
         }
         None
-    }
-
-    /// Facts of a base table named `name` under `alias`.
-    fn base_facts(&self, name: &ObjectName, alias: &str) -> SourceFacts {
-        let table = name.table_name();
-        let key = table.key();
-        SourceFacts {
-            alias: alias.to_string(),
-            label: name.dotted(),
-            keys: self
-                .table_keys(&table)
-                .into_iter()
-                .map(|k| {
-                    let basis = format!(
-                        "({}) is unique in {} (declared key)",
-                        k.join(", "),
-                        name.dotted()
-                    );
-                    (k, basis)
-                })
-                .collect(),
-            declared: lookup(&self.fds, &key).cloned().unwrap_or_default(),
-            not_null: lookup(&self.not_null, &key)
-                .map(|v| v.iter().cloned().collect::<BTreeSet<String>>())
-                .unwrap_or_default(),
-            ..SourceFacts::default()
-        }
     }
 
     /// Analyse a query; returns its output keys (as output column names).
@@ -438,7 +394,20 @@ impl Analyzer {
                             .collect();
                         (keys, facts)
                     }
-                    None => (self.base_keys(name, &a), self.base_facts(name, &a)),
+                    None => {
+                        let label = name.dotted();
+                        let table = self.schema.table(&label);
+                        let facts = SourceFacts::base(a.clone(), label, table);
+                        let keys = facts
+                            .keys
+                            .iter()
+                            .map(|(cols, basis)| Key {
+                                elements: cols.iter().map(|c| format!("{a}.{c}")).collect(),
+                                basis: basis.clone(),
+                            })
+                            .collect();
+                        (keys, facts)
+                    }
                 };
                 out.push(Source {
                     alias: a,
@@ -497,20 +466,6 @@ impl Analyzer {
                     .unwrap_or_default(),
             )),
         }
-    }
-
-    fn base_keys(&self, name: &ObjectName, alias: &str) -> Vec<Key> {
-        self.table_keys(&name.table_name())
-            .into_iter()
-            .map(|k| Key {
-                basis: format!(
-                    "({}) is unique in {} (declared key)",
-                    k.join(", "),
-                    name.dotted()
-                ),
-                elements: k.iter().map(|c| format!("{alias}.{c}")).collect(),
-            })
-            .collect()
     }
 
     fn select(&mut self, s: &Select, location: &str) -> (Vec<Key>, Vec<Source>) {
@@ -575,7 +530,9 @@ impl Analyzer {
             Some(GroupBy::Items(items)) => items
                 .iter()
                 .map(|i| match i {
-                    GroupByItem::Expr(e) => Some(element(&resolve_ordinal(e, s), &sources)),
+                    GroupByItem::Expr(e) if !fd::shadows_input(e, s) => {
+                        Some(element(&resolve_ordinal(e, s), &sources))
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -623,6 +580,7 @@ impl Analyzer {
                     .all(|i| matches!(i, SelectItem::Expr { .. }));
             let mut cols = Vec::new();
             let mut ok = plain;
+            let mut positional_windows = 0;
             for e in s
                 .projection
                 .iter()
@@ -642,12 +600,20 @@ impl Analyzer {
                     ok = false;
                 }
                 crate::util::visit_shallow(e, &mut |x| {
+                    if let Expr::Function(f) = x {
+                        if let Some(WindowType::Spec(spec)) = &f.over {
+                            if position_sensitive(base_name(&f.upper_name()), spec) {
+                                positional_windows += 1;
+                            }
+                        }
+                    }
                     if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
                         cols.push(x.clone());
                     }
                 });
             }
-            ok.then_some(cols)
+            // Independent tie permutations can change the pairing of positions.
+            (ok && positional_windows <= 1).then_some(cols)
         };
         for e in exprs.clone() {
             self.calls(
@@ -793,13 +759,7 @@ impl Analyzer {
                     self.report.unsupported = Some("named windows".into());
                     continue;
                 };
-                let rows_frame = spec
-                    .frame
-                    .as_ref()
-                    .is_some_and(|fr| fr.units == FrameUnits::Rows)
-                    && !spec.order_by.is_empty();
-                let positional = POSITIONAL_WINDOWS.contains(&base.as_str());
-                if PEER_STABLE_WINDOWS.contains(&base.as_str()) || (!positional && !rows_frame) {
+                if !position_sensitive(&base, spec) {
                     continue;
                 }
                 let mut covered: HashSet<String> = spec
@@ -831,7 +791,7 @@ impl Analyzer {
                     }
                     None if tied_rows_identical => {
                         self.report.judged_assuming.push(format!(
-                            "rows tied on {text}'s PARTITION BY and ORDER BY are identical in every column the query reads, so which of them is numbered first does not change the result"
+                            "rows tied on {base}'s PARTITION BY and ORDER BY are identical in every column the query reads, so which of them is numbered first does not change the result"
                         ));
                         let goals: Vec<String> = reads
                             .unwrap_or_default()
@@ -995,6 +955,16 @@ impl Analyzer {
             self.report.findings.push(f);
         }
     }
+}
+
+fn position_sensitive(base: &str, spec: &WindowSpec) -> bool {
+    !PEER_STABLE_WINDOWS.contains(&base)
+        && (POSITIONAL_WINDOWS.contains(&base)
+            || (!spec.order_by.is_empty()
+                && spec
+                    .frame
+                    .as_ref()
+                    .is_some_and(|fr| fr.units == FrameUnits::Rows)))
 }
 
 fn opaque_source(alias: String) -> Source {
@@ -1330,7 +1300,7 @@ mod tests {
         assert!(
             r.judged_assuming
                 .iter()
-                .any(|j| j.contains("where status = 'open'")),
+                .any(|j| j.contains("within the declared scope")),
             "{:?}",
             r.judged_assuming
         );
@@ -1431,15 +1401,21 @@ mod tests {
 
     #[test]
     fn a_constant_filter_determines_a_column() {
+        let facts = crate::schema::ProverSchema::new()
+            .with_table(
+                "t",
+                crate::schema::TableSchema::default().with_types([("b", "INT64")]),
+            )
+            .tie_facts();
         let r = check_tie_determinism_with(
             "SELECT a, ANY_VALUE(b) AS b FROM t WHERE b = 5 GROUP BY a",
-            &TieFacts::default(),
+            &facts,
         );
         assert!(r.deterministic(), "{r:?}");
         assert!(r.judged_assuming.iter().any(|j| j.contains("fixes t.b")));
         let r = check_tie_determinism_with(
             "SELECT a, ANY_VALUE(b) AS b FROM t WHERE b > 5 GROUP BY a",
-            &TieFacts::default(),
+            &facts,
         );
         assert!(!r.deterministic());
     }
@@ -1448,11 +1424,28 @@ mod tests {
     fn an_equi_join_to_a_unique_key_determines_the_joined_row() {
         let facts = TieFacts {
             unique_keys: keys(&[("customers", &["id"])]),
+            types: [
+                ("customers".into(), [("id".into(), "INT64".into())].into()),
+                (
+                    "orders".into(),
+                    [("customer_id".into(), "INT64".into())].into(),
+                ),
+            ]
+            .into(),
             ..TieFacts::default()
         };
         let sql = "SELECT o.customer_id, ANY_VALUE(c.name) AS name FROM orders AS o JOIN customers AS c ON o.customer_id = c.id GROUP BY o.customer_id";
         let r = check_tie_determinism_with(sql, &facts);
         assert!(r.deterministic(), "{r:?}");
+        let mut mixed = facts.clone();
+        mixed
+            .types
+            .get_mut("orders")
+            .unwrap()
+            .insert("customer_id".into(), "FLOAT64".into());
+        assert!(!check_tie_determinism_with(sql, &mixed).deterministic());
+        mixed.types.clear();
+        assert!(!check_tie_determinism_with(sql, &mixed).deterministic());
         // customers.id is not unique: the join can match several rows
         assert!(!check_tie_determinism_with(sql, &TieFacts::default()).deterministic());
         // an INNER JOIN conjunct only discards rows: the matched row is still the unique one
@@ -1502,5 +1495,29 @@ mod tests {
         let r = check_tie_determinism_with(sql, &facts);
         assert!(r.deterministic(), "{r:?}");
         assert!(!check_tie_determinism_with(sql, &TieFacts::default()).deterministic());
+    }
+
+    #[test]
+    fn regression_table_identity() {
+        let mut facts = fd_facts(
+            "d1.t",
+            vec![FunctionalDependency::new(["a"], ["b"]).sql_matching()],
+        );
+        facts.not_null.insert("d2.t".into(), vec!["a".into()]);
+        let sql = "SELECT a,ANY_VALUE(b) FROM t GROUP BY a";
+        assert!(!check_tie_determinism_with(sql, &facts).deterministic());
+        facts.not_null.insert("d1.t".into(), vec!["a".into()]);
+        assert!(
+            check_tie_determinism_with(&sql.replace("FROM t", "FROM d1.t"), &facts).deterministic()
+        );
+    }
+
+    #[test]
+    fn regression_interacting_windows() {
+        // Two copies of (1,7) can receive (1,1),(2,2) or (1,2),(2,1).
+        let facts = fd_facts("t", vec![FunctionalDependency::new(["a"], ["b"])]);
+        let sql =
+            "SELECT a,b,ROW_NUMBER() OVER(ORDER BY a),ROW_NUMBER() OVER(ORDER BY a DESC) FROM t";
+        assert!(!check_tie_determinism_with(sql, &facts).deterministic());
     }
 }

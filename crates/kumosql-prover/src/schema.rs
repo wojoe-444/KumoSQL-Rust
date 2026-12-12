@@ -453,6 +453,11 @@ impl ProverSchema {
     pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {
         crate::tie_determinism::TieFacts {
             unique_keys: self.unique_key_map(),
+            types: self
+                .tables
+                .iter()
+                .map(|(k, t)| (k.clone(), t.types.clone().into_iter().collect()))
+                .collect(),
             not_null: self
                 .tables
                 .iter()

@@ -451,7 +451,9 @@ fn a_scoped_dependency_is_used_only_on_its_row_set() {
     let s = go(sql);
     assert!(s.changed());
     assert!(
-        s.premises().iter().any(|p| p.contains("where c = 1")),
+        s.premises()
+            .iter()
+            .any(|p| p.contains("within the declared scope")),
         "{:?}",
         s.premises()
     );
@@ -562,10 +564,14 @@ fn a_sql_matching_determinant_is_used_only_when_it_is_known_non_null() {
 #[test]
 fn constants_and_equi_joins_are_dependencies_and_a_global_aggregate_is_never_made() {
     let schema = ProverSchema::new()
-        .with_table("t", TableSchema::new(["a", "b", "c"]))
+        .with_table(
+            "t",
+            TableSchema::new(["a", "b", "c"]).with_types([("a", "INT64"), ("b", "INT64")]),
+        )
         .with_table(
             "u",
             TableSchema::new(["id", "x"])
+                .with_types([("id", "INT64")])
                 .with_unique_key(["id"])
                 .with_not_null(["id"]),
         );
@@ -618,8 +624,14 @@ fn constants_and_equi_joins_are_dependencies_and_a_global_aggregate_is_never_mad
     );
     // without the key the join may match several rows: nothing is determined
     let no_key = ProverSchema::new()
-        .with_table("t", TableSchema::new(["a", "b", "c"]))
-        .with_table("u", TableSchema::new(["id", "x"]));
+        .with_table(
+            "t",
+            TableSchema::new(["a", "b", "c"]).with_types([("a", "INT64"), ("b", "INT64")]),
+        )
+        .with_table(
+            "u",
+            TableSchema::new(["id", "x"]).with_types([("id", "INT64")]),
+        );
     assert!(!simplify_sql(sql, &no_key, &executable()).unwrap().changed());
 }
 
@@ -627,10 +639,14 @@ fn constants_and_equi_joins_are_dependencies_and_a_global_aggregate_is_never_mad
 fn rewrites_are_equal_to_the_original_on_a_join_to_a_unique_key() {
     // executed: orders (customer_id) joined to customers (id unique); grouping by the customer's name
     let schema = ProverSchema::new()
-        .with_table("o", TableSchema::new(["cid", "amount"]))
+        .with_table(
+            "o",
+            TableSchema::new(["cid", "amount"]).with_types([("cid", "INT64")]),
+        )
         .with_table(
             "c",
             TableSchema::new(["id", "name"])
+                .with_types([("id", "INT64")])
                 .with_unique_key(["id"])
                 .with_not_null(["id"]),
         );
@@ -713,7 +729,10 @@ fn proofs_use_scoped_dependencies_only_with_the_same_filter() {
     );
     assert!(scoped.proven(), "{scoped:?}");
     assert!(
-        scoped.assumptions.iter().any(|a| a.contains("where c = 1")),
+        scoped
+            .assumptions
+            .iter()
+            .any(|a| a.contains("within the declared scope")),
         "{:?}",
         scoped.assumptions
     );

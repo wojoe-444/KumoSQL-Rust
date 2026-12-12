@@ -26,9 +26,11 @@ Everything runs locally. Nothing here reads data, opens a connection or sends an
 * `col = constant` and `col IS NULL` make `col` constant (`{} -> col`); `a = b` gives both directions;
 * an equi-join to a unique key of the joined table (an `INNER` join may carry extra `ON` conjuncts; a `LEFT` join only if they read just the joined table);
 * deterministic functions of determined columns (volatile, routine, aggregate, window, subquery and lambda expressions are refused);
-* the null-supplying side of an outer join keeps declared FDs and keys only when their determinant columns are `NOT NULL`.
+* the null-supplying side of an outer join keeps declared FDs and keys only when the determinant is nonempty and its columns are `NOT NULL`.
 
-Closure paths are reported (`Closure::explain`), so a proof names each FD it used.
+Equality rules for filters and joins require matching known scalar types. Supply column types with `TableSchema::with_types` and use `ProverSchema::tie_facts` for tie analysis. Unknown types, untyped parameters and strings with unverified collation cannot establish equality rules. `IS NULL` works independently of type.
+
+Scoped premises identify the declaration by its one-based position in the table?s FD list. They omit filter text and literals and record any required non-null facts. Closure paths are reported (`Closure::explain`), so a proof names each FD it used.
 
 ## Uses
 
@@ -48,7 +50,7 @@ When the schema carries FDs, `prove_equivalent_smt` normalizes both sides throug
 
 `check_tie_determinism_with(sql, &TieFacts)` closes `PARTITION BY` and `ORDER BY` columns under the FDs (and keys, from the same schema).
 
-* A window is deterministic if some unique key is in the closure, **or** every column the query reads is in the closure so tied rows are interchangeable. The second case applies only when some read column needs a rule (a query that reads only the ordering columns is still reported, as before), not to aggregated selects, `SELECT *`, subqueries or projections with per-row volatile calls.
+* A window is deterministic if some unique key is in the closure, **or** every column the query reads is in the closure so tied rows are interchangeable. Independent positional windows can pair tied rows differently, so the second case requires a single positional window. It applies only when some read column needs a rule (a query that reads only the ordering columns is still reported, as before), not to aggregated selects, `SELECT *`, subqueries or projections with per-row volatile calls.
 * `ANY_VALUE`, and order-free `ARRAY_AGG`/`STRING_AGG`, over columns determined by the group are deterministic; `ARRAY_AGG ... ORDER BY` works through the closure of order and group columns; `LIMIT` is deterministic when the ordering determines every output.
 
 The fixture `fd-row-number-latest-row-per-key` (latest row per order) is the motivating case: without `order_id -> customer_id` the `ROW_NUMBER` subquery is flagged, with it the query is deterministic and equals `MAX(customer_id) ... GROUP BY order_id`.
