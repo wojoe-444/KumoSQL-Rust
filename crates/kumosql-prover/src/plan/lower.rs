@@ -1,5 +1,7 @@
 use super::*;
 
+mod reshape;
+
 type Definitions = BTreeMap<String, NodeId>;
 
 struct Range {
@@ -136,7 +138,12 @@ impl<'a> Plan<'a> {
                         .frame
                         .ranges
                         .iter()
-                        .find(|r| name.matches(&self.bindings[r.binding.0].alias))
+                        .find(|r| {
+                            self.bindings[r.binding.0]
+                                .alias
+                                .as_deref()
+                                .is_some_and(|a| name.matches(a))
+                        })
                         .ok_or(Barrier::Unresolved)?;
                     if matches!(
                         self.bindings[range.binding.0].factor,
@@ -272,8 +279,13 @@ impl<'a> Plan<'a> {
             .map(|id| id.as_ref().map_or("offset", |n| n.value.as_str()));
         if offset_name.is_some_and(|n| alias.matches(n))
             || ctx.frame.ranges.iter().any(|r| {
-                let other = &self.bindings[r.binding.0].alias;
-                alias.matches(other) || offset_name.is_some_and(|n| other.eq_ignore_ascii_case(n))
+                self.bindings[r.binding.0]
+                    .alias
+                    .as_deref()
+                    .is_some_and(|other| {
+                        alias.matches(other)
+                            || offset_name.is_some_and(|n| other.eq_ignore_ascii_case(n))
+                    })
             })
         {
             return Err(Barrier::Duplicate);
@@ -281,7 +293,7 @@ impl<'a> Plan<'a> {
         let binding = BindingId(self.bindings.len());
         self.bindings.push(Binding {
             scope,
-            alias: alias.value.clone(),
+            alias: Some(alias.value.clone()),
             factor,
         });
         let element = self.slot(Slot {
@@ -333,26 +345,68 @@ impl<'a> Plan<'a> {
     }
 
     fn factor(&mut self, factor: &'a TableFactor, ctx: &mut Context) -> Result<NodeId> {
+        match factor {
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                self.reshape(factor, table, ctx)
+            }
+            _ => self.base_factor(factor, ctx, false),
+        }
+    }
+
+    fn bind_range(
+        &mut self,
+        factor: &'a TableFactor,
+        alias: Option<String>,
+        frame: &Frame,
+    ) -> Result<BindingId> {
+        if alias.as_deref().is_some_and(|name| {
+            frame.ranges.iter().any(|r| {
+                self.bindings[r.binding.0]
+                    .alias
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(name))
+            })
+        }) {
+            return Err(Barrier::Duplicate);
+        }
+        let binding = BindingId(self.bindings.len());
+        self.bindings.push(Binding {
+            scope: frame.scope,
+            alias,
+            factor,
+        });
+        Ok(binding)
+    }
+
+    fn blocked_aliases(&self, ctx: &Context) -> Vec<String> {
+        ctx.blocked
+            .iter()
+            .cloned()
+            .chain(
+                ctx.frame
+                    .ranges
+                    .iter()
+                    .filter_map(|r| self.bindings[r.binding.0].alias.clone()),
+            )
+            .collect()
+    }
+
+    fn base_factor(
+        &mut self,
+        factor: &'a TableFactor,
+        ctx: &mut Context,
+        allow_anonymous: bool,
+    ) -> Result<NodeId> {
         let scope = ctx.frame.scope;
         let (alias, target) = match factor {
             TableFactor::Derived {
                 subquery,
-                alias: Some(alias),
+                alias,
                 sample: None,
-            } => (alias.value.clone(), {
+            } if allow_anonymous || alias.is_some() => (alias.as_ref().map(|a| a.value.clone()), {
                 // A derived table sees enclosing expression-subquery scopes, never its
                 // own FROM siblings. Paths through a sibling are declined, not guessed.
-                let blocked: Vec<String> = ctx
-                    .blocked
-                    .iter()
-                    .cloned()
-                    .chain(
-                        ctx.frame
-                            .ranges
-                            .iter()
-                            .map(|r| self.bindings[r.binding.0].alias.clone()),
-                    )
-                    .collect();
+                let blocked = self.blocked_aliases(ctx);
                 Ok(self.query(subquery, ctx.catalog, ctx.definitions, ctx.outer, &blocked)?)
             }),
             TableFactor::Table {
@@ -381,7 +435,8 @@ impl<'a> Plan<'a> {
                         .any(|r| {
                             self.bindings[r.binding.0]
                                 .alias
-                                .eq_ignore_ascii_case(&parts[0])
+                                .as_deref()
+                                .is_some_and(|a| a.eq_ignore_ascii_case(&parts[0]))
                         })
                     || ctx
                         .blocked
@@ -396,9 +451,11 @@ impl<'a> Plan<'a> {
                     None
                 };
                 (
-                    alias
-                        .as_ref()
-                        .map_or_else(|| name.base_name(), |a| a.value.clone()),
+                    Some(
+                        alias
+                            .as_ref()
+                            .map_or_else(|| name.base_name(), |a| a.value.clone()),
+                    ),
                     cte.ok_or_else(|| Source {
                         environment: ctx.catalog.environment.clone(),
                         table: name.table_name(),
@@ -407,19 +464,7 @@ impl<'a> Plan<'a> {
             }
             _ => return Err(Barrier::Factor),
         };
-        if ctx.frame.ranges.iter().any(|r| {
-            self.bindings[r.binding.0]
-                .alias
-                .eq_ignore_ascii_case(&alias)
-        }) {
-            return Err(Barrier::Duplicate);
-        }
-        let binding = BindingId(self.bindings.len());
-        self.bindings.push(Binding {
-            scope,
-            alias,
-            factor,
-        });
+        let binding = self.bind_range(factor, alias, &ctx.frame)?;
         let mut open = None;
         let (op, slots) = match target {
             Ok(definition) => {
@@ -624,20 +669,20 @@ impl<'a> Plan<'a> {
             let mut open = None;
             let mut qualified = false;
             for r in &frame.ranges {
-                let alias = &self.bindings[r.binding.0].alias;
+                let alias = self.bindings[r.binding.0].alias.as_deref();
                 let value = matches!(
                     self.bindings[r.binding.0].factor,
                     TableFactor::Unnest { .. }
                 );
                 if let Some(q) = qualifier {
-                    if !q.matches(alias) {
+                    if !alias.is_some_and(|a| q.matches(a)) {
                         continue;
                     }
                     if value {
                         return Err(Barrier::Unresolved);
                     }
                     qualified = true;
-                } else if !value && name.matches(alias) {
+                } else if !value && alias.is_some_and(|a| name.matches(a)) {
                     // Range variables can themselves be struct-valued expressions.
                     return Err(Barrier::Ambiguous);
                 }
