@@ -164,9 +164,41 @@ impl std::fmt::Debug for ProveOptions {
 }
 
 impl ProveOptions {
+    /// Replace the entire schema, including any previously supplied inline facts.
     pub fn with_schema(mut self, schema: ProverSchema) -> Self {
         self.schema = Some(schema);
         self
+    }
+
+    /// Add an unchecked [unique key](ProverSchema::with_unique_key) to the current schema.
+    /// A proof that uses it is conditional on that key holding in the data.
+    ///
+    /// ```
+    /// use kumosql_prover::{prove_equivalent, ProveOptions};
+    ///
+    /// let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
+    /// let result = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
+    /// assert!(result.proven());
+    /// assert!(result.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+    /// ```
+    pub fn with_unique_key<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        key: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_unique_key(table, key))
+    }
+
+    /// Add unchecked [NOT NULL assumptions](ProverSchema::with_not_null) to the current schema.
+    /// Inspect [`EquivalenceResult::assumptions`] for the facts a proof relies on.
+    pub fn with_not_null<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_not_null(table, columns))
     }
 
     fn smt(&self) -> SmtOptions<'_> {
