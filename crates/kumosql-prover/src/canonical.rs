@@ -7,7 +7,7 @@
 //!
 //! The pipeline:
 //!
-//! 1. refuse what is not modeled (pipe syntax, recursive `WITH`, `UNNEST`, table functions,
+//! 1. refuse what is not modeled (pipe syntax, recursive `WITH`, table functions,
 //!    named windows, lambdas): an unsupported query is never canonicalized;
 //! 2. inline every non-recursive CTE (bottom-up, scope-correct) and drop unused ones;
 //! 3. resolve names: every table, CTE and subquery alias is renamed to a fresh unique name,
@@ -36,6 +36,7 @@
 mod join_rules;
 mod reshape;
 mod union_rules;
+mod unnest;
 
 use join_rules::JoinNeed;
 
@@ -301,10 +302,8 @@ impl Visitor for Precheck {
     }
 
     fn visit_table_factor(&mut self, factor: &TableFactor) {
-        match factor {
-            TableFactor::Unnest { .. } => self.problems.push("UNNEST".into()),
-            TableFactor::TableFunction { .. } => self.problems.push("table functions".into()),
-            _ => {}
+        if let TableFactor::TableFunction { .. } = factor {
+            self.problems.push("table functions".into());
         }
     }
 }
@@ -705,6 +704,8 @@ struct Source {
     orig: Option<String>,
     alias: String,
     columns: Option<Vec<String>>,
+    /// UNNEST element and offset aliases are values in their own right.
+    value: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -844,7 +845,7 @@ impl<'a> Canon<'a> {
         result?;
         // Inspect resolved operands once, before normalization can erase a coercion
         // (e.g. IF(TRUE, int_key, float_value)) or inline a computed projection.
-        if self.unresolved.is_empty() {
+        if self.unresolved.is_empty() && !unnest::has_expansion(s) {
             self.left_to_inner_by_foreign_key(s);
             self.eliminate_joins(s, order_by);
             self.derived_joins_to_exists(s, order_by);
@@ -861,6 +862,9 @@ impl<'a> Canon<'a> {
             && matches!(t.relation, TableFactor::Pivot { .. }));
         for t in &mut s.from {
             self.resolve_twj(t)?;
+        }
+        if unnest::has_expansion(s) {
+            self.check_expansion(s)?;
         }
         // explicit lower-case output names, taken before columns are rewritten
         let mut outputs: Vec<(String, Expr)> = Vec::new();
@@ -1229,6 +1233,7 @@ impl<'a> Canon<'a> {
                     orig: Some(orig),
                     alias: new,
                     columns,
+                    value: false,
                 });
                 Ok(())
             }
@@ -1244,6 +1249,19 @@ impl<'a> Canon<'a> {
                 Ok(())
             }
             TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => self.resolve_reshape(factor),
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                // The array sees preceding ranges and outer scopes, never its own bindings.
+                self.resolve_expr(array)?;
+                self.bind_value(alias, false);
+                if let Some(offset) = with_offset {
+                    self.bind_value(offset, true);
+                }
+                Ok(())
+            }
             TableFactor::NestedJoin { table, alias } => {
                 if alias.is_some() {
                     return unsupported("an aliased parenthesized join");
@@ -1272,6 +1290,7 @@ impl<'a> Canon<'a> {
             orig,
             alias: new,
             columns,
+            value: false,
         });
     }
 
@@ -1281,9 +1300,10 @@ impl<'a> Canon<'a> {
                 return Lookup::Found;
             }
             let known = scope.sources.iter().any(|s| {
-                s.columns
-                    .as_ref()
-                    .is_some_and(|c| c.iter().any(|x| x == name))
+                (s.value && s.orig.as_deref() == Some(name))
+                    || s.columns
+                        .as_ref()
+                        .is_some_and(|c| c.iter().any(|x| x == name))
             });
             if known {
                 return Lookup::Found;
@@ -1301,7 +1321,6 @@ impl<'a> Canon<'a> {
             return Ok(None);
         }
         let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
-        let depth_count = self.scopes.len();
         if parts.len() >= 2 {
             // `x.c`: the nearest FROM item named x, unless a nearer source surely has a column x
             let mut passed_unknown = false;
@@ -1343,6 +1362,9 @@ impl<'a> Canon<'a> {
                 .find(|s| s.orig.as_deref() == Some(first.as_str()))
             {
                 if parts.len() == 1 {
+                    if src.value {
+                        return Ok(Some(Expr::Identifier(Ident::new(src.alias.clone()))));
+                    }
                     return unsupported(format!("the table alias {first} used as a value"));
                 }
                 let mut out = vec![Ident::new(src.alias.clone())];
@@ -1379,7 +1401,10 @@ impl<'a> Canon<'a> {
             let pick = match (known.len(), maybe.len()) {
                 (1, 0) => known[0],
                 (0, 0) => continue,
-                (0, 1) if depth == 0 && depth_count >= 1 => maybe[0],
+                // An array subquery in the first FROM factor can have an
+                // enclosing scope with no sources. It cannot capture a column
+                // from that scope. Retain uncertainty if any outer range exists.
+                (0, 1) if self.scopes[..depth].iter().all(|s| s.sources.is_empty()) => maybe[0],
                 (n, _) if n >= 2 => return unsupported(format!("the column {first} is ambiguous")),
                 _ => {
                     self.unresolved.push(first);
@@ -1395,6 +1420,27 @@ impl<'a> Canon<'a> {
     }
 
     fn resolve_expr(&mut self, e: &mut Expr) -> CResult<()> {
+        // STRUCT(x) inherits the name of x, even after a range is renamed.
+        if let Expr::Struct {
+            fields,
+            typed: None,
+        } = e
+        {
+            for field in fields {
+                if field.alias.is_none() {
+                    if let Expr::Identifier(id) = field.expr.unnested() {
+                        if self.scopes.iter().any(|scope| {
+                            scope
+                                .sources
+                                .iter()
+                                .any(|s| s.value && s.orig.as_ref().is_some_and(|n| id.matches(n)))
+                        }) {
+                            field.alias = Some(id.clone());
+                        }
+                    }
+                }
+            }
+        }
         match e {
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
                 let parts = column_parts(e).expect("a column");
@@ -1852,6 +1898,15 @@ impl<'a> Canon<'a> {
 
     fn norm_factor(&mut self, factor: TableFactor) -> CResult<TableFactor> {
         Ok(match factor {
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => TableFactor::Unnest {
+                array: Box::new(self.norm_expr(*array)?),
+                alias,
+                with_offset,
+            },
             TableFactor::Derived {
                 subquery,
                 alias,
@@ -2022,9 +2077,13 @@ impl<'a> Canon<'a> {
         }
         self.group_by_and_distinct(&mut s);
         self.count_not_null(&mut s);
-        self.pull_up_union_aggregates(&mut s, order_by);
-        self.prune_union_columns(&mut s, order_by);
-        if is_flat(&s) && s.from.len() > 1 {
+        let lateral = unnest::has_expansion(&s);
+        if !lateral {
+            self.pull_up_union_aggregates(&mut s, order_by);
+            self.prune_union_columns(&mut s, order_by);
+        }
+        // Even an inner UNNEST may read any range to its left.
+        if !lateral && is_flat(&s) && s.from.len() > 1 {
             let before: Vec<String> = s
                 .from
                 .iter()
@@ -2042,7 +2101,7 @@ impl<'a> Canon<'a> {
             }
         }
         if let Some(w) = s.where_clause.take() {
-            let w = self.norm_expr(w)?;
+            let w = self.norm_membership_filter(w)?;
             s.where_clause = (!is_true_lit(&w)).then_some(w);
         }
         if self.opts.propagate_constants {
@@ -2803,6 +2862,11 @@ impl<'a> Canon<'a> {
                     rewrite(expr);
                 }
             }
+            for t in &mut candidate.from {
+                if let TableFactor::Unnest { array, .. } = &mut t.relation {
+                    rewrite(array);
+                }
+            }
             for e in candidate
                 .where_clause
                 .iter_mut()
@@ -2928,7 +2992,13 @@ impl<'a> Canon<'a> {
             rewrite(&mut o.expr);
         }
         for t in &mut s.from {
+            if let TableFactor::Unnest { array, .. } = &mut t.relation {
+                rewrite(array);
+            }
             for j in &mut t.joins {
+                if let TableFactor::Unnest { array, .. } = &mut j.relation {
+                    rewrite(array);
+                }
                 if let JoinConstraint::On(e) = &mut j.constraint {
                     rewrite(e);
                 }
@@ -3268,6 +3338,15 @@ impl<'a> Canon<'a> {
             Expr::ArraySubquery(q) => {
                 Expr::ArraySubquery(Box::new(self.norm_query(*q, Pos::Array)?))
             }
+            Expr::InUnnest {
+                expr,
+                array,
+                negated,
+            } => {
+                let x = self.norm_expr(*expr)?;
+                let array = self.norm_expr(*array)?;
+                return self.membership(x, array, negated);
+            }
             Expr::InSubquery {
                 expr,
                 subquery,
@@ -3275,6 +3354,9 @@ impl<'a> Canon<'a> {
             } => {
                 let x = self.norm_expr(*expr)?;
                 let q = self.norm_query(*subquery, Pos::InSubquery)?;
+                if let Some(array) = unnest::projected_elements(&q) {
+                    return self.membership(x, array, negated);
+                }
                 // x IN (no rows) is FALSE and x NOT IN (no rows) is TRUE, even for a NULL x
                 if provably_empty(&q) && cannot_fail(&x) {
                     self.step("IN over a provably empty query is FALSE");
@@ -3511,6 +3593,15 @@ impl<'a> Canon<'a> {
             } => Expr::InList {
                 expr,
                 list,
+                negated: !negated,
+            },
+            Expr::InUnnest {
+                expr,
+                array,
+                negated,
+            } => Expr::InUnnest {
+                expr,
+                array,
                 negated: !negated,
             },
             Expr::Like {
@@ -4220,6 +4311,13 @@ fn preserved_base(f: &TableFactor) -> Vec<String> {
 /// The aliases a FROM factor introduces.
 pub(crate) fn factor_aliases(f: &TableFactor) -> Vec<String> {
     match f {
+        TableFactor::Unnest {
+            alias, with_offset, ..
+        } => alias
+            .iter()
+            .chain(with_offset.iter().flatten())
+            .map(|a| a.value.clone())
+            .collect(),
         TableFactor::NestedJoin { table, .. } => {
             let mut out = factor_aliases(&table.relation);
             for j in &table.joins {
@@ -4322,6 +4420,7 @@ pub(crate) fn rejects_null_row(pred: &Expr, alias: &str) -> bool {
 /// `Some(false)` never NULL, `None` unknown.
 fn nullness(e: &Expr, alias: &str) -> Option<bool> {
     match e.unnested() {
+        Expr::Identifier(id) if id.value == alias => Some(true),
         Expr::CompoundIdentifier(parts) if parts[0].value == alias => Some(true),
         Expr::Literal(Literal::Null) => Some(true),
         Expr::Literal(_) => Some(false),
@@ -4705,6 +4804,7 @@ fn collect_select(s: &Select, out: &mut Vec<String>) {
     fn factor(f: &TableFactor, out: &mut Vec<String>) {
         match f {
             TableFactor::Derived { subquery, .. } => collect_query(subquery, out),
+            TableFactor::Unnest { array, .. } => collect_expr(array, out),
             TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
                 out.extend(factor_aliases(table));
                 factor(table, out);
@@ -4801,6 +4901,15 @@ pub(crate) fn rename_aliases(q: &mut Query, map: &HashMap<String, String>) {
             }
         }
         fn factor(f: &mut TableFactor, map: &HashMap<String, String>) {
+            if let TableFactor::Unnest {
+                with_offset: Some(Some(id)),
+                ..
+            } = f
+            {
+                if let Some(new) = map.get(&id.value) {
+                    id.value = new.clone();
+                }
+            }
             if let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } = f {
                 factor(table, map);
             }
@@ -4822,6 +4931,11 @@ pub(crate) fn rename_aliases(q: &mut Query, map: &HashMap<String, String>) {
     }
     factors(q, map);
     walk_query_exprs_mut(q, &mut |e| {
+        if let Expr::Identifier(id) = e {
+            if let Some(new) = map.get(&id.value) {
+                id.value = new.clone();
+            }
+        }
         if let Expr::CompoundIdentifier(parts) = e {
             if let Some(new) = map.get(&parts[0].value) {
                 parts[0].value = new.clone();
@@ -5166,7 +5280,7 @@ mod tests {
     #[test]
     fn refuses_unmodeled_constructs() {
         for sql in [
-            "SELECT x FROM UNNEST([1, 2]) AS x",
+            "SELECT x FROM UNNEST([1]) AS x WITH OFFSET AS x",
             "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r",
             "FROM t |> WHERE a > 1",
             "SELECT t FROM t",

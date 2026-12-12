@@ -28,6 +28,12 @@ pub enum ColType {
     Str,
     Bool,
     Date,
+    IntArray,
+    FloatArray,
+    NumericArray,
+    StrArray,
+    BoolArray,
+    DateArray,
 }
 
 impl ColType {
@@ -42,6 +48,12 @@ impl ColType {
             "STRING" => ColType::Str,
             "BOOL" | "BOOLEAN" => ColType::Bool,
             "DATE" => ColType::Date,
+            "ARRAY<INT64>" => ColType::IntArray,
+            "ARRAY<FLOAT64>" => ColType::FloatArray,
+            "ARRAY<NUMERIC>" => ColType::NumericArray,
+            "ARRAY<STRING>" => ColType::StrArray,
+            "ARRAY<BOOL>" => ColType::BoolArray,
+            "ARRAY<DATE>" => ColType::DateArray,
             _ => return None,
         })
     }
@@ -54,6 +66,24 @@ impl ColType {
             ColType::Str => "STRING",
             ColType::Bool => "BOOL",
             ColType::Date => "DATE",
+            ColType::IntArray => "ARRAY<INT64>",
+            ColType::FloatArray => "ARRAY<FLOAT64>",
+            ColType::NumericArray => "ARRAY<NUMERIC>",
+            ColType::StrArray => "ARRAY<STRING>",
+            ColType::BoolArray => "ARRAY<BOOL>",
+            ColType::DateArray => "ARRAY<DATE>",
+        }
+    }
+
+    pub fn element(self) -> Option<Self> {
+        match self {
+            Self::IntArray => Some(Self::Int),
+            Self::FloatArray => Some(Self::Float),
+            Self::NumericArray => Some(Self::Numeric),
+            Self::StrArray => Some(Self::Str),
+            Self::BoolArray => Some(Self::Bool),
+            Self::DateArray => Some(Self::Date),
+            _ => None,
         }
     }
 }
@@ -337,6 +367,79 @@ impl Infer<'_> {
                 ));
             }
             TableFactor::NestedJoin { table, .. } => self.twj(table, scope),
+            TableFactor::Unnest {
+                array,
+                alias,
+                with_offset,
+            } => {
+                self.scopes.push(scope.clone());
+                self.array(array, None);
+                self.scopes.pop();
+                scope.push((
+                    alias
+                        .as_ref()
+                        .map(|a| a.value.to_lowercase())
+                        .unwrap_or_default(),
+                    None,
+                ));
+                if let Some(name) = with_offset {
+                    scope.push((
+                        name.as_ref()
+                            .map(|a| a.value.to_lowercase())
+                            .unwrap_or_else(|| "offset".into()),
+                        None,
+                    ));
+                }
+            }
+            TableFactor::Pivot {
+                table,
+                aggregates,
+                value_column,
+                values,
+                alias,
+            } => {
+                let mut input = Vec::new();
+                self.factor(table, &mut input);
+                self.scopes.push(input);
+                for item in aggregates {
+                    self.expr(&item.expr, false);
+                }
+                self.expr(value_column, false);
+                for item in values {
+                    self.pairwise(value_column, &item.expr);
+                }
+                self.scopes.pop();
+                scope.push((
+                    alias
+                        .as_ref()
+                        .map(|a| a.value.to_lowercase())
+                        .unwrap_or_default(),
+                    None,
+                ));
+            }
+            TableFactor::Unpivot {
+                table,
+                columns,
+                alias,
+                ..
+            } => {
+                let mut input = Vec::new();
+                self.factor(table, &mut input);
+                self.scopes.push(input);
+                for item in columns {
+                    for c in &item.columns {
+                        self.expr(&Expr::Identifier(c.clone()), false);
+                    }
+                }
+                self.scopes.pop();
+                scope.push((
+                    alias
+                        .as_ref()
+                        .map(|a| a.value.to_lowercase())
+                        .unwrap_or_default(),
+                    None,
+                ));
+            }
             _ => scope.push((String::new(), None)),
         }
     }
@@ -443,6 +546,22 @@ impl Infer<'_> {
         }
     }
 
+    fn array(&mut self, array: &Expr, needle: Option<&Expr>) {
+        self.expr(array, false);
+        if let Some(c) = self.resolve(array) {
+            let element = needle.and_then(Self::literal_type).unwrap_or(ColType::Int);
+            if let Some(ty) = ColType::from_bigquery(&format!("ARRAY<{}>", element.bigquery_name()))
+            {
+                self.vote(&c, ty);
+            }
+        }
+        if let (Some(x), Expr::Array { elements, .. }) = (needle, array.unnested()) {
+            for v in elements {
+                self.pairwise(x, v);
+            }
+        }
+    }
+
     fn expr(&mut self, e: &Expr, boolean: bool) {
         match e {
             Expr::Nested(x) => self.expr(x, boolean),
@@ -486,6 +605,10 @@ impl Infer<'_> {
                 }
                 self.expr(expr, false);
                 self.expr(pattern, false);
+            }
+            Expr::InUnnest { expr, array, .. } => {
+                self.expr(expr, false);
+                self.array(array, Some(expr));
             }
             Expr::InList { expr, list, .. } => {
                 for item in list {
@@ -686,6 +809,14 @@ impl Domains {
             ColType::Str => Value::Str(self.strings[rng.gen_range(0..self.strings.len())].clone()),
             ColType::Bool => Value::Bool(rng.gen_bool(0.5)),
             ColType::Date => Value::Date(self.dates[rng.gen_range(0..self.dates.len())]),
+            array => {
+                let element = array.element().expect("array type");
+                Value::Array(
+                    (0..rng.gen_range(0..=3))
+                        .map(|_| self.pick(element, rng))
+                        .collect(),
+                )
+            }
         }
     }
 }
@@ -753,7 +884,12 @@ pub(crate) fn generate(
                     let v = if nullable
                         && ((all_null_first && rows.is_empty()) || rng.gen_bool(null_rate))
                     {
-                        Value::Null
+                        // BigQuery stores a missing repeated field as an empty array.
+                        if t.element().is_some() {
+                            Value::Array(Vec::new())
+                        } else {
+                            Value::Null
+                        }
                     } else {
                         domains.pick(*t, rng)
                     };

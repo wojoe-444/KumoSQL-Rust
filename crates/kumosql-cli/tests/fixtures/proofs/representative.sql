@@ -1,0 +1,1 @@
+SELECT a, MAX(b) AS b FROM t GROUP BY a

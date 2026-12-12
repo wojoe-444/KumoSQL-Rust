@@ -664,6 +664,7 @@ pub fn exact_key(v: &Value) -> String {
         Value::Numeric(d) => format!("D{}", d.normalize()),
         Value::Str(s) => format!("S{s:?}"),
         Value::Date(d) => format!("T{d}"),
+        Value::Array(a) => format!("A{:?}", a.iter().map(exact_key).collect::<Vec<_>>()),
     }
 }
 
@@ -1974,6 +1975,7 @@ fn value_from_json(ty: &str, v: &Json) -> Result<Value, String> {
             ColType::Str => Value::Str(v.as_str().ok_or_else(bad)?.to_string()),
             ColType::Bool => Value::Bool(v.as_bool().ok_or_else(bad)?),
             ColType::Date => Value::Date(parse_date(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?),
+            _ => return Err(bad()),
         },
     )
 }

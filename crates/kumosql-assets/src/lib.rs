@@ -22,5 +22,7 @@ pub mod fsutil;
 pub mod notebook_text;
 
 pub use asset_index::{
-    ingest_queries, ingest_sql, rescan_references_in_memory, scan_files_in_memory, AssetIndex,
+    ingest_boundary_spec, ingest_job_records, ingest_notebooks_in_memory, ingest_queries,
+    ingest_sql, ingest_workbooks_in_memory, rescan_references_in_memory, scan_files_in_memory,
+    AssetIndex,
 };
