@@ -318,7 +318,8 @@ struct Asset {
     scope: AssertionScope,
 }
 
-struct Project<'a> {
+#[derive(Default)]
+struct Project {
     settings: ProjectSettings,
     include_modules: BTreeSet<String>,
     diagnostics: Vec<PipelineDiagnostic>,
@@ -333,7 +334,6 @@ struct Project<'a> {
     computed_identities: bool,
     incomplete_js: bool,
     reads_output: Vec<(String, Target)>,
-    _files: std::marker::PhantomData<&'a ()>,
 }
 
 fn placeholder_re() -> Regex {
@@ -341,7 +341,7 @@ fn placeholder_re() -> Regex {
         .expect("valid regex")
 }
 
-impl Project<'_> {
+impl Project {
     fn diag(&mut self, model: impl Into<String>, code: &str, message: impl Into<String>) {
         self.diagnostics
             .push(PipelineDiagnostic::new(model, code, message));
@@ -379,11 +379,59 @@ impl Project<'_> {
         }
     }
 
+    fn read_ddl(&mut self, path: &str, text: &str) -> bool {
+        let Some(ddl_tables) = parse_pure_ddl_statements(text) else {
+            return false;
+        };
+        for ct in ddl_tables {
+            let target = Target::from_key(&ct.name.dotted());
+            let key = target.key();
+            if key.is_empty() {
+                continue;
+            }
+            self.add_known(&target.name, target.clone());
+            self.source_paths
+                .insert(key.clone(), path.replace('\\', "/"));
+            let cols: IndexMap<String, String> = ct
+                .columns
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.value.clone(),
+                        kumosql_sql::printer::data_type_to_sql(&c.data_type),
+                    )
+                })
+                .collect();
+            self.ddl_schema.insert(key.clone(), cols);
+            let (unique_keys, _) = crate::schema_file::extract_ddl_constraints(&ct);
+            if !unique_keys.is_empty() {
+                self.source_keys.insert(key, unique_keys);
+            }
+        }
+
+        true
+    }
+
+    fn sqlx_asset(&mut self, path: &str, fallback: Target, text: &str) -> Option<Asset> {
+        match read_sqlx(text) {
+            Err(message) => {
+                self.diag(path, "sqlx_parse_error", message);
+                None
+            }
+            Ok((config, sections, problem)) => {
+                if let Some(problem) = problem {
+                    self.diag(path, "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
+                }
+                self.first_step(path, fallback, config, sections, text, "")
+            }
+        }
+    }
+
     /// The first pass of one action: its kind and target. A declaration becomes a source.
     fn first_step(
         &mut self,
         relative: &str,
-        stem: &str,
+        fallback: Target,
         config: SqlxConfig,
         sections: SectionTexts,
         raw: &str,
@@ -449,11 +497,21 @@ impl Project<'_> {
             self.settings.default_dataset.clone()
         };
         let logical = Target::new(
-            identity["database"]
+            identity["database"].clone().unwrap_or_else(|| {
+                if fallback.database.is_empty() {
+                    self.settings.default_project.clone()
+                } else {
+                    fallback.database
+                }
+            }),
+            identity["schema"]
                 .clone()
-                .unwrap_or_else(|| self.settings.default_project.clone()),
-            identity["schema"].clone().unwrap_or(dataset),
-            identity["name"].clone().unwrap_or_else(|| stem.to_string()),
+                .unwrap_or(if fallback.schema.is_empty() {
+                    dataset
+                } else {
+                    fallback.schema
+                }),
+            identity["name"].clone().unwrap_or(fallback.name),
         );
         let declaration = kind == ModelKind::Declaration;
         let target = if declaration {
@@ -732,6 +790,11 @@ impl Project<'_> {
         model.columns_doc = columns_doc;
         model.config_reads = config_reads;
         model.config_reads_unread = config_reads_unread;
+        self.insert_model(model);
+    }
+
+    fn insert_model(&mut self, model: Model) {
+        let key = model.key();
         if let Some(previous) = self.models.get(&key) {
             let earlier = previous.path.clone().unwrap_or_else(|| key.clone());
             self.diag(
@@ -957,21 +1020,8 @@ fn build(
     options: &LoadOptions,
 ) -> Pipeline {
     let mut project = Project {
-        settings: ProjectSettings::default(),
-        include_modules: BTreeSet::new(),
         diagnostics,
-        models: BTreeMap::new(),
-        sources: BTreeMap::new(),
-        known: HashMap::new(),
-        renamed: HashMap::new(),
-        book: ColumnBook::default(),
-        source_keys: BTreeMap::new(),
-        source_paths: BTreeMap::new(),
-        ddl_schema: SourceSchema::new(),
-        computed_identities: false,
-        incomplete_js: false,
-        reads_output: Vec::new(),
-        _files: std::marker::PhantomData,
+        ..Project::default()
     };
     // settings
     let yaml = files
@@ -1104,33 +1154,7 @@ fn build(
             .map_or(file_name, |(s, _)| s)
             .to_string();
         if l.ends_with(".sql") && !block.is_match(text) {
-            if let Some(ddl_tables) = parse_pure_ddl_statements(text) {
-                for ct in ddl_tables {
-                    let target = Target::from_key(&ct.name.dotted());
-                    let key = target.key();
-                    if key.is_empty() {
-                        continue;
-                    }
-                    project.add_known(&target.name, target.clone());
-                    project
-                        .source_paths
-                        .insert(key.clone(), path.replace('\\', "/"));
-                    let cols: IndexMap<String, String> = ct
-                        .columns
-                        .iter()
-                        .map(|c| {
-                            (
-                                c.name.value.clone(),
-                                kumosql_sql::printer::data_type_to_sql(&c.data_type),
-                            )
-                        })
-                        .collect();
-                    project.ddl_schema.insert(key.clone(), cols);
-                    let (unique_keys, _) = crate::schema_file::extract_ddl_constraints(&ct);
-                    if !unique_keys.is_empty() {
-                        project.source_keys.insert(key, unique_keys);
-                    }
-                }
+            if project.read_ddl(path, text) {
                 continue;
             }
             let mut model = Model::new(
@@ -1145,29 +1169,11 @@ fn build(
             model.masked_expressions = masked;
             model.masked_tokens = tokens;
             project.add_known(&stem, model.target.clone());
-            if let Some(previous) = project.models.get(&model.key()) {
-                let earlier = previous.path.clone().unwrap_or_default();
-                project.diag(
-                    path.clone(),
-                    "duplicate_model",
-                    format!(
-                        "defines the same table as {earlier}; the earlier definition was replaced"
-                    ),
-                );
-            }
-            project.models.insert(model.key(), model);
+            project.insert_model(model);
             continue;
         }
-        match read_sqlx(text) {
-            Err(message) => project.diag(path.clone(), "sqlx_parse_error", message),
-            Ok((config, sections, problem)) => {
-                if let Some(problem) = problem {
-                    project.diag(path.clone(), "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
-                }
-                if let Some(asset) = project.first_step(path, &stem, config, sections, text, "") {
-                    pending.push(asset);
-                }
-            }
+        if let Some(asset) = project.sqlx_asset(path, Target::new("", "", stem), text) {
+            pending.push(asset);
         }
     }
     for (path, action) in &js_assets {
@@ -1181,16 +1187,67 @@ fn build(
             config_unreadable: false,
         };
         let label = format!("columns config in {path}");
-        if let Some(asset) =
-            project.first_step(path, &action.name, config, sections, &action.query, &label)
-        {
+        if let Some(asset) = project.first_step(
+            path,
+            Target::new("", "", &action.name),
+            config,
+            sections,
+            &action.query,
+            &label,
+        ) {
             pending.push(asset);
         }
     }
-    // second pass: resolve and build
     for asset in pending {
         project.second_step(asset);
     }
+    finish(project, options)
+}
+
+/// Quoted strings and comments in valid SQL can contain literal `${...}`.
+pub(crate) fn is_inline_sqlx(text: &str) -> bool {
+    kumosql_sql::sqlx::looks_like_sqlx(text) && kumosql_sql::parse_statements(text).is_err()
+}
+
+/// Use table keys directly. There are no file names, settings or project discovery rules.
+pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) -> Pipeline {
+    enum Input<'a> {
+        Sql(Target, &'a str),
+        Sqlx(Box<Asset>),
+    }
+    let mut project = Project::default();
+    let mut pending = Vec::new();
+    for (name, text) in inputs {
+        let name = name.as_ref();
+        let text = text.as_ref();
+        let target = Target::from_key(name);
+        if is_inline_sqlx(text) {
+            if let Some(asset) = project.sqlx_asset(name, target, text) {
+                pending.push(Input::Sqlx(Box::new(asset)));
+            }
+        } else if !project.read_ddl(name, text) {
+            project.add_known(&target.name, target.clone());
+            pending.push(Input::Sql(target, text));
+        }
+    }
+    // Preserve input order for duplicate diagnostics even when the two formats are mixed.
+    for input in pending {
+        match input {
+            Input::Sql(target, text) => {
+                project.insert_model(Model::new(target, ModelKind::Sql, text))
+            }
+            Input::Sqlx(asset) => project.second_step(*asset),
+        }
+    }
+    let mut pipeline = finish(project, &LoadOptions::default());
+    pipeline.source_paths.clear();
+    for model in pipeline.models.values_mut() {
+        model.path = None;
+    }
+    pipeline
+}
+
+fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
     let reads = std::mem::take(&mut project.reads_output);
     for (reader, target) in reads {
         if let Some(operation) = project.models.get(&target.key()) {

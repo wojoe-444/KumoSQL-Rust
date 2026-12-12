@@ -31,7 +31,7 @@ pub struct UnreadDoc {
     pub file: String,
 }
 
-/// A loaded Dataform project or folder of SQL.
+/// A pipeline loaded from inline SQL, a Dataform project or a folder of SQL.
 ///
 /// The fields are public so a pipeline can be built by hand (tests, other loaders). The analysis
 /// is computed on first use and kept; call [`Pipeline::invalidate`] after changing a field.
@@ -132,6 +132,54 @@ pub struct ReportOptions {
     pub thresholds: Option<crate::coverage::Thresholds>,
 }
 
+/// Input to [`Pipeline::from_sql`]. A string is a script or SQLX action, a pair names one input.
+pub trait PipelineSql {
+    /// Load this input without reading files.
+    fn to_pipeline(&self) -> Pipeline;
+}
+
+impl PipelineSql for str {
+    fn to_pipeline(&self) -> Pipeline {
+        Pipeline::from_sql_with_schema(self, None)
+    }
+}
+
+impl PipelineSql for String {
+    fn to_pipeline(&self) -> Pipeline {
+        self.as_str().to_pipeline()
+    }
+}
+
+impl<T: PipelineSql + ?Sized> PipelineSql for &T {
+    fn to_pipeline(&self) -> Pipeline {
+        T::to_pipeline(*self)
+    }
+}
+
+impl<N: AsRef<str>, S: AsRef<str>> PipelineSql for (N, S) {
+    fn to_pipeline(&self) -> Pipeline {
+        std::slice::from_ref(self).to_pipeline()
+    }
+}
+
+impl<N: AsRef<str>, S: AsRef<str>> PipelineSql for [(N, S)] {
+    fn to_pipeline(&self) -> Pipeline {
+        crate::loader::load_named_sql(self)
+    }
+}
+
+impl<N: AsRef<str>, S: AsRef<str>, const LEN: usize> PipelineSql for [(N, S); LEN] {
+    fn to_pipeline(&self) -> Pipeline {
+        self.as_slice().to_pipeline()
+    }
+}
+
+impl<N: AsRef<str>, S: AsRef<str>> PipelineSql for Vec<(N, S)> {
+    fn to_pipeline(&self) -> Pipeline {
+        self.as_slice().to_pipeline()
+    }
+}
+
 impl Pipeline {
     /// A pipeline of models and sources with no defaults.
     pub fn new(
@@ -181,16 +229,39 @@ impl Pipeline {
         }
     }
 
-    /// Build a pipeline from a single SQL query or multi-statement script (DDL, CTAS, `CREATE
-    /// VIEW`, `CREATE MATERIALIZED VIEW`, bare `SELECT` / `WITH` / DML).
-    pub fn from_sql(sql: &str) -> Self {
-        Self::from_sql_with_schema(sql, None)
+    /// Build a pipeline in memory from a SQL script, a SQLX action or named SQL and SQLX strings.
+    ///
+    /// A script keeps its DDL and view targets and names a lone query `query`.
+    /// A single SQLX action also defaults to `query` unless its config sets a name.
+    /// Pass one `(name, sql)` pair or an array, slice or vector of pairs. Each name is a
+    /// table key (`t`, `d.t` or `p.d.t`). SQLX config fields override corresponding key parts.
+    /// Pure table DDL supplies source columns under the names in the DDL.
+    /// References resolve across the whole collection, regardless of input order.
+    ///
+    /// ```
+    /// use kumosql_pipeline::Pipeline;
+    /// let pipeline = Pipeline::from_sql([
+    ///     ("stg.orders", "SELECT amount FROM raw.orders"),
+    ///     ("totals", r#"SELECT SUM(amount) AS total FROM ${ref("orders")}"#),
+    /// ]);
+    /// assert!(pipeline.upstream()["totals"].contains("stg.orders"));
+    /// ```
+    pub fn from_sql(input: impl PipelineSql) -> Self {
+        input.to_pipeline()
     }
 
     /// Like [`Self::from_sql`], merging an optional [`SchemaFile`] into `source_schema` and
     /// registering any missing tables as declared sources.
     pub fn from_sql_with_schema(sql: &str, schema: Option<&SchemaFile>) -> Self {
         use kumosql_sql::ast::Statement;
+
+        if crate::loader::is_inline_sqlx(sql) {
+            let mut pipeline = crate::loader::load_named_sql(&[("query", sql)]);
+            if let Some(schema) = schema {
+                pipeline.merge_source_schema(schema.to_source_schema());
+            }
+            return pipeline;
+        }
 
         let statements = kumosql_sql::scripts::split_script(sql);
         enum Entry {
