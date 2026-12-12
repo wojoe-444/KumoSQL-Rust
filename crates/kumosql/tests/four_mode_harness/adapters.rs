@@ -800,3 +800,85 @@ fn a_missing_corpus_directory_is_a_problem_not_an_empty_corpus() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(format::load_dir(&dir, "corpus").is_err());
 }
+
+#[test]
+fn set_quantifiers_are_checked_before_normalization() {
+    for op in [
+        "UNION",
+        "INTERSECT",
+        "EXCEPT",
+        "EXCEPT ALL",
+        "INTERSECT ALL",
+    ] {
+        let mut case = load(&bare_case());
+        case.left_sql = "SELECT 1 AS n".into();
+        case.right_sql = format!("SELECT * FROM (SELECT 1 AS n {op} SELECT 1 AS n)");
+        for mode in [Mode::Sql, Mode::Schema, Mode::Project] {
+            let result = PublicProver.prove(&input(&case, mode));
+            assert_eq!(result.status, EquivalenceStatus::Unknown, "{op}");
+            assert!(result
+                .reason
+                .contains("right query has a GoogleSQL parse error"));
+        }
+    }
+    for op in [
+        "UNION ALL",
+        "UNION DISTINCT",
+        "EXCEPT DISTINCT",
+        "INTERSECT DISTINCT",
+    ] {
+        let mut case = load(&bare_case());
+        case.left_sql = format!("SELECT 1 AS n {op} SELECT 1 AS n");
+        case.right_sql = case.left_sql.clone();
+        assert!(
+            PublicProver.prove(&input(&case, Mode::Sql)).proven(),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn differing_implicit_labels_need_column_resolution() {
+    let mut case = load(&key_case());
+    case.left_sql = "SELECT x.region FROM shop.orders x".into();
+    case.right_sql = "SELECT x.amount FROM shop.orders x".into();
+    for mode in Mode::ALL {
+        let result = PublicProver.prove(&input(&case, mode));
+        assert_eq!(result.status, EquivalenceStatus::Unknown);
+        if mode == Mode::Sql {
+            assert!(result.reason.contains("cannot validate"));
+        } else {
+            assert!(result.reason.contains("absent from its declared table"));
+        }
+    }
+    case.left_sql = "SELECT x.customer_id FROM shop.orders x".into();
+    assert_eq!(
+        PublicProver.prove(&input(&case, Mode::Schema)).status,
+        EquivalenceStatus::NotEquivalent
+    );
+}
+
+#[test]
+fn ordered_reductions_require_a_stable_type() {
+    let mut exact = load(&key_case());
+    exact.left_sql = ORDERS_SUM.into();
+    exact.right_sql =
+        "SELECT SUM(amount) AS revenue FROM (SELECT amount FROM shop.orders ORDER BY amount)"
+            .into();
+    assert!(PublicProver.prove(&input(&exact, Mode::Schema)).proven());
+
+    let mut v = key_case();
+    v["schema"]["shop.orders"]["amount"] = json!("DOUBLE");
+    let mut case = load(&v);
+    for aggregate in ["SUM", "AVG"] {
+        case.left_sql = format!("SELECT {aggregate}(amount) AS v FROM shop.orders");
+        case.right_sql = format!(
+            "SELECT {aggregate}(amount) AS v FROM (SELECT amount FROM shop.orders ORDER BY amount)"
+        );
+        for mode in Mode::ALL {
+            let result = PublicProver.prove(&input(&case, mode));
+            assert_eq!(result.status, EquivalenceStatus::Unknown);
+            assert!(result.reason.contains("aggregation order"));
+        }
+    }
+}

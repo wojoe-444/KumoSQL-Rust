@@ -493,7 +493,7 @@ fn timeouts_and_unreadable_sql_are_recorded_apart_from_plain_unknowns() {
         &cases,
     );
     for r in broken.iter().filter(|r| r.mode == Mode::Sql) {
-        let want = if r.expected == format::Expected::Invalid {
+        let want = if r.mode_expected == format::Expected::Invalid {
             score::Outcome::Error
         } else {
             score::Outcome::Unknown(score::Cause::Unreadable)

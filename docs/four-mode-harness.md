@@ -108,7 +108,7 @@ Per case and mode the runner records the prover status (`proven`, `not_equivalen
 | `refuted` | Expected `different`, `not_equivalent`. A counterexample is re-evaluated on its own; `witness_checked` says whether it held. |
 | `conditional` | Unknown, but the prover names facts under which the pair would be equivalent. Never counted as proven. |
 | `unknown` | Not decided. The cause is `parse`, `timeout` or `unproven`. |
-| `error` | Expected `invalid`, and the prover reported that a side does not parse. |
+| `error` | Expected `invalid`, and the prover reported a parse error, a non-query, or a column missing from a declared table. Without a schema an unresolved implicit output name remains unknown. |
 | `unsupported` | The mode's adapter cannot take the case. |
 | `timed_out` | A bounded run was cut short. |
 | `refuted_below_weakest` | The ideal answer in this mode is `unknown` although the pair has a known answer (it needs more input), and the prover refuted it with a counterexample this harness re-evaluated. Correct, but not a catch. |

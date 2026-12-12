@@ -52,7 +52,7 @@ pub enum Outcome {
     RefutedBelowWeakest,
     Conditional,
     Unknown(Cause),
-    /// Expected invalid, and the prover said a side does not parse.
+    /// Expected invalid, and the prover reported a syntax or column resolution error.
     Error,
     Unsupported(String),
     TimedOut,
@@ -352,11 +352,12 @@ pub fn recheck(case: &Case, input: &ModeInput, cex: &Counterexample) -> Witness 
     }
 }
 
-/// The prover could not read a side as a query: a syntax error, or text that is no query.
+/// The prover could not parse a query or resolve a declared column.
 fn is_unreadable(reason: &str) -> bool {
     reason.contains("does not parse")
         || reason.contains("parse error")
         || reason.contains("is not a query")
+        || reason.ends_with("references a column absent from its declared table")
 }
 
 /// Score one run.
@@ -513,7 +514,7 @@ fn score(
         EquivalenceStatus::Unknown => {
             if result.timed_out {
                 Outcome::TimedOut
-            } else if case.expected == Expected::Invalid && is_unreadable(&result.reason) {
+            } else if want == Expected::Invalid && is_unreadable(&result.reason) {
                 Outcome::Error
             } else if is_unreadable(&result.reason) {
                 Outcome::Unknown(Cause::Unreadable)
