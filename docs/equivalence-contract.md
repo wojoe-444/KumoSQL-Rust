@@ -123,13 +123,15 @@ One differing sample under uncontrolled choices cannot diagnose a rewrite.
 
 ## Reading the existing Rust results
 
-This mapping describes the current API at `61069cd`. Keep the original
-status and options alongside the analyst interpretation. No new serialized
-variants are required.
+This mapping was written against `61069cd` and rechecked against `e9cc5cc`.
+The result types, status mapping and backend sources it cites did not change
+between them. Containment changed in #139, covered below. Keep the original status and options alongside the analyst
+interpretation. No new serialized variants are required. A legacy status is
+evidence to classify, never a verdict by itself.
 
 | Current evidence | Interpretation and limits |
 | --- | --- |
-| `EquivalenceResult.status = Proven` or `SmtStatus::Proven` | Candidate proof under the selected options and `assumptions`. The `proven()` helpers check status only. Ordinary native static and closed paths list `ERRORS_ASSUMPTION`. At most successful-results scope until safety is established, even if no user facts were used |
+| `EquivalenceResult.status = Proven` or `SmtStatus::Proven` | Candidate proof under the selected options and `assumptions`. The `proven()` helpers check status only. Classify it with the next subsection. The status never reaches unconditional on its own, even if no user facts were used |
 | `SmtStatus::ProvenConditionally` | `conditionally_proven()` identifies the implication. Read all `conditions` together and retain `assumptions`. The public adapter maps it to `EquivalenceStatus::Unknown`, copies conditions and clears assumptions. Preserve the SMT result if those dependencies matter |
 | Either `NotEquivalent` | Inspect the checked `counterexample` or a statically established schema discrepancy (arity or known names can differ without a database). Check witness validity, types, premises and observable difference. Conditions can coexist with a witness |
 | Either `Unknown` | Check `timed_out` first (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. No dedicated unsupported variant. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
@@ -151,6 +153,56 @@ dependencies separately. Treat `same_tie_breaking`, `exact_arithmetic`,
 routine behavior and masked template stability as hypotheses whenever
 relied upon. A skipped check or unsupported translation is a gap, never
 a premise the caller implicitly accepted.
+
+### Classifying a legacy `Proven`
+
+Evidence mode and scope are two separate labels. Record both.
+
+1. **Mode** comes from the inputs the run actually received (the four modes
+   above), never from the assumption list. A schema that supplies only names
+   and types is *Names and types* even when the result is scoped. Any
+   `(declared ...)` text means declared facts were consumed. The mode is then
+   *Authorized assumptions* only if each fact was authorized for this
+   operation. Otherwise the declaration is an unauthorized premise.
+2. **Scope** comes from the `assumptions` list of the backend that produced
+   the result, read as a set of exact recognized texts:
+   * Only `ERRORS_ASSUMPTION` (`runtime errors (division by zero, overflow,
+     failed casts) are not modeled`), plus on the closed path its method
+     note `queries that read no data are evaluated exactly by the bounded
+     evaluator`, gives the **successful-results scope**: *Scoped*, never
+     unconditional. The note names the scope. Listing it never discharges it.
+   * Every other recognized text below is an external hypothesis. Its
+     presence makes the result **Conditional** until it is discharged.
+   * A text that is not recognized **fails closed**: treat it as an
+     undischarged premise, so the result is Conditional at best, and refuse
+     production use. Do not match on prefixes alone. This can cost coverage
+     (some tie-analysis key bases are structural), never soundness.
+3. **Discharge** means the premise is proved from admitted evidence for every
+   input in scope. Alternatively the claim is restricted to the inputs where
+   it holds and that restriction is stated, which makes it Scoped on that
+   domain. A passing sample, a solver run, a `same_tie_breaking` flag or an
+   analyst's assurance does not discharge anything.
+
+| Recorded text (constant) | Hypothesis | Typical discharge |
+| --- | --- | --- |
+| `FLOAT64 values are never NaN` (`NAN_ASSUMPTION`) | No compared or ordered value is NaN, although BigQuery allows it. The predicate solver orders FLOAT64 totally. | Prove the values cannot be FLOAT64, or restrict the domain to non-NaN. |
+| `rows that tie on an ordering are broken the same way in both queries ...` (`SAME_TIE_BREAKING_ASSUMPTION`, then the site), and key bases in tie analysis | Tie order is shared, or a key decides the order. | A proved unique key under the ordering's own equality, or a total order. The option is not a discharge. |
+| `CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries ...` | One shared clock. | A context that guarantees a single evaluation time, or a bound value. |
+| `user-defined functions are deterministic` (`ROUTINE_ASSUMPTION`) | Routines are pure. | Inline or pin the routine definition and prove it. |
+| `+, - and * are exact ...`, operand, order and fixed-point texts (`exact.rs`) | No rounding, no overflow, undeclared operands exact. Opt-in through `SmtOptions` only. | Declared exact types plus a proof of no overflow in every intermediate. Never by the option. |
+| `(declared ...)` fact texts, `declared keys and NOT NULL columns hold in the data ...`, `... has exactly its declared columns (declared)`, `join columns ... have the same ... type (declared)` | Declared facts hold in the data. | Admission by an authorizing policy (see the modes). |
+| `columns joined with USING have the same type on both sides` (`USING_ASSUMPTION`), `a qualified name x.c reads the table aliased x ...` (`QUALIFIED_ASSUMPTION`) | Name and type resolution the schema did not settle. | Supply the missing column lists and types. |
+| `a masked Dataform expression compiles to the same SQL on both sides` | Template stability. | Compiled SQL for both sides. |
+| Backend texts such as `SQLSOLVER_ASSUMPTIONS` and `Z3_ASSUMPTION_*` | Encoding choices, see below. | Per backend. |
+
+**No error note does not mean total evaluation.** Every native proof appends
+`ERRORS_ASSUMPTION`, so on the native paths its absence marks a result that is
+not a plain native proof. The public adapter clears `assumptions` on a
+conditional proof, so that result carries no note and no scope. A Z3 result
+lists its own overflow text (only when it encoded `INT64` arithmetic) and
+never `ERRORS_ASSUMPTION`. A hand-built or translated result may list
+nothing. Read each of these as an unrecorded error surface. Nothing in the evaluation order or error behavior was proved
+total unless the producing backend says what it checked.
 
 ## Evidence and production use
 
@@ -185,6 +237,42 @@ For example, report “Removing the filter admits one more row when b is
 NULL. The results agree if b is always non-NULL, assuming both queries
 succeed.” Show the input mode, evidence, remaining premises and what would
 settle them. Avoid claiming that a difference occurs in the user's data.
+
+### Boundaries that differ by backend
+
+The three engines check different parts of the observation. A proof from one
+says nothing about a boundary only another checks. Read at `e9cc5cc`.
+
+| Boundary | Native prover | Z3 (`z3.rs`) | SQLSolver (`sqlsolver.rs`) |
+| --- | --- | --- | --- |
+| Output names and arity | Both compared only when neither side has a star or pipe. Names (lower-cased) only when every output on both sides is named, so one unnamed output skips the check. Exact case is not certified. | Always compares arity and output names, with two unnamed outputs matching and a named against an unnamed one refused. A difference is a refusal (`Unknown`), not a refutation. | The adapter compares neither and has no `compare_names` or `ignore_row_order` input. Treat an `EQ` as silent on names and order. |
+| Types | Not compared outside closed queries. Declared types guard join keys and exact arithmetic only. | Only schema types `INT64`, `BOOL` and `STRING` are encoded. Other or undeclared columns are opaque (selected and tested for NULL only). Mixed operand types and differing output types are refused. | Schema types map to Calcite types, with `FLOAT64` to `DOUBLE`, `NUMERIC` and `BIGNUMERIC` both to `DECIMAL(38, 9)`, `DATETIME` and `TIMESTAMP` both to `TIMESTAMP`, and `STRING` to `VARCHAR(1024)`. Untyped columns become `INT`. Output types are not compared by the adapter. |
+| Errors | `ERRORS_ASSUMPTION`. Evaluation order and failures are not modeled. | `INT64` `+ - *` and unary `-` overflow is modeled (same overflow rows, same values elsewhere). Division, casts and other functions are refused. Its own text, not `ERRORS_ASSUMPTION`. Where evaluation order is uncertain the arithmetic must be proved unable to overflow. | The same `ERRORS_ASSUMPTION` text, plus `column types come from the schema; columns without a type are treated as INT`. `/` and `SAFE_CAST` are refused. A failing `CAST` is not modeled. |
+| FLOAT64 and float reductions | No gate for `SUM`, `AVG` or variance over FLOAT64. Only the order-dependent and approximate aggregates are blocked. `exact_arithmetic` refuses FLOAT64. By inspection, `SUM(x)` over an ordered subquery and over the table canonicalize alike, though BigQuery fixes no addition order. The pair `unknown-float-sum-order-dependent` (#135) expects `Unknown`. Nothing on `main` asserts the prover does. | FLOAT literals are refused and FLOAT64 columns are opaque. No float arithmetic or reduction is encoded. | `DOUBLE` is passed to the external solver. No NaN, `-0.0`, rounding or reduction-order text is recorded, so a proof over `DOUBLE` is about the solver's model. |
+| Witness | A bounded search replays a database on `kumosql-eval`, and both queries must run. The evaluator has no collation and returns a selected conditional branch without an implicit cast (#136). A witness is therefore about the constructs it models, not a warehouse run. | A `sat` model appears in diagnostics only. It is not replayed, so the result stays `Unknown`. | `NEQ` carries no counterexample and is `Unknown`. |
+
+Containment (`check_containment`) is a separate API with these boundaries.
+
+* It has no timeout option and no `timed_out` or `conditions` field. It
+  ignores output names and, like the native prover, does not compare output
+  types. Its `assumptions` list only what the path recorded.
+* Since #139 the `stronger filter over the same rows` method declines a root
+  `LIMIT`, `OFFSET` or pipe `LIMIT` on either side, a query with a blocking
+  nondeterministic call (per-row volatile, approximate aggregate,
+  `TABLESAMPLE`, `LIMIT` without `ORDER BY`) and a stronger `WHERE` or
+  `HAVING` under a window, including one only in `QUALIFY`. It lists the tie,
+  routine, stable-call and judged-limit assumptions that equality would list.
+  It always lists the NaN note, even when the proof does not use it. At
+  `f847b81` and earlier the limit and volatile guards and the NaN note were
+  absent, as #139 reproduced offline. Treat a `Contained` from that method on
+  an older build as unresolved when a `LIMIT`, `OFFSET` or volatile call
+  appears.
+* NaN is disclosed, not modeled: the predicate solver still orders FLOAT64
+  totally. A volatile call only in the narrow query is refused, which costs
+  proofs. Broader filter containment, overlap and coverage stay open (#109).
+* `Contained` is for the specified direction and semantics only. Two
+  containments in opposite directions give bag equality only as stated under
+  Containment above.
 
 ## Offline examples
 
