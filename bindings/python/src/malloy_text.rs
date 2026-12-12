@@ -12,6 +12,7 @@ fn run(
     (name, text, buffers): Document,
     operation: Operation,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     super::run(
         py,
@@ -24,12 +25,18 @@ fn run(
             operation,
             schema,
         },
+        schema_text,
     )
 }
 
 #[pyfunction]
-fn malloy_text(py: Python<'_>, document: Document, schema: Option<PathBuf>) -> (i32, String) {
-    run(py, document, Operation::Read, schema)
+fn malloy_text(
+    py: Python<'_>,
+    document: Document,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(py, document, Operation::Read, schema, schema_text)
 }
 
 #[pyfunction]
@@ -39,12 +46,20 @@ fn malloy_resolve_text(
     source: String,
     paths: Vec<String>,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
-    run(py, document, Operation::Resolve { source, paths }, schema)
+    run(
+        py,
+        document,
+        Operation::Resolve { source, paths },
+        schema,
+        schema_text,
+    )
 }
 
 #[pyfunction]
-#[pyo3(signature = (document, target, target_sql, equivalence, synthetic, schema))]
+#[pyo3(signature = (document, target, target_sql, equivalence, synthetic, schema, schema_text))]
+#[allow(clippy::too_many_arguments)]
 fn serve_text(
     py: Python<'_>,
     document: Document,
@@ -53,6 +68,7 @@ fn serve_text(
     equivalence: bool,
     synthetic: bool,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -64,6 +80,7 @@ fn serve_text(
             synthetic,
         },
         schema,
+        schema_text,
     )
 }
 

@@ -63,6 +63,14 @@ pub enum Mcp {
 }
 
 impl Local {
+    /// The schema flags, for commands that take a table schema.
+    pub fn common_mut(&mut self) -> Option<&mut Common> {
+        match self {
+            Self::ChangeReport { common, .. } | Self::Mcp(Mcp::Call { common, .. }) => Some(common),
+            Self::Assets { .. } | Self::Mcp(Mcp::Tools { .. }) => None,
+        }
+    }
+
     pub fn request(self) -> (Request, bool) {
         match self {
             Self::Assets { kind, path, output } => {

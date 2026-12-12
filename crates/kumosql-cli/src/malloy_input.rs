@@ -7,10 +7,9 @@ use kumosql_analysis::malloy_serving::{
     check_serving, ServingInput, ServingOptions, MAX_FILES as MAX_SERVING_FILES,
 };
 use kumosql_pipeline::malloy_model::{read_malloy_files, MAX_FILES};
+use kumosql_pipeline::SchemaFile;
 
-use super::{
-    load_schema, resolve_model, CliError, Command, Envelope, ErrorKind, Output, ServeOutput,
-};
+use super::{resolve_model, CliError, Command, Envelope, ErrorKind, Output, ServeOutput};
 
 pub use kumosql_pipeline::malloy_model::MAX_FILE;
 
@@ -112,11 +111,12 @@ impl MalloyText {
         Ok(files)
     }
 
-    pub(super) fn run(&self, operation: &Operation, schema: Option<&Path>, pretty: bool) -> Output {
-        let schema = match load_schema(schema) {
-            Ok(schema) => schema,
-            Err(e) => return Output::error(&e, pretty),
-        };
+    pub(super) fn run(
+        &self,
+        operation: &Operation,
+        schema: Option<&SchemaFile>,
+        pretty: bool,
+    ) -> Output {
         let limit = if matches!(operation, Operation::Serve { .. }) {
             MAX_SERVING_FILES
         } else {
@@ -137,10 +137,9 @@ impl MalloyText {
             Operation::Read => {
                 Output::document(Ok(Envelope::new(Command::Malloy, model())), pretty)
             }
-            Operation::Resolve { source, paths } => Output::document(
-                resolve_model(model(), source, paths, schema.as_ref()),
-                pretty,
-            ),
+            Operation::Resolve { source, paths } => {
+                Output::document(resolve_model(model(), source, paths, schema), pretty)
+            }
             Operation::Serve {
                 target,
                 target_sql,
@@ -159,7 +158,7 @@ impl MalloyText {
                 };
                 let mut input = ServingInput::new(&self.name, files[self.name.as_str()], target);
                 input.load_import = Some(&loader);
-                input.schema = schema.as_ref();
+                input.schema = schema;
                 input.options = ServingOptions {
                     equivalence: *equivalence,
                     synthetic: *synthetic,

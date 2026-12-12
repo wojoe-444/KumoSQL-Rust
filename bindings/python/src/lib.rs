@@ -1,6 +1,6 @@
 //! `kumosql._native`: the Python extension module behind the `kumosql` package.
 //!
-//! Every function builds a [`kumosql_cli::Request`] and runs it with [`kumosql_cli::run`], the
+//! Every function builds a [`kumosql_cli::Request`] and calls [`kumosql_cli::run_with_schema_text`], the
 //! function the `kumosql` binary calls. It returns the exit status and the exact stdout bytes the
 //! binary would print (one compact JSON document); the Python package parses that text with
 //! `json.loads`, so each dict has the same keys, in the same order, with the same values as the
@@ -22,9 +22,12 @@ mod local;
 ///
 /// [`kumosql_cli::run`] already turns a panic inside an analysis into an `internal` error
 /// document; the extra guard covers anything else, so no panic reaches Python.
-fn run(py: Python<'_>, request: Request) -> (i32, String) {
+fn run(py: Python<'_>, request: Request, schema_text: Option<String>) -> (i32, String) {
     let output = py.detach(move || {
-        catch_unwind(AssertUnwindSafe(|| kumosql_cli::run(&request, false))).unwrap_or_else(|_| {
+        catch_unwind(AssertUnwindSafe(|| {
+            kumosql_cli::run_with_schema_text(&request, false, schema_text.as_deref())
+        }))
+        .unwrap_or_else(|_| {
             Output::error(
                 &CliError::internal("the analysis stopped unexpectedly (a bug in kumosql)"),
                 false,
@@ -36,25 +39,32 @@ fn run(py: Python<'_>, request: Request) -> (i32, String) {
 
 /// `kumosql actions`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, schema=None))]
-fn actions(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
+#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+fn actions(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
     run(
         py,
         Request::Actions {
             project_dir,
             schema,
         },
+        schema_text,
     )
 }
 
 /// `kumosql lineage`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (compiled_graph, jobs=None, schema=None))]
+#[pyo3(signature = (compiled_graph, jobs=None, schema=None, schema_text=None))]
 fn compiled_lineage(
     py: Python<'_>,
     compiled_graph: PathBuf,
     jobs: Option<PathBuf>,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -63,25 +73,32 @@ fn compiled_lineage(
             jobs,
             schema,
         },
+        schema_text,
     )
 }
 
 /// `kumosql malloy`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (models_dir, schema=None))]
-fn malloy(py: Python<'_>, models_dir: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
-    run(py, Request::Malloy { models_dir, schema })
+#[pyo3(signature = (models_dir, schema=None, schema_text=None))]
+fn malloy(
+    py: Python<'_>,
+    models_dir: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(py, Request::Malloy { models_dir, schema }, schema_text)
 }
 
 /// `kumosql malloy resolve`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (models_dir, source, paths, schema=None))]
+#[pyo3(signature = (models_dir, source, paths, schema=None, schema_text=None))]
 fn malloy_resolve(
     py: Python<'_>,
     models_dir: PathBuf,
     source: String,
     paths: Vec<String>,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -91,17 +108,19 @@ fn malloy_resolve(
             paths,
             schema,
         },
+        schema_text,
     )
 }
 
 /// `kumosql transforms`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, table=None, schema=None))]
+#[pyo3(signature = (project_dir, table=None, schema=None, schema_text=None))]
 fn transforms(
     py: Python<'_>,
     project_dir: PathBuf,
     table: Option<String>,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -110,12 +129,13 @@ fn transforms(
             table,
             schema,
         },
+        schema_text,
     )
 }
 
 /// `kumosql serve`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, target_sql=None))]
+#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, schema_text=None, target_sql=None))]
 #[allow(clippy::too_many_arguments)]
 fn serve(
     py: Python<'_>,
@@ -125,6 +145,7 @@ fn serve(
     equivalence: bool,
     synthetic: bool,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
     target_sql: Option<String>,
 ) -> (i32, String) {
     if let Some(target_sql) = target_sql {
@@ -143,6 +164,7 @@ fn serve(
                 synthetic,
                 schema,
             },
+            schema_text,
         );
     }
     run(
@@ -155,18 +177,20 @@ fn serve(
             synthetic,
             schema,
         },
+        schema_text,
     )
 }
 
 /// `kumosql containment`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (profiles, a, b, schema=None))]
+#[pyo3(signature = (profiles, a, b, schema=None, schema_text=None))]
 fn containment(
     py: Python<'_>,
     profiles: PathBuf,
     a: String,
     b: String,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -176,39 +200,86 @@ fn containment(
             b,
             schema,
         },
+        schema_text,
     )
+}
+
+/// Profile JSON on stdin, as in `kumosql containment - A B`.
+#[pyfunction]
+#[pyo3(signature = (profiles, a, b, schema=None, schema_text=None))]
+fn containment_json(
+    py: Python<'_>,
+    profiles: String,
+    a: String,
+    b: String,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ContainmentJson {
+            profiles,
+            a,
+            b,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+/// Raw value arrays, as in `kumosql containment --values`.
+#[pyfunction]
+#[pyo3(signature = (json, schema=None, schema_text=None))]
+fn containment_values(
+    py: Python<'_>,
+    json: String,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(py, Request::ContainmentValues { json, schema }, schema_text)
 }
 
 #[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
-    run(py, Request::Format { sql })
+    run(py, Request::Format { sql }, None)
 }
 
 #[pyfunction]
 fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
-    run(py, Request::Rewrite { sql, rules })
+    run(py, Request::Rewrite { sql, rules }, None)
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, schema=None))]
-fn facts(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
+#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+fn facts(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
     run(
         py,
         Request::Facts {
             project_dir,
             schema,
         },
+        schema_text,
     )
 }
 
 #[pyfunction]
-#[pyo3(signature = (contracts, schema=None))]
-fn checks(py: Python<'_>, contracts: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
-    run(py, Request::Checks { contracts, schema })
+#[pyo3(signature = (contracts, schema=None, schema_text=None))]
+fn checks(
+    py: Python<'_>,
+    contracts: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(py, Request::Checks { contracts, schema }, schema_text)
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None))]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None))]
 fn prove(
     py: Python<'_>,
     left: String,
@@ -216,6 +287,7 @@ fn prove(
     same_tie_breaking: bool,
     contracts: Option<PathBuf>,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -226,17 +298,18 @@ fn prove(
             right,
             same_tie_breaking,
         },
+        schema_text,
     )
 }
 
 #[pyfunction]
 fn check(py: Python<'_>, sql: String) -> (i32, String) {
-    run(py, Request::Check { sql })
+    run(py, Request::Check { sql }, None)
 }
 
 #[pyfunction]
 fn lineage(py: Python<'_>, sql: String) -> (i32, String) {
-    run(py, Request::Lineage { sql })
+    run(py, Request::Lineage { sql }, None)
 }
 
 #[pyfunction]
@@ -255,6 +328,7 @@ fn query_containment(
             set,
             same_tie_breaking,
         },
+        None,
     )
 }
 
@@ -263,7 +337,7 @@ fn query_containment(
 #[pyfunction]
 fn json_schema(py: Python<'_>, command: &str) -> (i32, String) {
     match Command::from_name(command) {
-        Some(command) => run(py, Request::Schema { command }),
+        Some(command) => run(py, Request::Schema { command }, None),
         None => {
             let error = CliError::new(ErrorKind::BadArguments, unknown_command_message());
             let output = Output::error(&error, false);
@@ -293,6 +367,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // extension module's copy of the Rust runtime only.
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_cli::VERSION)?;
+    m.add("MAX_SCHEMA_BYTES", kumosql_cli::MAX_SCHEMA_BYTES)?;
     local::register(m)?;
     malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
@@ -302,6 +377,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
+    m.add("MAX_CONTAINMENT_BYTES", kumosql_cli::MAX_CONTAINMENT_BYTES)?;
+    m.add_function(wrap_pyfunction!(containment_json, m)?)?;
+    m.add_function(wrap_pyfunction!(containment_values, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;

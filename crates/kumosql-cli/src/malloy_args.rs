@@ -26,6 +26,11 @@ pub(super) fn bad_args(message: &str) -> CliError {
 }
 
 impl TextArgs {
+    /// Whether the main Malloy document comes from standard input.
+    pub(super) fn uses_stdin(&self) -> bool {
+        self.stdin
+    }
+
     pub(super) fn input(self, has_path: bool) -> Result<Option<MalloyText>, CliError> {
         if self.text.is_none() && !self.stdin {
             if self.name.is_some() || !self.buffer.is_empty() {

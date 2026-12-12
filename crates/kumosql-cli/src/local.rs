@@ -1,9 +1,11 @@
 //! Offline adapters. Keep the index, snapshots and MCP project in memory for one request.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use kumosql_assets::asset_index::{ingest, AssetIndex};
 use kumosql_mcp::{Project, Tool};
+use kumosql_pipeline::SchemaFile;
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -152,7 +154,14 @@ pub fn change_report(
     head: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<ChangeReport>, CliError> {
-    let schema = load_schema(schema)?;
+    change_report_with_schema(base, head, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn change_report_with_schema(
+    base: &Path,
+    head: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ChangeReport>, CliError> {
     let options = ReportOptions {
         base_root: Some(base),
         head_root: Some(head),
@@ -160,8 +169,8 @@ pub fn change_report(
         skip_overlaps: true,
         ..Default::default()
     };
-    let base = load_project(base, schema.as_ref())?;
-    let head = load_project(head, schema.as_ref())?;
+    let base = load_project(base, schema)?;
+    let head = load_project(head, schema)?;
     let mut report = build_change_report(&base, &head, &options);
     // Use diagnostic codes from both pipelines instead of the free-form messages.
     let changes = serde_json::from_value(report["changes"].take())
@@ -261,6 +270,29 @@ pub fn mcp_call(
     arguments: &ToolArguments,
     schema: Option<&Path>,
 ) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, || {
+        Ok(load_schema(schema)?.map(Cow::Owned))
+    })
+}
+
+pub(crate) fn mcp_call_with_schema(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, || {
+        Ok(schema.map(Cow::Borrowed))
+    })
+}
+
+/// Check the tool and its arguments before reading the project or a schema path.
+fn mcp_call_inner<'a>(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: impl FnOnce() -> Result<Option<Cow<'a, SchemaFile>>, CliError>,
+) -> Result<Envelope<McpCall>, CliError> {
     let tool = local_tools().find(|t| t.name == name).ok_or_else(|| {
         CliError::new(
             ErrorKind::BadArguments,
@@ -273,8 +305,8 @@ pub fn mcp_call(
             "invalid tool arguments (see the tool's inputSchema)",
         )
     })?;
-    let schema = load_schema(schema)?;
-    let pipeline = load_project(project_dir, schema.as_ref())?;
+    let schema = schema()?;
+    let pipeline = load_project(project_dir, schema.as_deref())?;
     let project = Project::without_saved_profiles_and_equivalences(pipeline);
     let answer = (tool.run)(&project, &args).map_err(|_| {
         CliError::new(

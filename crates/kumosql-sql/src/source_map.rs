@@ -35,6 +35,10 @@
 //! `t.a.b` is one [`Expr::CompoundIdentifier`]. A select item spans from its expression to its
 //! alias, and an alias has its own span.
 //!
+//! SQLX offsets are relative to the complete input, including skipped Dataform blocks.
+//! An opaque expression stands for its entire interpolation, including any clause keyword
+//! supplied by the masker. No source position refers to the temporary masked text.
+//!
 //! # Binding, and what a bind promises
 //!
 //! The parser records every expression it builds, in source order, with a structural hash of the

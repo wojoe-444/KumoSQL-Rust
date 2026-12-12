@@ -13,6 +13,7 @@ fn scan_tableau(py: Python<'_>, path: PathBuf) -> (i32, String) {
             kind: AssetKind::Tableau,
             path,
         },
+        None,
     )
 }
 
@@ -24,33 +25,40 @@ fn scan_notebook(py: Python<'_>, path: PathBuf) -> (i32, String) {
             kind: AssetKind::Notebook,
             path,
         },
+        None,
     )
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, schema=None))]
+#[pyo3(signature = (base, head, schema=None, schema_text=None))]
 fn change_report(
     py: Python<'_>,
     base: PathBuf,
     head: PathBuf,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
-    run(py, Request::ChangeReport { base, head, schema })
+    run(
+        py,
+        Request::ChangeReport { base, head, schema },
+        schema_text,
+    )
 }
 
 #[pyfunction]
 fn mcp_tools(py: Python<'_>) -> (i32, String) {
-    run(py, Request::McpTools)
+    run(py, Request::McpTools, None)
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tool, arguments, schema=None))]
+#[pyo3(signature = (project_dir, tool, arguments, schema=None, schema_text=None))]
 fn mcp_call(
     py: Python<'_>,
     project_dir: PathBuf,
     tool: String,
     arguments: String,
     schema: Option<PathBuf>,
+    schema_text: Option<String>,
 ) -> (i32, String) {
     run(
         py,
@@ -60,6 +68,7 @@ fn mcp_call(
             arguments: ToolArguments::Json(arguments),
             schema,
         },
+        schema_text,
     )
 }
 

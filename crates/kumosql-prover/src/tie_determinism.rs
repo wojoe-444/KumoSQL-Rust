@@ -10,7 +10,9 @@
 //!
 //! A site is deterministic when the rows cannot tie: its `PARTITION BY` and `ORDER BY` columns
 //! cover a unique key of its input (a declared table key, the `GROUP BY` keys of a CTE or
-//! subquery, the columns of a `DISTINCT`). Every such judgement lists the key it rests on in
+//! subquery, the columns of a `DISTINCT`, or the partition that survives
+//! `QUALIFY ROW_NUMBER() OVER (...) = 1`). A global aggregate has an empty key. Every such
+//! judgement lists the key it rests on in
 //! [`TieReport::judged_assuming`]. Everything else is reported as a [`TieFinding`] with a fix.
 //!
 //! # Functional dependencies
@@ -41,6 +43,7 @@ use std::collections::{HashMap, HashSet};
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
+use kumosql_sql::sqlx::{parse_sqlx_config, SqlxSectionKind};
 use serde::Serialize;
 
 use crate::fd::{self, FdSet, FunctionalDependency, NamedRule, SourceFacts};
@@ -116,6 +119,36 @@ impl TieFacts {
     }
 }
 
+/// A literal SQLX output key. This is a premise, never an inferred base-table constraint.
+pub(crate) struct SqlxKey {
+    columns: Vec<String>,
+    origin: &'static str,
+}
+
+pub(crate) fn sqlx_keys(sections: &[(SqlxSectionKind, String)]) -> Vec<SqlxKey> {
+    let mut configs = sections
+        .iter()
+        .filter(|(kind, _)| *kind == SqlxSectionKind::Config);
+    let (Some((_, text)), None) = (configs.next(), configs.next()) else {
+        return Vec::new();
+    };
+    let Ok(config) = parse_sqlx_config(text) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    let mut add = |columns: Vec<String>, origin| {
+        if !columns.is_empty() && columns.iter().all(|c| !c.trim().is_empty()) {
+            keys.push(SqlxKey { columns, origin });
+        }
+    };
+    add(config.assertions.unique_key, "assertions.uniqueKey");
+    for columns in config.assertions.unique_keys {
+        add(columns, "assertions.uniqueKeys");
+    }
+    add(config.unique_key, "uniqueKey (unchecked merge key)");
+    keys
+}
+
 /// Analyse a query (SQLX interpolations are masked first).
 pub fn check_tie_determinism(
     sql: &str,
@@ -128,7 +161,7 @@ pub fn check_tie_determinism(
 pub fn check_tie_determinism_with(sql: &str, facts: &TieFacts) -> TieReport {
     let parsed = crate::sqlx::Input::new(sql).and_then(|input| {
         let q = kumosql_sql::parse_query(&input.sql).map_err(|e| format!("parse error: {e}"))?;
-        let mut report = check_query_ties_with(&q, facts);
+        let mut report = check_query_ties_with_keys(&q, facts, &input.output_keys());
         if input.dynamic {
             report.unsupported = Some(crate::sqlx::DYNAMIC.into());
         }
@@ -147,6 +180,14 @@ pub fn check_query_ties(q: &Query, unique_keys: &HashMap<String, Vec<Vec<String>
 
 /// [`check_query_ties`] with declared functional dependencies and `NOT NULL` columns.
 pub fn check_query_ties_with(q: &Query, facts: &TieFacts) -> TieReport {
+    check_query_ties_with_keys(q, facts, &[])
+}
+
+pub(crate) fn check_query_ties_with_keys(
+    q: &Query,
+    facts: &TieFacts,
+    keys: &[SqlxKey],
+) -> TieReport {
     // Resolve a single table across all kinds of evidence, including tables without keys.
     let mut schema = crate::schema::ProverSchema::new();
     for (name, keys) in &facts.unique_keys {
@@ -181,7 +222,7 @@ pub fn check_query_ties_with(q: &Query, facts: &TieFacts) -> TieReport {
         ctes: Vec::new(),
         last_out: None,
     };
-    a.query(q, "query");
+    a.query(q, "query", keys);
     a.report.judged_assuming = crate::util::dedup(a.report.judged_assuming);
     a.report
 }
@@ -191,6 +232,46 @@ pub fn check_query_ties_with(q: &Query, facts: &TieFacts) -> TieReport {
 struct Key {
     elements: HashSet<String>,
     basis: String,
+}
+
+impl SqlxKey {
+    pub(crate) fn premise(&self) -> String {
+        format!(
+            "SQLX {} assumes output ({}) is unique, including NULLs",
+            self.origin,
+            self.columns.join(", ")
+        )
+    }
+
+    fn window_key(&self, s: &Select, sources: &[Source]) -> Option<Key> {
+        if s.select_as.is_some() {
+            return None;
+        }
+        let aliases: Vec<_> = sources.iter().map(|src| src.alias.clone()).collect();
+        let star = passthrough_star(s, sources);
+        let mut elements = HashSet::new();
+        for name in &self.columns {
+            let column = if let Some(expr) = output_expr(s, name) {
+                fd::column_element(expr, &aliases)?
+            } else {
+                let (prefix, options) = star.as_ref()?;
+                if !passes_column(options, name)
+                    || s.projection.iter().any(|i| {
+                        i.output_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                {
+                    return None;
+                }
+                format!("{prefix}{}", name.to_lowercase())
+            };
+            elements.insert(column);
+        }
+        Some(Key {
+            elements,
+            basis: self.premise(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -233,7 +314,7 @@ impl Analyzer {
     }
 
     /// Analyse a query; returns its output keys (as output column names).
-    fn query(&mut self, q: &Query, location: &str) -> Vec<Key> {
+    fn query(&mut self, q: &Query, location: &str, output_keys: &[SqlxKey]) -> Vec<Key> {
         if !q.pipes.is_empty() {
             self.report.unsupported = Some("pipe syntax".into());
             return Vec::new();
@@ -242,7 +323,7 @@ impl Analyzer {
             self.ctes.push(Vec::new());
             for cte in &with.ctes {
                 let name = cte.name.value.to_lowercase();
-                let keys = self.query(&cte.query, &format!("WITH {}", cte.name.value));
+                let keys = self.query(&cte.query, &format!("WITH {}", cte.name.value), &[]);
                 let out = self.last_out.take().unwrap_or_default();
                 self.ctes
                     .last_mut()
@@ -253,7 +334,12 @@ impl Analyzer {
         } else {
             false
         };
-        let (keys, scope) = self.set_expr(&q.body, location);
+        let (keys, scope) = match &q.body {
+            SetExpr::Select(s) if q.limit.is_none() && !s.distinct && s.qualify.is_none() => {
+                self.select(s, location, output_keys)
+            }
+            _ => self.set_expr(&q.body, location),
+        };
         let out = self.last_out.take().unwrap_or_default();
         if let Some(limit) = &q.limit {
             let _ = limit;
@@ -336,8 +422,8 @@ impl Analyzer {
 
     fn set_expr(&mut self, b: &SetExpr, location: &str) -> (Vec<Key>, Vec<Source>) {
         match b {
-            SetExpr::Select(s) => self.select(s, location),
-            SetExpr::Query(q) => (self.query(q, location), Vec::new()),
+            SetExpr::Select(s) => self.select(s, location, &[]),
+            SetExpr::Query(q) => (self.query(q, location, &[]), Vec::new()),
             SetExpr::SetOperation {
                 op,
                 quantifier,
@@ -425,7 +511,7 @@ impl Analyzer {
                     format!("subquery {a}")
                 };
                 let _ = location;
-                let keys = self.query(subquery, &label);
+                let keys = self.query(subquery, &label, &[]);
                 let rules = self.last_out.take().unwrap_or_default().rules;
                 let facts = derived_facts(&a, label.clone(), &keys, &rules);
                 out.push(Source {
@@ -454,7 +540,7 @@ impl Analyzer {
                 // A direct expansion without positions observes only the bag.
                 // Still inspect the subquery for LIMIT, windows and nested ties.
                 if let (None, Expr::ArraySubquery(q)) = (with_offset, array.unnested()) {
-                    self.query(q, "subquery");
+                    self.query(q, "subquery", &[]);
                 } else {
                     self.subqueries(array);
                 }
@@ -483,7 +569,12 @@ impl Analyzer {
         }
     }
 
-    fn select(&mut self, s: &Select, location: &str) -> (Vec<Key>, Vec<Source>) {
+    fn select(
+        &mut self,
+        s: &Select,
+        location: &str,
+        output_keys: &[SqlxKey],
+    ) -> (Vec<Key>, Vec<Source>) {
         let mut sources = Vec::new();
         for t in &s.from {
             self.factor(&t.relation, &mut sources, location);
@@ -541,21 +632,11 @@ impl Analyzer {
                 basis: "a SELECT without FROM returns one row".into(),
             }];
         }
-        let group: Option<Vec<String>> = match &s.group_by {
-            Some(GroupBy::Items(items)) => items
-                .iter()
-                .map(|i| match i {
-                    GroupByItem::Expr(e) => fd::grouping_expr(e, s).map(|e| element(e, &sources)),
-                    _ => None,
-                })
-                .collect(),
-            Some(GroupBy::All) => None,
-            None => None,
-        };
+        let group = grouping_elements(s, &sources);
         let aggregated = s.group_by.is_some()
             || s.projection.iter().any(|i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)));
         // rows windows see: grouped rows when the select aggregates
-        let window_keys: Vec<Key> = if aggregated {
+        let mut window_keys: Vec<Key> = if aggregated {
             match &group {
                 Some(g) => vec![Key {
                     elements: g.iter().cloned().collect(),
@@ -563,13 +644,16 @@ impl Analyzer {
                 }],
                 None if s.group_by.is_none() => vec![Key {
                     elements: HashSet::new(),
-                    basis: "a global aggregate returns one row".into(),
+                    basis: "a global aggregate returns at most one row".into(),
                 }],
                 None => Vec::new(),
             }
         } else {
             input.clone()
         };
+        // Unlike a schema key, an output claim only constrains the rows of this
+        // final SELECT. It cannot justify choices inside a CTE or subquery.
+        window_keys.extend(output_keys.iter().filter_map(|k| k.window_key(s, &sources)));
         let one_row_per_group = match &group {
             Some(g) => {
                 let set: HashSet<String> = g.iter().cloned().collect();
@@ -657,7 +741,8 @@ impl Analyzer {
             .map(|i| i.output_name().map(|n| n.to_lowercase()))
             .collect();
         let mut out_keys = Vec::new();
-        if s.distinct && names.iter().all(Option::is_some) {
+        let unambiguous = |name: &str| names.iter().flatten().filter(|n| *n == name).count() == 1;
+        if s.distinct && names.iter().all(|n| n.as_deref().is_some_and(unambiguous)) {
             out_keys.push(Key {
                 elements: names.iter().flatten().cloned().collect(),
                 basis: "SELECT DISTINCT rows are unique".into(),
@@ -674,24 +759,21 @@ impl Analyzer {
             })
             .collect();
         // `SELECT *` over one source passes its columns through under their names
-        let star_source: Option<String> = match sources.as_slice() {
-            [only]
-                if s.projection.iter().any(|i| match i {
-                    SelectItem::Wildcard(o) => o.except.is_empty() && o.replace.is_empty(),
-                    _ => false,
-                }) =>
-            {
-                Some(format!("{}.", only.alias))
-            }
-            _ => None,
-        };
+        let star_source = passthrough_star(s, &sources);
         let map_key = |k: &Key| -> Option<Key> {
             let mut elements = HashSet::new();
             for e in &k.elements {
                 if let Some((_, name)) = projected.iter().find(|(x, _)| x == e) {
+                    if !unambiguous(name) {
+                        return None;
+                    }
                     elements.insert(name.clone());
                 } else {
-                    let name = star_source.as_deref().and_then(|p| e.strip_prefix(p))?;
+                    let (prefix, options) = star_source.as_ref()?;
+                    let name = e.strip_prefix(prefix)?;
+                    if !passes_column(options, name) || names.iter().flatten().any(|n| n == name) {
+                        return None;
+                    }
                     elements.insert(name.to_string());
                 }
             }
@@ -700,16 +782,16 @@ impl Analyzer {
                 basis: k.basis.clone(),
             })
         };
-        if aggregated {
-            for k in &window_keys {
-                if let Some(m) = map_key(k) {
-                    out_keys.push(m);
-                }
-            }
-        } else {
-            for k in &input {
-                if let Some(m) = map_key(k) {
-                    out_keys.push(m);
+        out_keys.extend(window_keys.iter().filter_map(map_key));
+        // QUALIFY runs after *all* windows in this select. It can supply a key to a
+        // consumer, never to itself or to a sibling window.
+        if let Some(qualify) = &s.qualify {
+            for conjunct in crate::util::split_conjuncts(qualify) {
+                if let Some(key) = row_number_key(&conjunct, s, &sources)
+                    .as_ref()
+                    .and_then(map_key)
+                {
+                    out_keys.push(key);
                 }
             }
         }
@@ -780,7 +862,13 @@ impl Analyzer {
                     .iter()
                     .map(|p| element(p, sources))
                     .collect();
-                covered.extend(spec.order_by.iter().map(|o| element(&o.expr, sources)));
+                // A collation can make distinct values peers.
+                covered.extend(
+                    spec.order_by
+                        .iter()
+                        .filter(|o| o.collate.is_none())
+                        .map(|o| element(&o.expr, sources)),
+                );
                 let closure = fds.closure(covered.iter().cloned());
                 // Tied rows are interchangeable when every column the query reads is determined by
                 // the PARTITION BY / ORDER BY columns. A query that reads nothing beyond those
@@ -930,7 +1018,7 @@ impl Analyzer {
             _ => {}
         });
         for (q, array) in queries {
-            let keys = self.query(&q, "subquery");
+            let keys = self.query(&q, "subquery", &[]);
             if array {
                 self.report.sites_checked += 1;
                 if q.order_by.is_empty() {
@@ -968,6 +1056,136 @@ impl Analyzer {
             self.report.findings.push(f);
         }
     }
+}
+
+/// Resolve one unambiguous output name. A star could introduce another column
+/// with that name, so do not guess which one an alias reference denotes.
+fn output_expr<'a>(s: &'a Select, name: &str) -> Option<&'a Expr> {
+    if s.projection.iter().any(SelectItem::is_star) {
+        return None;
+    }
+    let mut matches = s.projection.iter().filter(|i| {
+        i.output_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    match (matches.next()?, matches.next()) {
+        (SelectItem::Expr { expr, .. }, None) => Some(expr),
+        _ => None,
+    }
+}
+
+fn grouping_elements(s: &Select, sources: &[Source]) -> Option<Vec<String>> {
+    match s.group_by.as_ref()? {
+        GroupBy::Items(items) => items
+            .iter()
+            .map(|item| {
+                let GroupByItem::Expr(e) = item else {
+                    return None;
+                };
+                // A bare grouping alias denotes the projected expression. An ordinal
+                // already indexes the projection and must not be resolved twice.
+                let expr = match e.unnested() {
+                    Expr::Identifier(id) if fd::shadows_input(e, s) => output_expr(s, &id.value)?,
+                    _ => fd::grouping_expr(e, s)?,
+                };
+                Some(element(expr, sources))
+            })
+            .collect(),
+        GroupBy::All => {
+            // Only infer the simple column case. In particular, an unexpanded
+            // star might add a grouping column we cannot see.
+            let mut group = Vec::new();
+            for item in &s.projection {
+                let SelectItem::Expr { expr, .. } = item else {
+                    return None;
+                };
+                if crate::util::contains_aggregate(expr)
+                    || crate::util::contains_window(expr)
+                    || crate::util::is_constant(expr)
+                {
+                    continue;
+                }
+                crate::util::column_parts(expr.unnested())?;
+                group.push(element(expr, sources));
+            }
+            Some(group)
+        }
+    }
+}
+
+fn row_number_key(predicate: &Expr, s: &Select, sources: &[Source]) -> Option<Key> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = predicate.unnested()
+    else {
+        return None;
+    };
+    let is_one = |e: &Expr| matches!(e.unnested(), Expr::Literal(Literal::Int(n)) if n == "1");
+    let target = if is_one(right) {
+        left
+    } else if is_one(left) {
+        right
+    } else {
+        return None;
+    };
+    let (call, alias) = match target.unnested() {
+        Expr::Identifier(id) => (output_expr(s, &id.value)?.unnested(), true),
+        expr => (expr, false),
+    };
+    let Expr::Function(f) = call else { return None };
+    if f.upper_name() != "ROW_NUMBER" || !f.args.is_empty() {
+        return None;
+    }
+    let WindowType::Spec(spec) = f.over.as_ref()? else {
+        return None;
+    };
+    if spec.base.is_some() {
+        return None;
+    }
+    let mut elements = HashSet::new();
+    for expr in &spec.partition_by {
+        // A QUALIFY path shadowed by a projection alias may not denote the
+        // underlying input column. A window defined in SELECT uses input names.
+        if !alias && fd::shadows_input(expr, s) {
+            return None;
+        }
+        crate::util::column_parts(expr.unnested())?;
+        elements.insert(element(expr, sources));
+    }
+    Some(Key {
+        elements,
+        basis: "QUALIFY ROW_NUMBER() = 1 leaves at most one row per partition".into(),
+    })
+}
+
+fn passthrough_star<'a>(
+    s: &'a Select,
+    sources: &[Source],
+) -> Option<(String, &'a WildcardOptions)> {
+    let [source] = sources else { return None };
+    let mut stars = s.projection.iter().filter(|item| item.is_star());
+    let options = match (stars.next()?, stars.next()) {
+        (SelectItem::Wildcard(options), None) => options,
+        (SelectItem::QualifiedWildcard { qualifier, options }, None) if matches!(qualifier.unnested(), Expr::Identifier(id) if id.value.eq_ignore_ascii_case(&source.alias)) => {
+            options
+        }
+        _ => return None,
+    };
+    Some((format!("{}.", source.alias), options))
+}
+
+fn passes_column(options: &WildcardOptions, name: &str) -> bool {
+    !options
+        .except
+        .iter()
+        .any(|id| id.value.eq_ignore_ascii_case(name))
+        && options.replace.iter().all(|r| {
+            r.alias
+                .as_ref()
+                .is_some_and(|id| !id.value.eq_ignore_ascii_case(name))
+        })
 }
 
 fn position_sensitive(base: &str, spec: &WindowSpec) -> bool {
@@ -1219,6 +1437,160 @@ mod tests {
         );
         assert!(r.deterministic(), "{r:?}");
         assert!(r.judged_assuming.iter().any(|j| j.contains("GROUP BY")));
+    }
+
+    #[test]
+    fn derived_window_keys_are_reported_without_coordinating_ties() {
+        use crate::equivalence::{prove_equivalent, ProveOptions};
+        for (sql, basis) in [
+            ("WITH g AS (SELECT region AS r, day AS d, COUNT(*) AS n FROM t GROUP BY region, day)
+              SELECT LAG(n) OVER(PARTITION BY r ORDER BY d) AS prev FROM g", "GROUP BY"),
+            ("SELECT FIRST_VALUE(d) OVER(PARTITION BY r ORDER BY d) AS first_d FROM
+              (SELECT DISTINCT region AS r, day AS d FROM t) AS g", "DISTINCT"),
+            ("SELECT ROW_NUMBER() OVER() AS rn FROM
+              (SELECT COUNT(*) AS n FROM t HAVING COUNT(*) > 0) AS counts", "global aggregate"),
+            ("WITH g AS (SELECT k, d, COUNT(*) AS n FROM t GROUP BY 1, 2),
+              latest AS (SELECT k AS id, n FROM g QUALIFY ROW_NUMBER() OVER(PARTITION BY k ORDER BY d DESC) = 1)
+              SELECT LAG(n) OVER(ORDER BY id) AS prev FROM latest", "QUALIFY"),
+            ("SELECT ROW_NUMBER() OVER() AS pos FROM
+              (SELECT k FROM (SELECT DISTINCT k FROM t) q QUALIFY ROW_NUMBER() OVER(ORDER BY k) = 1) x", "QUALIFY"),
+        ] {
+            let report = check_tie_determinism(sql, &HashMap::new());
+            assert!(report.deterministic(), "{sql}: {report:?}");
+            let r = prove_equivalent(sql, sql, &ProveOptions::default());
+            assert!(r.proven(), "{sql}: {r:?}");
+            assert!(r.assumptions.iter().any(|a| a.contains(basis)), "{sql}: {r:?}");
+            assert!(!r.assumptions.iter().any(|a| a.starts_with(crate::smt::SAME_TIE_BREAKING_ASSUMPTION)));
+        }
+    }
+
+    #[test]
+    fn tie_analysis_follows_group_aliases_ordinals_and_qualified_stars() {
+        // The separate normalizer may require a schema to disambiguate aliases.
+        for sql in [
+            "WITH g AS (SELECT region AS r, day AS d, COUNT(*) AS n FROM t GROUP BY r, d)
+             SELECT LAG(n) OVER(PARTITION BY r ORDER BY d) AS prev FROM g",
+            "SELECT LEAD(n) OVER(ORDER BY k) AS next_n FROM
+             (SELECT t.id AS k, COUNT(*) AS n FROM t GROUP BY ALL) AS g",
+            "WITH g AS (SELECT DISTINCT k, d FROM t),
+             latest AS (SELECT k, d, ROW_NUMBER() OVER(PARTITION BY k ORDER BY d) AS rn FROM g
+               QUALIFY d > 0 AND 1 = (rn))
+             SELECT ROW_NUMBER() OVER(ORDER BY k) AS pos FROM (SELECT latest.* EXCEPT(rn) FROM latest) q",
+        ] {
+            let report = check_tie_determinism(sql, &HashMap::new());
+            assert!(report.deterministic(), "{sql}: {report:?}");
+            assert!(!report.judged_assuming.is_empty());
+        }
+    }
+
+    #[test]
+    fn qualify_only_supplies_a_key_to_later_windows() {
+        use crate::equivalence::{prove_equivalent, ProveOptions};
+        let sql = "WITH latest AS (SELECT k, payload FROM t
+          QUALIFY ROW_NUMBER() OVER(PARTITION BY k ORDER BY ts) = 1)
+          SELECT LAG(payload) OVER(ORDER BY k) AS prev FROM latest";
+        let r = check_tie_determinism(sql, &HashMap::new());
+        assert_eq!(r.findings.len(), 1, "{r:?}");
+        assert_eq!(r.findings[0].function, "ROW_NUMBER");
+        assert!(r.judged_assuming.iter().any(|a| a.contains("QUALIFY")));
+        assert!(!prove_equivalent(sql, sql, &ProveOptions::default()).proven());
+        let opts = ProveOptions {
+            same_tie_breaking: true,
+            ..ProveOptions::default()
+        };
+        let result = prove_equivalent(sql, sql, &opts);
+        assert!(result.proven(), "{result:?}");
+        let coordinated: Vec<_> = result
+            .assumptions
+            .iter()
+            .filter(|a| a.starts_with(crate::smt::SAME_TIE_BREAKING_ASSUMPTION))
+            .collect();
+        assert_eq!(coordinated.len(), 1, "{result:?}");
+        assert!(coordinated[0].contains("ROW_NUMBER"));
+        assert!(result.assumptions.iter().any(|a| a.contains("QUALIFY")));
+    }
+
+    #[test]
+    fn partial_or_destroyed_keys_never_decide_a_window() {
+        for body in [
+            "SELECT k, d FROM t GROUP BY k, d",
+            "SELECT DISTINCT k, d FROM t",
+            "SELECT k, COUNT(*) OVER() AS n FROM t",
+            "SELECT k, d FROM t QUALIFY RANK() OVER(PARTITION BY k ORDER BY d) = 1",
+            "SELECT k, d FROM t QUALIFY ROW_NUMBER() OVER(PARTITION BY k ORDER BY d) = 1 OR d = 0",
+            "SELECT k, d FROM t QUALIFY ROW_NUMBER() OVER(PARTITION BY k ORDER BY d) <= 2",
+            "SELECT k, d FROM t QUALIFY ROW_NUMBER() OVER(PARTITION BY k, x ORDER BY d) = 1",
+            "SELECT k, d FROM t QUALIFY ROW_NUMBER() OVER(PARTITION BY x ORDER BY d) = 1",
+            "SELECT k, d FROM t QUALIFY ROW_NUMBER() OVER(PARTITION BY k ORDER BY d) = 1 UNION ALL SELECT k, d FROM u",
+            "SELECT q.* REPLACE(0 AS k) FROM (SELECT DISTINCT k FROM t) AS q",
+            "SELECT k, COUNT(*) AS n FROM t GROUP BY ROLLUP(k)",
+        ] {
+            let sql = format!("SELECT ROW_NUMBER() OVER(ORDER BY k) AS pos FROM ({body}) x");
+            let r = check_tie_determinism(&sql, &HashMap::new());
+            assert!(r.findings.iter().any(|f| f.location == "query" && f.kind == TieKind::Window), "{sql}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn sqlx_key_is_an_explicit_output_premise() {
+        use crate::equivalence::{prove_equivalent, prove_statements, ProveOptions};
+        for (config, origin) in [
+            (
+                r#"type: "incremental", uniqueKey: ["tenant", "id"]"#,
+                "unchecked merge key",
+            ),
+            (
+                r#"type: "table", assertions: { uniqueKey: ["tenant", "id"] }"#,
+                "assertions.uniqueKey",
+            ),
+        ] {
+            let sql = format!("config {{ {config} }}\nSELECT tenant, item AS id, LAG(v) OVER(PARTITION BY tenant ORDER BY item) AS prev FROM ${{ref(\"items\")}} WHERE x > 1 AND y = 2");
+            let reordered = sql.replace("x > 1 AND y = 2", "y = 2 AND x > 1");
+            let report = check_tie_determinism(&sql, &HashMap::new());
+            assert!(report.deterministic(), "{report:?}");
+            for prove in [prove_equivalent, prove_statements] {
+                let result = prove(&sql, &reordered, &ProveOptions::default());
+                assert!(result.proven(), "{result:?}");
+                assert!(
+                    result.assumptions.iter().any(|a| a.contains(origin)
+                        && a.contains("(tenant, id)")
+                        && a.contains("NULL")),
+                    "{result:?}"
+                );
+                assert!(!result
+                    .assumptions
+                    .iter()
+                    .any(|a| a.starts_with(crate::smt::SAME_TIE_BREAKING_ASSUMPTION)));
+            }
+        }
+    }
+
+    #[test]
+    fn sqlx_keys_do_not_leak_to_inputs_or_survive_row_removal() {
+        use crate::equivalence::{prove_equivalent, ProveOptions};
+        let config = "config { assertions: { uniqueKey: [\"id\"] } }\n";
+        for body in [
+            "SELECT DISTINCT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t",
+            "SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t QUALIFY rn = 1",
+            "SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t ORDER BY id LIMIT 1",
+            "SELECT x AS id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t",
+            "SELECT ROW_NUMBER() OVER(ORDER BY id) AS id FROM t",
+            "WITH q AS (SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t) SELECT id FROM q WHERE rn = 1",
+            "SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t UNION ALL SELECT id, 0 AS rn FROM u",
+        ] {
+            let sql = format!("{config}{body}");
+            let r = check_tie_determinism(&sql, &HashMap::new());
+            assert!(r.findings.iter().any(|f| f.kind == TieKind::Window), "{sql}: {r:?}");
+            assert!(!prove_equivalent(&sql, &sql, &ProveOptions::default()).proven(), "{sql}");
+        }
+        let sql = format!("{config}SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t");
+        for other in [
+            sql.replace("[\"id\"]", "vars.key"),
+            sql.replace("[\"id\"]", "[\"id\", \"tenant\"]"),
+        ] {
+            assert!(!prove_equivalent(&other, &other, &ProveOptions::default()).proven());
+            assert!(!prove_equivalent(&sql, &other, &ProveOptions::default()).proven());
+        }
     }
 
     #[test]

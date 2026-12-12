@@ -66,14 +66,25 @@ pub fn compiled_lineage(
     jobs: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
-    let schema = load_schema(schema).map_err(|error| {
-        if error.kind == ErrorKind::BadSchemaFile {
-            CliError::new(error.kind, "--schema could not be read as a table schema")
-        } else {
-            error
-        }
-    })?;
-    let mut pipeline = read_graph(compiled_graph, schema.as_ref())?;
+    let schema = load_schema(schema).map_err(redact_schema_error)?;
+    compiled_lineage_with_schema(compiled_graph, jobs, schema.as_ref())
+}
+
+/// Schema errors here never name the file or echo its content.
+pub(crate) fn redact_schema_error(error: CliError) -> CliError {
+    if error.kind == ErrorKind::BadSchemaFile {
+        CliError::new(error.kind, "--schema could not be read as a table schema")
+    } else {
+        error
+    }
+}
+
+pub(crate) fn compiled_lineage_with_schema(
+    compiled_graph: &Path,
+    jobs: Option<&Path>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
+    let mut pipeline = read_graph(compiled_graph, schema)?;
     if let Some(path) = jobs {
         if !path.is_dir() {
             require_file(path, "--jobs input")?;

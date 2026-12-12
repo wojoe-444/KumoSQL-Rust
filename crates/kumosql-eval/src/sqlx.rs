@@ -14,13 +14,13 @@ use crate::error::{unsup, EvalFailure};
 pub(crate) fn parse_statement(text: &str, what: &str) -> Result<Statement, EvalFailure> {
     let text = text.trim_start_matches('\u{feff}');
     if !looks_like_sqlx(text) {
-        return kumosql_sql::parse_statement(text)
+        return kumosql_sql::parser::parse_statement_strict(text)
             .map_err(|e| unsup(format!("the {what} does not parse here: {e}")));
     }
     // A block-looking line can also be part of a GoogleSQL string or comment.
     if !text.contains("${") {
         if let Ok(statement @ (Statement::Query(_) | Statement::CreateTableFunction(_))) =
-            kumosql_sql::parse_statement(text)
+            kumosql_sql::parser::parse_statement_strict(text)
         {
             return Ok(statement);
         }

@@ -74,6 +74,14 @@ fn comparison_findings_do_not_print_masked_or_embedded_code() {
 }
 
 #[test]
+fn interpolation_without_a_config_block_uses_source_locations() {
+    let report = check_sql("SELECT 1\nWHERE ${private_flag} > 10 IS TRUE");
+    let message = &report.misreads[0];
+    assert!(message.contains("line 2, column 7 "), "{message}");
+    assert!(!message.contains("__sqlx") && !message.contains("private_flag"));
+}
+
+#[test]
 fn malformed_templates_and_multiple_statements_stay_unchecked() {
     for (sqlx, location) in [
         ("-- model\nconfig { type: 'table'", "line 2, column 8"),
@@ -91,8 +99,10 @@ fn malformed_templates_and_multiple_statements_stay_unchecked() {
 
 #[test]
 fn plain_sql_literals_and_comments_are_unchanged() {
-    assert_eq!(
-        check_sql("SELECT '${unfinished' AS text /*\nconfig {\n*/"),
-        ParseCheck::default()
-    );
+    for sql in [
+        "SELECT '${unfinished' AS text /*\nconfig {\n*/",
+        "SELECT '${literal}' AS text, `col_${name}` FROM t -- ${ignored}",
+    ] {
+        assert_eq!(check_sql(sql), ParseCheck::default());
+    }
 }

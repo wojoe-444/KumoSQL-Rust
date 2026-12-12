@@ -10,6 +10,7 @@ use kumosql_checks::{
 use kumosql_contracts::{ApplyReport, Contract, ContractSet, ProverBridge, MAX_MANIFEST_BYTES};
 use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
+use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
     prove_equivalent, Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema,
     TableSchema,
@@ -30,8 +31,14 @@ pub struct FactsOutput {
 
 /// Extract what Dataform assertions would establish if they passed. No assertion is run.
 pub fn facts(project_dir: &Path, schema: Option<&Path>) -> Result<Envelope<FactsOutput>, CliError> {
-    let schema = load_schema(schema)?;
-    let pipeline = load_project(project_dir, schema.as_ref())?;
+    facts_with_schema(project_dir, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn facts_with_schema(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<FactsOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
     let report = mine_pipeline(&pipeline);
     let mut set = ContractSet::named("assertion");
     for mined in &report.mined {
@@ -194,11 +201,22 @@ pub fn prove_with_contracts(
     contracts: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    let schema = load_schema(schema)?;
+    prove_with_contracts_and_schema(left, right, same_tie_breaking, contracts, schema.as_ref())
+}
+
+pub(crate) fn prove_with_contracts_and_schema(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
     let mut tables = ProverSchema::new();
-    if let Some(catalog) = load_schema(schema)? {
-        for (name, fields) in catalog.tables {
+    if let Some(catalog) = schema {
+        for (name, fields) in &catalog.tables {
             // Preserve unknown types. A repeated field is not its element type.
             let types = fields.iter().filter_map(|f| {
                 let t = f.field_type.as_ref()?;
@@ -210,7 +228,7 @@ pub fn prove_with_contracts(
                 Some((&f.name, t))
             });
             tables.add_table(
-                &name,
+                name,
                 TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
             );
         }
