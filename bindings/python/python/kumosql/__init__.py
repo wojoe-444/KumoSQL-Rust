@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Union
 
 from . import _native
@@ -34,9 +34,12 @@ __all__ = [
     "prove",
     "query_containment",
     "read_malloy",
+    "read_malloy_text",
     "resolve_fields",
+    "resolve_fields_text",
     "rewrite",
     "serve",
+    "serve_text",
     "transforms",
 ]
 
@@ -117,6 +120,65 @@ def resolve_fields(
     return _document(_native.malloy_resolve(dir, source, list(paths), schema))
 
 
+def _buffers(
+    name: str, text: str, buffers: Mapping[str, str] | None
+) -> tuple[str, str, list[tuple[str, str]]]:
+    return name, text, list(buffers.items()) if buffers is not None else []
+
+
+def read_malloy_text(
+    text: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Read sources from the main Malloy text and any additional named buffers.
+
+    Give relative .malloy names using / separators. Imports only see these documents.
+    """
+    return _document(_native.malloy_text(_buffers(name, text, buffers), schema))
+
+
+def resolve_fields_text(
+    text: str,
+    source: str,
+    paths: Sequence[str],
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Resolve fields in the same in-memory documents as read_malloy_text."""
+    if isinstance(paths, str):
+        raise TypeError("paths must be a list of strings, not a single string")
+    return _document(
+        _native.malloy_resolve_text(_buffers(name, text, buffers), source, list(paths), schema)
+    )
+
+
+def serve_text(
+    text: str,
+    target: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    target_sql: str | None = None,
+    equivalence: bool = False,
+    synthetic: bool = False,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Check runs in text, following only imports from the supplied buffers.
+
+    target may be a logical name for target_sql. Proof and synthetic checks are opt-in.
+    """
+    return _document(
+        _native.serve_text(
+            _buffers(name, text, buffers), target, target_sql, bool(equivalence), bool(synthetic), schema
+        )
+    )
+
+
 def transforms(
     dir: StrPath,
     table: str | None = None,
@@ -139,16 +201,18 @@ def serve(
     equivalence: bool = False,
     synthetic: bool = False,
     schema: StrPath | None = None,
+    *,
+    target_sql: str | None = None,
 ) -> dict[str, Any]:
     """Whether the ``run:`` statements of the Malloy file ``run_file`` can serve the table
     ``target`` (``kumosql serve``).
 
-    With ``project``, the target is a model of that Dataform project folder. With ``schema``,
+    Give either a Dataform ``project`` or direct ``target_sql``, or omit both. With ``schema``,
     column types come from it. ``equivalence`` attempts a static proof and ``synthetic`` compares
     results on seeded synthetic data; both run locally. Returns a ``kumosql/serve/v1`` document.
     """
     return _document(
-        _native.serve(run_file, target, project, bool(equivalence), bool(synthetic), schema)
+        _native.serve(run_file, target, project, bool(equivalence), bool(synthetic), schema, target_sql)
     )
 
 

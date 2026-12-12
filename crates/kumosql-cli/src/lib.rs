@@ -29,7 +29,11 @@ pub use proofs::{
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::malloy_serving::{check_serving_path, ServingOptions, ServingReport};
+pub mod malloy_input;
+
+use kumosql_analysis::malloy_serving::{
+    check_serving_path_with_sql, ServingOptions, ServingReport,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -469,14 +473,22 @@ pub fn malloy_resolve(
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
     let schema = load_schema(schema)?;
     require_dir(models_dir, "models folder")?;
+    resolve_model(read_malloy_dir(models_dir), source, paths, schema.as_ref())
+}
+
+fn resolve_model(
+    model: MalloyModel,
+    source: &str,
+    paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
     if paths.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "give at least one field path to resolve",
         ));
     }
-    let model = read_malloy_dir(models_dir);
-    let report = resolve_fields(&model, source, paths, schema.as_ref());
+    let report = resolve_fields(&model, source, paths, schema);
     Ok(Envelope::new(
         Command::MalloyResolve,
         MalloyResolveReport {
@@ -523,6 +535,26 @@ pub fn serve(
     synthetic: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
+    serve_file(
+        run_file,
+        target,
+        project,
+        equivalence,
+        synthetic,
+        schema,
+        None,
+    )
+}
+
+fn serve_file(
+    run_file: &Path,
+    target: &str,
+    project: Option<&Path>,
+    equivalence: bool,
+    synthetic: bool,
+    schema: Option<&Path>,
+    target_sql: Option<&str>,
+) -> Result<Envelope<ServeOutput>, CliError> {
     let schema = load_schema(schema)?;
     require_file(run_file, "run file")?;
     if !run_file
@@ -537,12 +569,7 @@ pub fn serve(
             ),
         ));
     }
-    if target.trim().is_empty() {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "--target names no table",
-        ));
-    }
+    malloy_input::validate_target(target, target_sql)?;
     let pipeline = match project {
         Some(dir) => Some(load_project(dir, schema.as_ref())?),
         None => None,
@@ -552,12 +579,13 @@ pub fn serve(
         synthetic,
         ..ServingOptions::default()
     };
-    let report = check_serving_path(
+    let report = check_serving_path_with_sql(
         run_file,
         target,
         pipeline.as_ref(),
         schema.as_ref(),
         options,
+        target_sql,
     )
     .map_err(|_| {
         CliError::new(
@@ -630,6 +658,21 @@ pub fn json_schema(command: Command) -> &'static str {
 /// One invocation, independent of how its arguments were parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Analyze explicitly supplied Malloy buffers, without a filesystem import loader.
+    MalloyText {
+        input: malloy_input::MalloyText,
+        operation: malloy_input::Operation,
+        schema: Option<PathBuf>,
+    },
+    /// Serve a file against an explicit query without a Dataform project.
+    ServeSql {
+        run_file: PathBuf,
+        target: String,
+        target_sql: String,
+        equivalence: bool,
+        synthetic: bool,
+        schema: Option<PathBuf>,
+    },
     Actions {
         project_dir: PathBuf,
         schema: Option<PathBuf>,
@@ -774,6 +817,30 @@ pub fn run(request: &Request, pretty: bool) -> Output {
 
 fn run_inner(request: &Request, pretty: bool) -> Output {
     match request {
+        Request::MalloyText {
+            input,
+            operation,
+            schema,
+        } => input.run(operation, schema.as_deref(), pretty),
+        Request::ServeSql {
+            run_file,
+            target,
+            target_sql,
+            equivalence,
+            synthetic,
+            schema,
+        } => Output::document(
+            serve_file(
+                run_file,
+                target,
+                None,
+                *equivalence,
+                *synthetic,
+                schema.as_deref(),
+                Some(target_sql),
+            ),
+            pretty,
+        ),
         Request::Actions {
             project_dir,
             schema,
