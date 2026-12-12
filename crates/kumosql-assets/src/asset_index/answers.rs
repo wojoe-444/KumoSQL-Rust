@@ -154,6 +154,8 @@ pub struct Asker<'a> {
     pub mode: String,
     pub salt: String,
     pub now: DateTime<Utc>,
+    /// Reject stale job history instead of returning an answer with a coverage warning.
+    pub strict_freshness: bool,
 }
 
 impl<'a> Asker<'a> {
@@ -168,7 +170,16 @@ impl<'a> Asker<'a> {
             .to_string(),
             salt: index.salt().to_string(),
             now: now.unwrap_or_else(Utc::now),
+            strict_freshness: false,
         }
+    }
+
+    /// Reject answers whose newest relevant job is more than two days old.
+    /// Missing history is still reported separately as unknown coverage.
+    #[must_use]
+    pub fn with_strict_freshness(mut self) -> Self {
+        self.strict_freshness = true;
+        self
     }
 
     // ------------------------------------------------------------------------------------- shared
@@ -296,7 +307,7 @@ impl<'a> Asker<'a> {
         since: Option<DateTime<Utc>>,
         what: &str,
         outside_only: bool,
-    ) {
+    ) -> Result<(), ToolError> {
         let mut covered: BTreeSet<String> = history.projects.keys().cloned().collect();
         covered.extend(history.covers.iter().cloned());
         if history.sources == 0 && covered.is_empty() {
@@ -304,7 +315,7 @@ impl<'a> Asker<'a> {
                 format!("observed {what}"),
                 "no job history in the index, so only code is listed; pass an INFORMATION_SCHEMA.JOBS export to asset_index::ingest::ingest_jobs",
             );
-            return;
+            return Ok(());
         }
         for (project, reason) in &history.unavailable {
             if outside_only && project == table_project {
@@ -388,13 +399,16 @@ impl<'a> Asker<'a> {
             .collect();
         if let Some(newest) = lasts.iter().max() {
             if self.now - *newest > Duration::days(2) {
-                answer.unknown(
-                    format!("{what} after {}", first10(&iso(newest))),
-                    format!(
-                        "the newest job in the index is from {}; later {what} are not seen (export a newer job history and ingest it)",
-                        iso(newest)
-                    ),
+                let message = format!(
+                    "stale job history: the newest job in the index is from {}; later {what} are not seen (export a newer job history and ingest it)",
+                    iso(newest)
                 );
+                if self.strict_freshness {
+                    return Err(ToolError::new(message));
+                }
+                // Bounded rendering may trim later coverage gaps.
+                answer.summary.insert_str(0, "Stale job history. ");
+                answer.unknown(format!("{what} after {}", first10(&iso(newest))), message);
             }
         }
         if history.no_tables > 0 {
@@ -406,6 +420,7 @@ impl<'a> Asker<'a> {
                 ),
             );
         }
+        Ok(())
     }
 
     fn source_gaps(&self, answer: &mut Answer, keys: &[String]) {
@@ -508,7 +523,7 @@ impl<'a> Asker<'a> {
             None,
             "writes",
             false,
-        );
+        )?;
         if definitions.is_empty() && code.is_empty() {
             answer.unknown(
                 "code that builds it",
@@ -938,7 +953,7 @@ impl<'a> Asker<'a> {
             start,
             "reads",
             outside_project,
-        );
+        )?;
         if !untimed.is_empty() {
             answer.unknown(
                 "jobs without a time",
@@ -990,7 +1005,7 @@ impl<'a> Asker<'a> {
             .iter()
             .any(|(d, _, _)| d.kind == "view")
         {
-            return Ok(self.view_freshness(&key, &keys));
+            return self.view_freshness(&key, &keys);
         }
         let loads = self.loads(&keys);
         let good: Vec<&(Option<String>, &super::store::JobRow)> = loads
@@ -1020,7 +1035,7 @@ impl<'a> Asker<'a> {
                 None,
                 "loads",
                 false,
-            );
+            )?;
             answer.unknown(
                 "freshness",
                 "only observed loads are counted: a table loaded by streaming inserts, a transfer service or a project whose job history is not ingested shows no load here",
@@ -1152,7 +1167,7 @@ impl<'a> Asker<'a> {
             None,
             "loads",
             false,
-        );
+        )?;
         answer.unknown(
             "other ways in",
             "streaming inserts, transfer services and loads run in projects whose job history is not ingested do not appear",
@@ -1165,7 +1180,7 @@ impl<'a> Asker<'a> {
         Ok(answer)
     }
 
-    fn view_freshness(&self, key: &str, keys: &[String]) -> Answer {
+    fn view_freshness(&self, key: &str, keys: &[String]) -> Result<Answer, ToolError> {
         let data = &self.index.data;
         let writers: BTreeSet<&String> = data
             .edges
@@ -1251,9 +1266,9 @@ impl<'a> Asker<'a> {
             None,
             "loads",
             false,
-        );
+        )?;
         answer.next("freshness(table=...) on an input for its schedule.");
-        answer
+        Ok(answer)
     }
 
     // -------------------------------------------------------------------------------------- owner

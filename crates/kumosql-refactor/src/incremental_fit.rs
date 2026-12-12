@@ -1,6 +1,8 @@
 //! Which full-refresh tables could become incremental, by which pattern, and what blocks the rest
 //! (`incremental-report --advise`).
 //!
+//! Start with [`advise_query`] for SQL text, [`advise_queries`] for named queries, or
+//! [`advise_sqlx`] and [`advise_sqlx_models`] for SQLX text. These run entirely in memory.
 //! [`advise_project`] reads every `type: "table"` action under `definitions/` and asks, for each
 //! table it reads (its *parent*), how an incremental run could recompute only what changed in
 //! that parent:
@@ -2932,6 +2934,47 @@ pub fn advise_pipeline(
             )
         })
         .collect()
+}
+
+/// Analyse a query or SQL script with default options. A single unnamed query is called `query`.
+/// Use [`advise_script`] to supply a schema or change the options.
+///
+/// ```
+/// use kumosql_refactor::incremental_fit::advise_query;
+/// let fit = advise_query("SELECT id, updated_at FROM events");
+/// assert_eq!(fit[0].edges[0].watermark.as_deref(), Some("updated_at"));
+/// ```
+pub fn advise_query(sql: &str) -> Vec<FitAdvice> {
+    advise_script(sql, None, &AdviseOptions::default())
+}
+
+/// Analyse named SQL queries as full-refresh tables with default options.
+pub fn advise_queries(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+) -> Vec<FitAdvice> {
+    advise_sql(models, None, &AdviseOptions::default())
+}
+
+/// Analyse one SQLX action. The name defaults to `query` unless set in its config.
+pub fn advise_sqlx(sqlx: &str) -> kumosql_pipeline::Result<Vec<FitAdvice>> {
+    advise_sqlx_models([("query", sqlx)])
+}
+
+/// Analyse inline `(name, sqlx)` actions together. Views and incremental models
+/// supply parent metadata. Only full-refresh tables receive advice.
+pub fn advise_sqlx_models(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+) -> kumosql_pipeline::Result<Vec<FitAdvice>> {
+    advise_sqlx_with_options(models, &AdviseOptions::default())
+}
+
+/// [`advise_sqlx_models`] with source columns, cost assumptions and a table limit.
+pub fn advise_sqlx_with_options(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    options: &AdviseOptions,
+) -> kumosql_pipeline::Result<Vec<FitAdvice>> {
+    let pipeline = crate::advisor_inputs::sqlx_models(models)?;
+    Ok(advise_pipeline(&pipeline, options))
 }
 
 /// Advice for plain `(name, sql)` models with an optional [`kumosql_pipeline::SourceSchema`].
