@@ -81,7 +81,8 @@ pre_operations { SELECT '}' /* } */ }
     ] {
         let sql = format!("{prefix}SELECT x FROM {relation} WHERE 1 = 1 AND x > 0{suffix}");
         let result = rewrite("remove_trivial_predicates", &sql);
-        assert_eq!(result.changes, 1, "{result:?}");
+        // Fold 1 = 1 to TRUE, then remove the redundant AND operand.
+        assert_eq!(result.changes, 2, "{result:?}");
         assert_eq!(
             result.sql,
             format!("{prefix}SELECT x FROM {relation} WHERE x > 0{suffix}")
