@@ -125,6 +125,74 @@ fn tools_call_answers_with_one_text_content() {
 }
 
 #[test]
+fn inline_profile_table_works_without_a_project_and_matches_local_files() {
+    let f = common::fixture();
+    let settings = kumosql_mcp::Settings {
+        profiles_dir: f.profiles(),
+        ..Default::default()
+    };
+    let s = Server::new(Session::new(settings, Default::default()));
+    let p = common::project(&f, false);
+    for (format, data) in [
+        ("csv", "id,qty\n1,2\n2,\n"),
+        ("tsv", "id\tqty\n1\t2\n2\t\n"),
+        ("json", r#"[{"id":1,"qty":2},{"id":2,"qty":null}]"#),
+        ("jsonl", "{\"id\":1,\"qty\":2}\n{\"id\":2}\n"),
+        ("ndjson", "{\"id\":1,\"qty\":2}\n{\"id\":2}\n"),
+    ] {
+        let args = json!({"table":"items", "format":format, "data":data});
+        let result = s
+            .dispatch(
+                "tools/call",
+                &json!({"name":"profile_table","arguments":args}),
+            )
+            .unwrap();
+        assert_eq!(result["isError"], false, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let file = format!("data/items.{format}");
+        common::write(f.root(), &file, data);
+        let local = common::ask(&p, "profile_table", json!({"table":"items","file":file}));
+        assert_eq!(body["mode"], "profiled");
+        assert_eq!(body["table"], "items");
+        assert_eq!(body["counts"]["rows"], 2);
+        assert_eq!(body["counts"], local["counts"]);
+        assert_eq!(body["columns"], local["columns"]);
+        assert!(body["saved"].is_null() && body["scan"].is_null());
+    }
+    assert_eq!(s.session.counters().builds, 0);
+    assert!(!f.profiles().exists());
+}
+
+#[test]
+fn inline_profile_table_rejects_invalid_requests_without_echoing_data() {
+    let s = Server::new(Session::new(Default::default(), Default::default()));
+    for mut args in [
+        json!({"format":"csv"}),
+        json!({"data":"private-marker"}),
+        json!({"data":" ", "format":"csv"}),
+        json!({"data":"private-marker", "format":"bad"}),
+        json!({"data":"[\"private-marker\"]", "format":"json"}),
+        json!({"data":"{}\n\"private-marker\"", "format":"jsonl"}),
+        json!({"data":"private-marker\n1", "format":"csv", "columns":"missing"}),
+        json!({"data":"id\n1", "format":"csv", "row_filter":"1=1; private-marker"}),
+        json!({"data":format!("private-marker\n{}", "é".repeat(8192)), "format":"csv"}),
+    ] {
+        args["table"] = json!("items");
+        let result = s
+            .dispatch(
+                "tools/call",
+                &json!({"name":"profile_table","arguments":args}),
+            )
+            .unwrap();
+        assert_eq!(result["isError"], true, "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("private-marker"));
+        assert!(!text.contains("no project"));
+    }
+}
+
+#[test]
 fn errors_and_notifications_follow_json_rpc() {
     let f = common::fixture();
     let s = server(&f);

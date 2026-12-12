@@ -337,7 +337,7 @@ pub fn call_assets(
     finish(tool, arguments, log, |args| run(index, principals, args))
 }
 
-fn finish(
+pub(crate) fn finish(
     tool: &Tool,
     arguments: Option<&Value>,
     log: Option<&std::path::Path>,

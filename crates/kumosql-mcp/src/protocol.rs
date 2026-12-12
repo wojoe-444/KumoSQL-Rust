@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::index::{Gate, Session};
 use crate::registry::{self, Tool};
+use crate::tools::profile;
 
 pub const PROTOCOL: &str = "2025-06-18";
 pub const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -32,7 +33,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "find_tables: which table should I use for a need described in words (has_columns=[A, B]: which tables or views carry both keys). ",
     "compare_queries: are two queries the same (proven, a counterexample, or unknown; with the conditions that would make them equal, where they differ, and a query that compares them on real data). ",
     "check_query: is a draft query sound (static BigQuery checks, partition pruning, types, ties, fan-out, parse check, ratios, facts, deployed tables; BigQuery dry run only on request). ",
-    "profile_table: what the values of a table look like (planned only unless told; a dry run with project; a run only with run=true). ",
+    "profile_table: profile inline data with format locally without a project, or plan a BigQuery profile (dry run with project, run only with run=true). ",
     "list_tables: what is in the project, with filters (tables nothing reads, reading two or more models, deepest, by folder or tag). ",
     "clean_query: tidy a query with the verified rewrites and get a small diff (each change proven; nothing is written). ",
     "rewrite_query: apply selected verified rules to a draft. format_query: change SQL layout and preserve SQLX blocks. ",
@@ -235,17 +236,25 @@ impl Server {
             }
         }
         let arguments = params.get("arguments");
-        let accepts_draft = matches!(
-            tool.name,
-            "check_query" | "compare_queries" | "rewrite_query" | "format_query"
-        ) || (tool.name == "clean_query"
-            && params["arguments"].get("table").is_none());
-        let (body, failed) = registry::call_inline(tool, arguments).unwrap_or_else(|| {
+        let (body, failed) = if tool.name == "profile_table"
+            && arguments
+                .and_then(Value::as_object)
+                .is_some_and(profile::is_inline)
+        {
+            registry::finish(tool, arguments, None, profile::inline)
+        } else if let Some(reply) = registry::call_inline(tool, arguments) {
+            reply
+        } else {
+            let accepts_draft = matches!(
+                tool.name,
+                "check_query" | "compare_queries" | "rewrite_query" | "format_query"
+            ) || (tool.name == "clean_query"
+                && params["arguments"].get("table").is_none());
             match self.session.before_tool(accepts_draft) {
                 Gate::Ready(project) => registry::call(tool, &project, arguments),
                 Gate::Answer(body, failed) => (body, failed),
             }
-        });
+        };
         Ok(json!({"content": [{"type": "text", "text": body.dump()}], "isError": failed}))
     }
 }
