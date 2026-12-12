@@ -116,6 +116,19 @@ pub fn check_containment_with(
     semantics: ContainmentSemantics,
     search: &SearchConfig,
 ) -> ContainmentResult {
+    check_containment_with_ties(narrow, broad, schema, semantics, search, false)
+}
+
+/// Like [`check_containment_with`], with the same opt-in tie assumption as
+/// [`crate::ProveOptions::same_tie_breaking`]. Proofs relying on it list the affected sites.
+pub fn check_containment_with_ties(
+    narrow: &str,
+    broad: &str,
+    schema: Option<&ProverSchema>,
+    semantics: ContainmentSemantics,
+    search: &SearchConfig,
+    same_tie_breaking: bool,
+) -> ContainmentResult {
     let (n, b) = match (
         kumosql_sql::parse_query(narrow),
         kumosql_sql::parse_query(broad),
@@ -132,6 +145,7 @@ pub fn check_containment_with(
         counterexamples: false,
         conditional: false,
         search: *search,
+        same_tie_breaking,
         ..SmtOptions::default()
     };
     if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0) {

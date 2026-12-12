@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::answer::{clip, ToolError};
+use crate::answer::{clip, Answer, ToolError};
 use crate::project::Project;
 use crate::reasons::tail;
 
@@ -31,6 +31,91 @@ fn ref_pattern() -> &'static Regex {
 fn self_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\$\{\s*self\(\s*\)\s*\}").expect("regex"))
+}
+
+/// Only the query body is checked or proved. Never evaluate JS, assert a config
+/// key about an input relation, or include pre/post operations in a dry run.
+pub(crate) fn draft_sql(
+    project: &Project,
+    text: &str,
+    self_table: Option<&str>,
+    answer: &mut Answer,
+) -> Result<(String, Vec<String>), ToolError> {
+    use kumosql_sql::sqlx::{defuse_comment_templates, split_sqlx_sections};
+
+    let sections =
+        split_sqlx_sections(text).map_err(|_| ToolError::new("cannot read the SQLX blocks"))?;
+    let mut sql = String::new();
+    for section in sections {
+        if section.is_block() {
+            answer.field("sqlx_scope", "query body only (SQLX blocks excluded)");
+            sql.push('\n');
+        } else {
+            sql.push_str(&section.text);
+        }
+    }
+    if sql.trim().is_empty() {
+        return Err(ToolError::new("supply a SELECT query body"));
+    }
+    let sql = defuse_comment_templates(&sql);
+    if !sql.contains("${") {
+        return Ok((sql, Vec::new()));
+    }
+    if project.draft_only {
+        literal_refs(&sql, self_table)
+    } else {
+        expand_refs(project, &sql, self_table)
+    }
+}
+
+/// Without a project there is no default dataset or alias resolution. Expand
+/// only whole literal calls and quote the result as a single table path.
+fn literal_refs(sql: &str, self_table: Option<&str>) -> Result<(String, Vec<String>), ToolError> {
+    use kumosql_sql::sqlx::{is_table_reference, mask_sqlx};
+
+    let masked = mask_sqlx(sql).map_err(|_| ToolError::new("cannot read SQLX interpolation"))?;
+    let mut notes = Vec::new();
+    let mut expanded = String::new();
+    let mut cursor = 0;
+    for item in masked.restorations {
+        let original = item.original.as_str();
+        if !is_table_reference(original) {
+            continue;
+        }
+        let (label, name) = if let Some(caps) = ref_pattern().captures(original) {
+            let name = match caps.get(2) {
+                Some(second) => format!("{}.{}", &caps[1], second.as_str()),
+                None => caps[1].to_string(),
+            };
+            (format!("ref({name})"), name)
+        } else if let Some(table) = self_table.filter(|_| self_pattern().is_match(original)) {
+            ("self()".to_string(), table.to_string())
+        } else {
+            continue;
+        };
+        if name.len() > 1024
+            || name.split('.').count() > 3
+            || name.split('.').any(|part| {
+                part.is_empty()
+                    || !part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            })
+        {
+            return Err(ToolError::new(
+                "expected a literal table name, dataset.table or project.dataset.table",
+            ));
+        }
+        expanded.push_str(&sql[cursor..item.span.start]);
+        expanded.push_str(&format!("`{name}`"));
+        cursor = item.span.end;
+        let note = format!("{label} = {name}");
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    expanded.push_str(&sql[cursor..]);
+    Ok((expanded, notes))
 }
 
 /// A draft with each Dataform reference read as its table of the project, and one

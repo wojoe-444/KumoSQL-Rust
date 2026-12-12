@@ -2,7 +2,7 @@
 //! document, so the binary, tests and other front ends (language bindings) run exactly the same
 //! code.
 //!
-//! Each command function uses local inputs and returns an [`Envelope`]: an object whose first
+//! Each command function takes inline text or local paths and returns an [`Envelope`]: an object whose first
 //! keys are `schema` (`kumosql/<command>/v1`) and `kumosql_version`, followed by the report's
 //! fields. [`render`] turns any envelope into the bytes the binary prints. An input that cannot be
 //! used (a missing folder, an unreadable schema file) is a [`CliError`], whose
@@ -15,7 +15,7 @@
 //! ```
 //!
 //! Nothing here opens a network connection, writes a file or reads the environment beyond the
-//! paths given. The analyses live in `kumosql-pipeline` and `kumosql-analysis`; this crate only
+//! paths given. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
@@ -24,7 +24,11 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::malloy_serving::{check_serving_path, ServingOptions, ServingReport};
+pub mod malloy_input;
+
+use kumosql_analysis::malloy_serving::{
+    check_serving_path_with_sql, ServingOptions, ServingReport,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -39,6 +43,8 @@ mod containment_input;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
 };
+mod sql;
+pub use sql::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,7 +60,7 @@ pub const EXIT_INPUT: i32 = 2;
 // ================================================================================ commands
 
 /// A document kind: one per subcommand, plus the error document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, clap::ValueEnum)]
 pub enum Command {
     Actions,
     Malloy,
@@ -62,22 +68,34 @@ pub enum Command {
     Transforms,
     Serve,
     Containment,
+    Format,
+    Rewrite,
+    Prove,
+    Check,
+    Lineage,
+    QueryContainment,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 7] = [
+    pub const ALL: [Command; 13] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
         Command::Transforms,
         Command::Serve,
         Command::Containment,
+        Command::Format,
+        Command::Rewrite,
+        Command::Prove,
+        Command::Check,
+        Command::Lineage,
+        Command::QueryContainment,
         Command::Error,
     ];
 
-    /// `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment`, `error`.
+    /// The name accepted by `kumosql schema`.
     pub fn name(self) -> &'static str {
         match self {
             Command::Actions => "actions",
@@ -86,6 +104,12 @@ impl Command {
             Command::Transforms => "transforms",
             Command::Serve => "serve",
             Command::Containment => "containment",
+            Command::Format => "format",
+            Command::Rewrite => "rewrite",
+            Command::Prove => "prove",
+            Command::Check => "check",
+            Command::Lineage => "lineage",
+            Command::QueryContainment => "query-containment",
             Command::Error => "error",
         }
     }
@@ -104,6 +128,12 @@ impl Command {
             Command::Transforms => "kumosql/transforms/v1",
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
+            Command::Format => "kumosql/format/v1",
+            Command::Rewrite => "kumosql/rewrite/v1",
+            Command::Prove => "kumosql/prove/v1",
+            Command::Check => "kumosql/check/v1",
+            Command::Lineage => "kumosql/lineage/v1",
+            Command::QueryContainment => "kumosql/query-containment/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -117,6 +147,14 @@ impl Command {
             Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
+            Command::Format => include_str!("../schemas/v1/format.schema.json"),
+            Command::Rewrite => include_str!("../schemas/v1/rewrite.schema.json"),
+            Command::Prove => include_str!("../schemas/v1/prove.schema.json"),
+            Command::Check => include_str!("../schemas/v1/check.schema.json"),
+            Command::Lineage => include_str!("../schemas/v1/lineage.schema.json"),
+            Command::QueryContainment => {
+                include_str!("../schemas/v1/query-containment.schema.json")
+            }
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -481,13 +519,21 @@ fn malloy_resolve_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
     require_dir(models_dir, "models folder")?;
+    resolve_model(read_malloy_dir(models_dir), source, paths, schema)
+}
+
+fn resolve_model(
+    model: MalloyModel,
+    source: &str,
+    paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MalloyResolveReport>, CliError> {
     if paths.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "give at least one field path to resolve",
         ));
     }
-    let model = read_malloy_dir(models_dir);
     let report = resolve_fields(&model, source, paths, schema);
     Ok(Envelope::new(
         Command::MalloyResolve,
@@ -549,6 +595,7 @@ pub fn serve(
         equivalence,
         synthetic,
         load_schema(schema)?.as_ref(),
+        None,
     )
 }
 
@@ -559,6 +606,7 @@ fn serve_with_schema(
     equivalence: bool,
     synthetic: bool,
     schema: Option<&SchemaFile>,
+    target_sql: Option<&str>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
     require_file(run_file, "run file")?;
     if !run_file
@@ -573,12 +621,7 @@ fn serve_with_schema(
             ),
         ));
     }
-    if target.trim().is_empty() {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "--target names no table",
-        ));
-    }
+    malloy_input::validate_target(target, target_sql)?;
     let pipeline = match project {
         Some(dir) => Some(load_project(dir, schema)?),
         None => None,
@@ -588,16 +631,23 @@ fn serve_with_schema(
         synthetic,
         ..ServingOptions::default()
     };
-    let report =
-        check_serving_path(run_file, target, pipeline.as_ref(), schema, options).map_err(|_| {
-            CliError::new(
-                ErrorKind::BadInput,
-                format!(
-                    "the run file {} could not be read as Malloy text",
-                    display_name(run_file)
-                ),
-            )
-        })?;
+    let report = check_serving_path_with_sql(
+        run_file,
+        target,
+        pipeline.as_ref(),
+        schema,
+        options,
+        target_sql,
+    )
+    .map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "the run file {} could not be read as Malloy text",
+                display_name(run_file)
+            ),
+        )
+    })?;
     Ok(Envelope::new(
         Command::Serve,
         ServeOutput {
@@ -664,6 +714,21 @@ pub fn json_schema(command: Command) -> &'static str {
 /// One invocation, independent of how its arguments were parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Analyze explicitly supplied Malloy buffers, without a filesystem import loader.
+    MalloyText {
+        input: malloy_input::MalloyText,
+        operation: malloy_input::Operation,
+        schema: Option<PathBuf>,
+    },
+    /// Serve a file against an explicit query without a Dataform project.
+    ServeSql {
+        run_file: PathBuf,
+        target: String,
+        target_sql: String,
+        equivalence: bool,
+        synthetic: bool,
+        schema: Option<PathBuf>,
+    },
     Actions {
         project_dir: PathBuf,
         schema: Option<PathBuf>,
@@ -707,8 +772,34 @@ pub enum Request {
         json: String,
         schema: Option<PathBuf>,
     },
+    Format {
+        sql: String,
+    },
+    Rewrite {
+        sql: String,
+        rules: Vec<String>,
+    },
+    Prove {
+        left: String,
+        right: String,
+        same_tie_breaking: bool,
+    },
+    Check {
+        sql: String,
+    },
+    Lineage {
+        sql: String,
+    },
+    QueryContainment {
+        narrow: String,
+        broad: String,
+        set: bool,
+        same_tie_breaking: bool,
+    },
     /// Print a command's JSON Schema.
-    Schema { command: Command },
+    Schema {
+        command: Command,
+    },
 }
 
 /// What to print and how to exit.
@@ -783,7 +874,9 @@ pub fn run_with_schema_text(request: &Request, pretty: bool, text: Option<&str>)
 
 fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
     let path = match request {
-        Request::Actions { schema, .. }
+        Request::MalloyText { schema, .. }
+        | Request::ServeSql { schema, .. }
+        | Request::Actions { schema, .. }
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
         | Request::Transforms { schema, .. }
@@ -800,7 +893,29 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 pretty,
             );
         }
-        Request::Schema { .. } => None,
+        Request::Format { .. }
+        | Request::Rewrite { .. }
+        | Request::Prove { .. }
+        | Request::Check { .. }
+        | Request::Lineage { .. }
+        | Request::QueryContainment { .. }
+            if text.is_some() =>
+        {
+            return Output::error(
+                &CliError::new(
+                    ErrorKind::BadArguments,
+                    "inline query commands take no input schema",
+                ),
+                pretty,
+            );
+        }
+        Request::Format { .. }
+        | Request::Rewrite { .. }
+        | Request::Prove { .. }
+        | Request::Check { .. }
+        | Request::Lineage { .. }
+        | Request::QueryContainment { .. }
+        | Request::Schema { .. } => None,
     };
     let loaded = match load_schema_input(path, text) {
         Ok(schema) => schema,
@@ -808,6 +923,28 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
     };
     let schema = loaded.as_ref();
     match request {
+        Request::MalloyText {
+            input, operation, ..
+        } => input.run(operation, schema, pretty),
+        Request::ServeSql {
+            run_file,
+            target,
+            target_sql,
+            equivalence,
+            synthetic,
+            ..
+        } => Output::document(
+            serve_with_schema(
+                run_file,
+                target,
+                None,
+                *equivalence,
+                *synthetic,
+                schema,
+                Some(target_sql),
+            ),
+            pretty,
+        ),
         Request::Actions { project_dir, .. } => {
             Output::document(actions_with_schema(project_dir, schema), pretty)
         }
@@ -842,6 +979,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *equivalence,
                 *synthetic,
                 schema,
+                None,
             ),
             pretty,
         ),
@@ -854,6 +992,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ContainmentValues { json, .. } => {
             Output::document(containment_values(json, None), pretty)
         }
+        Request::Format { sql } => Output::document(format_sql(sql), pretty),
+        Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
+        Request::Prove {
+            left,
+            right,
+            same_tie_breaking,
+        } => Output::document(prove(left, right, *same_tie_breaking), pretty),
+        Request::Check { sql } => Output::document(check(sql), pretty),
+        Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::QueryContainment {
+            narrow,
+            broad,
+            set,
+            same_tie_breaking,
+        } => Output::document(
+            query_containment(narrow, broad, *set, *same_tie_breaking),
+            pretty,
+        ),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

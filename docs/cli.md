@@ -1,9 +1,15 @@
 # The `kumosql` command
 
-`kumosql` is a small, offline command-line front end over the KumoSQL-Rust libraries. Each command reads local files, runs one analysis, and prints a single JSON document to stdout. The analyses are the library functions in `kumosql-pipeline` and `kumosql-analysis`. The `kumosql-cli` crate only parses arguments, loads inputs, and wraps the reports.
+`kumosql` runs the KumoSQL-Rust libraries offline. Each command takes query text or local paths and prints one JSON document to stdout.
 
 | Command | What it reports |
 | --- | --- |
+| `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
+| `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
+| `kumosql prove LEFT RIGHT` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
+| `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
+| `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
 | `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
@@ -11,6 +17,25 @@
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
+
+## Inline queries
+
+Supply one SQL or SQLX query per argument. A single-query command also reads UTF-8 from stdin when you omit the query. Use `-` for stdin in any one query position. Pass `--` before positional arguments that start with a SQL comment such as `-- note`. Shell history and process listings may expose arguments, so prefer stdin for sensitive text. Reports can contain query text, expressions and identifiers.
+
+```sh
+printf '%s\n' 'select id from items' | kumosql format
+kumosql rewrite 'SELECT id FROM items WHERE 1 = 1 AND id > 2' --rule remove_trivial_predicates
+kumosql check 'SELECT id FROM items WHERE id NOT IN (1, NULL)'
+kumosql lineage 'config { type: "view" } SELECT id FROM ${ref("items")}'
+printf '%s\n' 'SELECT 1 + 2 AS n' | kumosql prove - 'SELECT 3 AS n'
+kumosql query-containment 'SELECT id FROM items WHERE id > 2' 'SELECT id FROM items'
+```
+
+These commands need no files, project, or schema. SQLX checks, lineage, and comparisons use the query body and interpret literal `ref` and `resolve` targets as written. They cannot determine project prefixes, `self()`, or dynamic JavaScript. Comparisons describe query results only. They do not compare configuration or operations blocks. Formatting and rewriting preserve SQLX blocks and references.
+
+`rewrite` uses the canonical rule order unless you specify rules. It returns the original text if verification fails. For lineage, `opaque` describes output columns that cannot be expanded, such as a star over an unknown schema. `unresolved` lists unresolved references.
+
+For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
 ## Install
 
@@ -66,7 +91,7 @@ Analysis reports and errors start with the same two keys:
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0", ...the report's fields... }
 ```
 
-`schema` identifies the document type and its version: `kumosql/actions/v1`, `kumosql/malloy/v1`, `kumosql/malloy-resolve/v1`, `kumosql/transforms/v1`, `kumosql/serve/v1`, `kumosql/containment/v1`, or `kumosql/error/v1`. `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
+`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
@@ -109,6 +134,25 @@ kumosql actions my_dataform_project
 ```json
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.0","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
+
+### Malloy from text or stdin
+
+For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
+
+```sh
+model="source: orders is bigquery.table('demo.ds.orders')"
+kumosql malloy --text "$model"
+kumosql malloy resolve --text "$model" orders amount
+printf '%s\n' 'import "shared/orders.malloy"' 'run: orders -> { aggregate: n is count() }' |
+  kumosql serve --stdin --buffer "shared/orders.malloy=$model" --target order_counts \
+    --target-sql 'SELECT COUNT(*) AS n FROM demo.ds.orders' --equivalence
+```
+
+Use unique relative `.malloy` names with `/` separators. Imports resolve relative to the importing buffer and never read disk. Model reports include all supplied buffers. Serving follows imports from the main document only. Missing imports appear in `unknown`. Without a schema, a table column can remain `unverified`. Without target SQL, a requested proof can remain `unknown`. The same v1 documents and `--schema FILE` option apply in both modes.
+
+Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply up to 500 documents for models or 200 for serving, including the main one. Command-line arguments can appear in shell history or process listings. Prefer stdin for sensitive Malloy text.
+
+`--target-sql` also works with a run file. Give a logical target name with `--target`. The SQL is analyzed locally. `--project` requires file mode and cannot be combined with `--target-sql`.
 
 ### `kumosql malloy <models-dir>`
 

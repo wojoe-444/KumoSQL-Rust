@@ -1,22 +1,27 @@
 //! `kumosql`: parse the arguments, run the command from the `kumosql_cli` library, print its one
 //! JSON document. Nothing else happens here.
 
+mod malloy_args;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
+use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request};
+use malloy_args::{bad_args, TextArgs};
 
-const ABOUT: &str = "Offline, deterministic JSON reports on Dataform projects, Malloy models, \
+const ABOUT: &str =
+    "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
 Malloy serving and saved data profiles";
 
 const LONG_ABOUT: &str =
-    "Offline, deterministic JSON reports on Dataform projects, Malloy models, \
+    "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
 Malloy serving and saved data profiles.
 
-Every command reads local inputs and prints one JSON document to stdout. kumosql has no \
+Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
 no files.";
 
@@ -43,7 +48,7 @@ struct Cli {
     command: Cmd,
 }
 
-/// Flags every analysis command takes.
+/// Flags for commands that read files.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
     /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
@@ -89,7 +94,12 @@ enum Cmd {
     Serve {
         /// The .malloy file holding the run: statements; imports are read relative to it.
         #[arg(value_name = "RUN_FILE")]
-        run_file: PathBuf,
+        run_file: Option<PathBuf>,
+        #[command(flatten)]
+        input: TextArgs,
+        /// SQL defining the named target, without a project.
+        #[arg(long, conflicts_with = "project", allow_hyphen_values = true)]
+        target_sql: Option<String>,
         /// The table the runs should serve: a model of --project, or a table of --schema.
         #[arg(long, value_name = "TABLE")]
         target: String,
@@ -123,10 +133,34 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Format SQL or the query body of a SQLX model.
+    Format(Query),
+    /// Apply verified rewrites in canonical order or specify rules in order.
+    Rewrite {
+        #[command(flatten)]
+        query: Query,
+        /// Rule name. Repeat for a sequence of rules.
+        #[arg(long)]
+        rule: Vec<String>,
+    },
+    /// Prove equivalence of two queries.
+    Prove(Pair),
+    /// Run static BigQuery checks and identify tie-dependent results.
+    Check(Query),
+    /// Trace output columns to input tables and columns.
+    Lineage(Query),
+    /// Is the first query contained in the second, including multiplicities by default?
+    QueryContainment {
+        #[command(flatten)]
+        pair: Pair,
+        /// Ignore duplicate rows.
+        #[arg(long)]
+        set: bool,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
-        command: SchemaName,
+        command: Command,
     },
 }
 
@@ -136,8 +170,10 @@ struct MalloyArgs {
     #[command(subcommand)]
     sub: Option<MalloySub>,
     /// The folder of .malloy files (write ./resolve for a folder named resolve).
-    #[arg(value_name = "MODELS_DIR", required = true)]
+    #[arg(value_name = "MODELS_DIR")]
     models_dir: Option<PathBuf>,
+    #[command(flatten)]
+    input: TextArgs,
     #[command(flatten)]
     common: Common,
 }
@@ -147,54 +183,77 @@ enum MalloySub {
     /// Resolve field paths (ALIAS.ALIAS2.FIELD, RECORD.CHILD) from a source through its joins
     /// and the records of --schema.
     Resolve {
-        /// The folder of .malloy files.
-        #[arg(value_name = "MODELS_DIR")]
-        models_dir: PathBuf,
-        /// The source the paths start from.
-        #[arg(value_name = "SOURCE")]
-        source: String,
-        /// One or more field paths.
-        #[arg(value_name = "PATH", required = true)]
-        paths: Vec<String>,
+        /// The models folder, or the source name with --text/--stdin.
+        #[arg(value_name = "MODELS_DIR_OR_SOURCE")]
+        first: PathBuf,
+        /// SOURCE PATH... or just PATH... with --text/--stdin.
+        #[arg(value_name = "FIELD", required = true)]
+        fields: Vec<String>,
+        #[command(flatten)]
+        input: TextArgs,
         #[command(flatten)]
         common: Common,
     },
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy)]
-enum SchemaName {
-    Actions,
-    Malloy,
-    MalloyResolve,
-    Transforms,
-    Serve,
-    Containment,
-    Error,
+#[derive(Args, Debug)]
+struct Query {
+    /// SQL or SQLX text. Omit or pass - to read UTF-8 from stdin.
+    #[arg(default_value = "-")]
+    sql: String,
+    #[command(flatten)]
+    output: SqlOutput,
 }
 
-impl SchemaName {
-    fn command(self) -> Command {
-        match self {
-            SchemaName::Actions => Command::Actions,
-            SchemaName::Malloy => Command::Malloy,
-            SchemaName::MalloyResolve => Command::MalloyResolve,
-            SchemaName::Transforms => Command::Transforms,
-            SchemaName::Serve => Command::Serve,
-            SchemaName::Containment => Command::Containment,
-            SchemaName::Error => Command::Error,
-        }
+#[derive(Args, Debug)]
+struct Pair {
+    /// First SQL or SQLX query. Use - on either side for stdin.
+    left: String,
+    /// Second SQL or SQLX query.
+    right: String,
+    /// Assume ties are broken the same way in both queries.
+    #[arg(long)]
+    same_tie_breaking: bool,
+    #[command(flatten)]
+    output: SqlOutput,
+}
+
+#[derive(Args, Debug)]
+struct SqlOutput {
+    /// Run offline (the only mode).
+    #[arg(long)]
+    offline: bool,
+    /// Indent the JSON.
+    #[arg(long)]
+    pretty: bool,
+}
+
+fn input(value: String) -> Result<String, CliError> {
+    if value != "-" {
+        return Ok(value);
     }
+    std::io::read_to_string(std::io::stdin().lock())
+        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
+}
+
+fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
+    if left == "-" && right == "-" {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "only one query can use stdin",
+        ));
+    }
+    Ok((input(left)?, input(right)?))
 }
 
 /// Reserve stdin before reading any input, including when Malloy has a subcommand.
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (common, in_use) = match command {
-        Cmd::Actions { common, .. }
-        | Cmd::Transforms { common, .. }
-        | Cmd::Serve { common, .. } => (common, false),
+        Cmd::Actions { common, .. } | Cmd::Transforms { common, .. } => (common, false),
+        Cmd::Serve { common, input, .. } => (common, input.uses_stdin()),
         Cmd::Malloy(args) => match &mut args.sub {
-            Some(MalloySub::Resolve { common, .. }) => (common, false),
-            None => (&mut args.common, false),
+            Some(MalloySub::Resolve { common, input, .. }) => (common, input.uses_stdin()),
+            None => (&mut args.common, args.input.uses_stdin()),
         },
         Cmd::Containment {
             common,
@@ -205,7 +264,13 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             common,
             *values || profiles.as_deref() == Some(std::path::Path::new("-")),
         ),
-        Cmd::Schema { .. } => return Ok(None),
+        Cmd::Format(_)
+        | Cmd::Rewrite { .. }
+        | Cmd::Prove(_)
+        | Cmd::Check(_)
+        | Cmd::Lineage(_)
+        | Cmd::QueryContainment { .. }
+        | Cmd::Schema { .. } => return Ok(None),
     };
     if common.schema.as_deref() != Some(std::path::Path::new("-")) {
         return Ok(None);
@@ -223,8 +288,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
 }
 
 /// The request and `--pretty`.
-fn request(command: Cmd) -> Result<(Request, bool), Output> {
-    let parsed = match command {
+fn request(command: Cmd) -> Result<(Request, bool), CliError> {
+    Ok(match command {
         Cmd::Actions {
             project_dir,
             common,
@@ -237,26 +302,60 @@ fn request(command: Cmd) -> Result<(Request, bool), Output> {
         ),
         Cmd::Malloy(args) => match args.sub {
             Some(MalloySub::Resolve {
-                models_dir,
-                source,
-                paths,
+                first,
+                fields,
+                input,
                 common,
-            }) => (
-                Request::MalloyResolve {
-                    models_dir,
-                    source,
-                    paths,
-                    schema: common.schema,
-                },
-                common.pretty,
-            ),
-            None => (
-                Request::Malloy {
-                    models_dir: args.models_dir.unwrap_or_default(),
-                    schema: args.common.schema,
-                },
-                args.common.pretty,
-            ),
+            }) => {
+                let schema = common.schema;
+                let request = match input.input(false)? {
+                    Some(input) => {
+                        let source = first
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| bad_args("expected a UTF-8 source name"))?;
+                        Request::MalloyText {
+                            input,
+                            operation: Operation::Resolve {
+                                source,
+                                paths: fields,
+                            },
+                            schema,
+                        }
+                    }
+                    None => {
+                        if fields.len() < 2 {
+                            return Err(bad_args("give at least one field path to resolve"));
+                        }
+                        let mut paths = fields;
+                        let source = paths.remove(0);
+                        Request::MalloyResolve {
+                            models_dir: first,
+                            source,
+                            paths,
+                            schema,
+                        }
+                    }
+                };
+                (request, common.pretty)
+            }
+            None => {
+                let schema = args.common.schema;
+                let request = match args.input.input(args.models_dir.is_some())? {
+                    Some(input) => Request::MalloyText {
+                        input,
+                        operation: Operation::Read,
+                        schema,
+                    },
+                    None => Request::Malloy {
+                        models_dir: args
+                            .models_dir
+                            .ok_or_else(|| bad_args("give MODELS_DIR, --text or --stdin"))?,
+                        schema,
+                    },
+                };
+                (request, args.common.pretty)
+            }
         },
         Cmd::Transforms {
             project_dir,
@@ -272,22 +371,56 @@ fn request(command: Cmd) -> Result<(Request, bool), Output> {
         ),
         Cmd::Serve {
             run_file,
+            input,
+            target_sql,
             target,
             project,
             equivalence,
             synthetic,
             common,
-        } => (
-            Request::Serve {
-                run_file,
-                target,
-                project,
-                equivalence,
-                synthetic,
-                schema: common.schema,
-            },
-            common.pretty,
-        ),
+        } => {
+            let schema = common.schema;
+            let request = match input.input(run_file.is_some())? {
+                Some(input) => {
+                    if project.is_some() {
+                        return Err(bad_args("--project requires a run file"));
+                    }
+                    Request::MalloyText {
+                        input,
+                        operation: Operation::Serve {
+                            target,
+                            target_sql,
+                            equivalence,
+                            synthetic,
+                        },
+                        schema,
+                    }
+                }
+                None => {
+                    let run_file =
+                        run_file.ok_or_else(|| bad_args("give RUN_FILE, --text or --stdin"))?;
+                    match target_sql {
+                        Some(target_sql) => Request::ServeSql {
+                            run_file,
+                            target,
+                            target_sql,
+                            equivalence,
+                            synthetic,
+                            schema,
+                        },
+                        None => Request::Serve {
+                            run_file,
+                            target,
+                            project,
+                            equivalence,
+                            synthetic,
+                            schema,
+                        },
+                    }
+                }
+            };
+            (request, common.pretty)
+        }
         Cmd::Containment {
             profiles,
             a,
@@ -297,10 +430,7 @@ fn request(command: Cmd) -> Result<(Request, bool), Output> {
         } => {
             let pretty = common.pretty;
             let schema = common.schema;
-            let stdin = || {
-                kumosql_cli::read_containment_json(std::io::stdin().lock())
-                    .map_err(|error| Output::error(&error, pretty))
-            };
+            let stdin = || kumosql_cli::read_containment_json(std::io::stdin().lock());
             let request = match (values, profiles, a, b) {
                 (true, None, None, None) => Request::ContainmentValues {
                     json: stdin()?,
@@ -324,14 +454,41 @@ fn request(command: Cmd) -> Result<(Request, bool), Output> {
             };
             (request, pretty)
         }
-        Cmd::Schema { command } => (
-            Request::Schema {
-                command: command.command(),
+        Cmd::Format(q) => (Request::Format { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Rewrite { query, rule } => (
+            Request::Rewrite {
+                sql: input(query.sql)?,
+                rules: rule,
             },
-            false,
+            query.output.pretty,
         ),
-    };
-    Ok(parsed)
+        Cmd::Prove(pair) => {
+            let (left, right) = inputs(pair.left, pair.right)?;
+            (
+                Request::Prove {
+                    left,
+                    right,
+                    same_tie_breaking: pair.same_tie_breaking,
+                },
+                pair.output.pretty,
+            )
+        }
+        Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Lineage(q) => (Request::Lineage { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::QueryContainment { pair, set } => {
+            let (narrow, broad) = inputs(pair.left, pair.right)?;
+            (
+                Request::QueryContainment {
+                    narrow,
+                    broad,
+                    set,
+                    same_tie_breaking: pair.same_tie_breaking,
+                },
+                pair.output.pretty,
+            )
+        }
+        Cmd::Schema { command } => (Request::Schema { command }, false),
+    })
 }
 
 fn emit(output: &Output) -> ExitCode {
@@ -363,7 +520,24 @@ fn main() -> ExitCode {
             }
             let pretty = std::env::args_os().any(|a| a == "--pretty");
             let rendered = e.render().to_string();
-            let message = if e.kind() == ClapErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+            // Clap can quote a whole unexpected argument, including a query.
+            let message = if matches!(
+                std::env::args_os()
+                    .nth(1)
+                    .as_deref()
+                    .and_then(|a| a.to_str()),
+                Some("format" | "rewrite" | "prove" | "check" | "lineage" | "query-containment")
+            ) {
+                "invalid query arguments".to_string()
+            } else if std::env::args_os().any(|arg| {
+                matches!(
+                    arg.to_string_lossy().split('=').next(),
+                    Some("--text" | "--target-sql" | "--buffer")
+                )
+            }) {
+                // Argument parser diagnostics can quote the supplied SQL or Malloy.
+                "invalid arguments for inline input".to_string()
+            } else if e.kind() == ClapErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
                 "a command is required".to_string()
             } else {
                 // The first paragraph: the error and its details (missing arguments, possible
@@ -393,6 +567,9 @@ fn main() -> ExitCode {
     };
     match request(cli.command) {
         Ok((request, pretty)) => emit(&run_with_schema_text(&request, pretty, schema.as_deref())),
-        Err(output) => emit(&output),
+        Err(error) => emit(&Output::error(
+            &error,
+            std::env::args_os().any(|a| a == "--pretty"),
+        )),
     }
 }

@@ -8,6 +8,8 @@
 //!
 //! The analysis runs without the GIL. Nothing here opens a network connection or writes a file.
 
+mod malloy_text;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -110,7 +112,7 @@ fn transforms(
 
 /// `kumosql serve`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, schema_text=None))]
+#[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, schema_text=None, target_sql=None))]
 #[allow(clippy::too_many_arguments)]
 fn serve(
     py: Python<'_>,
@@ -121,7 +123,27 @@ fn serve(
     synthetic: bool,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    target_sql: Option<String>,
 ) -> (i32, String) {
+    if let Some(target_sql) = target_sql {
+        if project.is_some() {
+            let error = CliError::new(ErrorKind::BadArguments, "give either project or target_sql");
+            let output = Output::error(&error, false);
+            return (output.exit_code, output.stdout);
+        }
+        return run(
+            py,
+            Request::ServeSql {
+                run_file,
+                target,
+                target_sql,
+                equivalence,
+                synthetic,
+                schema,
+            },
+            schema_text,
+        );
+    }
     run(
         py,
         Request::Serve {
@@ -194,6 +216,59 @@ fn containment_values(
     run(py, Request::ContainmentValues { json, schema }, schema_text)
 }
 
+#[pyfunction]
+fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Format { sql }, None)
+}
+
+#[pyfunction]
+fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
+    run(py, Request::Rewrite { sql, rules }, None)
+}
+
+#[pyfunction]
+fn prove(py: Python<'_>, left: String, right: String, same_tie_breaking: bool) -> (i32, String) {
+    run(
+        py,
+        Request::Prove {
+            left,
+            right,
+            same_tie_breaking,
+        },
+        None,
+    )
+}
+
+#[pyfunction]
+fn check(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Check { sql }, None)
+}
+
+#[pyfunction]
+fn lineage(py: Python<'_>, sql: String) -> (i32, String) {
+    run(py, Request::Lineage { sql }, None)
+}
+
+#[pyfunction]
+fn query_containment(
+    py: Python<'_>,
+    narrow: String,
+    broad: String,
+    set: bool,
+    same_tie_breaking: bool,
+) -> (i32, String) {
+    run(
+        py,
+        Request::QueryContainment {
+            narrow,
+            broad,
+            set,
+            same_tie_breaking,
+        },
+        None,
+    )
+}
+
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a
 /// `bad_arguments` error document.
 #[pyfunction]
@@ -230,6 +305,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_cli::VERSION)?;
     m.add("MAX_SCHEMA_BYTES", kumosql_cli::MAX_SCHEMA_BYTES)?;
+    malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
@@ -239,6 +315,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_CONTAINMENT_BYTES", kumosql_cli::MAX_CONTAINMENT_BYTES)?;
     m.add_function(wrap_pyfunction!(containment_json, m)?)?;
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
+    m.add_function(wrap_pyfunction!(format_sql, m)?)?;
+    m.add_function(wrap_pyfunction!(rewrite, m)?)?;
+    m.add_function(wrap_pyfunction!(prove, m)?)?;
+    m.add_function(wrap_pyfunction!(check, m)?)?;
+    m.add_function(wrap_pyfunction!(lineage, m)?)?;
+    m.add_function(wrap_pyfunction!(query_containment, m)?)?;
     m.add_function(wrap_pyfunction!(json_schema, m)?)?;
     m.add_function(wrap_pyfunction!(command_names, m)?)?;
     Ok(())

@@ -21,6 +21,41 @@ pip install target/wheels/kumosql-*.whl
 
 ## Use
 
+Pass SQL or SQLX strings directly. To read a query from stdin, pass `sys.stdin.read()` in its place. No project or file is required.
+
+```python
+import kumosql
+
+sql = 'config { type: "view" } SELECT id FROM ${ref("items")} WHERE id > 2'
+print(kumosql.format_sql(sql)["sql"])
+print(kumosql.rewrite(sql)["status"])
+print(kumosql.check(sql)["findings"])
+print(kumosql.lineage(sql)["columns"])
+print(kumosql.prove("SELECT 1 + 2 AS n", "SELECT 3 AS n")["status"])
+print(kumosql.query_containment(sql, "SELECT id FROM items")["status"])
+```
+
+The [inline query guide](cli.md#inline-queries) describes SQLX limits and report fields. For `prove` and `query_containment`, read `assumptions` before relying on the verdict. Use `same_tie_breaking=True` only if both queries break ordering ties identically.
+
+For an unsaved Malloy document, pass its text and optionally a mapping of other relative `.malloy` names to their contents.
+
+```python
+import kumosql
+
+buffers = {"shared/orders.malloy": "source: orders is bigquery.table('demo.ds.orders')"}
+text = 'import "shared/orders.malloy"\nrun: orders -> { aggregate: n is count() }'
+model = kumosql.read_malloy_text(text, buffers=buffers)
+fields = kumosql.resolve_fields_text(text, "orders", ["amount"], buffers=buffers)
+report = kumosql.serve_text(
+    text, "order_counts", buffers=buffers, equivalence=True,
+    target_sql="SELECT COUNT(*) AS n FROM demo.ds.orders",
+)
+```
+
+The main document defaults to `name="main.malloy"`. Imports only see the supplied documents, with the same [limits and evidence rules as the CLI](cli.md#malloy-from-text-or-stdin). All three functions accept an optional `schema` file. File-based `serve` also accepts `target_sql` when `project` is omitted.
+
+For local projects and folders, pass their paths.
+
 ```python
 from pathlib import Path
 import kumosql
@@ -34,6 +69,12 @@ for result in paths["results"]:
 
 | Function | Same as |
 | --- | --- |
+| `format_sql(sql)` | `kumosql format SQL` |
+| `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
+| `prove(left, right, *, same_tie_breaking=False)` | `kumosql prove LEFT RIGHT [--same-tie-breaking]` |
+| `check(sql)` | `kumosql check SQL` |
+| `lineage(sql)` | `kumosql lineage SQL` |
+| `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |
 | `load_actions(dir, schema=None)` | `kumosql actions <dir> [--schema FILE]` |
 | `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve <dir> <source> <path>...` |

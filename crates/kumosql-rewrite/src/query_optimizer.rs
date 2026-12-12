@@ -42,6 +42,7 @@ use crate::ast_util::{
     has_aggregate, has_subquery, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::factor_name;
+use crate::sqlx::Input;
 
 /// Columns, types, NOT NULL columns and keys of the tables a query may read (lower-case names).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -1530,35 +1531,35 @@ pub fn rules() -> Vec<(&'static str, OptimizerRule)> {
 
 fn apply_to_fixpoint(
     mut tree: Query,
+    input: &Input<'_>,
     catalog: &Catalog,
     rules: &[(&'static str, OptimizerRule)],
     steps: &mut Vec<String>,
     snapshots: &mut Vec<String>,
     limit: usize,
-) -> Query {
+) {
     for _ in 0..limit {
-        let mut applied = false;
+        let mut next = None;
         for (name, rule) in rules {
             let mut candidate = tree.clone();
             if rule(&mut candidate, catalog) && candidate != tree {
-                tree = candidate;
-                steps.push((*name).to_string());
-                applied = true;
-                break;
-            }
-        }
-        if !applied {
-            match rule_unwrap_root(&tree) {
-                Some(unwrapped) if unwrapped != tree => {
-                    tree = unwrapped;
-                    steps.push("passthrough".to_string());
+                if let Some(text) = input.restore(kumosql_sql::query_to_sql(&candidate)) {
+                    next = Some((candidate, *name, text));
+                    break;
                 }
-                _ => return tree,
             }
         }
-        snapshots.push(kumosql_sql::query_to_sql(&tree));
+        let Some((candidate, name, text)) = next.or_else(|| {
+            let unwrapped = rule_unwrap_root(&tree).filter(|q| *q != tree)?;
+            let text = input.restore(kumosql_sql::query_to_sql(&unwrapped))?;
+            Some((unwrapped, "passthrough", text))
+        }) else {
+            break;
+        };
+        tree = candidate;
+        steps.push(name.to_string());
+        snapshots.push(text);
     }
-    tree
 }
 
 fn key(sql: &str) -> String {
@@ -1569,6 +1570,11 @@ fn key(sql: &str) -> String {
 }
 
 fn parse_single_query(sql: &str) -> Option<Query> {
+    let input = Input::new(sql)?;
+    parse_body(input.masked())
+}
+
+fn parse_body(sql: &str) -> Option<Query> {
     match kumosql_sql::parse_statements(sql).ok()?.as_slice() {
         [Statement::Query(q)] => Some((**q).clone()),
         _ => None,
@@ -1586,12 +1592,17 @@ fn rewrite_candidates_with(
     base_rules: &[(&'static str, OptimizerRule)],
     max_steps: usize,
 ) -> Vec<Candidate> {
-    let Some(tree) = parse_single_query(sql) else {
+    let Some(input) = Input::new(sql) else {
+        return Vec::new();
+    };
+    let Some(tree) = parse_body(input.masked()) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(key(&kumosql_sql::query_to_sql(&tree)));
+    if let Some(original) = input.restore(kumosql_sql::query_to_sql(&tree)) {
+        seen.insert(key(&original));
+    }
     for extra in [true, false] {
         let mut rules = base_rules.to_vec();
         if extra {
@@ -1599,18 +1610,21 @@ fn rewrite_candidates_with(
         }
         let mut steps = Vec::new();
         let mut snapshots = Vec::new();
-        let result = apply_to_fixpoint(
+        apply_to_fixpoint(
             tree.clone(),
+            &input,
             catalog,
             &rules,
             &mut steps,
             &mut snapshots,
             max_steps,
         );
-        let text = kumosql_sql::query_to_sql(&result);
-        if !steps.is_empty() && seen.insert(key(&text)) {
+        let Some(text) = snapshots.last() else {
+            continue;
+        };
+        if seen.insert(key(text)) {
             out.push(Candidate {
-                sql: text,
+                sql: text.clone(),
                 steps,
                 snapshots,
             });
@@ -1621,12 +1635,27 @@ fn rewrite_candidates_with(
 
 /// Whether the prover shows two queries equivalent under the catalog's facts.
 pub fn prove(original: &str, rewritten: &str, catalog: &Catalog) -> bool {
-    let options = ProveOptions::default().with_schema(catalog.prover_schema());
-    prove_equivalent(original, rewritten, &options).proven()
+    prove_reason(original, rewritten, catalog).0
 }
 
 fn prove_reason(original: &str, rewritten: &str, catalog: &Catalog) -> (bool, String) {
     let options = ProveOptions::default().with_schema(catalog.prover_schema());
+    if kumosql_sql::looks_like_sqlx(original) || kumosql_sql::looks_like_sqlx(rewritten) {
+        // The rewrite verifier checks the blocks and uses content-based identities. A
+        // positional mask would equate unrelated refs and treat dynamic SQL as a column.
+        let ok = parse_single_query(original).is_some()
+            && parse_single_query(rewritten).is_some()
+            && crate::verify_rewrite_with(original, rewritten, None, &options).trusted();
+        return (
+            ok,
+            if ok {
+                "proven equivalent"
+            } else {
+                "SQLX equivalence not proven"
+            }
+            .into(),
+        );
+    }
     let r = prove_equivalent(original, rewritten, &options);
     (r.proven(), r.reason)
 }
@@ -1648,7 +1677,10 @@ pub fn size(sql: &str) -> usize {
             self.0 += q.with.as_ref().map_or(0, |w| w.ctes.len());
         }
     }
-    let Ok(statements) = kumosql_sql::parse_statements(sql) else {
+    let Some(input) = Input::new(sql) else {
+        return usize::MAX;
+    };
+    let Ok(statements) = kumosql_sql::parse_statements(input.masked()) else {
         return usize::MAX;
     };
     let mut c = Count(0);
@@ -2000,14 +2032,19 @@ pub fn search_deletions(
     let mut current = sql.to_string();
     let mut steps = Vec::new();
     let mut proofs = 0;
-    'outer: while let Some(tree) = parse_single_query(&current) {
+    'outer: while let Some(input) = Input::new(&current) {
+        let Some(tree) = parse_body(input.masked()) else {
+            break;
+        };
         let violations = grouping_violations(&tree);
         let current_cost = cost.and_then(|c| c(&current));
         for (target, edit) in deletion_edits(&tree) {
             let Some(edited) = apply_deletion(&tree, target, edit) else {
                 continue;
             };
-            let text = kumosql_sql::query_to_sql(&edited);
+            let Some(text) = input.restore(kumosql_sql::query_to_sql(&edited)) else {
+                continue;
+            };
             if key(&text) == key(&current)
                 || parse_single_query(&text).is_none()
                 || grouping_violations(&edited) > violations

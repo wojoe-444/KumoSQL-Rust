@@ -134,6 +134,30 @@ pub(crate) fn skip_js_string(text: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// Skip a regex literal in an expression position. A slash after an operand is division.
+fn regex_end(text: &str, start: usize) -> Option<usize> {
+    let prefix = text[..start].trim_end();
+    if !prefix.ends_with(['(', '[', '{', '=', ':', ',', '?', '!', '&', '|', ';', '>'])
+        && !prefix.ends_with("return")
+    {
+        return None;
+    }
+    let mut class = false;
+    let mut escaped = false;
+    for (offset, byte) in text.as_bytes()[start + 1..].iter().enumerate() {
+        match byte {
+            b'\n' | b'\r' => return None,
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => return Some(start + offset + 2),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The end (exclusive) of the balanced `{...}`, `[...]` or `(...)` opening at `start`.
 pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -154,6 +178,12 @@ pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 i = text[i + 2..].find("*/").map(|e| i + 2 + e + 2)?;
                 continue;
+            }
+            b'/' => {
+                if let Some(end) = regex_end(text, i) {
+                    i = end;
+                    continue;
+                }
             }
             b'{' | b'[' | b'(' => depth += 1,
             b'}' | b']' | b')' => {

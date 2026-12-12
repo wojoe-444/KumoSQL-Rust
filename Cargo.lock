@@ -1149,6 +1149,10 @@ dependencies = [
  "jsonschema",
  "kumosql-analysis",
  "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
  "serde",
  "serde_json",
 ]

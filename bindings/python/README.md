@@ -1,6 +1,6 @@
 # kumosql for Python
 
-Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and saved data profiles, as Python dicts.
+Offline JSON reports on inline SQL and SQLX, Dataform projects, Malloy models, Malloy serving and saved data profiles, as Python dicts.
 
 This package is a thin [PyO3](https://pyo3.rs) wrapper over the [`kumosql` command](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md). Each analysis returns the same report as the matching command, including `schema` (`kumosql/<command>/v1`) and `kumosql_version`. `json_schema(command)` returns the JSON Schema itself, without the report envelope.
 
@@ -32,6 +32,24 @@ pip install target/wheels/kumosql-*.whl
 ```
 
 ## Example
+
+Pass a string directly, or pass `sys.stdin.read()` to analyze piped text.
+
+```python
+import kumosql
+
+sql = 'config { type: "view" } SELECT id FROM ${ref("items")} WHERE id > 2'
+print(kumosql.format_sql(sql)["sql"])
+print(kumosql.rewrite(sql)["sql"])
+print(kumosql.check(sql)["findings"])
+print(kumosql.lineage(sql)["columns"])
+print(kumosql.prove("SELECT 1 + 2 AS n", "SELECT 3 AS n")["status"])
+print(kumosql.query_containment(sql, "SELECT id FROM items")["status"])
+```
+
+Comparisons cover query bodies with literal references as written. Read `assumptions` before relying on the result. Both comparisons accept `same_tie_breaking=True` to assume ties break identically in both queries. This is off by default. For set containment, pass `set=True` to ignore duplicates. The [inline query guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md#inline-queries) describes the SQLX limits.
+
+You can also analyze local projects.
 
 ```python
 from pathlib import Path
@@ -66,7 +84,7 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
-`json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
+`schema` takes the inputs described under [Optional schemas](#optional-schemas). `json_schema` takes any name listed in `kumosql.COMMANDS`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
 
 The [CLI guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md) describes each document's fields, the determinism guarantees and schema versioning. They apply unchanged.
 

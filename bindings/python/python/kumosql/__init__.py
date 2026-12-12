@@ -1,4 +1,4 @@
-"""Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and
+"""Offline JSON reports on SQL, SQLX, Dataform projects, Malloy models, Malloy serving and
 saved data profiles.
 
 Each function runs the same code as the matching ``kumosql`` command and returns its JSON
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Union
 
 from . import _native
@@ -23,14 +23,23 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "check",
     "containment",
     "containment_json",
     "containment_values",
+    "format_sql",
     "json_schema",
+    "lineage",
     "load_actions",
+    "prove",
+    "query_containment",
     "read_malloy",
+    "read_malloy_text",
     "resolve_fields",
+    "resolve_fields_text",
+    "rewrite",
     "serve",
+    "serve_text",
     "transforms",
 ]
 
@@ -128,6 +137,73 @@ def resolve_fields(
     return _document(_native.malloy_resolve(dir, source, list(paths), *_schema_args(schema, schema_text)))
 
 
+def _buffers(
+    name: str, text: str, buffers: Mapping[str, str] | None
+) -> tuple[str, str, list[tuple[str, str]]]:
+    return name, text, list(buffers.items()) if buffers is not None else []
+
+
+def read_malloy_text(
+    text: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Read sources from the main Malloy text and any additional named buffers.
+
+    Give relative .malloy names using / separators. Imports only see these documents.
+    """
+    return _document(
+        _native.malloy_text(_buffers(name, text, buffers), *_schema_args(schema, schema_text))
+    )
+
+
+def resolve_fields_text(
+    text: str,
+    source: str,
+    paths: Sequence[str],
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Resolve fields in the same in-memory documents as read_malloy_text."""
+    if isinstance(paths, str):
+        raise TypeError("paths must be a list of strings, not a single string")
+    return _document(
+        _native.malloy_resolve_text(
+            _buffers(name, text, buffers), source, list(paths), *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def serve_text(
+    text: str,
+    target: str,
+    *,
+    name: str = "main.malloy",
+    buffers: Mapping[str, str] | None = None,
+    target_sql: str | None = None,
+    equivalence: bool = False,
+    synthetic: bool = False,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Check runs in text, following only imports from the supplied buffers.
+
+    target may be a logical name for target_sql. Proof and synthetic checks are opt-in.
+    """
+    return _document(
+        _native.serve_text(
+            _buffers(name, text, buffers), target, target_sql, bool(equivalence), bool(synthetic),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def transforms(
     dir: StrPath,
     table: str | None = None,
@@ -154,18 +230,19 @@ def serve(
     schema: Schema | None = None,
     *,
     schema_text: str | None = None,
+    target_sql: str | None = None,
 ) -> dict[str, Any]:
     """Whether the ``run:`` statements of the Malloy file ``run_file`` can serve the table
     ``target`` (``kumosql serve``).
 
-    With ``project``, the target is a model of that Dataform project folder. With ``schema``,
+    Give either a Dataform ``project`` or direct ``target_sql``, or omit both. With ``schema``,
     column types come from it. ``equivalence`` attempts a static proof and ``synthetic`` compares
     results on seeded synthetic data; both run locally. Returns a ``kumosql/serve/v1`` document.
     """
     return _document(
         _native.serve(
             run_file, target, project, bool(equivalence), bool(synthetic),
-            *_schema_args(schema, schema_text),
+            *_schema_args(schema, schema_text), target_sql,
         )
     )
 
@@ -249,10 +326,46 @@ def containment_values(
     return _document(_native.containment_values(text, *args))
 
 
+def format_sql(sql: str) -> dict[str, Any]:
+    """Format inline SQL or SQLX. The formatted text is in ``sql``."""
+    return _document(_native.format_sql(sql))
+
+
+def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
+    """Apply verified rewrites in order. An empty sequence uses the canonical pipeline."""
+    if isinstance(rules, str):
+        raise TypeError("pass rule names as a sequence of strings")
+    return _document(_native.rewrite(sql, list(rules)))
+
+
+def prove(left: str, right: str, *, same_tie_breaking: bool = False) -> dict[str, Any]:
+    """Prove query equivalence. Opt in only if ties break identically on both sides."""
+    return _document(_native.prove(left, right, same_tie_breaking))
+
+
+def check(sql: str) -> dict[str, Any]:
+    """Run offline static checks and report tie-dependent sites in one query."""
+    return _document(_native.check(sql))
+
+
+def lineage(sql: str) -> dict[str, Any]:
+    """Trace output columns and row conditions of an inline query."""
+    return _document(_native.lineage(sql))
+
+
+def query_containment(
+    narrow: str, broad: str, *, set: bool = False, same_tie_breaking: bool = False
+) -> dict[str, Any]:
+    """Check query containment, including multiplicities unless ``set=True``.
+
+    Opt into ``same_tie_breaking`` only if ties break identically on both sides.
+    """
+    return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
+
+
 def json_schema(command: str) -> dict[str, Any]:
     """The JSON Schema (draft 2020-12) of a command's document (``kumosql schema``).
 
-    ``command`` is one of :data:`COMMANDS`: ``actions``, ``malloy``, ``malloy-resolve``,
-    ``transforms``, ``serve``, ``containment`` or ``error``.
+    ``command`` is one of :data:`COMMANDS`.
     """
     return _document(_native.json_schema(command))

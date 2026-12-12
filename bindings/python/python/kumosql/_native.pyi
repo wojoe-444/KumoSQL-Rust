@@ -6,6 +6,7 @@ import os
 from typing_extensions import TypeAlias
 
 _Path: TypeAlias = str | os.PathLike[str]
+_Document: TypeAlias = tuple[str, str, list[tuple[str, str]]]
 
 VERSION: str
 MAX_CONTAINMENT_BYTES: int
@@ -16,6 +17,25 @@ def actions(
 ) -> tuple[int, str]: ...
 def malloy(
     models_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def malloy_text(
+    document: _Document, schema: _Path | None, schema_text: str | None
+) -> tuple[int, str]: ...
+def malloy_resolve_text(
+    document: _Document,
+    source: str,
+    paths: list[str],
+    schema: _Path | None,
+    schema_text: str | None,
+) -> tuple[int, str]: ...
+def serve_text(
+    document: _Document,
+    target: str,
+    target_sql: str | None,
+    equivalence: bool,
+    synthetic: bool,
+    schema: _Path | None,
+    schema_text: str | None,
 ) -> tuple[int, str]: ...
 def malloy_resolve(
     models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None,
@@ -33,6 +53,7 @@ def serve(
     synthetic: bool = False,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    target_sql: str | None = None,
 ) -> tuple[int, str]: ...
 def containment(
     profiles: _Path, a: str, b: str, schema: _Path | None = None, schema_text: str | None = None
@@ -42,6 +63,14 @@ def containment_json(
 ) -> tuple[int, str]: ...
 def containment_values(
     json: str, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def format_sql(sql: str) -> tuple[int, str]: ...
+def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
+def prove(left: str, right: str, same_tie_breaking: bool) -> tuple[int, str]: ...
+def check(sql: str) -> tuple[int, str]: ...
+def lineage(sql: str) -> tuple[int, str]: ...
+def query_containment(
+    narrow: str, broad: str, set: bool, same_tie_breaking: bool
 ) -> tuple[int, str]: ...
 def json_schema(command: str) -> tuple[int, str]: ...
 def command_names() -> list[str]: ...

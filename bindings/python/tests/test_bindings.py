@@ -97,7 +97,35 @@ def assert_same_document(actual: dict[str, Any], stdout: bytes) -> None:
 
 Call = Callable[[], dict[str, Any]]
 
+MODEL = 'config { type: "view" }\nselect id from ${ref("items")} where 1 = 1 and id > 2'
+TIED = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items"
+
 CASES: list[tuple[str, Call, list[Any]]] = [
+    ("format", lambda: kumosql.format_sql(MODEL), ["format", MODEL]),
+    ("rewrite", lambda: kumosql.rewrite(MODEL), ["rewrite", MODEL]),
+    (
+        "rewrite-rule",
+        lambda: kumosql.rewrite(MODEL, ["remove_trivial_predicates"]),
+        ["rewrite", MODEL, "--rule", "remove_trivial_predicates"],
+    ),
+    ("check", lambda: kumosql.check(MODEL), ["check", MODEL]),
+    ("lineage", lambda: kumosql.lineage(MODEL), ["lineage", MODEL]),
+    ("prove", lambda: kumosql.prove(TIED, TIED), ["prove", TIED, TIED]),
+    (
+        "prove-ties",
+        lambda: kumosql.prove(TIED, TIED, same_tie_breaking=True),
+        ["prove", TIED, TIED, "--same-tie-breaking"],
+    ),
+    (
+        "query-containment",
+        lambda: kumosql.query_containment(MODEL, "SELECT id FROM items"),
+        ["query-containment", MODEL, "SELECT id FROM items"],
+    ),
+    (
+        "query-containment-set-ties",
+        lambda: kumosql.query_containment(TIED, TIED, set=True, same_tie_breaking=True),
+        ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
+    ),
     ("actions", lambda: kumosql.load_actions(DATAFORM), ["actions", DATAFORM]),
     (
         "actions-schema",
@@ -353,6 +381,32 @@ def test_paths_accept_any_path_like() -> None:
     assert kumosql.read_malloy(Where(MALLOY)) == kumosql.read_malloy(MALLOY)
 
 
+def test_inline_queries_without_a_project() -> None:
+    assert kumosql.format_sql("select 1")["sql"].strip() == "SELECT 1"
+    assert '${ref("items")}' in kumosql.format_sql(MODEL)["sql"]
+    assert "1 = 1" not in kumosql.rewrite(MODEL, ["remove_trivial_predicates"])["sql"]
+    assert kumosql.check(TIED)["ties"]["findings"][0]["function"] == "ROW_NUMBER"
+    assert kumosql.lineage(MODEL)["tables"] == ["items"]
+    assert kumosql.prove("SELECT 1 + 2 AS n", "SELECT 3 AS n")["status"] == "proven"
+    assert kumosql.query_containment(MODEL, "SELECT id FROM items")["status"] == "contained"
+
+
+@pytest.mark.parametrize("compare", [kumosql.prove, kumosql.query_containment])
+def test_same_tie_breaking_is_explicit(compare: Callable[..., dict[str, Any]]) -> None:
+    assert compare(TIED, TIED)["status"] == "unknown"
+    result = compare(TIED, TIED, same_tie_breaking=True)
+    assert result["status"] in ("proven", "contained")
+    assert any("same way" in note and "window" in note for note in result["assumptions"])
+
+
+@pytest.mark.parametrize("call", [kumosql.format_sql, kumosql.rewrite, kumosql.check, kumosql.lineage])
+def test_invalid_inline_input_is_private(call: Callable[[str], dict[str, Any]]) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        call("SELECT 'synthetic_private_marker")
+    assert caught.value.kind == "bad_input"
+    assert "synthetic_private_marker" not in str(caught.value)
+
+
 def test_json_schema_returns_dicts() -> None:
     assert kumosql.COMMANDS == (
         "actions",
@@ -361,6 +415,12 @@ def test_json_schema_returns_dicts() -> None:
         "transforms",
         "serve",
         "containment",
+        "format",
+        "rewrite",
+        "prove",
+        "check",
+        "lineage",
+        "query-containment",
         "error",
     )
     for command in kumosql.COMMANDS:
