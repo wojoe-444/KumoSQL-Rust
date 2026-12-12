@@ -7,11 +7,14 @@
 //!
 //! * **equal**: the queries are equivalent;
 //! * **stronger filter**: the canonical forms are equal except for filters, the root select
-//!   neither aggregates nor computes windows (or only its `HAVING`/`QUALIFY` differ), every
-//!   differing filter of `narrow` implies the one of `broad`, and every other filter keeps the
-//!   same rows (the three-valued predicate procedure decides both);
+//!   neither aggregates nor computes windows (in its projection or `QUALIFY`; or only its
+//!   `HAVING`/`QUALIFY` differ), neither query keeps rows by position (`LIMIT`/`OFFSET`, pipe
+//!   `LIMIT`) or by chance (volatile calls), every differing filter of `narrow` implies the one
+//!   of `broad`, and every other filter keeps the same rows (the three-valued predicate
+//!   procedure decides both);
 //! * **set operations**: `A EXCEPT DISTINCT B` is within `A`, `A INTERSECT B` within `A` and `B`,
 //!   a query within one branch of a `UNION ALL` (or, for sets, a `UNION`) is within the union;
+//!   only for a set operation that nothing wraps (no `WITH`, `ORDER BY`, `LIMIT` or pipe);
 //! * **set semantics**: `DISTINCT` is added to both root selects before comparing.
 //!
 //! A refutation is a checked database on which `narrow` returns a row `broad` does not return as
@@ -52,6 +55,10 @@ pub struct ContainmentResult {
 }
 
 impl ContainmentResult {
+    /// Was containment proven? The proof is conditional: it holds under every entry of
+    /// [`assumptions`](Self::assumptions) (FLOAT64 never NaN, runtime errors not modeled, stable
+    /// `CURRENT_*` calls, routine behavior, judged inner limits, declared keys), which a caller
+    /// that needs more than that must check before relying on `true`.
     pub fn contained(&self) -> bool {
         self.status == ContainmentStatus::Contained
     }
@@ -195,7 +202,13 @@ fn prove_contained(
     if let Some(r) = stronger_filter(&n, &b, semantics, opts) {
         return Some(r);
     }
-    let plain = |q: &Query| q.with.is_none() && q.order_by.is_empty() && q.limit.is_none();
+    // The set-operation steps below reason about the set operation alone, so they apply only
+    // when nothing wraps it. A trailing pipe (`A UNION ALL B |> LIMIT 1`, `A EXCEPT B |> SELECT
+    // a + 1 AS a`) is parsed onto the whole query (`Query::pipes`, body still the set operation)
+    // and changes which rows, or which values, the set operation returns.
+    let plain = |q: &Query| {
+        q.with.is_none() && q.order_by.is_empty() && q.limit.is_none() && q.pipes.is_empty()
+    };
     // narrow is a set operation
     if plain(&n) {
         if let SetExpr::SetOperation {
@@ -290,11 +303,15 @@ fn stronger_filter(
     {
         return None;
     }
+    // what the equality prover would record about stable calls, routines and judged inner
+    // limits holds for this proof too, so it is reported with the result
+    let mut assumptions = Vec::new();
     for q in [n, b] {
-        let (blocking, _) = crate::smt::nondeterminism(q, opts.schema, opts.same_tie_breaking);
+        let (blocking, judged) = crate::smt::nondeterminism(q, opts.schema, opts.same_tie_breaking);
         if !blocking.is_empty() {
             return None;
         }
+        assumptions.extend(judged);
     }
     let alignment = align(&nc, &bc, opts.schema)?;
     let root = root_select(&nc.query)?;
@@ -302,14 +319,20 @@ fn stronger_filter(
         || root.projection.iter().any(
             |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)),
         );
-    let windows = root
-        .projection
-        .iter()
-        .any(|i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_window(expr)));
+    // A window is computed over the rows the filters before it leave, so a stronger `WHERE` or
+    // `HAVING` changes what it sees: `a > 10 QUALIFY RANK() OVER (ORDER BY a) = 1` keeps 12 from
+    // {8, 12} where `a > 5` keeps only 8. That holds for a window in the projection and for one
+    // only in `QUALIFY`.
+    let windows =
+        root.projection.iter().any(
+            |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_window(expr)),
+        ) || root
+            .qualify
+            .as_ref()
+            .is_some_and(crate::util::contains_window);
     // which slots belong to the root select: they come last in slot order
     let root_slots = 1 + usize::from(aggregated) + usize::from(root.qualify.is_some());
     let first_root = alignment.pairs.len().checked_sub(root_slots)?;
-    let mut assumptions = Vec::new();
     let mut narrowed = false;
     for (i, (a, c)) in alignment.pairs.iter().enumerate() {
         if a.expr == c.expr {
@@ -323,6 +346,8 @@ fn stronger_filter(
             && match a.kind {
                 SlotKind::Where => !aggregated && !windows,
                 SlotKind::Having => !windows,
+                // every earlier filter is equal when a window is present, so the window sees
+                // the same rows on both sides
                 SlotKind::Qualify => true,
                 SlotKind::On => false,
             };
@@ -435,51 +460,234 @@ mod tests {
         assert!(r.contained(), "{r:?}");
     }
 
+    fn parsed(sql: &str) -> Query {
+        kumosql_sql::parse_query(sql).unwrap_or_else(|e| panic!("{sql} must parse: {e}"))
+    }
+
+    /// Both queries must parse, so a refusal below is the prover's and not a parse error's.
     fn assert_not_proven(narrow: &str, broad: &str) {
+        parsed(narrow);
+        parsed(broad);
         let r = check_containment(narrow, broad, None);
         assert!(!r.contained(), "{narrow} in {broad}: {r:?}");
+    }
+
+    fn assert_proven_by(narrow: &str, broad: &str, method: &str) -> ContainmentResult {
+        parsed(narrow);
+        parsed(broad);
+        let r = check_containment(narrow, broad, None);
+        assert!(r.contained(), "{narrow} in {broad}: {r:?}");
+        assert_eq!(r.method.as_deref(), Some(method), "{narrow} in {broad}");
+        r
+    }
+
+    #[test]
+    fn rows_kept_by_position_are_recognized_on_parsed_queries() {
+        // a bare OFFSET is not valid, so OFFSET only ever comes with LIMIT
+        assert!(kumosql_sql::parse_query("SELECT a FROM t ORDER BY a OFFSET 2").is_err());
+        for sql in [
+            "SELECT a FROM t ORDER BY a LIMIT 5",
+            "SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 2",
+            "SELECT a FROM t WHERE a > 10 |> LIMIT 5",
+            "FROM t |> WHERE a > 10 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+            "SELECT a FROM t UNION ALL SELECT a FROM u |> LIMIT 1",
+        ] {
+            assert!(selects_rows_by_position(&parsed(sql)), "{sql}");
+        }
+        for sql in [
+            "SELECT a FROM t WHERE a > 10 ORDER BY a",
+            "FROM t |> WHERE a > 10 |> ORDER BY a |> SELECT a",
+            "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 10",
+        ] {
+            assert!(!selects_rows_by_position(&parsed(sql)), "{sql}");
+        }
     }
 
     #[test]
     fn limit_and_offset_defeat_a_stronger_filter() {
         // a = 6..15: the first five rows above 10 and the first five above 5 are disjoint
-        assert_not_proven(
-            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
-            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
-        );
-        assert_not_proven(
-            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5 OFFSET 2",
-            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
-        );
-        assert_not_proven(
-            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
-            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
-        );
-        assert_not_proven(
-            "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
-            "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
-        );
-        assert_not_proven(
-            "SELECT a FROM t WHERE a > 10 ORDER BY a OFFSET 2",
-            "SELECT a FROM t WHERE a > 5 ORDER BY a OFFSET 2",
-        );
-        assert_not_proven(
-            "FROM t |> WHERE a > 10 |> ORDER BY a |> LIMIT 5 |> SELECT a",
-            "FROM t |> WHERE a > 5 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+        for (n, b) in [
+            (
+                "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+                "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5 OFFSET 2",
+                "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+                "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5 OFFSET 2",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5 OFFSET 2",
+                "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 5",
+            ),
+            (
+                "SELECT a FROM t WHERE a > 10 |> ORDER BY a |> LIMIT 5",
+                "SELECT a FROM t WHERE a > 5 |> ORDER BY a |> LIMIT 5",
+            ),
+            (
+                "FROM t |> WHERE a > 10 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+                "FROM t |> WHERE a > 5 |> ORDER BY a |> LIMIT 5 |> SELECT a",
+            ),
+        ] {
+            let (nq, bq) = (parsed(n), parsed(b));
+            assert!(
+                selects_rows_by_position(&nq) && selects_rows_by_position(&bq),
+                "{n} / {b}"
+            );
+            assert_not_proven(n, b);
+        }
+        // control: without the limits the same filters are proven
+        assert_proven_by(
+            "SELECT a FROM t WHERE a > 10 ORDER BY a",
+            "SELECT a FROM t WHERE a > 5 ORDER BY a",
+            "stronger filter over the same rows",
         );
     }
 
     #[test]
     fn filters_after_an_inner_limit_stay_monotone() {
-        // positive control: the filter runs on the limited rows, so a stronger one keeps a subset
-        let r = check_containment(
-            "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 10",
-            "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 5",
-            None,
+        // The filter runs on the limited rows, so a stronger one keeps a subset of them. The
+        // inner LIMIT picks the same five rows in both queries only if `ORDER BY a` has no ties,
+        // which a declared unique key on `a` establishes (and the result then says so).
+        let narrow = "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 10";
+        let broad = "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 5";
+        let (nq, bq) = (parsed(narrow), parsed(broad));
+        assert!(!selects_rows_by_position(&nq) && !selects_rows_by_position(&bq));
+        let keyed = crate::schema::ProverSchema::new().with_table(
+            "t",
+            crate::schema::TableSchema::new(["a", "b"]).with_unique_key(["a"]),
         );
-        // the inner LIMIT is judged by the equality prover, so only the absence of a
-        // false `Contained` for the limited root is required above; this one may be proven
-        assert_ne!(r.status, ContainmentStatus::NotContained, "{r:?}");
+        let r = check_containment(narrow, broad, Some(&keyed));
+        assert!(r.contained(), "{r:?}");
+        assert_eq!(
+            r.method.as_deref(),
+            Some("stronger filter over the same rows")
+        );
+        assert!(
+            r.assumptions.iter().any(|a| a.contains("declared key")),
+            "the judged inner limit is an assumption of the proof: {r:?}"
+        );
+        // without the key, the inner LIMIT may pick different rows on each run: no proof
+        assert_not_proven(narrow, broad);
+    }
+
+    #[test]
+    fn windows_in_qualify_break_stronger_filter_monotonicity() {
+        // {8, 12}: `a > 10` ranks 12 first and keeps it; `a > 5` ranks 8 first and drops 12
+        let narrow = "SELECT a FROM t WHERE a > 10 QUALIFY RANK() OVER (ORDER BY a) = 1";
+        let broad = "SELECT a FROM t WHERE a > 5 QUALIFY RANK() OVER (ORDER BY a) = 1";
+        for sql in [narrow, broad] {
+            let q = parsed(sql);
+            let root = root_select(&q).expect("a plain select");
+            assert!(root
+                .qualify
+                .as_ref()
+                .is_some_and(crate::util::contains_window));
+            assert!(root
+                .projection
+                .iter()
+                .all(|i| !matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_window(expr))));
+        }
+        assert_not_proven(narrow, broad);
+        // the same holds for a window that numbers rows instead of ranking them
+        assert_not_proven(
+            "SELECT a FROM t WHERE a > 10 QUALIFY ROW_NUMBER() OVER (ORDER BY a) <= 3",
+            "SELECT a FROM t WHERE a > 5 QUALIFY ROW_NUMBER() OVER (ORDER BY a) <= 3",
+        );
+        // controls: the window sees the same rows when only QUALIFY differs, and a QUALIFY
+        // without a window is a plain per-row filter
+        assert_proven_by(
+            "SELECT a FROM t WHERE a > 10 QUALIFY RANK() OVER (ORDER BY a) <= 1",
+            "SELECT a FROM t WHERE a > 10 QUALIFY RANK() OVER (ORDER BY a) <= 5",
+            "stronger filter over the same rows",
+        );
+        assert_proven_by(
+            "SELECT a FROM t WHERE a > 10 QUALIFY a > 11",
+            "SELECT a FROM t WHERE a > 5 QUALIFY a > 11",
+            "stronger filter over the same rows",
+        );
+    }
+
+    #[test]
+    fn a_pipe_after_a_set_operation_is_not_the_set_operation() {
+        // The pipe is parsed onto the whole query: the body is still the set operation.
+        let broad_union = "SELECT a FROM t UNION ALL SELECT a FROM u |> LIMIT 1";
+        let q = parsed(broad_union);
+        assert!(matches!(q.body, SetExpr::SetOperation { .. }));
+        assert_eq!((q.limit.is_none(), q.pipes.len()), (true, 1));
+        assert!(matches!(q.pipes[0], PipeOperator::Limit(_)));
+
+        // the union may return a row of `u` instead of the one of `t`
+        assert_not_proven("SELECT a FROM t", broad_union);
+        assert_not_proven(
+            "SELECT a FROM t",
+            "SELECT a FROM u UNION ALL SELECT a FROM t |> LIMIT 1",
+        );
+        // a pipe filter drops rows of the branch
+        assert_not_proven(
+            "SELECT a FROM t",
+            "SELECT a FROM t UNION ALL SELECT a FROM u |> WHERE a > 100",
+        );
+        // EXCEPT/INTERSECT followed by a pipe that rewrites the rows or keeps some of them
+        let except_shifted =
+            "SELECT a FROM t EXCEPT DISTINCT SELECT a FROM u |> SELECT a + 100 AS a";
+        let q = parsed(except_shifted);
+        assert!(matches!(q.body, SetExpr::SetOperation { .. }));
+        assert_eq!(q.pipes.len(), 1);
+        assert_not_proven(except_shifted, "SELECT a FROM t");
+        assert_not_proven(
+            "SELECT a FROM t EXCEPT DISTINCT SELECT a FROM u |> LIMIT 1",
+            "SELECT a FROM t",
+        );
+        assert_not_proven(
+            "SELECT a FROM t INTERSECT DISTINCT SELECT a FROM u |> SELECT a + 100 AS a",
+            "SELECT a FROM u",
+        );
+        // controls: the same set operations without the pipe are proven
+        assert_proven_by(
+            "SELECT a FROM t",
+            "SELECT a FROM t UNION ALL SELECT a FROM u",
+            "union branch+equal",
+        );
+        assert_proven_by(
+            "SELECT a FROM t EXCEPT DISTINCT SELECT a FROM u",
+            "SELECT a FROM t",
+            "set operation+equal",
+        );
+        assert_proven_by(
+            "SELECT a FROM t INTERSECT DISTINCT SELECT a FROM u",
+            "SELECT a FROM u",
+            "set operation+equal",
+        );
+    }
+
+    #[test]
+    fn stable_calls_and_routines_stay_assumptions_of_a_stronger_filter() {
+        let r = assert_proven_by(
+            "SELECT a FROM t WHERE a > 10 AND a < CURRENT_DATE()",
+            "SELECT a FROM t WHERE a > 5 AND a < CURRENT_DATE()",
+            "stronger filter over the same rows",
+        );
+        assert!(
+            r.assumptions
+                .iter()
+                .any(|a| a.starts_with("CURRENT_DATE/CURRENT_TIMESTAMP-style calls")),
+            "{r:?}"
+        );
+        let r = assert_proven_by(
+            "SELECT a FROM t WHERE a > 10 AND my_ds.f(b) > 0",
+            "SELECT a FROM t WHERE a > 5 AND my_ds.f(b) > 0",
+            "stronger filter over the same rows",
+        );
+        assert!(
+            r.assumptions
+                .iter()
+                .any(|a| a == crate::canonical::ROUTINE_ASSUMPTION),
+            "{r:?}"
+        );
     }
 
     #[test]
