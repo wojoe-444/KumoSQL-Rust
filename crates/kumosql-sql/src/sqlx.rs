@@ -413,6 +413,38 @@ pub struct MaskedSqlx {
 }
 
 impl MaskedSqlx {
+    /// Give identical literal relations the same name for AST comparisons.
+    /// Only share bare identifiers, leaving the positional mask intact for
+    /// strict restoration and preserving quotes in strings and table paths.
+    pub fn rewrite_mask(&self) -> String {
+        let mut sql = self.masked.clone();
+        if self.restorations.len() < 2 {
+            return sql;
+        }
+        let relations: IndexMap<_, _> = self
+            .restorations
+            .iter()
+            .filter(|item| is_table_reference(&item.original))
+            .map(|item| (item.token.as_str(), item.original.as_str()))
+            .collect();
+        if relations.len() < 2 {
+            return sql;
+        }
+        let Ok(tokens) = tokenize(&sql) else {
+            return sql;
+        };
+        let mut names = IndexMap::new();
+        for token in tokens.iter().rev().filter(|t| t.is_word()) {
+            if let Some(original) = relations.get(token.text.as_str()) {
+                let name = names.entry(*original).or_insert(token.text.as_str());
+                if *name != token.text {
+                    sql.replace_range(token.span.start..token.span.end, name);
+                }
+            }
+        }
+        sql
+    }
+
     /// Sentinels of interpolations that are not single relation references
     /// (see [`is_table_reference`]): they can compile to any SQL.
     pub fn opaque_tokens(&self) -> Vec<String> {

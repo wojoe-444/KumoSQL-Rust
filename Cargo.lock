@@ -1344,7 +1344,6 @@ dependencies = [
  "kumosql-sql",
  "serde",
  "serde_json",
- "similar",
  "tempfile",
 ]
 
@@ -1361,6 +1360,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "similar",
  "thiserror 2.0.21",
 ]
 
