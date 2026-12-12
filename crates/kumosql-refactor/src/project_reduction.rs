@@ -1,5 +1,8 @@
 //! Reduce a Dataform project around the outputs you keep.
 //!
+//! Use [`reduce_queries`] for inline SQL or [`reduce_sqlx`] for inline SQLX. Both return
+//! reviewable changes without reading or writing project files.
+//!
 //! [`reduce_project`] loads a Dataform project (or a folder of `.sql` files) and the actions whose
 //! output must stay: the **kept outputs** keep their name and their exact output (the same columns in
 //! the same order, proved to return the same rows). It returns the smallest project it can prove still
@@ -1360,6 +1363,14 @@ pub fn project_score(pipeline: &Pipeline) -> f64 {
     project_score_sql(pipeline.models.values().map(|m| m.sql.as_str()))
 }
 
+/// Score the rendered queries of inline `(name, sqlx)` pairs, excluding declarations.
+pub fn project_score_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+) -> Result<f64, ReductionError> {
+    let (_, pipeline) = crate::sqltools::named_sqlx(models).map_err(ReductionError)?;
+    Ok(project_score(&pipeline))
+}
+
 fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Value> {
     let pipeline = &project.pipeline;
     let mut out = Map::new();
@@ -1468,6 +1479,21 @@ pub fn reduce_files(
     let started = Instant::now();
     let project = load_project(files, None)?;
     run_reduction(&project, keep, options, started, false)
+}
+
+/// Reduce inline `(name, sqlx)` pairs, including plain SQL bodies and declarations.
+/// Names supply virtual `definitions/<name>.sqlx` paths. SQLX config can override the
+/// target name used by `keep`. The patch is reloaded and verified entirely in memory.
+pub fn reduce_sqlx(
+    models: impl IntoIterator<Item = (impl AsRef<str>, impl Into<String>)>,
+    keep: &[impl AsRef<str>],
+    options: &ReduceOptions,
+) -> Result<ProjectReduction, ReductionError> {
+    let started = Instant::now();
+    let (files, pipeline) = crate::sqltools::named_sqlx(models).map_err(ReductionError)?;
+    let project = load_project(files, Some(pipeline))?;
+    let keep: Vec<_> = keep.iter().map(|name| name.as_ref().to_owned()).collect();
+    run_reduction(&project, &keep, options, started, false)
 }
 
 /// [`reduce_project`] on an already loaded [`Pipeline`] (no on-disk `.sqlx` file map required).

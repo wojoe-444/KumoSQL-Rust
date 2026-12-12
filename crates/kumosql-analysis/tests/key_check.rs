@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use kumosql_analysis::data_profile::{table_from_records, BigQueryExecutor, LocalExecutor, Record};
 use kumosql_analysis::join_sql;
 use kumosql_analysis::key_check::*;
-use kumosql_analysis::reconcile::ReconcileError;
+use kumosql_analysis::reconcile::{InputSpec, ReconcileError};
 use kumosql_bq::transport::HttpMethod;
 use kumosql_bq::{MockTransport, TokenProvider};
 use serde_json::{json, Value as Json};
@@ -368,6 +368,71 @@ fn a_join_that_repeats_no_row_is_ok_and_same_named_keys_need_no_on() {
     assert_eq!(same["join"]["on"], json!({"region": "region"}));
     assert_eq!(same["join"]["matched_keys"], 3); // n, s and e
     assert_eq!(same["join"]["fan_out"]["keys_with_several_rows"], 1); // s: two customers
+}
+
+#[test]
+fn commented_table_and_join_queries_are_checked_before_embedding() {
+    let mut ex = LocalExecutor::new();
+    let table = "/* sample */ ( -- nested\n SELECT 1 AS id )";
+    let join = "-- sample\nWITH t AS (SELECT 1 AS id) SELECT * FROM t";
+    let plan = plan_key_check(table, &keys("id"), &mut ex, &joined(join, "")).unwrap();
+    assert_eq!(plan.table.kind, "query");
+    assert_eq!(plan.other.unwrap().kind, "query");
+    for sql in [
+        "/* sample */ DELETE FROM demo.ds.sql",
+        "-- sample\nSELECT 1 AS id; SELECT 2",
+    ] {
+        let err = plan_key_check(sql, &keys("id"), &mut ex, &plain()).unwrap_err();
+        assert!(
+            err.to_string().contains("TABLE: the query must be"),
+            "{err}"
+        );
+        let err = plan_key_check(table, &keys("id"), &mut ex, &joined(sql, "")).unwrap_err();
+        assert!(
+            err.to_string().contains("--join: the query must be"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn explicit_table_and_join_inputs_bypass_file_detection() {
+    let mut ex = LocalExecutor::new();
+    add(&mut ex, "demo.ds.sql", &["id"], &[vec![json!(1)]]);
+    let table = InputSpec::Table("demo.ds.sql");
+    let query = InputSpec::Query("# sample\nSELECT 1 AS id");
+    let options = KeyCheckOptions {
+        join: Some(table),
+        ..Default::default()
+    };
+    let plan = plan_key_check_inputs(query, &keys("id"), &mut ex, &options).unwrap();
+    assert_eq!(plan.table.kind, "query");
+    assert_eq!(plan.other.unwrap().source, "`demo.ds.sql`");
+    let result = key_check_inputs(
+        table,
+        &keys("id"),
+        &mut ex,
+        &KeyCheckOptions {
+            join: Some(query),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.join.unwrap()["matched_keys"], 1);
+    let err = plan_key_check_inputs(
+        table,
+        &keys("id"),
+        &mut ex,
+        &KeyCheckOptions {
+            join: Some(InputSpec::Query("missing.sql")),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("--join: the query must be"),
+        "{err}"
+    );
 }
 
 #[test]

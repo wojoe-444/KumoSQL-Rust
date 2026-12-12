@@ -1,7 +1,7 @@
 //! Shadow lowering of valid queries. IDs are deterministic within one lowering,
 //! never evidence of identity across plans. No verdict path calls this module.
 //! Unsupported syntax rejects the entire plan. Extend Op before admitting sets
-//! (positional alignment), windows (peers), arrays (offsets), sort or limit
+//! (positional alignment), windows (peers), struct elements, sort or limit
 //! (order and choice). Never pass a barrier through as an identity operator.
 
 use kumosql_sql::ast::*;
@@ -37,6 +37,7 @@ pub(super) struct Catalog {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Domain {
+    Array(Box<Domain>),
     Int64,
     Float64,
     Bool,
@@ -68,6 +69,8 @@ struct Slot {
 #[derive(Clone, Copy)]
 enum Lineage {
     Base(BindingId),
+    Element(BindingId),
+    Offset(BindingId),
     Copy(SlotId),
     Output(ExprId),
 }
@@ -102,6 +105,17 @@ enum Op {
         definition: NodeId,
     },
     Filter(NodeId, ExprId),
+    // Evaluate the array once per input row, before binding its element and
+    // optional zero-based offset. LEFT extends both slots after ON.
+    Unnest {
+        input: NodeId,
+        array: ExprId,
+        binding: BindingId,
+        element: SlotId,
+        offset: Option<SlotId>,
+        kind: JoinKind,
+        on: Option<ExprId>,
+    },
     Join {
         left: NodeId,
         right: NodeId,
@@ -151,6 +165,12 @@ enum Scalar {
         depth: usize,
     },
     Literal,
+    Array(Vec<ExprId>),
+    InUnnest {
+        probe: ExprId,
+        array: ExprId,
+        negated: bool,
+    },
     Cast(ExprId, bool),
     Binary(ExprId, BinaryOperator, ExprId, Coercion),
     CountStar,

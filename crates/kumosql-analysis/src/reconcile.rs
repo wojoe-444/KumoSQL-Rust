@@ -311,6 +311,90 @@ pub fn columns_from_nodes(nodes: &[data_profile::Node]) -> Vec<Column> {
 
 // ------------------------------------------------------------------ inputs
 
+/// An explicit input to reconciliation or a key check. Only [`Self::File`] reads a file.
+/// Use [`Self::Table`] for names such as `demo.ds.sql` that the string API treats as paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSpec<'a> {
+    /// One read-only query, validated before embedding it as a subquery.
+    Query(&'a str),
+    /// A name resolved and quoted by the executor.
+    Table(&'a str),
+    /// A caller-selected local UTF-8 `.sql` file.
+    File(&'a Path),
+}
+
+impl<'a> InputSpec<'a> {
+    /// Classify a legacy string without looking up tables or probing the filesystem.
+    /// Leading SQL comments, `SELECT` and `WITH` take precedence over a `.sql` suffix.
+    pub fn from_legacy(spec: &'a str) -> Self {
+        let text = spec.trim();
+        // The script lexer tolerates malformed input. Once a string looks like SQL,
+        // validation errors must never send it back through path detection.
+        // Bound classification work even when the full query exceeds the validator's limit.
+        let prefix = text
+            .char_indices()
+            .nth(kumosql_sql::validation::MAX_READONLY_QUERY_CHARS)
+            .map_or(text, |(end, _)| &text[..end]);
+        let tokens = kumosql_sql::scripts::lex(prefix);
+        let leading_comment = tokens.first().is_some_and(|token| token.start > 0);
+        let query = tokens
+            .iter()
+            .find(|token| token.text != "(")
+            .is_some_and(|token| matches!(token.up().as_str(), "SELECT" | "WITH"));
+        if leading_comment || query || (!text.is_empty() && tokens.is_empty()) {
+            Self::Query(text)
+        } else if text.to_ascii_lowercase().ends_with(".sql") {
+            Self::File(Path::new(text))
+        } else {
+            Self::Table(text)
+        }
+    }
+
+    /// Resolve the input, using `flag` (e.g. `--left` or `TABLE`) in diagnostics.
+    pub fn resolve(self, executor: &dyn Executor, flag: &str) -> Result<Input, ReconcileError> {
+        match self {
+            Self::Table(name) => {
+                let table = name.trim().trim_matches('`');
+                if table.is_empty() {
+                    return Err(invalid(format!(
+                        "{flag} needs a table name, a .sql file or a SELECT query"
+                    )));
+                }
+                Ok(Input {
+                    spec: table.into(),
+                    kind: "table".into(),
+                    source: executor.table_sql(table)?,
+                    table: Some(table.into()),
+                })
+            }
+            Self::Query(text) => Ok(Input {
+                source: format!("(\n{}\n)", checked_query(text, flag)?),
+                spec: label(text),
+                kind: "query".into(),
+                table: None,
+            }),
+            Self::File(path) => {
+                let name = path.to_string_lossy();
+                if !name.to_ascii_lowercase().ends_with(".sql") {
+                    return Err(invalid(format!("{flag} needs a .sql file")));
+                }
+                let body = std::fs::read_to_string(path).map_err(|e| {
+                    invalid(format!("{flag}: the SQL file {name} cannot be read ({e})"))
+                })?;
+                Ok(Input {
+                    spec: label(&name),
+                    kind: "file".into(),
+                    source: format!(
+                        "(\n{}\n)",
+                        checked_query(body.trim_start_matches('\u{feff}'), flag)?
+                    ),
+                    table: None,
+                })
+            }
+        }
+    }
+}
+
 /// One side: what was given (shortened), its kind, and the SQL that follows `FROM`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
@@ -337,6 +421,7 @@ fn checked_query(text: &str, flag: &str) -> Result<String, ReconcileError> {
 }
 
 /// A table name, a path to a `.sql` file, or an inline `SELECT`/`WITH` query.
+/// Use [`InputSpec::resolve`] to choose the kind explicitly.
 pub fn resolve_input(
     spec: &str,
     executor: &dyn Executor,
@@ -351,43 +436,7 @@ pub fn resolve_input_as(
     executor: &dyn Executor,
     flag: &str,
 ) -> Result<Input, ReconcileError> {
-    let flag = flag.to_string();
-    let text = spec.trim();
-    if text.is_empty() {
-        return Err(invalid(format!(
-            "{flag} needs a table name, a .sql file or a SELECT query"
-        )));
-    }
-    static START: OnceLock<Regex> = OnceLock::new();
-    let start = START.get_or_init(|| Regex::new(r"(?i)^[\s(]*(select|with)\b").expect("regex"));
-    if start.is_match(text) {
-        return Ok(Input {
-            spec: label(text),
-            kind: "query".into(),
-            source: format!("(\n{}\n)", checked_query(text, &flag)?),
-            table: None,
-        });
-    }
-    if text.to_lowercase().ends_with(".sql") {
-        let body = std::fs::read_to_string(text)
-            .map_err(|e| invalid(format!("{flag}: the SQL file {text} cannot be read ({e})")))?;
-        return Ok(Input {
-            spec: label(text),
-            kind: "file".into(),
-            source: format!(
-                "(\n{}\n)",
-                checked_query(body.trim_start_matches('\u{feff}'), &flag)?
-            ),
-            table: None,
-        });
-    }
-    let table = text.trim_matches('`').to_string();
-    Ok(Input {
-        spec: table.clone(),
-        kind: "table".into(),
-        source: executor.table_sql(&table)?,
-        table: Some(table),
-    })
+    InputSpec::from_legacy(spec).resolve(executor, flag)
 }
 
 // ------------------------------------------------------------------ crosswalk
@@ -1443,10 +1492,27 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
 }
 
 /// Resolve both sides, the key, the columns to compare and the rules, and write the one
-/// comparison query.
+/// comparison query. Use [`plan_reconcile_inputs`] to specify the input kinds explicitly.
 pub fn plan_reconcile(
     left: &str,
     right: &str,
+    keys: &[&str],
+    executor: &mut dyn ReconcileExecutor,
+    options: &ReconcileOptions,
+) -> Result<Plan, ReconcileError> {
+    plan_reconcile_inputs(
+        InputSpec::from_legacy(left),
+        InputSpec::from_legacy(right),
+        keys,
+        executor,
+        options,
+    )
+}
+
+/// Plan a comparison with an explicit query, table name or SQL file for each side.
+pub fn plan_reconcile_inputs(
+    left: InputSpec<'_>,
+    right: InputSpec<'_>,
     keys: &[&str],
     executor: &mut dyn ReconcileExecutor,
     options: &ReconcileOptions,
@@ -1461,8 +1527,8 @@ pub fn plan_reconcile(
         amount(options.float_relative, "--float-relative")?,
     );
     let specs = tolerance_specs(options.tolerance.as_deref())?;
-    let lin = resolve_input(left, executor.as_executor(), "left")?;
-    let rin = resolve_input(right, executor.as_executor(), "right")?;
+    let lin = left.resolve(executor.as_executor(), "--left")?;
+    let rin = right.resolve(executor.as_executor(), "--right")?;
     let key_specs = key_specs(keys)?;
     let walk = options
         .crosswalk
@@ -2073,7 +2139,24 @@ pub fn reconcile(
     executor: &mut dyn ReconcileExecutor,
     options: &ReconcileOptions,
 ) -> Result<ReconcileResult, ReconcileError> {
-    let plan = plan_reconcile(left, right, keys, executor, options)?;
+    reconcile_inputs(
+        InputSpec::from_legacy(left),
+        InputSpec::from_legacy(right),
+        keys,
+        executor,
+        options,
+    )
+}
+
+/// Run [`reconcile`] with explicit input kinds as in [`plan_reconcile_inputs`].
+pub fn reconcile_inputs(
+    left: InputSpec<'_>,
+    right: InputSpec<'_>,
+    keys: &[&str],
+    executor: &mut dyn ReconcileExecutor,
+    options: &ReconcileOptions,
+) -> Result<ReconcileResult, ReconcileError> {
+    let plan = plan_reconcile_inputs(left, right, keys, executor, options)?;
     let row = execute(&plan, executor)?;
     Ok(result_of(&plan, &row, executor.as_executor()))
 }

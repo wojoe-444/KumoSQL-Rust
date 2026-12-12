@@ -24,13 +24,26 @@ The check declines computed operands, casts, mixed or missing types, NULL-safe c
 
 The guard looks up two declared types per candidate equality. Matching a composite foreign key of width k uses O(k) temporary references and at most O(k²) pair comparisons per candidate key. It reads no table data. Run `cargo test --offline -p kumosql-prover --test join_comparisons` for the offline boundary cases.
 
+## Array expansion and membership
+
+The prover treats each explicit `UNNEST` as an expansion of its input row. It keeps duplicates, binds the array before introducing the element and optional offset, and preserves the order of lateral sources. For example, these queries return the same bag.
+
+```sql
+SELECT o.id, x AS tag, i AS pos FROM orders o, UNNEST(o.tags) x WITH OFFSET i
+SELECT a.id, y AS tag, offset AS pos FROM orders a CROSS JOIN UNNEST(a.tags) y WITH OFFSET
+```
+
+An empty array produces no inner rows. A left join with no match supplies NULL for both the element and offset. An offset can expose an unstable order from `ARRAY(SELECT ...)`. Use explicit projections when the element layout is unknown. The canonicalizer declines ambiguous bindings, modified stars over expansions, and expansions mixed with `USING`, parenthesized joins, `RIGHT` or `FULL` joins.
+
+A positive `WHERE` conjunct such as `3 IN UNNEST(items)` keeps the same rows as `EXISTS (SELECT 1 FROM UNNEST(items) x WHERE x = 3)`. In a projection or under negation, a NULL element can make membership NULL while the existence test returns FALSE. The prover keeps those forms distinct.
+
 ## Why a refactor stays unproven
 
 An unproven result carries its reason. Three causes are the caller's to settle:
 
 - **No schema.** Without declared columns the prover cannot tell which table owns a `USING` column when several tables precede the join, or whether a `GROUP BY` name is a select alias or a column. Declare the tables with `ProverSchema` and `TableSchema` (columns, and unique keys where they hold) and pass it with `ProveOptions::with_schema`.
 - **Tie-dependent results.** `ROW_NUMBER`, `LAG`, `FIRST_VALUE` and other positional windows, `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY`, and `LIMIT` inside a subquery return different rows when ties break differently. They are proven when a declared unique key covers the ordering. When the data has no such key, set `ProveOptions::same_tie_breaking` to prove a pair that computes them from the same rows on the assumption that tied rows break the same way in both queries. Each such proof lists that assumption and the site it covers. Volatile calls (`RAND`, sampling, approximate aggregates) are never covered.
-- **Unsupported constructs.** `UNNEST`, `PIVOT`/`UNPIVOT`, `NATURAL JOIN` and a few others are not normalized yet, so a query that holds one is not proven even when the change leaves it untouched.
+- **Unsupported constructs.** The prover declines queries with `NATURAL JOIN` or nonliteral `PIVOT` buckets even when the rewrite leaves them unchanged.
 
 `SELECT * REPLACE` and `FULL JOIN ... USING` are normalized. A name replaced by `REPLACE` that is then read by `GROUP BY`, `HAVING`, `QUALIFY` or `ORDER BY` is not proven.
 

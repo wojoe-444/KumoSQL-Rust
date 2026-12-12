@@ -1234,6 +1234,7 @@ dependencies = [
  "kumosql-analysis",
  "kumosql-assets",
  "kumosql-bq",
+ "kumosql-checks",
  "kumosql-contracts",
  "kumosql-core",
  "kumosql-duckdb",
