@@ -9,8 +9,10 @@
 //!
 //! [`prove_statements`] does the same for scripts and Dataform SQLX files: blocks other than SQL
 //! must be identical, `${...}` interpolations are masked by content (the same interpolation is
-//! the same opaque name on both sides), `CREATE TABLE/VIEW ... AS` and `INSERT ... SELECT` are
-//! equivalent when their headers match and their queries are, and other statements must be equal.
+//! the same opaque name on both sides). Both entry points require byte-identical source text
+//! for interpolations that can expand to arbitrary SQL. `CREATE TABLE/VIEW ... AS` and
+//! `INSERT ... SELECT` are equivalent when their headers match and their queries are equivalent.
+//! Other statements must be equal.
 //!
 //! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
 //! execution check, never a proof. It compares emitted rows by both `TO_JSON_STRING` (capturing
@@ -161,9 +163,41 @@ impl std::fmt::Debug for ProveOptions {
 }
 
 impl ProveOptions {
+    /// Replace the entire schema, including any previously supplied inline facts.
     pub fn with_schema(mut self, schema: ProverSchema) -> Self {
         self.schema = Some(schema);
         self
+    }
+
+    /// Add an unchecked [unique key](ProverSchema::with_unique_key) to the current schema.
+    /// A proof that uses it is conditional on that key holding in the data.
+    ///
+    /// ```
+    /// use kumosql_prover::{prove_equivalent, ProveOptions};
+    ///
+    /// let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
+    /// let result = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
+    /// assert!(result.proven());
+    /// assert!(result.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));
+    /// ```
+    pub fn with_unique_key<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        key: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_unique_key(table, key))
+    }
+
+    /// Add unchecked [NOT NULL assumptions](ProverSchema::with_not_null) to the current schema.
+    /// Inspect [`EquivalenceResult::assumptions`] for the facts a proof relies on.
+    pub fn with_not_null<I: AsRef<str>>(
+        mut self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        let schema = self.schema.take().unwrap_or_default();
+        self.with_schema(schema.with_not_null(table, columns))
     }
 
     fn smt(&self) -> SmtOptions<'_> {
@@ -471,45 +505,49 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
 /// need strict schema compatibility on empty or all-`NULL` results should compare schemas
 /// separately (for example via BigQuery dry-run metadata or `kumosql-types`).
 pub fn build_bag_verifier_sql(left: &str, right: &str) -> Option<String> {
-    let (left, right) = Input::pair(left, right).ok()?;
-    if left.interpolated() {
-        return None;
-    }
-    let left = left.sql.trim().trim_end_matches(';').trim();
-    let right = right.sql.trim().trim_end_matches(';').trim();
-    for sql in [left, right] {
+    fn embedded_query(sql: &str) -> Option<String> {
+        let sql = sql.trim();
         if sql.contains("${") {
             return None;
         }
         kumosql_sql::validate_readonly_query(sql).ok()?;
         single_query(sql, "verified", false).ok()?;
+        // Remove only real statement delimiters. A comment can follow the last
+        // delimiter, and both strings and comments can themselves contain ';'.
+        let mut query = sql.to_owned();
+        for token in kumosql_sql::tokenize(sql).ok()?.iter().rev() {
+            if token.text == ";" {
+                query.replace_range(token.span.start..token.span.end, " ");
+            }
+        }
+        Some(query)
     }
+
+    let (left, right) = Input::pair(left, right).ok()?;
+    if left.interpolated() {
+        return None;
+    }
+    let left = embedded_query(&left.sql)?;
+    let right = embedded_query(&right.sql)?;
+    // Sibling derived tables keep each histogram out of the other input's
+    // namespace. A preceding WITH left_counts would shadow a real table.
     Some(format!(
-        "WITH
-left_counts AS (
+        "SELECT COUNTIF(COALESCE(left_counts.row_count, 0) != COALESCE(right_counts.row_count, 0)) = 0 AS equivalent
+FROM (
   SELECT TO_JSON_STRING(left_row) AS row_signature, FORMAT('%T', left_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {left}
   ) AS left_row
   GROUP BY row_signature, row_typed
-),
-right_counts AS (
+) AS left_counts
+FULL OUTER JOIN (
   SELECT TO_JSON_STRING(right_row) AS row_signature, FORMAT('%T', right_row) AS row_typed, COUNT(*) AS row_count
   FROM (
     {right}
   ) AS right_row
   GROUP BY row_signature, row_typed
-),
-joined_counts AS (
-  SELECT
-    COALESCE(left_counts.row_count, 0) AS left_count,
-    COALESCE(right_counts.row_count, 0) AS right_count
-  FROM left_counts
-  FULL OUTER JOIN right_counts
-    USING (row_signature, row_typed)
-)
-SELECT COUNTIF(left_count != right_count) = 0 AS equivalent
-FROM joined_counts"
+) AS right_counts
+USING (row_signature, row_typed)"
     ))
 }
 
@@ -526,6 +564,40 @@ mod tests {
         let sql = build_bag_verifier_sql("SELECT a FROM t", "SELECT a FROM u;").unwrap();
         assert!(kumosql_sql::parse_query(&sql).is_ok(), "{sql}");
         assert!(build_bag_verifier_sql("DELETE FROM t WHERE TRUE", "SELECT 1").is_none());
+    }
+
+    #[test]
+    fn verifier_inputs_cannot_see_the_other_histogram() {
+        for table in [
+            "left_counts",
+            "`LEFT_COUNTS`",
+            "left_counts_1",
+            "right_counts",
+        ] {
+            let input = format!("SELECT 1 AS x FROM {table}");
+            for (left, right) in [
+                ("SELECT 1 AS x", input.as_str()),
+                (input.as_str(), "SELECT 1 AS x"),
+            ] {
+                let sql = build_bag_verifier_sql(left, right).unwrap();
+                let parsed = kumosql_sql::parse_query(&sql).unwrap();
+                assert!(parsed.with.is_none(), "{sql}");
+                assert!(sql.contains(&input), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn verifier_keeps_comments_and_literal_semicolons_on_both_sides() {
+        for comment in ["-- note;", "# note;", "/* note; */"] {
+            let input = format!("SELECT 'λ;' AS x; {comment}");
+            let sql = build_bag_verifier_sql(&input, &input).unwrap();
+            kumosql_sql::parse_query(&sql).unwrap();
+            assert_eq!(sql.matches(comment).count(), 2);
+            assert_eq!(sql.matches("'λ;'").count(), 2);
+            assert!(!sql.contains("AS x;"));
+        }
+        assert!(build_bag_verifier_sql("SELECT 1; -- note\nSELECT 2", "SELECT 1").is_none());
     }
 
     #[test]

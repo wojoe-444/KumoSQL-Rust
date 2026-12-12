@@ -5,7 +5,8 @@
 //! lines, subqueries and blocks are indented, and every comment is kept in order. Formatting only
 //! ever changes whitespace and case: the result is lexed again and compared token for token (and
 //! parsed again and compared tree for tree) before it is returned, and anything that would change
-//! is left as written. Dataform SQLX is never formatted.
+//! is left as written. In Dataform SQLX only the SQL sections are formatted. Blocks and
+//! interpolations stay byte for byte as written, without evaluating JavaScript.
 //!
 //! [`complexity`] scores a query's structure from its syntax tree with the same weights and bands
 //! as the reference.
@@ -20,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use crate::ast::*;
 use crate::error::{Result, SqlError};
 use crate::parser::{parse_script, parse_statements, TokenRole};
-use crate::sqlx::looks_like_sqlx;
+use crate::sqlx::{
+    looks_like_sqlx, mask_sqlx, restore_sqlx_layout, split_sqlx_sections,
+    with_preserved_whitespace, MaskedSqlx,
+};
 use crate::token::{tokenize_with_trivia, CommentKind, Punct, Token, TokenKind};
 
 // ------------------------------------------------------------------------ preferences
@@ -464,18 +468,62 @@ pub struct FormatOutcome {
     pub diagnostics: Vec<FormatDiagnostic>,
 }
 
-/// Format BigQuery SQL. Text with no statement that parses, and Dataform SQLX, are errors.
+/// Format BigQuery SQL or Dataform SQLX with the given preferences.
 pub fn format_sql(sql: &str, prefs: &FormatPreferences) -> Result<String> {
-    if looks_like_sqlx(sql) {
-        return Err(SqlError::Format(
-            "cannot format Dataform SQLX; input left unchanged".to_string(),
-        ));
-    }
     Ok(format_statements(sql, prefs)?.0)
 }
 
 /// Format `sql` and return it with the number of statements left as written (ones that do not parse).
 pub fn format_statements(sql: &str, prefs: &FormatPreferences) -> Result<(String, usize)> {
+    if !looks_like_sqlx(sql) {
+        return format_plain(sql, prefs);
+    }
+    let (formatted, kept) = format_sqlx_pass(sql, prefs)?;
+    // A fixed point of the masked SQL alone isn't enough. Section boundaries, masking
+    // and the whitespace around restored clauses must also survive the next call.
+    if formatted != sql && format_sqlx_pass(&formatted, prefs)?.0 != formatted {
+        return Err(SqlError::Format(
+            "SQLX formatting did not stabilize; input left unchanged".into(),
+        ));
+    }
+    Ok((formatted, kept))
+}
+
+// An expression can supply the entire query. There is no static SQL to lay out or score
+// in that case, and parsing the placeholder as a standalone statement would fail.
+fn generated_only(masked: &MaskedSqlx) -> bool {
+    !masked.restorations.is_empty()
+        && crate::tokenize(&masked.masked).is_ok_and(|tokens| {
+            tokens.iter().all(|t| {
+                t.is_punct(Punct::Semicolon)
+                    || masked.restorations.iter().any(|r| r.token == t.text)
+            })
+        })
+}
+
+fn format_sqlx_pass(sql: &str, prefs: &FormatPreferences) -> Result<(String, usize)> {
+    let mut out = String::with_capacity(sql.len());
+    let mut kept = 0;
+    for section in split_sqlx_sections(sql)? {
+        let text = &section.text;
+        if section.is_block() || text.trim().is_empty() {
+            out.push_str(text);
+            continue;
+        }
+        let masked = mask_sqlx(text)?;
+        if generated_only(&masked) {
+            out.push_str(text);
+            continue;
+        }
+        let (formatted, skipped) = format_plain(&masked.masked, prefs)?;
+        kept += skipped;
+        let restored = restore_sqlx_layout(&masked, &formatted)?;
+        out.push_str(&with_preserved_whitespace(text, &restored));
+    }
+    Ok((out, kept))
+}
+
+fn format_plain(sql: &str, prefs: &FormatPreferences) -> Result<(String, usize)> {
     if sql.trim().is_empty() {
         return Ok((sql.to_string(), 0));
     }
@@ -521,12 +569,6 @@ pub fn format_with_diagnostics(sql: &str, prefs: &FormatPreferences) -> FormatOu
             diagnostics: Vec::new(),
         };
     }
-    if looks_like_sqlx(sql) {
-        return unchanged(
-            "unsupported_sqlx",
-            "cannot format Dataform SQLX; input left unchanged".to_string(),
-        );
-    }
     match format_statements(sql, prefs) {
         Ok((formatted, kept)) => {
             let mut diagnostics = Vec::new();
@@ -547,6 +589,8 @@ pub fn format_with_diagnostics(sql: &str, prefs: &FormatPreferences) -> FormatOu
         Err(SqlError::Format(message)) if message.contains("change how") => {
             unchanged("format_changed_meaning", message)
         }
+        Err(SqlError::Sqlx(message)) => unchanged("sqlx_parse_error", message),
+        Err(SqlError::SqlxRestoration(message)) => unchanged("sqlx_restore_error", message),
         Err(error) => unchanged("parse_error", error.message()),
     }
 }
@@ -2479,25 +2523,38 @@ impl Counter {
 /// Score a query's structural complexity: a weighted sum of joins (comma joins included), CTEs,
 /// subqueries, set operations, CASE expressions (`IF` included), window functions, AND/OR
 /// predicates and maximum SELECT nesting. Bands: `< 10` low, `< 25` moderate, `< 50` high,
-/// otherwise very high. SQL that does not parse, and Dataform SQLX, are errors.
+/// otherwise very high. For SQLX, score the SQL sections with interpolations masked.
+/// Count SQL lines only, excluding whitespace between sections and all block bodies.
 pub fn complexity(sql: &str) -> Result<Complexity> {
-    if looks_like_sqlx(sql) {
-        return Err(SqlError::Format(
-            "complexity is not available for Dataform SQLX".to_string(),
-        ));
-    }
-    let statements = parse_statements(sql)
-        .map_err(|_| SqlError::Format("could not parse this SQL".to_string()))?;
-    if statements.is_empty() {
-        return Err(SqlError::Format("could not parse this SQL".to_string()));
-    }
     let mut counter = Counter::default();
-    for s in &statements {
-        counter.statement(s);
+    let mut count = |text: &str| -> Result<usize> {
+        let statements = parse_statements(text)
+            .map_err(|_| SqlError::Format("could not parse this SQL".to_string()))?;
+        for statement in &statements {
+            counter.statement(statement);
+        }
+        Ok(statements.len())
+    };
+    let mut lines = 0;
+    if looks_like_sqlx(sql) {
+        for section in split_sqlx_sections(sql)? {
+            if !section.is_block() && !section.text.trim().is_empty() {
+                let masked = mask_sqlx(&section.text)?;
+                if !generated_only(&masked) {
+                    count(&masked.masked)?;
+                    lines += section.text.trim().lines().count();
+                }
+            }
+        }
+    } else {
+        if count(sql)? == 0 {
+            return Err(SqlError::Format("could not parse this SQL".to_string()));
+        }
+        lines = sql.lines().count();
     }
     let mut metrics = counter.m;
     metrics.max_nesting = counter.max_depth.saturating_sub(1);
-    metrics.lines = sql.lines().count();
+    metrics.lines = lines;
     let score = round1(
         WEIGHTS
             .iter()
@@ -2686,14 +2743,19 @@ WHERE x IN (
     }
 
     #[test]
-    fn sqlx_is_left_alone() {
+    fn sqlx_formats_and_scores_the_query() {
         let sql = "config { type: \"table\" }\nselect * from ${ref(\"t\")}";
         let outcome = format_with_diagnostics(sql, &FormatPreferences::default());
-        assert_eq!(outcome.sql, sql);
-        assert!(!outcome.changed);
-        assert_eq!(outcome.diagnostics[0].code, "unsupported_sqlx");
-        assert!(format_sql(sql, &FormatPreferences::default()).is_err());
-        assert!(complexity(sql).is_err());
+        assert!(outcome.changed);
+        assert!(outcome.diagnostics.is_empty());
+        assert_eq!(
+            outcome.sql,
+            format!(
+                "config {{ type: \"table\" }}\n{}",
+                fmt("select * from t").replace("FROM t", "FROM ${ref(\"t\")}")
+            )
+        );
+        assert_eq!(complexity(sql), complexity("select * from t"));
     }
 
     #[test]

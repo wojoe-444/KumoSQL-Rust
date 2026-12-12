@@ -1,4 +1,4 @@
-"""Offline, deterministic JSON reports on Dataform projects, Malloy models, Malloy serving and
+"""Offline JSON reports on SQL, SQLX, Dataform projects, Malloy models, Malloy serving and
 saved data profiles.
 
 Each function runs the same code as the matching ``kumosql`` command and returns its JSON
@@ -23,11 +23,17 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "check",
     "containment",
+    "format_sql",
     "json_schema",
+    "lineage",
     "load_actions",
+    "prove",
+    "query_containment",
     "read_malloy",
     "resolve_fields",
+    "rewrite",
     "serve",
     "transforms",
 ]
@@ -159,10 +165,46 @@ def containment(
     return _document(_native.containment(profiles, a, b, schema))
 
 
+def format_sql(sql: str) -> dict[str, Any]:
+    """Format inline SQL or SQLX. The formatted text is in ``sql``."""
+    return _document(_native.format_sql(sql))
+
+
+def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
+    """Apply verified rewrites in order. An empty sequence uses the canonical pipeline."""
+    if isinstance(rules, str):
+        raise TypeError("pass rule names as a sequence of strings")
+    return _document(_native.rewrite(sql, list(rules)))
+
+
+def prove(left: str, right: str, *, same_tie_breaking: bool = False) -> dict[str, Any]:
+    """Prove query equivalence. Opt in only if ties break identically on both sides."""
+    return _document(_native.prove(left, right, same_tie_breaking))
+
+
+def check(sql: str) -> dict[str, Any]:
+    """Run offline static checks and report tie-dependent sites in one query."""
+    return _document(_native.check(sql))
+
+
+def lineage(sql: str) -> dict[str, Any]:
+    """Trace output columns and row conditions of an inline query."""
+    return _document(_native.lineage(sql))
+
+
+def query_containment(
+    narrow: str, broad: str, *, set: bool = False, same_tie_breaking: bool = False
+) -> dict[str, Any]:
+    """Check query containment, including multiplicities unless ``set=True``.
+
+    Opt into ``same_tie_breaking`` only if ties break identically on both sides.
+    """
+    return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
+
+
 def json_schema(command: str) -> dict[str, Any]:
     """The JSON Schema (draft 2020-12) of a command's document (``kumosql schema``).
 
-    ``command`` is one of :data:`COMMANDS`: ``actions``, ``malloy``, ``malloy-resolve``,
-    ``transforms``, ``serve``, ``containment`` or ``error``.
+    ``command`` is one of :data:`COMMANDS`.
     """
     return _document(_native.json_schema(command))

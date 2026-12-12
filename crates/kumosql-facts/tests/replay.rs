@@ -234,6 +234,15 @@ fn evidence_stays_at_source_and_conflicts_propagate() {
     assert!(r.conditions(&end).unwrap()[0].assumptions[0]
         .kinds
         .contains(&AssumptionKind::StaleObservation));
+    let analysis = trace.admit_with_plan(
+        &plan,
+        &g,
+        &e,
+        SelectionPolicy::default().with_max_observation_age(2),
+        &ctx,
+    );
+    assert_eq!(analysis.conditions(&end), r.conditions(&end));
+    assert!(!analysis.authorizes(&end));
     assert!(strict(&trace, &plan, &g, &e).authorizes(&end));
     assert!(e.records(&end).is_empty());
     enforce(

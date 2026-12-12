@@ -118,6 +118,7 @@ type Memo = Mutex<HashMap<&'static str, Arc<dyn Any + Send + Sync>>>;
 
 /// One loaded project and its cached analyses.
 pub struct Project {
+    pub(crate) draft_only: bool,
     pub pipeline: Pipeline,
     pub settings: Arc<Settings>,
     /// The inputs beyond [`Settings`] (job SQL, asset index, rules, results, data folder).
@@ -150,12 +151,20 @@ impl std::fmt::Debug for Project {
 }
 
 impl Project {
+    /// Per-call analysis context with no project files or saved table observations.
+    pub(crate) fn draft(settings: Arc<Settings>, inputs: Arc<Inputs>) -> Self {
+        let mut project = Self::new(Pipeline::default(), settings).with_inputs(inputs);
+        project.draft_only = true;
+        project
+    }
+
     pub fn new(pipeline: Pipeline, settings: Arc<Settings>) -> Self {
         Project::with_saved(pipeline, settings, Saved::default())
     }
 
     pub fn with_saved(pipeline: Pipeline, settings: Arc<Settings>, saved: Saved) -> Self {
         Project {
+            draft_only: false,
             pipeline,
             settings,
             inputs: Arc::new(Inputs::default()),
@@ -826,6 +835,9 @@ impl Project {
 
     /// Key measurements in the saved data profiles and join profiles.
     pub fn key_observations(&self) -> Arc<Vec<KeyObservation>> {
+        if self.draft_only {
+            return Arc::default();
+        }
         self.saved_profiles().1
     }
 

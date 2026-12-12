@@ -436,6 +436,8 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
                         k.as_str(),
                         "answer" | "counts" | "unknown" | "next" | "more" | "incomplete"
                     ) || k.ends_with("_shown")
+                        || (k.as_str() == "assumptions"
+                            && answer.lists.get("assumptions").is_some_and(|l| l.keep > 0))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
@@ -613,6 +615,19 @@ mod tests {
             "{}",
             out.dump()
         );
+    }
+
+    #[test]
+    fn reserved_assumption_survives_the_last_field_cut() {
+        let mut answer = Answer::new("Equivalent under an assumption.");
+        answer.field("refs_read_as", vec!["a long table name"; 100]);
+        answer.list(
+            "assumptions",
+            Listing::new(vec!["same_tie_breaking"]).keep(1),
+        );
+        let out = render(&answer, MIN_BYTES);
+        assert!(out.size() <= MIN_BYTES);
+        assert_eq!(out.to_value()["assumptions"][0], "same_tie_breaking");
     }
 
     #[test]

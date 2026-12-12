@@ -174,6 +174,8 @@ fn uncompiled_fragments_are_never_executed_or_certified() {
 #[test]
 fn different_interpretations_cannot_share_a_proof() {
     for changed in [
+        // Leading whitespace disappears when SQLX blocks are stripped.
+        format!("  {FULL}"),
         FULL.replace("cutoff = 3", "cutoff = 4"),
         FULL.replace("snapshot", "snapshot2"),
         FULL.replace("source", "other"),

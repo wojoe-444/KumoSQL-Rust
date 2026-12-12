@@ -35,6 +35,7 @@ use crate::ast_util::{
 };
 use crate::cleanup::{factor_name, simplify_select, strip_query_parens};
 use crate::query_optimizer::{rewrite_candidates, Catalog};
+use crate::sqlx::Input;
 
 /// Table (`"m.orders"`) -> its column names, in order.
 pub type Columns = BTreeMap<String, Vec<String>>;
@@ -480,16 +481,16 @@ fn tidy_text(query: &Query) -> Option<String> {
 /// table name, repeated conjuncts and single-source column qualifiers removed. Same semantics;
 /// never fails (returns the input when it cannot tidy).
 pub fn tidy(sql: &str, _columns: Option<&Columns>) -> String {
-    let Some(tree) = parse_query(sql) else {
-        return sql.to_string();
-    };
-    let Some(text) = tidy_text(&tree) else {
-        return sql.to_string();
-    };
-    match parse_query(&text) {
-        Some(again) if output_names(&again) == output_names(&tree) => text,
-        _ => sql.to_string(),
-    }
+    Input::new(sql)
+        .and_then(|input| {
+            let tree = parse_query(input.masked())?;
+            let text = tidy_text(&tree)?;
+            if output_names(&parse_query(&text)?) != output_names(&tree) {
+                return None;
+            }
+            input.restore(text)
+        })
+        .unwrap_or_else(|| sql.to_string())
 }
 
 // ------------------------------------------------------------------ passes
@@ -1559,6 +1560,10 @@ pub fn simpler_forms_with_limit(sql: &str, columns: Option<&Columns>, limit: usi
     if limit == 0 {
         return Vec::new();
     }
+    let Some(input) = Input::new(sql) else {
+        return Vec::new();
+    };
+    let sql = input.masked();
     let Some(mut original) = parse_query(sql) else {
         return Vec::new();
     };
@@ -1647,5 +1652,9 @@ pub fn simpler_forms_with_limit(sql: &str, columns: Option<&Columns>, limit: usi
             .then(a.1.cmp(&b.1))
             .then(a.2.cmp(&b.2))
     });
-    found.into_iter().take(limit).map(|f| f.3).collect()
+    found
+        .into_iter()
+        .filter_map(|f| input.restore(f.3))
+        .take(limit)
+        .collect()
 }

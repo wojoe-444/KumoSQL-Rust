@@ -118,9 +118,9 @@ impl<'a> Input<'a> {
                 "the SQLX files differ outside their SQL (config, js, pre/post operations)".into(),
             );
         }
-        // A generated WHERE next to a token and a literal WHERE preceding it can mask to
-        // identical SQL. Even AST equality is insufficient for arbitrary fragments.
-        if (l.dynamic || r.dynamic) && l.body != r.body {
+        // Dynamic fragments can end in a line comment. Compare the entire source before
+        // block removal or parsing can discard a significant newline.
+        if (l.dynamic || r.dynamic) && left != right {
             return Err(DYNAMIC.into());
         }
         if l.names != r.names {
