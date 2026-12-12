@@ -1,10 +1,22 @@
 //! The standalone contract manifest: a versioned JSON document and the Rust builders that fill
 //! the same [`ContractSet`].
 //!
-//! A manifest lists **contracts**. Each contract is one fact (see `kumosql-facts`) plus the
-//! evidence for it: who states it, whether anything enforces it, an expiry, and optionally
-//! recorded verification runs. Loading never reads a file, a clock or the network: the caller
-//! passes the text.
+//! A manifest lists **contracts**. Each contract is one fact (see `kumosql-facts`) plus what the
+//! manifest *claims* about it: who states it, whether the warehouse enforces it, an expiry, and
+//! optionally recorded verification runs. Loading never reads a file, a clock or the network:
+//! the caller passes the text.
+//!
+//! # Claims are not evidence
+//!
+//! A manifest vouches for itself, so what it says about enforcement and passing checks is kept
+//! as a **claim** (readable as [`Contract::enforcement`] and [`Contract::observations`]) and does
+//! **not** reach admission by default. A claimed `enforced` becomes `none` and a `passed`
+//! observation is left out of the evidence, so a contract that says it is enforced or verified is
+//! admitted exactly like any other declaration: as an assumption under the contractual policy,
+//! and not at all under the strict one. Failed and inconclusive observations are always kept
+//! (they can only withhold a fact). The calling program promotes claims with an
+//! [`Authorization`] through [`ContractSet::authorize`]; the outcome of every claim is in
+//! [`ContractSet::claims`]. See [`crate::authorization`].
 //!
 //! ```json
 //! {
@@ -28,12 +40,17 @@
 //! A **contract**: `fact` (required) and optional `id` (evidence label, unique; default
 //! `<source>#<index>`), `origin` (`declared` default, `asserted`, `warehouse`, `hypothesis`),
 //! `enforcement` (`none` default, `detective`, `enforced`; `enforced` only with origin
-//! `warehouse`), `disabled` (default `false`), `expires_at` (Unix seconds) and `observations`.
+//! `warehouse`, and a claim until authorized), `disabled` (default `false`), `expires_at` (Unix
+//! seconds) and `observations`.
 //!
 //! An **observation**: `result` (`passed`, `failed`, `inconclusive`), `observed_at` (Unix
 //! seconds), and optional `snapshot`, `population` (`unknown` default, `empty`, `non_empty`) and
-//! `checked` (the fact id the run actually checked; default: this contract's fact). An
-//! observation that checked a different fact or scope never verifies this one.
+//! `checked` (the id of the fact the run actually checked, `fact1:` and 32 hex digits, see
+//! [`ContractSet::fact_id`]). An observation that checked a different fact or scope never
+//! verifies this one, and one that does not say what it checked, or over which population,
+//! never verifies anything: a pass that omits `checked` is not read as a pass of this fact, so
+//! editing the fact later cannot leave a stale pass behind. A **failed** observation without
+//! `checked` is read as a failure of this fact.
 //!
 //! A **fact** is an object with `kind`:
 //!
@@ -62,8 +79,12 @@
 //! Derivations between facts (every contract is given), several evidence records for one
 //! contract (write two contracts with the same fact), value types beyond `NULL`, `BOOL`,
 //! `INT64`, `STRING`, and YAML/TOML. Evidence in a manifest is the author's statement: a manifest
-//! that records a passing observation says so on its own authority.
+//! that records a passing observation says so on its own authority, which is why it stays a
+//! claim until the caller authorizes it.
 
+use crate::authorization::{
+    Authorization, AuthorizationError, ClaimKind, ClaimNote, ClaimOutcome, Target,
+};
 use kumosql_facts::{
     Enforcement, Evidence, EvidenceError, EvidenceTable, Fact, FactError, FactGraph, FactId,
     GraphError, InclusionMultiplicity, Matching, Observation, ObservationResult, Origin,
@@ -100,7 +121,12 @@ impl ManifestError {
     }
 }
 
-/// One fact and the evidence for it.
+/// One fact and what is claimed about it.
+///
+/// `origin`, `enforcement` and `observations` are the claims as written. Whether they become
+/// evidence is decided by the set's [`Authorization`], not by the contract:
+/// `Contract::warehouse_enforced(fact)` states "the warehouse enforces this", and admission
+/// believes that only if the caller authorizes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
     /// The evidence label, unique within a set. Assigned by [`ContractSet::add`] when `None`.
@@ -109,13 +135,15 @@ pub struct Contract {
     pub fact: Fact,
     /// Who states it.
     pub origin: Origin,
-    /// How it is kept true.
+    /// How it is kept true, as claimed. `Enforced` is a claim until authorized.
     pub enforcement: Enforcement,
     /// A disabled contract is ignored by admission and says so.
     pub disabled: bool,
     /// The contract is no longer trusted at or after this time.
     pub expires_at: Option<Timestamp>,
-    /// Recorded verification runs.
+    /// Recorded verification runs, as claimed. Passing ones are claims until authorized. An
+    /// observation read from a manifest that omitted `checked` carries a marker that matches no
+    /// fact, so it never verifies anything.
     pub observations: Vec<Observation>,
 }
 
@@ -142,7 +170,9 @@ impl Contract {
         Self::new(fact, Origin::Asserted, Enforcement::Detective)
     }
 
-    /// Warehouse metadata the warehouse enforces (for example a `REQUIRED` column).
+    /// Warehouse metadata the warehouse is claimed to enforce (for example a `REQUIRED` column).
+    /// The claim reaches admission as enforcement only through [`ContractSet::authorize`] with
+    /// [`Authorization::trust_enforcement`].
     pub fn warehouse_enforced(fact: Fact) -> Self {
         Self::new(fact, Origin::Warehouse, Enforcement::Enforced)
     }
@@ -175,25 +205,97 @@ impl Contract {
 
     /// Records a verification run. Build it with `Observation::passed(contract.fact.id(), ..)`
     /// to check this very fact; any other id is a check of something else and never verifies it.
+    /// A passing run counts as evidence only when the caller authorizes it
+    /// ([`Authorization::trust_observations`]) and it states `Population::NonEmpty`.
     #[must_use]
     pub fn observed(mut self, observation: Observation) -> Self {
         self.observations.push(observation);
         self
     }
 
-    fn evidence(&self, label: &str) -> Evidence {
+    /// The evidence admission may see for this contract: its claims, vetted by `auth`. Every
+    /// claim that is not evidence is reported in `notes`.
+    fn vetted_evidence(
+        &self,
+        label: &str,
+        auth: &Authorization,
+        notes: &mut Vec<ClaimNote>,
+    ) -> Evidence {
+        let own = self.fact.id();
+        let mut note = |claim: ClaimKind, outcome: ClaimOutcome| {
+            notes.push(ClaimNote {
+                label: label.to_owned(),
+                fact: own.clone(),
+                claim,
+                outcome,
+            });
+        };
+        let enforcement = if self.enforcement == Enforcement::Enforced {
+            if auth.enforcement_trusted(label, &own) {
+                note(ClaimKind::Enforcement, ClaimOutcome::Authorized);
+                Enforcement::Enforced
+            } else {
+                note(ClaimKind::Enforcement, ClaimOutcome::NotAuthorized);
+                Enforcement::None
+            }
+        } else {
+            self.enforcement
+        };
+        let as_of = auth.observations_as_of(label, &own);
+        let mut observations = Vec::new();
+        for (index, o) in self.observations.iter().enumerate() {
+            let stated = !is_unstated(&o.checked);
+            match o.result {
+                ObservationResult::Passed => {
+                    let outcome = match as_of {
+                        None => ClaimOutcome::NotAuthorized,
+                        Some(_) if !stated => ClaimOutcome::CheckedNotStated,
+                        Some(_) if o.population == Population::Unknown => {
+                            ClaimOutcome::PopulationNotStated
+                        }
+                        Some(at) if o.observed_at > at => ClaimOutcome::DatedAfterAuthorization,
+                        Some(_) => ClaimOutcome::Authorized,
+                    };
+                    note(ClaimKind::PassingObservation { index }, outcome);
+                    if outcome.accepted() {
+                        observations.push(o.clone());
+                    }
+                }
+                // A failure or an unfinished check can only withhold the fact, so it needs no
+                // authorization; one that does not say what it checked counts against this fact.
+                ObservationResult::Failed | ObservationResult::Inconclusive => {
+                    let mut o = o.clone();
+                    if !stated {
+                        o.checked = own.clone();
+                    }
+                    observations.push(o);
+                }
+            }
+        }
         let mut e = match self.origin {
             Origin::Declared => Evidence::declared(label),
             Origin::Asserted => Evidence::asserted(label),
             Origin::Warehouse => Evidence::warehouse_informational(label),
             Origin::Hypothesis => Evidence::hypothesis(label),
         }
-        .with_enforcement(self.enforcement);
+        .with_enforcement(enforcement);
         e.disabled = self.disabled;
         e.expires_at = self.expires_at;
-        e.observations = self.observations.clone();
+        e.observations = observations;
         e
     }
+}
+
+/// The `checked` of an observation that did not say what it checked. It matches no fact id, so
+/// it can never verify anything.
+const UNSTATED_CHECK: &str = "unstated";
+
+fn unstated() -> FactId {
+    FactId::new(UNSTATED_CHECK)
+}
+
+fn is_unstated(id: &FactId) -> bool {
+    id.as_str() == UNSTATED_CHECK
 }
 
 /// Why a contract could not be added.
@@ -223,8 +325,13 @@ pub enum ContractError {
 }
 
 /// Contracts, loaded into the shared representation: every fact is given in [`FactGraph`] and
-/// its origin, enforcement, expiry and observations are records in an [`EvidenceTable`]. Hand
-/// both to [`kumosql_facts::admit`] (or to [`crate::ProverBridge::build`]) with a policy.
+/// its origin, expiry and the claims that count as evidence are records in an
+/// [`EvidenceTable`]. Hand both to [`kumosql_facts::admit`] (or use
+/// [`crate::ProverBridge::from_contracts`]) with a policy.
+///
+/// The table holds what the set's [`Authorization`] lets through (nothing, by default): a
+/// manifest's own statements of enforcement and success stay claims, listed by
+/// [`claims`](Self::claims). See the [module documentation](self).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContractSet {
     source: String,
@@ -232,6 +339,8 @@ pub struct ContractSet {
     labels: std::collections::BTreeSet<String>,
     graph: FactGraph,
     evidence: EvidenceTable,
+    authorization: Authorization,
+    claims: Vec<ClaimNote>,
 }
 
 impl ContractSet {
@@ -289,9 +398,11 @@ impl ContractSet {
             }
         };
         // everything that can fail has been checked: the graph and the table change together
+        let mut notes = Vec::new();
+        let evidence = contract.vetted_evidence(&label, &self.authorization, &mut notes);
         self.graph.assume(contract.fact.clone())?;
-        self.evidence
-            .attach_to(&contract.fact, contract.evidence(&label))?;
+        self.evidence.attach_to(&contract.fact, evidence)?;
+        self.claims.extend(notes);
         self.labels.insert(label.clone());
         contract.label = Some(label.clone());
         self.contracts.push(contract);
@@ -308,9 +419,78 @@ impl ContractSet {
         &self.graph
     }
 
-    /// The evidence of every contract, keyed by fact id.
+    /// The evidence of every contract, keyed by fact id: origin, expiry, failures, and the
+    /// enforcement and passing checks the [`Authorization`] let through. A claim that was not
+    /// authorized is not here; see [`claims`](Self::claims).
     pub fn evidence(&self) -> &EvidenceTable {
         &self.evidence
+    }
+
+    /// Every claim of enforcement or success the contracts make, and what became of it. Pass
+    /// the set to [`crate::ProverBridge::from_contracts`] to carry the lines into a proof's
+    /// notes.
+    pub fn claims(&self) -> &[ClaimNote] {
+        &self.claims
+    }
+
+    /// The authorization in force (none, until [`authorize`](Self::authorize)).
+    pub fn authorization(&self) -> &Authorization {
+        &self.authorization
+    }
+
+    /// The id of the fact of the contract labelled `label`: what an observation's `checked`
+    /// must say for the run to count as a check of this contract's fact.
+    pub fn fact_id(&self, label: &str) -> Option<FactId> {
+        self.contracts
+            .iter()
+            .find(|c| c.label.as_deref() == Some(label))
+            .map(|c| c.fact.id())
+    }
+
+    /// Replaces the authorization and rebuilds the evidence: claims the caller vouches for
+    /// become evidence, others stay claims. Authorization is the calling program's decision and
+    /// is never read from a manifest.
+    ///
+    /// # Errors
+    /// [`AuthorizationError`] when a target names a label or fact the set does not have (the
+    /// set is unchanged).
+    pub fn authorize(&mut self, authorization: Authorization) -> Result<(), AuthorizationError> {
+        for target in authorization.targets() {
+            match target {
+                Target::Label(l) if !self.labels.contains(l) => {
+                    return Err(AuthorizationError::UnknownLabel(l.clone()))
+                }
+                Target::Fact(f) if !self.contracts.iter().any(|c| c.fact.id() == *f) => {
+                    return Err(AuthorizationError::UnknownFact(f.as_str().to_owned()))
+                }
+                _ => {}
+            }
+        }
+        let mut evidence = EvidenceTable::new();
+        let mut claims = Vec::new();
+        for c in &self.contracts {
+            let label = c.label.as_deref().unwrap_or_default();
+            evidence.attach_to(
+                &c.fact,
+                c.vetted_evidence(label, &authorization, &mut claims),
+            )?;
+        }
+        self.evidence = evidence;
+        self.claims = claims;
+        self.authorization = authorization;
+        Ok(())
+    }
+
+    /// [`authorize`](Self::authorize) as a builder.
+    ///
+    /// # Errors
+    /// As [`authorize`](Self::authorize).
+    pub fn with_authorization(
+        mut self,
+        authorization: Authorization,
+    ) -> Result<Self, AuthorizationError> {
+        self.authorize(authorization)?;
+        Ok(self)
     }
 
     /// The graph and the evidence table, for callers that add derivations or evidence of
@@ -616,13 +796,13 @@ fn read_contract(v: &Value, path: &str) -> Result<Contract, ManifestError> {
         for (i, o) in list.iter().enumerate() {
             contract
                 .observations
-                .push(read_observation(o, &format!("{p}[{i}]"), &fact.id())?);
+                .push(read_observation(o, &format!("{p}[{i}]"))?);
         }
     }
     Ok(contract)
 }
 
-fn read_observation(v: &Value, path: &str, own: &FactId) -> Result<Observation, ManifestError> {
+fn read_observation(v: &Value, path: &str) -> Result<Observation, ManifestError> {
     let map = object(v, path)?;
     only(
         map,
@@ -638,8 +818,9 @@ fn read_observation(v: &Value, path: &str, own: &FactId) -> Result<Observation, 
         req(map, path, "observed_at")?,
         &join(path, "observed_at"),
     )?);
+    // an omitted `checked` is kept as the unstated marker, never read as "this fact"
     let checked = match map.get("checked") {
-        None => own.clone(),
+        None => unstated(),
         Some(v) => {
             let text = string(v, &join(path, "checked"))?;
             if !valid_fact_id(&text) {
@@ -846,7 +1027,6 @@ fn write_contract(c: &Contract, path: &str) -> Result<Value, ManifestError> {
         out.insert("expires_at".into(), json!(at.0));
     }
     if !c.observations.is_empty() {
-        let own = c.fact.id();
         let list: Vec<Value> = c
             .observations
             .iter()
@@ -860,7 +1040,7 @@ fn write_contract(c: &Contract, path: &str) -> Result<Value, ManifestError> {
                 if o.population != Population::Unknown {
                     m.insert("population".into(), to_word(&o.population));
                 }
-                if o.checked != own {
+                if !is_unstated(&o.checked) {
                     m.insert("checked".into(), json!(o.checked.as_str()));
                 }
                 Value::Object(m)

@@ -15,6 +15,8 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::row_conditions::RowCondition;
+
 /// The note every result relying on declared facts carries.
 pub const DECLARED_FACTS_NOTE: &str = "declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)";
 
@@ -47,6 +49,10 @@ pub struct TableSchema {
     pub unique_keys: Vec<Vec<String>>,
     #[serde(default)]
     pub foreign_keys: Vec<ForeignKey>,
+    /// Scoped row conditions (ranges, enums, cross-column inequalities, guarded nullability).
+    /// They hold for the rows each one's scope selects; see [`crate::row_conditions`].
+    #[serde(default)]
+    pub row_conditions: Vec<RowCondition>,
 }
 
 impl TableSchema {
@@ -149,7 +155,10 @@ impl TableSchema {
     }
 
     fn has_facts(&self) -> bool {
-        !self.not_null.is_empty() || !self.unique_keys.is_empty() || !self.foreign_keys.is_empty()
+        !self.not_null.is_empty()
+            || !self.unique_keys.is_empty()
+            || !self.foreign_keys.is_empty()
+            || !self.row_conditions.is_empty()
     }
 }
 
@@ -216,6 +225,11 @@ impl ProverSchema {
                 for f in table.foreign_keys {
                     if !existing.foreign_keys.contains(&f) {
                         existing.foreign_keys.push(f);
+                    }
+                }
+                for c in table.row_conditions {
+                    if !existing.row_conditions.contains(&c) {
+                        existing.row_conditions.push(c);
                     }
                 }
             }
@@ -402,6 +416,7 @@ impl ProverSchema {
                         parent_columns: f.parent_columns.iter().map(|c| c.to_lowercase()).collect(),
                     })
                     .collect(),
+                row_conditions: table.row_conditions,
             };
             schema.add_table(&name, table);
         }

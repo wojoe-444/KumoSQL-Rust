@@ -409,6 +409,11 @@ fn apply_contracts(
             ProverFact::UniqueKey { table, columns } => {
                 (table.clone(), "unique".to_string(), columns.clone())
             }
+            ProverFact::RowCondition { table, label, .. } => (
+                table.clone(),
+                "row_condition".to_string(),
+                vec![label.clone()],
+            ),
             ProverFact::ForeignKey {
                 table,
                 columns,
