@@ -31,6 +31,14 @@ Bind the key first, regardless of SQL spelling. The remaining arguments are the 
 - **#64 predicates**. Consult `SqlEquality.two_nulls()` and `NullSafeEquality.one_null()`. Preserve UNKNOWN under negation. FLOAT64 NaN fails ordinary self-equality. Never substitute a grouping test for a projected predicate.
 - **#65 dependencies and ties**. Require reflection to recover a determinant from a transform. `compare(UndCiString, UndCiString, UndCiString, Grouping)` bounds groups but fails `reflects_identity`. Under `ResultIdentity`, 'A' and 'a' remain different outputs. Check order peers and the observed outputs separately.
 
+### Anti joins and group representatives
+
+The null marker permits converting a left join to `NOT EXISTS` over the **original** derived table. Removing `DISTINCT` or ordinary `GROUP BY` needs a separate implication. For each fixed probe, if two right rows belong to the same group, the entire `ON` must be TRUE for both or for neither. An upper bound on matching groups does not establish this.
+
+For example, [GoogleSQL collation](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/collation-concepts) allows a STRING column to use `und:ci`. [GoogleSQL's comparison examples](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/operators#like_operator) equate U+00C5 with U+0061 U+030A under this collation. With probes 1 and 2 and `ON LENGTH(d.k) = a.x`, one representative can match only one probe. Exposing both input spellings matches both. This argument requires no particular choice of representative.
+
+The anti-join rule accepts literals and direct exact group columns. For STRING it also accepts a single direct equality with another STRING column. Binary grouping preserves the spelling, and a nonempty key collation governs a compatible direct comparison. A residual predicate can still distinguish spellings. When the rule cannot establish invariance it retains grouping inside `NOT EXISTS`. This exception for direct equality gives no multiplicity or coverage guarantee.
+
 ## Resolution boundary and costs
 
 For the private #99 shadow plan (#142), map known Int64, Bool and Float64 directly. Map String(Some("")) to BinaryString and the resolved und:ci specification to UndCiString. Leave String(None), other collations and unresolved Column types unknown. Preserve bound column identities separately, including any same-binding evidence. Never equate unrelated unknowns. Carry original key, probe and effective type before folding IF/CASE. Keep null extension, barriers and evaluation hazards in the plan. This change adds no plan dependency.

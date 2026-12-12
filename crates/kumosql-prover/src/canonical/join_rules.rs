@@ -11,9 +11,8 @@
 //!   `WHERE NOT EXISTS (SELECT 1 FROM d WHERE on)`, and no multiplicity is involved: the matched
 //!   rows are all filtered out.
 //!
-//! In both rules nothing else may read `d`. A `GROUP BY` or `DISTINCT` without aggregates in the
-//! derived table does not change whether a matching row exists, so it is dropped inside the
-//! `EXISTS` and the derived table can merge into the subquery.
+//! In both rules nothing else may read `d`. Dropping duplicate elimination inside `EXISTS`
+//! also requires that every representative of a group give the same match decision.
 
 use super::union_rules::columns_read;
 use super::*;
@@ -121,31 +120,20 @@ fn unique_on(q: &Query, compared: &HashSet<String>) -> bool {
     }
 }
 
-/// `q` where only the existence of a row matters: an aggregate-free `GROUP BY` or `DISTINCT` goes.
-fn existence_only(q: &Query) -> Query {
-    let mut out = q.clone();
-    if let Some(s) = plain_select(q) {
-        let aggregate_free = s.having.is_none()
-            && s.projection.iter().all(|i| match i {
-                SelectItem::Expr { expr, .. } => {
-                    !contains_aggregate(expr) && !contains_window(expr)
-                }
-                _ => false,
-            });
-        // Only a plain list of grouping expressions can go. ROLLUP, CUBE, GROUPING SETS and `()`
-        // add grand-total rows (NULL keys) that no input row produces, and `()` makes a row out
-        // of an empty input, so dropping them would change which rows the derived table has.
-        let grouped = matches!(&s.group_by, Some(GroupBy::Items(items))
+/// Structural preconditions only. Matching must also be invariant within each group.
+fn can_drop_grouping(s: &Select) -> bool {
+    let aggregate_free = s.having.is_none()
+        && s.projection.iter().all(|i| match i {
+            SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
+            _ => false,
+        });
+    // Only a plain list of grouping expressions can go. ROLLUP, CUBE, GROUPING SETS and `()`
+    // add grand-total rows (NULL keys) that no input row produces, and `()` makes a row out
+    // of an empty input, so dropping them would change which rows the derived table has.
+    let grouped = matches!(&s.group_by, Some(GroupBy::Items(items))
             if !items.is_empty() && items.iter().all(|i| matches!(i, GroupByItem::Expr(_))));
-        let other_grouping = s.group_by.is_some() && !grouped;
-        if aggregate_free && !other_grouping && (grouped || s.distinct) {
-            if let SetExpr::Select(o) = &mut out.body {
-                o.group_by = None;
-                o.distinct = false;
-            }
-        }
-    }
-    out
+    let other_grouping = s.group_by.is_some() && !grouped;
+    aggregate_free && !other_grouping && (grouped || s.distinct)
 }
 
 /// A conversion found by [`Canon::semi_or_anti`].
@@ -313,10 +301,25 @@ impl Canon<'_> {
         if !columns_read(&probe, order_by, &d)?.is_empty() {
             return None;
         }
+        // The semi join already checked every comparison. The anti join's
+        // NULL marker proves only that a matched row is filtered out.
+        let mut source = (**subquery).clone();
+        if let Some(s) = plain_select(subquery).filter(|s| can_drop_grouping(s)) {
+            let facts = if negated {
+                self.anti_group_facts(s, on, &d)
+            } else {
+                Some(Vec::new())
+            };
+            if let (Some(facts), SetExpr::Select(inner)) = (facts, &mut source.body) {
+                assumptions.extend(facts);
+                inner.group_by = None;
+                inner.distinct = false;
+            }
+        }
         let mut inner = Select::new(vec![SelectItem::expr(Expr::Literal(Literal::int(1)), None)]);
         inner.from = vec![TableWithJoins {
             relation: TableFactor::Derived {
-                subquery: Box::new(existence_only(subquery)),
+                subquery: Box::new(source),
                 alias: Some(alias.clone()),
                 sample: None,
             },
@@ -338,6 +341,71 @@ impl Canon<'_> {
             tests,
             assumptions,
         })
+    }
+
+    /// Sufficient conditions for exposing all rows to the anti join's ON.
+    /// Check original projections before folding or inlining can hide a coercion.
+    fn anti_group_facts(&self, s: &Select, on: &Expr, d: &str) -> Option<Vec<String>> {
+        let mut facts = Vec::new();
+        for item in &s.projection {
+            let SelectItem::Expr {
+                expr,
+                alias: Some(name),
+            } = item
+            else {
+                return None;
+            };
+            if matches!(expr.unnested(), Expr::Literal(_)) {
+                continue;
+            }
+            if let Some(GroupBy::Items(items)) = &s.group_by {
+                if !items
+                    .iter()
+                    .any(|i| matches!(i, GroupByItem::Expr(g) if g == expr))
+                {
+                    return None;
+                }
+            }
+            let (column, ty) = self.join_key_type(expr)?;
+            let domain = Domain::from_base_type(&ty);
+            if ty == "STRING" {
+                // Direct STRING equality inherits the key's nonempty collation.
+                // With binary grouping the spellings are already identical.
+                // No residual may inspect the chosen spelling (e.g. LENGTH).
+                let Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } = on.unnested()
+                else {
+                    return None;
+                };
+                let probe =
+                    [(left, right), (right, left)]
+                        .into_iter()
+                        .find_map(|(key, probe)| {
+                            (d_column(key, d)? == name.value.to_lowercase()).then_some(probe)
+                        })?;
+                let (other, other_ty) = self.join_key_type(probe)?;
+                if other_ty != ty {
+                    return None;
+                }
+                facts.push(format!(
+                    "direct STRING equality between {column} and {other} (declared)"
+                ));
+            } else if domain != Domain::Float64
+                && compare(domain, domain, domain, Relation::Grouping)
+                    .reflects_identity
+                    .established()
+            {
+                facts.push(format!(
+                    "group column {column} has exact type {ty} (declared)"
+                ));
+            } else {
+                return None;
+            }
+        }
+        Some(facts)
     }
 
     /// Keep the #91 admission boundary. The legacy schema lacks resolved
