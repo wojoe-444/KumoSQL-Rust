@@ -214,9 +214,25 @@ fn lift_text(sql: &str, offset: usize) -> LiftResult {
             result.diagnostics.push(d);
         }
         if lifted > 0 && verified(statement, &s, &mut result.diagnostics, number) {
+            let source = &sql[span.start..span.end];
+            let rendered = kumosql_sql::to_sql(&s);
+            let replacement = match kumosql_sql::splice::splice_statement(source, &rendered) {
+                Ok(text) => text,
+                Err(_) => {
+                    result.diagnostics.push(LiftDiagnostic {
+                        code: "source_splice_error".into(),
+                        message: "the lifted statement could not preserve its source comments"
+                            .into(),
+                        statement: Some(number),
+                        fatal: true,
+                    });
+                    finals.push(statement.clone());
+                    continue;
+                }
+            };
             result.transformed_statements += 1;
             result.lifted_subqueries += lifted;
-            replacements.push((span.start, span.end, kumosql_sql::to_sql(&s)));
+            replacements.push((span.start, span.end, replacement));
             finals.push(s);
         } else {
             finals.push(statement.clone());

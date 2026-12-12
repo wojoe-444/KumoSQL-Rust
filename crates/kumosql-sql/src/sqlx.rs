@@ -3,8 +3,8 @@
 //! Mirrors `kumo_sql_prover.sqlx` and `sqlx_fragments`. A SQLX file splits into `config`, `js`,
 //! `pre_operations`, `post_operations` and `input "name"` blocks (kept byte for byte) and SQL
 //! sections. `${...}` interpolations in SQL are masked with SQL-safe sentinels for parsing and
-//! restored afterwards; a restore that finds a sentinel lost or duplicated fails rather than
-//! producing different SQL.
+//! restored afterwards. Restoration checks every occurrence, except that verified AST edits
+//! may remove or repeat a literal table reference via [`restore_sqlx_after_rewrite`].
 //!
 //! Dataform leaves a `${...}` inside a `--` or `/* */` comment as text, so those are never masked
 //! or read as references. A `#` comment is not one of them: `@dataform/cli` 3.0.71 evaluates
@@ -424,6 +424,22 @@ pub struct MaskedSqlx {
 }
 
 impl MaskedSqlx {
+    /// Give identical, literal relation references the same name while comparing CTE
+    /// bodies. Keep the positional mask and restorations intact for strict callers.
+    pub fn rewrite_mask(&self) -> String {
+        let mut first = std::collections::HashMap::new();
+        let mut sql = self.masked.clone();
+        for item in &self.restorations {
+            if item.is_pure_reference() {
+                let token = *first.entry(&item.original).or_insert(item.token.as_str());
+                if token != item.token {
+                    sql = sql.replace(&item.token, token);
+                }
+            }
+        }
+        sql
+    }
+
     /// Sentinels of interpolations that are not single relation references
     /// (see [`is_table_reference`]): they can compile to any SQL.
     pub fn opaque_tokens(&self) -> Vec<String> {
@@ -521,7 +537,12 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
 
         let prefix = output.trim_end();
         let body = &original[2..original.len() - 1];
-        let clause = clause_re().captures(body);
+        // A quoted table name such as ref("orders.where") cannot open a SQL clause.
+        let clause = if is_table_reference(original) {
+            None
+        } else {
+            clause_re().captures(body)
+        };
         let preceding_clause = preceding_clause_re().is_match(prefix);
         let preceding_condition = preceding_condition_re().is_match(prefix);
         let escaped = regex::escape(&token);
@@ -580,7 +601,43 @@ pub fn restore_sqlx(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
 
 /// [`restore_sqlx`] from the restorations alone.
 pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) -> Result<String> {
+    restore_interpolations(sql, restorations, false)
+}
+
+impl SqlxRestoration {
+    fn is_pure_reference(&self) -> bool {
+        !self.whole && self.pattern == self.token && is_table_reference(&self.original)
+    }
+}
+
+/// Restore an AST rewrite that can eliminate or copy a pure relation reference.
+/// Dynamic expressions and synthetic clause/connective masks still require one copy.
+/// Ordinary, lossless restoration uses [`restore_sqlx`] instead.
+pub fn restore_sqlx_after_rewrite(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
+    let restored = restore_interpolations(rewritten, &masked.restorations, true)?;
+    static SENTINEL: OnceLock<Regex> = OnceLock::new();
+    let sentinel =
+        SENTINEL.get_or_init(|| Regex::new(r"(?i)__sqlx_token_\d+__").expect("valid regex"));
+    if sentinel
+        .find_iter(&restored)
+        .any(|m| !masked.original.contains(m.as_str()))
+    {
+        return Err(SqlError::SqlxRestoration(
+            "unrestored SQLX placeholder".into(),
+        ));
+    }
+    Ok(restored)
+}
+
+fn restore_interpolations(
+    sql: &str,
+    restorations: &[SqlxRestoration],
+    rewrite: bool,
+) -> Result<String> {
     for item in restorations {
+        if rewrite && item.is_pure_reference() {
+            continue;
+        }
         let count = sql.matches(item.token.as_str()).count();
         if count != 1 {
             return Err(SqlError::SqlxRestoration(format!(
@@ -733,7 +790,8 @@ fn table_reference_re() -> &'static Regex {
 
 /// `${ref("t")}`, `${ref("dataset", "t")}`, `${resolve("t")}` or `${self()}`: one table name once compiled.
 pub fn is_table_reference(original: &str) -> bool {
-    table_reference_re().is_match(original)
+    // Backtick arguments can contain arbitrary JavaScript in a nested interpolation.
+    table_reference_re().is_match(original) && !original[2..].contains("${")
 }
 
 /// Whether a `${...}` always expands to exactly one table or view name: `self()`, or one

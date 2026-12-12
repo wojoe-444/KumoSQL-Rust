@@ -44,6 +44,7 @@ impl RewriteRule for LiftSubqueriesRule {
                 let code = match d.code.as_str() {
                     "parse_error" if kumosql_sql::looks_like_sqlx(sql) => "sqlx_parse_error",
                     "sqlx_restore_failed" => "sqlx_restore_error",
+                    "source_splice_error" => "source_splice_error",
                     "pipe_syntax" => "pipe_syntax_kept",
                     other if d.fatal && other != "parse_error" => "transform_error",
                     other => other,
