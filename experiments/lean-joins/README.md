@@ -102,22 +102,77 @@ a second operator family, an actual #106 replay rejecting premise, binding and
 version tampering, and a maintainer-led semantic change costed against Rust-only
 checks. None of those steps is implemented here.
 
-## Combined research replay (#169)
+## Nullable anti-joins and outer guards (#182)
 
-From this directory with the pinned Lean already available, build a fresh
-import directory and check all modules together (PowerShell). This writes
-only temporary compiled modules; remove the printed directory after use.
+`NullableAnti.lean` compares `NOT IN` with bare `NOT EXISTS` using `corr AND cmp`.
+For **given input bags**, the WHERE results agree exactly when, for each outer
+row, any UNKNOWN comparison has a TRUE comparison in the same correlated
+slice (`where_perm_iff`). Only TRUE correlations enter that slice. An empty
+slice keeps the outer row, even if its key contains NULL.
+
+The location of the truth test matters:
+
+- `(NOT IN) IS NOT FALSE` expresses **bare NOT EXISTS** (`repair_scalar`).
+  It turns UNKNOWN into TRUE, so it can admit rows the original WHERE drops.
+- To preserve **original NOT IN in WHERE** without a premise, use null-aware
+  `NOT EXISTS` with `corr AND (cmp IS NOT FALSE)` (`where_null_aware_corr`).
+  Its scalar value is `(NOT IN) IS TRUE` (`is_true_null_aware`). For `(1,1)`
+  against just `(NULL,NULL)`, `NOT IN` is UNKNOWN and this replacement is
+  FALSE. Both drop the row, but a surrounding NOT keeps only the latter.
+
+The concrete comparison is fieldwise equality on lists of nullable natural
+keys. At equal arity a definite mismatch overrides an UNKNOWN field. An
+all-NULL tuple is not a NULL value for the whole composite.
+
+`OuterGuard.lean` asks when replacing LEFT with INNER in
+`(A LEFT B ON p) RIGHT/FULL C ON q WHERE g` preserves the output bag for
+**all input bags**, with fixed padding rows and total predicates testing TRUE.
+For RIGHT, whenever `q a padB c` holds, `g` must reject both `(a,padB,c)`
+and the replacement `(padA,padB,c)` (`right_iff`). FULL also requires rejecting
+`(a,padB,padC)` for every `a`, even if `C` is empty (`full_iff`). These
+conditions are sufficient and necessary for the universal law, not for one
+database. Duplicates matter: two copies of `a = padA` can distinguish bags
+even when a single copy looks identical to padding.
+
+Neither module verifies a SQL dialect, coercions, error or volatile behavior,
+or the translation from SQL to these predicates.
+
+## Exact AVG under fanout (#182)
+
+`ClassMean.lean` fixes a finite group and positive repetition counts. AVG is
+unchanged for **every** class-constant nullable integer assignment exactly
+when all represented classes have the same mean repetition count. For
+classes A, B, A and counts 1, 2, 3 both means are 2. Changing the last count
+to 2 changes the average of the B indicator from 1/3 to 2/5. This is not
+necessity for a single observed payload. The result uses exact arithmetic,
+not engine rounding, overflow behavior or verified extraction of counts.
+
+## Combined research replay (#169, #171, #182)
+
+From this directory, set `$lean` as in Local replay. Compile in dependency
+order and import all modules together (PowerShell). This writes compiled
+modules to a fresh temporary directory; remove the printed directory after use.
 
 ```powershell
-$env:LEAN_PATH = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))).FullName
-$env:LEAN_PATH
-$modules = 'Count','BagUnion','FilterPush','GroupUnique','NullTruth','Fanout','SemiJoin','KeyTransfer','GuardedFilter'
-foreach ($name in @('Join') + $modules) {
-  lean -DwarningAsError=true -o "$env:LEAN_PATH/$name.olean" "$name.lean"
-  if ($LASTEXITCODE) { throw "Failed: $name" }
+$modules = @(
+  'Join','Count','BagUnion','FilterPush','GroupUnique','NullTruth','Fanout',
+  'SemiJoin','KeyTransfer','GuardedFilter','PremiseClassifier','Replay',
+  'NullableAnti','OuterGuard','ClassMean'
+)
+$previous = $env:LEAN_PATH
+try {
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+  $env:LEAN_PATH = (New-Item -ItemType Directory -Path $tmp -ErrorAction Stop).FullName
+  $env:LEAN_PATH
+  foreach ($name in $modules) {
+    & $lean -j1 -DwarningAsError=true -o "$env:LEAN_PATH/$name.olean" "$name.lean"
+    if ($LASTEXITCODE) { throw "Failed: $name" }
+  }
+  ($modules | ForEach-Object { "import $_" }) -join "`n" | & $lean -j1 -DwarningAsError=true --stdin
+  if ($LASTEXITCODE) { throw 'Combined import failed' }
+} finally {
+  $env:LEAN_PATH = $previous
 }
-($modules | ForEach-Object { "import $_" }) -join "`n" | lean -DwarningAsError=true --stdin
-if ($LASTEXITCODE) { throw 'Combined import failed' }
 ```
 
 Inspect the printed axiom dependencies: only propext, Classical.choice and
