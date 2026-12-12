@@ -431,7 +431,26 @@ pub struct SmtOptions<'a> {
     /// result is [`SmtStatus::Unknown`] with [`SmtEquivalenceResult::timed_out`] set, unless a
     /// counterexample database was already found and checked. `None` (the default) is no limit.
     pub timeout: Option<std::time::Duration>,
+    /// Treat tie-dependent constructs (positional windows, `ANY_VALUE`, `ARRAY_AGG` without a
+    /// deciding `ORDER BY`, `LIMIT` inside a subquery) as provable when both queries compute
+    /// them from the same rows, on the stated assumption that tied rows are broken the same way
+    /// on both sides (see [`SAME_TIE_BREAKING_ASSUMPTION`]). Off by default.
+    pub same_tie_breaking: bool,
 }
+
+/// Diagnostics that a unique key or the tie-breaking assumption would settle.
+const TIE_HINT_FOR: [&str; 3] = [
+    "tie-dependent window",
+    "order-dependent aggregate",
+    "LIMIT inside a subquery",
+];
+
+/// What would make the tie-dependent constructs provable.
+pub const TIE_HINT: &str = "hint: declare a unique key that the ordering covers (so no rows tie), or set same_tie_breaking to prove the pair on the assumption that ties are broken the same way in both queries";
+
+/// What a proof that accepts tie-dependent constructs rests on.
+pub const SAME_TIE_BREAKING_ASSUMPTION: &str =
+    "rows that tie on an ordering are broken the same way in both queries (the result is the same up to the tie-breaking BigQuery leaves unspecified)";
 
 impl Default for SmtOptions<'_> {
     fn default() -> Self {
@@ -444,6 +463,7 @@ impl Default for SmtOptions<'_> {
             search: SearchConfig::default(),
             exact_arithmetic: false,
             timeout: None,
+            same_tie_breaking: false,
         }
     }
 }
@@ -488,9 +508,12 @@ fn prove_with_parser(
 pub(crate) fn nondeterminism(
     q: &Query,
     schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
     let scan = crate::volatile::scan_query(q);
-    let mut blocking = scan.blocking();
+    let mut blocking = scan.hard_blocking();
+    // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
+    let mut ties = scan.tie_dependent();
     let mut assumptions = Vec::new();
     if !scan.stable.is_empty() {
         assumptions.push(
@@ -509,9 +532,11 @@ pub(crate) fn nondeterminism(
             .findings
             .iter()
             .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
-        if tied || report.unsupported.is_some() {
+        if report.unsupported.is_some() {
             blocking
                 .push("LIMIT inside a subquery can select different rows on each run".to_string());
+        } else if tied {
+            ties.push("LIMIT inside a subquery can select different rows on each run".to_string());
         } else {
             assumptions.extend(report.judged_assuming);
         }
@@ -524,7 +549,7 @@ pub(crate) fn nondeterminism(
             .iter()
             .filter(|f| f.kind == crate::tie_determinism::TieKind::Window)
         {
-            blocking.push(format!("tie-dependent window: {}", f.detail));
+            ties.push(format!("tie-dependent window: {}", f.detail));
         }
         if report.unsupported.is_some() {
             blocking.push("window calls the tie analysis could not read".to_string());
@@ -535,6 +560,14 @@ pub(crate) fn nondeterminism(
     }
     if q.limit.is_some() && q.order_by.is_empty() {
         blocking.push("LIMIT without ORDER BY can return different rows on each run".to_string());
+    }
+    if same_tie_breaking {
+        assumptions.extend(
+            ties.iter()
+                .map(|site| format!("{SAME_TIE_BREAKING_ASSUMPTION}: {site}")),
+        );
+    } else {
+        blocking.extend(ties);
     }
     (blocking, assumptions)
 }
@@ -597,14 +630,21 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
 }
 
 fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
-    let (lb, la) = nondeterminism(l, opts.schema);
-    let (rb, ra) = nondeterminism(r, opts.schema);
+    let (lb, la) = nondeterminism(l, opts.schema, opts.same_tie_breaking);
+    let (rb, ra) = nondeterminism(r, opts.schema, opts.same_tie_breaking);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
         let mut out = SmtEquivalenceResult::unknown(
             "nondeterministic value or row selection was not proven stable",
         );
         out.diagnostics = blocking;
+        if out
+            .diagnostics
+            .iter()
+            .any(|d| TIE_HINT_FOR.iter().any(|p| d.starts_with(p)))
+        {
+            out.diagnostics.push(TIE_HINT.to_string());
+        }
         return out;
     }
     let mut assumptions: Vec<String> = crate::util::dedup(la.into_iter().chain(ra));
