@@ -6,9 +6,9 @@
 //! `x + c`. Atoms are
 //!
 //! * `x IS NULL` for a column or other opaque term;
-//! * `a < b`, `a <= b`, `a = b` between linear terms and constants (numbers, strings by rank,
+//! * `a < b`, `a <= b`, `a = b` between linear terms and constants (numbers,
 //!   booleans, dates);
-//! * symmetric equality atoms for term pairs without a known common exact numeric domain.
+//! * pair-local comparisons when coercion or collation may change the ordering.
 //!   These preserve NULL guards and negation but do not imply transitivity across pairs;
 //! * a boolean term being TRUE;
 //! * opaque predicates (`LIKE`, subqueries, calls the procedure does not read), TRUE or FALSE
@@ -17,16 +17,14 @@
 //! Satisfiability is decided by a DPLL search over the atoms with a theory check at every node:
 //! difference constraints over the rationals (Floyd–Warshall with strictness, integer tightening
 //! for declared INT64 columns) plus disequalities, which over a dense order fail only when the
-//! constraints force equality. Rationals and dense string ranks relax the real domains, so an
+//! constraints force equality. Rationals relax the real domains, so an
 //! UNSAT answer is a proof; a SAT answer is only a candidate counterexample and is reported with
 //! its model, never as a refutation by itself.
 //!
-//! Arithmetic offsets (`x + 1 > y`) are read only for columns declared exact (INT64, NUMERIC):
-//! FLOAT64 addition rounds. Float literals are read as the shortest decimal that round-trips to
-//! their FLOAT64 value, which preserves their order.
+//! Arithmetic offsets require an exact column and an exact literal. FLOAT64 literals
+//! retain their spelling because implicit coercion depends on the other operand.
 
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
@@ -41,7 +39,7 @@ pub struct PredicateFacts {
     pub not_null: HashSet<String>,
     /// Terms holding whole numbers (INT64).
     pub integer: HashSet<String>,
-    /// Terms of an exact numeric type (INT64, NUMERIC, BIGNUMERIC): `x + c` is read exactly.
+    /// Terms of an exact numeric type (INT64, NUMERIC, BIGNUMERIC), eligible for exact offsets.
     pub exact: HashSet<String>,
 }
 
@@ -237,9 +235,17 @@ enum Sort {
     Date,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Copy)]
+enum NumericKind {
+    Int,
+    Numeric,
+    BigNumeric,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Konst {
-    Num(Decimal),
+    Num(Decimal, NumericKind),
+    Float(String),
     Str(String),
     Bool(bool),
     Date(i64),
@@ -248,7 +254,7 @@ enum Konst {
 impl Konst {
     fn sort(&self) -> Sort {
         match self {
-            Konst::Num(_) => Sort::Num,
+            Konst::Num(..) | Konst::Float(_) => Sort::Num,
             Konst::Str(_) => Sort::Str,
             Konst::Bool(_) => Sort::Bool,
             Konst::Date(_) => Sort::Date,
@@ -258,8 +264,16 @@ impl Konst {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Lin {
-    Var(usize, Decimal),
+    // Keep the offset kind even at zero: x and x + NUMERIC '0' can
+    // cause different coercions of a neighboring floating-point literal.
+    Var(usize, Decimal, NumericKind),
     Const(Konst),
+}
+
+impl Lin {
+    fn term(id: usize) -> Self {
+        Self::Var(id, Decimal::ZERO, NumericKind::Int)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -273,7 +287,8 @@ enum Op {
 enum Atom {
     Null(usize),
     Cmp(Lin, Op, Lin),
-    PairEq(Lin, Lin),
+    PairLe(Lin, Lin),
+    Unordered(usize),
     BoolTrue(usize),
     Opaque(String, bool),
 }
@@ -298,7 +313,6 @@ struct Solver<'f> {
     term_index: HashMap<String, usize>,
     axioms: Vec<F>,
     problem: Option<String>,
-    strings: Vec<String>,
 }
 
 impl<'f> Solver<'f> {
@@ -311,16 +325,10 @@ impl<'f> Solver<'f> {
             term_index: HashMap::new(),
             axioms: Vec::new(),
             problem: None,
-            strings: Vec::new(),
         }
     }
 
     fn atom(&mut self, atom: Atom) -> F {
-        if let Atom::Cmp(Lin::Const(a), op, Lin::Const(b)) = &atom {
-            if let Some(v) = compare_consts(a, *op, b) {
-                return if v { F::True } else { F::False };
-            }
-        }
         let id = match self.index.get(&atom) {
             Some(id) => *id,
             None => {
@@ -353,7 +361,7 @@ impl<'f> Solver<'f> {
     }
 
     fn set_sort(&mut self, lin: &Lin, sort: Sort) {
-        if let Lin::Var(t, _) = lin {
+        if let Lin::Var(t, ..) = lin {
             let term = &mut self.terms[*t];
             if term.sort == Sort::Unknown {
                 term.sort = sort;
@@ -365,7 +373,7 @@ impl<'f> Solver<'f> {
 
     fn lin_sort(&self, lin: &Lin) -> Sort {
         match lin {
-            Lin::Var(t, _) => self.terms[*t].sort,
+            Lin::Var(t, ..) => self.terms[*t].sort,
             Lin::Const(k) => k.sort(),
         }
     }
@@ -376,10 +384,7 @@ impl<'f> Solver<'f> {
         let key = expr_to_sql(e);
         let t = self.term(key);
         let null = self.atom(Atom::Null(t));
-        vec![
-            (not(null.clone()), Some(Lin::Var(t, Decimal::ZERO))),
-            (null, None),
-        ]
+        vec![(not(null.clone()), Some(Lin::term(t))), (null, None)]
     }
 
     // Splitting a scalar conditional uses the raw branch values. Keep the
@@ -391,20 +396,16 @@ impl<'f> Solver<'f> {
     fn val(&mut self, e: &Expr) -> Val {
         match e.unnested() {
             Expr::Literal(Literal::Null) => vec![(F::True, None)],
-            Expr::Literal(lit) => match konst(lit) {
-                Some(k) => vec![(F::True, Some(Lin::Const(k)))],
-                None => self.opaque_val(e),
-            },
-            Expr::UnaryOp {
+            Expr::Literal(_)
+            | Expr::UnaryOp {
                 op: UnaryOperator::Minus,
-                expr,
-            } => match expr.unnested() {
-                Expr::Literal(lit) => match konst(lit) {
-                    Some(Konst::Num(d)) => vec![(F::True, Some(Lin::Const(Konst::Num(-d))))],
-                    _ => self.opaque_val(e),
-                },
-                _ => self.opaque_val(e),
-            },
+                ..
+            } if crate::util::is_non_null_literal(e) => {
+                let value = konst_of(e)
+                    .map(Lin::Const)
+                    .unwrap_or_else(|| Lin::term(self.term(expr_to_sql(e))));
+                vec![(F::True, Some(value))]
+            }
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) => {
                 self.opaque_val(e)
             }
@@ -413,33 +414,31 @@ impl<'f> Solver<'f> {
                 op: op @ (BinaryOperator::Plus | BinaryOperator::Minus),
                 right,
             } => {
-                // x + c with an exact x
-                let (var, c, sign) = match (konst_of(right), konst_of(left)) {
-                    (Some(Konst::Num(c)), _) => {
-                        (left, c, if *op == BinaryOperator::Plus { 1 } else { -1 })
-                    }
-                    (_, Some(Konst::Num(c))) if *op == BinaryOperator::Plus => (right, c, 1),
+                let (var, literal) = match (konst_of(right), konst_of(left)) {
+                    (Some(c), _) => (left, c),
+                    (_, Some(c)) if *op == BinaryOperator::Plus => (right, c),
                     _ => return self.opaque_val(e),
                 };
-                let key = expr_to_sql(var);
-                let simple = matches!(
+                if !matches!(
                     var.unnested(),
                     Expr::Identifier(_) | Expr::CompoundIdentifier(_)
-                );
-                if !simple || !self.facts.exact.contains(&key) {
+                ) {
                     return self.opaque_val(e);
                 }
-                let offset = if sign == 1 { c } else { -c };
-                let base = self.val(var);
-                base.into_iter()
-                    .map(|(g, lin)| {
-                        let lin = lin.map(|l| match l {
-                            Lin::Var(t, d) => Lin::Var(t, d + offset),
-                            other => other,
-                        });
-                        (g, lin)
-                    })
-                    .collect()
+                let id = self.term(expr_to_sql(var));
+                let value = match literal {
+                    Konst::Num(c, kind) if self.exact(id) => {
+                        let offset = if *op == BinaryOperator::Plus { c } else { -c };
+                        Lin::Var(id, offset, kind)
+                    }
+                    Konst::Float(_) | Konst::Num(..) => {
+                        // Rounded result, but a non-NULL literal still preserves the input NULL guard.
+                        Lin::term(self.term(expr_to_sql(e)))
+                    }
+                    _ => return self.opaque_val(e),
+                };
+                let null = self.atom(Atom::Null(id));
+                vec![(not(null.clone()), Some(value)), (null, None)]
             }
             Expr::Function(f) if f.over.is_none() && !f.distinct => {
                 let name = f.upper_name();
@@ -547,20 +546,47 @@ impl<'f> Solver<'f> {
             .collect())
     }
 
-    fn equality(&mut self, a: &Lin, b: &Lin) -> F {
-        if let (Lin::Var(i, _), Lin::Var(j, _)) = (a, b) {
-            // A sort inferred from a neighbor says nothing about the comparison
-            // domain. FLOAT64 coercion or und:ci can collapse distinct keys.
-            let exact = |id: usize| {
-                let term = &self.terms[id];
-                term.integer || self.facts.exact.contains(&term.key)
-            };
-            if i != j && !(exact(*i) && exact(*j)) {
-                let (l, r) = if i < j { (a, b) } else { (b, a) };
-                return self.atom(Atom::PairEq(l.clone(), r.clone()));
-            }
+    fn exact(&self, id: usize) -> bool {
+        let term = &self.terms[id];
+        term.integer || self.facts.exact.contains(&term.key)
+    }
+
+    fn comparison(&mut self, a: &Lin, op: Op, b: &Lin) -> F {
+        // Inferred sorts do not establish a common order. Only share bounds
+        // across pairs if the operands survive comparison coercion unchanged.
+        let linear = match (a, b) {
+            (Lin::Var(i, ..), Lin::Var(j, ..)) => self.exact(*i) && self.exact(*j),
+            (Lin::Const(x), Lin::Const(y)) => match compare_consts(x, op, y) {
+                Some(true) => return F::True,
+                Some(false) => return F::False,
+                None => false,
+            },
+            (Lin::Var(i, ..), Lin::Const(k)) | (Lin::Const(k), Lin::Var(i, ..)) => match k {
+                Konst::Bool(_) | Konst::Date(_) => true,
+                Konst::Num(_, _) if self.exact(*i) => true,
+                // Integer thresholds in this range are identical even for
+                // FLOAT64. NaN makes all three primitive comparisons false.
+                Konst::Num(d, NumericKind::Int) if d.abs() <= Decimal::from(1_i64 << 53) => {
+                    let nan = self.atom(Atom::Unordered(*i));
+                    let cmp = self.atom(Atom::Cmp(a.clone(), op, b.clone()));
+                    return and(vec![not(nan), cmp]);
+                }
+                _ => false,
+            },
+        };
+        if linear {
+            return self.atom(Atom::Cmp(a.clone(), op, b.clone()));
         }
-        self.atom(Atom::Cmp(a.clone(), Op::Eq, b.clone()))
+
+        // Two independent bits encode less, greater, equal (both set),
+        // or unordered (neither). No relation to a different pair follows.
+        let le = self.atom(Atom::PairLe(a.clone(), b.clone()));
+        let ge = self.atom(Atom::PairLe(b.clone(), a.clone()));
+        match op {
+            Op::Eq => and(vec![le, ge]),
+            Op::Lt => and(vec![le, not(ge)]),
+            Op::Le => le,
+        }
     }
 
     fn compare(&mut self, a: &Val, op: BinaryOperator, b: &Val) -> (F, F) {
@@ -584,19 +610,13 @@ impl<'f> Solver<'f> {
                     self.set_sort(la, sort);
                     self.set_sort(lb, sort);
                 }
-                if let Lin::Const(Konst::Str(s)) = la {
-                    self.strings.push(s.clone());
-                }
-                if let Lin::Const(Konst::Str(s)) = lb {
-                    self.strings.push(s.clone());
-                }
                 let cmp = match op {
-                    BinaryOperator::Eq => self.equality(la, lb),
-                    BinaryOperator::NotEq => not(self.equality(la, lb)),
-                    BinaryOperator::Lt => self.atom(Atom::Cmp(la.clone(), Op::Lt, lb.clone())),
-                    BinaryOperator::LtEq => self.atom(Atom::Cmp(la.clone(), Op::Le, lb.clone())),
-                    BinaryOperator::Gt => self.atom(Atom::Cmp(lb.clone(), Op::Lt, la.clone())),
-                    _ => self.atom(Atom::Cmp(lb.clone(), Op::Le, la.clone())),
+                    BinaryOperator::Eq => self.comparison(la, Op::Eq, lb),
+                    BinaryOperator::NotEq => not(self.comparison(la, Op::Eq, lb)),
+                    BinaryOperator::Lt => self.comparison(la, Op::Lt, lb),
+                    BinaryOperator::LtEq => self.comparison(la, Op::Le, lb),
+                    BinaryOperator::Gt => self.comparison(lb, Op::Lt, la),
+                    _ => self.comparison(lb, Op::Le, la),
                 };
                 let guard = and(vec![ga.clone(), gb.clone()]);
                 t.push(and(vec![guard.clone(), cmp.clone()]));
@@ -888,22 +908,27 @@ impl<'f> Solver<'f> {
         let formula = and(parts);
         let mut assign = vec![None; self.atoms.len()];
         let mut nodes = 0usize;
-        self.strings.sort();
-        self.strings.dedup();
         match self.search(&formula, &mut assign, &mut nodes) {
-            Err(()) if crate::deadline::hit() => {
+            Err(SearchError::Arithmetic) => {
+                Decision::Unknown("inexact or overflowing difference constraint".into())
+            }
+            Err(SearchError::Budget) if crate::deadline::hit() => {
                 Decision::Unknown("the time limit was reached".into())
             }
-            Err(()) => Decision::Unknown("the search budget ran out".into()),
+            Err(SearchError::Budget) => Decision::Unknown("the search budget ran out".into()),
             Ok(None) => Decision::Holds,
             Ok(Some(model))
                 if self
                     .atoms
                     .iter()
                     .zip(&model)
-                    .any(|(atom, value)| matches!(atom, Atom::PairEq(..)) && value.is_some()) =>
+                    .any(|(atom, value)| match atom {
+                        Atom::PairLe(..) => value.is_some(),
+                        Atom::Unordered(_) => *value == Some(true),
+                        _ => false,
+                    }) =>
             {
-                Decision::Unknown("equality depends on the comparison domain".into())
+                Decision::Unknown("result depends on the comparison domain".into())
             }
             Ok(Some(model)) => Decision::Fails(self.witness(&model)),
         }
@@ -914,23 +939,24 @@ impl<'f> Solver<'f> {
         f: &F,
         assign: &mut Vec<Option<bool>>,
         nodes: &mut usize,
-    ) -> Result<Option<Vec<Option<bool>>>, ()> {
+    ) -> Result<Option<Vec<Option<bool>>>, SearchError> {
         *nodes += 1;
         if *nodes > MAX_NODES || crate::deadline::tick() {
-            return Err(());
+            return Err(SearchError::Budget);
         }
         match eval(f, assign) {
             Some(false) => Ok(None),
-            Some(true) => Ok(self.consistent(assign).then(|| assign.clone())),
+            Some(true) => Ok(self.solve(assign)?.is_some().then(|| assign.clone())),
             None => {
-                if !self.consistent(assign) {
+                if self.solve(assign)?.is_none() {
                     return Ok(None);
                 }
                 // unreachable for a well-formed formula; never read it as UNSAT
                 let Some(atom) = first_open(f, assign) else {
-                    return Err(());
+                    return Err(SearchError::Budget);
                 };
-                for value in [true, false] {
+                let first = !matches!(self.atoms[atom], Atom::Unordered(_));
+                for value in [first, !first] {
                     assign[atom] = Some(value);
                     if let Some(m) = self.search(f, assign, nodes)? {
                         assign[atom] = None;
@@ -943,21 +969,13 @@ impl<'f> Solver<'f> {
         }
     }
 
-    fn rank(&self, s: &str) -> Decimal {
-        let i = self
-            .strings
-            .binary_search_by(|x| x.as_str().cmp(s))
-            .unwrap_or(0);
-        Decimal::from(2 * i as i64)
-    }
-
-    fn const_value(&self, k: &Konst) -> Decimal {
-        match k {
-            Konst::Num(d) => *d,
-            Konst::Str(s) => self.rank(s),
+    fn const_value(k: &Konst) -> Option<Decimal> {
+        Some(match k {
+            Konst::Num(d, _) => *d,
+            Konst::Str(_) | Konst::Float(_) => return None,
             Konst::Bool(b) => Decimal::from(*b as i64),
             Konst::Date(d) => Decimal::from(*d),
-        }
+        })
     }
 
     /// Difference constraints of the assigned comparison literals: edges `(from, to, w, strict)`
@@ -985,15 +1003,15 @@ impl<'f> Solver<'f> {
                 continue;
             };
             let (a, ca) = match l {
-                Lin::Var(t, d) => (t + 1, *d),
-                Lin::Const(k) => (0, self.const_value(k)),
+                Lin::Var(t, d, _) => (t + 1, *d),
+                Lin::Const(k) => (0, Self::const_value(k)?),
             };
             let (b, cb) = match r {
-                Lin::Var(t, d) => (t + 1, *d),
-                Lin::Const(k) => (0, self.const_value(k)),
+                Lin::Var(t, d, _) => (t + 1, *d),
+                Lin::Const(k) => (0, Self::const_value(k)?),
             };
             // x_a + ca (op) x_b + cb  ->  x_a - x_b (op) cb - ca
-            let c = cb.checked_sub(ca)?;
+            let c = exact_add(cb, -ca)?;
             match (op, value) {
                 (Op::Lt, true) => edges.push((b, a, c, true)),
                 (Op::Le, true) => edges.push((b, a, c, false)),
@@ -1009,13 +1027,9 @@ impl<'f> Solver<'f> {
         Some((edges, diseq, integer))
     }
 
-    fn consistent(&self, assign: &[Option<bool>]) -> bool {
-        self.solve(assign).is_some()
-    }
-
-    /// Shortest-path distances when the assigned literals are consistent.
-    fn solve(&self, assign: &[Option<bool>]) -> Option<Distances> {
-        let (edges, diseq, integer) = self.constraints(assign)?;
+    /// Only a contradiction yields Ok(None). Arithmetic failure cannot prune a branch.
+    fn solve(&self, assign: &[Option<bool>]) -> Result<Option<Distances>, SearchError> {
+        let (edges, diseq, integer) = self.constraints(assign).ok_or(SearchError::Arithmetic)?;
         let n = self.terms.len() + 1;
         let mut d: Vec<Vec<Option<(Decimal, u32)>>> = vec![vec![None; n]; n];
         for (i, row) in d.iter_mut().enumerate() {
@@ -1026,7 +1040,7 @@ impl<'f> Solver<'f> {
             if integer[from] && integer[to] {
                 // whole numbers: x < c is x <= ceil(c) - 1, x <= c is x <= floor(c)
                 weight = if strict {
-                    (w.ceil() - Decimal::ONE, 0)
+                    (strict_bound(w)?, 0)
                 } else {
                     (w.floor(), 0)
                 };
@@ -1041,9 +1055,12 @@ impl<'f> Solver<'f> {
                 let Some(ik) = d[i][k] else { continue };
                 for j in 0..n {
                     let Some(kj) = d[k][j] else { continue };
-                    let sum = (ik.0.checked_add(kj.0)?, ik.1 + kj.1);
+                    let sum = (
+                        exact_add(ik.0, kj.0).ok_or(SearchError::Arithmetic)?,
+                        ik.1.checked_add(kj.1).ok_or(SearchError::Arithmetic)?,
+                    );
                     let sum = if integer[i] && integer[j] && sum.1 > 0 {
-                        (sum.0.ceil() - Decimal::ONE, 0)
+                        (strict_bound(sum.0)?, 0)
                     } else {
                         sum
                     };
@@ -1056,7 +1073,7 @@ impl<'f> Solver<'f> {
         for (i, row) in d.iter().enumerate() {
             if let Some((w, eps)) = row[i] {
                 if w < Decimal::ZERO || (w == Decimal::ZERO && eps > 0) {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -1064,15 +1081,15 @@ impl<'f> Solver<'f> {
             // forced x_a - x_b = c: upper bound d[b][a] = c (non-strict) and lower bound -d[a][b] = c
             if let (Some(up), Some(down)) = (d[b][a], d[a][b]) {
                 if up.1 == 0 && down.1 == 0 && up.0 == c && -down.0 == c {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
-        Some(d)
+        Ok(Some(d))
     }
 
     fn witness(&self, assign: &[Option<bool>]) -> Option<Witness> {
-        let d = self.solve(assign)?;
+        let d = self.solve(assign).ok()??;
         let mut values = Vec::new();
         for (i, term) in self.terms.iter().enumerate() {
             let null = self
@@ -1104,26 +1121,27 @@ impl<'f> Solver<'f> {
                             } else if he == 0 {
                                 hi
                             } else {
-                                (lo + hi) / Decimal::TWO
+                                lo.checked_add(hi)? / Decimal::TWO
                             }
                         }
                         (Some((lo, le)), None) => {
-                            lo + if le > 0 { Decimal::ONE } else { Decimal::ZERO }
+                            if le > 0 {
+                                lo.checked_add(Decimal::ONE)?
+                            } else {
+                                lo
+                            }
                         }
                         (None, Some((hi, he))) => {
-                            hi - if he > 0 { Decimal::ONE } else { Decimal::ZERO }
+                            if he > 0 {
+                                hi.checked_sub(Decimal::ONE)?
+                            } else {
+                                hi
+                            }
                         }
                         (None, None) => Decimal::ZERO,
                     };
                     match term.sort {
-                        Sort::Str => {
-                            let idx = v / Decimal::TWO;
-                            if !idx.fract().is_zero() {
-                                return None;
-                            }
-                            let idx: usize = idx.to_string().parse().ok()?;
-                            Value::Str(self.strings.get(idx)?.clone())
-                        }
+                        Sort::Str => return None,
                         Sort::Date => Value::Date(v.to_string().parse().ok()?),
                         _ => {
                             if v.fract().is_zero() {
@@ -1143,6 +1161,23 @@ impl<'f> Solver<'f> {
     }
 }
 
+enum SearchError {
+    Budget,
+    Arithmetic,
+}
+
+// checked_add can silently round when the aligned mantissa exceeds 96 bits.
+fn exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let sum = a.checked_add(b)?;
+    (sum.scale() >= a.scale().max(b.scale())).then(|| sum.normalize())
+}
+
+fn strict_bound(w: Decimal) -> Result<Decimal, SearchError> {
+    w.ceil()
+        .checked_sub(Decimal::ONE)
+        .ok_or(SearchError::Arithmetic)
+}
+
 /// All-pairs shortest paths: `(weight, strict steps)` per pair, `None` when unbounded.
 type Distances = Vec<Vec<Option<(Decimal, u32)>>>;
 
@@ -1152,7 +1187,14 @@ fn less(a: (Decimal, u32), b: (Decimal, u32)) -> bool {
 
 fn compare_consts(a: &Konst, op: Op, b: &Konst) -> Option<bool> {
     let ord = match (a, b) {
-        (Konst::Num(x), Konst::Num(y)) => x.cmp(y),
+        (Konst::Num(x, _), Konst::Num(y, _)) => x.cmp(y),
+        (Konst::Float(x), Konst::Float(y)) => {
+            let (x, y) = (x.parse::<f64>().ok()?, y.parse::<f64>().ok()?);
+            if !x.is_finite() || !y.is_finite() {
+                return None;
+            }
+            x.partial_cmp(&y)?
+        }
         (Konst::Str(x), Konst::Str(y)) => x.cmp(y),
         (Konst::Bool(x), Konst::Bool(y)) => x.cmp(y),
         (Konst::Date(x), Konst::Date(y)) => x.cmp(y),
@@ -1202,7 +1244,8 @@ fn konst_of(e: &Expr) -> Option<Konst> {
             expr,
         } => match expr.unnested() {
             Expr::Literal(lit) => match konst(lit)? {
-                Konst::Num(d) => Some(Konst::Num(-d)),
+                Konst::Num(d, kind) => Some(Konst::Num(-d, kind)),
+                Konst::Float(s) => Some(Konst::Float(format!("-{s}"))),
                 _ => None,
             },
             _ => None,
@@ -1221,21 +1264,20 @@ fn konst(lit: &Literal) -> Option<Konst> {
                 } else {
                     text.parse().ok()?
                 };
-            Some(Konst::Num(Decimal::from(v)))
+            Some(Konst::Num(Decimal::from(v), NumericKind::Int))
         }
-        Literal::Float(text) => {
-            let v: f64 = text.parse().ok()?;
-            if !v.is_finite() {
-                return None;
-            }
-            let shortest = format!("{v:?}");
-            if shortest.contains('e') || shortest.contains('E') {
-                return Decimal::from_scientific(&shortest).ok().map(Konst::Num);
-            }
-            Decimal::from_str(&shortest).ok().map(Konst::Num)
-        }
+        Literal::Float(text) => Some(Konst::Float(text.clone())),
         Literal::Numeric(text) | Literal::BigNumeric(text) => {
-            Decimal::from_str(text.trim()).ok().map(Konst::Num)
+            let d = Decimal::from_str_exact(text.trim()).ok()?.normalize();
+            let kind = if matches!(lit, Literal::Numeric(_)) {
+                if d.scale() > 9 {
+                    return None;
+                }
+                NumericKind::Numeric
+            } else {
+                NumericKind::BigNumeric
+            };
+            Some(Konst::Num(d, kind))
         }
         Literal::String(s) => Some(Konst::Str(s.value.clone())),
         Literal::Bool(b) => Some(Konst::Bool(*b)),
@@ -1304,14 +1346,20 @@ mod tests {
             &facts()
         )
         .holds());
-        assert!(fe("a < b AND b < c AND a >= c", "FALSE").holds());
-        // strings by order
-        assert!(implies(
-            &parse_expr("s = 'b'").unwrap(),
-            &parse_expr("s > 'a'").unwrap(),
-            &facts()
-        )
-        .holds());
+        let chain = "a < b AND b < c AND a >= c";
+        assert!(matches!(fe(chain, "FALSE"), Decision::Unknown(_)));
+        let mut typed = facts();
+        typed.exact.extend(["a", "b", "c"].map(String::from));
+        assert!(never_true(&parse_expr(chain).unwrap(), &typed).holds());
+        // Without collation facts even distinct string bounds stay pair-local.
+        assert!(matches!(
+            implies(
+                &parse_expr("s = 'b'").unwrap(),
+                &parse_expr("s > 'a'").unwrap(),
+                &facts()
+            ),
+            Decision::Unknown(_)
+        ));
         // whole numbers only with a declared INT64 column
         assert!(!fe("a > 5", "a >= 6").holds());
         let mut f = facts();
@@ -1373,13 +1421,15 @@ mod tests {
     }
 
     #[test]
-    fn float_literals_keep_order() {
+    fn float_literal_comparisons_are_pair_local() {
         assert!(fe("x > 0.1 AND x <= 0.1", "FALSE").holds());
-        assert!(implies(
-            &parse_expr("x > 0.3").unwrap(),
-            &parse_expr("x > 0.29").unwrap(),
-            &facts()
-        )
-        .holds());
+        assert!(matches!(
+            implies(
+                &parse_expr("x > 0.3").unwrap(),
+                &parse_expr("x > 0.29").unwrap(),
+                &facts()
+            ),
+            Decision::Unknown(_)
+        ));
     }
 }
