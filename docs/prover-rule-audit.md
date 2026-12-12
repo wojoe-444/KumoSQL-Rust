@@ -27,7 +27,7 @@ One call to `prove_equivalent` (`equivalence.rs:prove_equivalent`) goes through 
 
 | Stage | Where | What happens | Ends the proof when |
 | --- | --- | --- | --- |
-| 1 SQLX masking | `equivalence.rs:masked_pair` | `${...}` and `__sqlx_` text is masked by content. `dynamic_sentinels` mark expressions that can expand to any SQL. | Mask fails. With a dynamic sentinel only textually identical queries are proven (`prove_parsed`, `dynamic` branch). |
+| 1 SQLX masking | `sqlx.rs:Input::pair` | Compare SQLX blocks and references, mask interpolations by content and require identical original sources for dynamic fragments. | Invalid masks, mismatched blocks or references and changed dynamic sources return `Unknown`. |
 | 2 Parse | `equivalence.rs:single_query` | Each side must be exactly one query. `extended_syntax` opts into Spark/Calcite forms. | Not one query, or parse error. |
 | 3 Nondeterminism gate | `smt.rs:nondeterminism`, `volatile.rs:scan_query` | Per-row volatile calls, approximate aggregates and `TABLESAMPLE` block. Order-dependent aggregates, positional windows and inner `LIMIT` block unless a declared or derived key decides them, or `same_tie_breaking` turns them into a listed assumption. Root `LIMIT` without `ORDER BY` blocks. | Any blocking site on either side. |
 | 4 Output shape | `smt.rs:prove_queries_within` | Column count must match (else `NotEquivalent`). With `compare_names` the known, non-empty names must match (else `NotEquivalent`). | Count or name difference. |
@@ -57,9 +57,9 @@ Columns: **ID**; **Rule**; **File and symbol**; **Prerequisites** (what must be 
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-GATE-01 | SQLX masked queries prove only when identical | `equivalence.rs:prove_parsed` (`dynamic`) | Masked sentinels present | "a masked Dataform expression compiles to the same SQL on both sides" | Different queries are `Unknown`. | `equivalence.rs` tests `statements_and_sqlx`; `soundness.rs::sqlx_block_changes_inside_quoted_literals_are_never_proven` | Identical masked queries skip the nondeterminism gate result only when `blocking` is empty (it is run). |
+| R-GATE-01 | Dynamic SQLX requires source identity | `sqlx.rs:Input::pair`, `smt.rs:dynamic_identity` | Identical original sources and parsed queries that pass input checks | The masked expression compiles to the same deterministic SQL on both sides | Different dynamic sources are `Unknown`. | `soundness.rs::dynamic_sqlx_can_comment_out_a_filter`, `sqlx_inputs.rs::different_interpretations_cannot_share_a_proof` | Dynamic fragments cannot supply SQLX output keys or reach fallback evaluators. |
 | R-GATE-02 | One query per side | `equivalence.rs:single_query` | Parses to one `Statement::Query` | none | `Unknown` with the reason. | `equivalence.rs` tests | none |
-| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, `UNNEST`, table functions, `PIVOT`, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
+| R-GATE-03 | Unsupported constructs refused | `canonical.rs:precheck` | No pipe syntax, recursive `WITH`, `UNNEST`, table functions, named windows, lambdas, `WITH` expressions, `TABLE`/`MODEL` arguments, reserved names `__a0`, `__t0`, `__p0` | none | `CanonError::Unsupported`, so no canonical proof. | `canonical.rs` test `refuses_unmodeled_constructs` | `[untested]` reserved-name refusal. |
 | R-GATE-04 | Per-row volatility, approximation and sampling block | `volatile.rs:scan_query`, `smt.rs:nondeterminism` | none | none | `Unknown` with the blocking sites. | `smt.rs` test `volatile_calls_block`; `soundness.rs::row_selection_and_volatility` | none |
 | R-GATE-05 | Stable-per-query calls (`CURRENT_DATE`, ...) | `smt.rs:nondeterminism` | none | "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)" | none; proves under the assumption. | indirect | `[untested]` assumption text not asserted. |
 | R-GATE-06 | User-defined routines assumed deterministic | `smt.rs:nondeterminism`, `canonical.rs:ROUTINE_ASSUMPTION` | none | `user-defined functions are deterministic` | none; proves under the assumption. | `volatile.rs` test checks the scan (`routines`) only | `[untested]` no proof-level assertion that the assumption is listed. |
@@ -73,6 +73,22 @@ Columns: **ID**; **Rule**; **File and symbol**; **Prerequisites** (what must be 
 ### 2.2 Name resolution (R-RES)
 
 Detail and hazards are in section 10 (N-01 to N-14). One row per rule here.
+
+`canonical/reshape.rs` resolves the input of a `PIVOT` or `UNPIVOT` privately.
+Structural comparison preserves the ordered buckets, aggregate inputs, tuple
+positions, row labels and null policy. Omitting the policy means `EXCLUDE NULLS`.
+The predicate solver can compare filters inside the input. Outer filters see
+only the result binding, which inherits no key or nullability facts.
+
+For a known input layout, a literal `PIVOT` can become a grouped projection.
+The proof records the exact column list assumption when using a declared table.
+Every unused column remains a group key. Each direct-column `SUM`, `AVG`,
+`MIN`, `MAX`, `COUNT` or `COUNTIF` receives a conditional argument with a
+NULL fallback. `COUNT(*)` becomes `COUNTIF` on the bucket predicate.
+A NULL bucket uses `IS NULL`. The input stays unfiltered, preserving duplicate
+rows and unmatched groups. With no keys the aggregate is global, even over
+empty input. Unknown layouts, mixed literal domains, ambiguous output names
+and unsupported aggregate shapes prevent this expansion. See `tests/reshape.rs`.
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |

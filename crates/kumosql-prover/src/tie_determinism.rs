@@ -43,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
-use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSection, SqlxSectionKind};
+use kumosql_sql::sqlx::{parse_sqlx_config, SqlxSectionKind};
 use serde::Serialize;
 
 use crate::fd::{self, FdSet, FunctionalDependency, NamedRule, SourceFacts};
@@ -125,14 +125,14 @@ pub(crate) struct SqlxKey {
     origin: &'static str,
 }
 
-pub(crate) fn sqlx_keys(sections: &[SqlxSection]) -> Vec<SqlxKey> {
+pub(crate) fn sqlx_keys(sections: &[(SqlxSectionKind, String)]) -> Vec<SqlxKey> {
     let mut configs = sections
         .iter()
-        .filter(|s| s.kind == SqlxSectionKind::Config);
-    let (Some(section), None) = (configs.next(), configs.next()) else {
+        .filter(|(kind, _)| *kind == SqlxSectionKind::Config);
+    let (Some((_, text)), None) = (configs.next(), configs.next()) else {
         return Vec::new();
     };
-    let Ok(config) = parse_sqlx_config(&section.text) else {
+    let Ok(config) = parse_sqlx_config(text) else {
         return Vec::new();
     };
     let mut keys = Vec::new();
@@ -159,36 +159,18 @@ pub fn check_tie_determinism(
 
 /// [`check_tie_determinism`] with declared functional dependencies and `NOT NULL` columns.
 pub fn check_tie_determinism_with(sql: &str, facts: &TieFacts) -> TieReport {
-    let mut keys = Vec::new();
-    let text = if kumosql_sql::looks_like_sqlx(sql) {
-        match split_sqlx_sections(sql).and_then(|sections| {
-            keys = sqlx_keys(&sections);
-            let body = sections
-                .iter()
-                .filter(|s| !s.is_block())
-                .map(|s| s.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            kumosql_sql::sqlx::mask_sqlx_by_content(&body)
-        }) {
-            Ok(t) => t,
-            Err(e) => {
-                return TieReport {
-                    unsupported: Some(format!("SQLX: {e}")),
-                    ..TieReport::default()
-                }
-            }
+    let parsed = crate::sqlx::Input::new(sql).and_then(|input| {
+        let q = kumosql_sql::parse_query(&input.sql).map_err(|e| format!("parse error: {e}"))?;
+        let mut report = check_query_ties_with_keys(&q, facts, &input.output_keys());
+        if input.dynamic {
+            report.unsupported = Some(crate::sqlx::DYNAMIC.into());
         }
-    } else {
-        sql.to_string()
-    };
-    match kumosql_sql::parse_query(&text) {
-        Ok(q) => check_query_ties_with_keys(&q, facts, &keys),
-        Err(e) => TieReport {
-            unsupported: Some(format!("parse error: {e}")),
-            ..TieReport::default()
-        },
-    }
+        Ok(report)
+    });
+    parsed.unwrap_or_else(|e| TieReport {
+        unsupported: Some(e),
+        ..TieReport::default()
+    })
 }
 
 /// Analyse a parsed query.

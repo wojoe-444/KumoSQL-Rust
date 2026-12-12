@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/query-containment.schema.json",
+  "title": "kumosql query-containment",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "status", "semantics", "reason", "method", "assumptions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/query-containment/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "status": {"enum": ["contained", "not_contained", "unknown"]},
+    "semantics": {"enum": ["bag", "set"]},
+    "reason": {"type": "string"},
+    "method": {"type": ["string", "null"]},
+    "assumptions": {"type": "array", "items": {"type": "string"}}
+  }
+}

@@ -661,7 +661,8 @@ impl World<'_> {
 
 /// The output column names of a query's SELECT list, or why they cannot be read.
 pub fn sql_columns(sql: &str) -> Result<Vec<String>, String> {
-    let query = kumosql_sql::parse_query(sql)
+    let input = crate::lineage_input::query_sql(sql, None).map_err(|e| e.to_string())?;
+    let query = kumosql_sql::parse_query(&input)
         .map_err(|_| "the SQL could not be parsed as one query".to_string())?;
     query_columns(&query)
 }

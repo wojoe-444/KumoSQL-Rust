@@ -26,13 +26,13 @@ The guard looks up two declared types per candidate equality. Matching a composi
 
 ## Why a refactor stays unproven
 
-An unproven result carries its reason. Three causes are the caller's to settle:
+An unproven result carries its reason. The following checks can help explain it.
 
 - **No schema.** Without declared columns the prover cannot tell which table owns a `USING` column when several tables precede the join, or whether a `GROUP BY` name is a select alias or a column. Declare the tables with `ProverSchema` and `TableSchema` (columns, and unique keys where they hold) and pass it with `ProveOptions::with_schema`.
 - **Tie-dependent results.** `ROW_NUMBER`, `LAG`, `FIRST_VALUE` and other positional windows can change when ties break differently. The prover checks whether the partition and ordering together cover a unique key. It follows projected keys through CTEs and subqueries, including grouping columns, a complete `DISTINCT` row and the partition columns left by `QUALIFY ROW_NUMBER() OVER (...) = 1`. A global aggregate such as `SELECT COUNT(*) FROM t` produces at most one row. A key created by `QUALIFY` only helps later queries. The window choosing the survivor still needs its own tie check.
 - **SQLX keys.** For a single model query, literal `assertions.uniqueKey`, `assertions.uniqueKeys` and top-level `uniqueKey` can supply a window key when each key column passes through the final projection unchanged, possibly renamed, and no `QUALIFY`, `DISTINCT` or `LIMIT` removes rows after the window. Proofs list the assumption that the output key is unique even for nulls. The incremental merge key is unchecked. These claims never declare a key on an upstream table.
 - **Coordinating ties.** `ProveOptions::same_tie_breaking` is off by default. Set it to prove a pair that computes a tie-dependent result from the same rows on the assumption that tied rows break the same way in both queries. This also applies to `ANY_VALUE`, `ARRAY_AGG` without a deciding `ORDER BY` and `LIMIT` inside a subquery. Each such proof lists the assumption and the site it covers. Volatile calls (`RAND`, sampling, approximate aggregates) are never covered.
-- **Unsupported constructs.** `UNNEST`, `PIVOT`/`UNPIVOT`, `NATURAL JOIN` and a few others are not normalized yet, so a query that holds one is not proven even when the change leaves it untouched.
+- **Unsupported constructs.** Constructs such as `UNNEST` and `NATURAL JOIN` can prevent normalization. For supported `PIVOT` and `UNPIVOT` comparisons, see the [prover rule audit](prover-rule-audit.md).
 
 `SELECT * REPLACE` and `FULL JOIN ... USING` are normalized. A name replaced by `REPLACE` that is then read by `GROUP BY`, `HAVING`, `QUALIFY` or `ORDER BY` is not proven.
 
