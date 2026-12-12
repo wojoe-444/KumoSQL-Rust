@@ -139,11 +139,13 @@ fn duplicate_key_near_misses() {
         "SELECT k FROM t GROUP BY k HAVING COUNT(*) > 2",
         UnminedCode::UnsupportedHaving,
     );
+    // "the group has a row" is not a duplicate test; it is read as a wrapper, and with no WHERE it
+    // lists every row
     declined(
         "SELECT k FROM t GROUP BY k HAVING COUNT(*) > 0",
-        UnminedCode::UnsupportedHaving,
+        UnminedCode::NoWhere,
     );
-    declined("SELECT k FROM t GROUP BY k", UnminedCode::UnsupportedHaving);
+    declined("SELECT k FROM t GROUP BY k", UnminedCode::NoWhere);
     declined(
         "SELECT k FROM t GROUP BY k HAVING COUNT(*) > 1 AND k > 3",
         UnminedCode::UnsupportedHaving,
@@ -1050,4 +1052,656 @@ fn reports_serialize() {
     let json = serde_json::to_string(&report).unwrap();
     let back: MiningReport = serde_json::from_str(&json).unwrap();
     assert_eq!(back, report);
+}
+
+// ------------------------------------------------- generated check shapes (#66 follow-up)
+//
+// The checks `kumosql-checks` writes wrap what they list in a `GROUP BY`/`COUNT(*)`, guard SQL
+// matching with `IS NOT NULL`, and spell null-safe inclusion with `IS NOT DISTINCT FROM`. These
+// tests replay each accepted shape on every small instance with the in-repo evaluator: the query
+// returns no row exactly when every mined fact holds (no strengthening, no weakening).
+
+use kumosql_prover::eval::{evaluate_sql, Database, Table};
+use kumosql_prover::Value as Sv;
+
+/// A relation whose every bag of up to `max_rows` rows over the column domains is tried.
+struct Rel {
+    name: &'static str,
+    cols: Vec<(&'static str, Vec<Value>)>,
+    max_rows: usize,
+}
+
+fn ints(values: &[i64]) -> Vec<Value> {
+    std::iter::once(Value::Null)
+        .chain(values.iter().map(|v| Value::from(*v)))
+        .collect()
+}
+
+fn texts(values: &[&str]) -> Vec<Value> {
+    values.iter().map(|v| Value::from(*v)).collect()
+}
+
+impl Rel {
+    fn bags(&self) -> Vec<Vec<Vec<Value>>> {
+        let mut rows: Vec<Vec<Value>> = vec![vec![]];
+        for (_, domain) in &self.cols {
+            rows = rows
+                .into_iter()
+                .flat_map(|r| {
+                    domain.iter().map(move |v| {
+                        let mut r = r.clone();
+                        r.push(v.clone());
+                        r
+                    })
+                })
+                .collect();
+        }
+        fn extend(
+            rows: &[Vec<Value>],
+            start: usize,
+            left: usize,
+            current: &mut Vec<Vec<Value>>,
+            out: &mut Vec<Vec<Vec<Value>>>,
+        ) {
+            out.push(current.clone());
+            if left == 0 {
+                return;
+            }
+            for i in start..rows.len() {
+                current.push(rows[i].clone());
+                extend(rows, i, left - 1, current, out);
+                current.pop();
+            }
+        }
+        let mut out = Vec::new();
+        extend(&rows, 0, self.max_rows, &mut Vec::new(), &mut out);
+        out
+    }
+}
+
+fn prover_value(v: &Value) -> Sv {
+    match v {
+        Value::Null => Sv::Null,
+        Value::Bool(b) => Sv::Bool(*b),
+        Value::Int(i) => Sv::Int(*i),
+        Value::Str(s) => Sv::Str(s.clone()),
+        #[allow(unreachable_patterns)]
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Runs `check` on every instance of the relations: `check(instance, query_is_empty)`.
+fn for_each_instance(rels: &[&Rel], sql: &str, mut check: impl FnMut(&Instance, bool)) -> usize {
+    let bags: Vec<Vec<Vec<Vec<Value>>>> = rels.iter().map(|r| r.bags()).collect();
+    let mut index = vec![0usize; rels.len()];
+    let mut n = 0;
+    loop {
+        let mut inst = Instance::new();
+        let mut db = Database::new();
+        for (r, rel) in rels.iter().enumerate() {
+            let bag = &bags[r][index[r]];
+            let names: Vec<&str> = rel.cols.iter().map(|(c, _)| *c).collect();
+            inst = inst.with_rows(
+                rel.name,
+                bag.iter()
+                    .map(|vals| row(names.iter().copied().zip(vals.iter().cloned())))
+                    .collect::<Vec<_>>(),
+            );
+            db.insert(
+                rel.name,
+                Table {
+                    columns: names.iter().map(|c| (*c).to_owned()).collect(),
+                    rows: bag
+                        .iter()
+                        .map(|vals| vals.iter().map(prover_value).collect())
+                        .collect(),
+                },
+            );
+        }
+        let empty = evaluate_sql(sql, &db)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+            .rows
+            .is_empty();
+        check(&inst, empty);
+        n += 1;
+        // odometer
+        let mut at = 0;
+        loop {
+            if at == index.len() {
+                return n;
+            }
+            index[at] += 1;
+            if index[at] < bags[at].len() {
+                break;
+            }
+            index[at] = 0;
+            at += 1;
+        }
+    }
+}
+
+/// The query is empty on an instance exactly when every fact mined from it holds there.
+fn assert_exact(sql: &str, rels: &[&Rel]) -> Vec<Fact> {
+    let fs = facts(sql);
+    assert!(
+        !fs.is_empty(),
+        "nothing mined: {sql}\n{:?}",
+        mine(sql).declined
+    );
+    let n = for_each_instance(rels, sql, |inst, empty| {
+        let holds = fs.iter().all(|f| f.holds_in(inst).unwrap());
+        assert_eq!(
+            empty, holds,
+            "{sql}\nfacts {fs:?}\nquery empty = {empty}, facts hold = {holds} on {inst:?}"
+        );
+    });
+    assert!(n > 20, "too few instances: {n}");
+    fs
+}
+
+fn child() -> Rel {
+    Rel {
+        name: "child",
+        cols: vec![("k", ints(&[1, 2])), ("kind", texts(&["x", "y"]))],
+        max_rows: 2,
+    }
+}
+
+fn parent() -> Rel {
+    Rel {
+        name: "parent",
+        cols: vec![
+            ("k", ints(&[1, 2])),
+            ("live", vec![Value::from(true), Value::from(false)]),
+        ],
+        max_rows: 2,
+    }
+}
+
+fn child2() -> Rel {
+    Rel {
+        name: "child",
+        cols: vec![
+            ("a", ints(&[1])),
+            ("b", ints(&[1])),
+            ("kind", texts(&["x", "y"])),
+        ],
+        max_rows: 2,
+    }
+}
+
+fn parent2() -> Rel {
+    Rel {
+        name: "parent",
+        cols: vec![("a", ints(&[1])), ("b", ints(&[1]))],
+        max_rows: 2,
+    }
+}
+
+fn inclusion_fact(child_cols: &[&str], parent_cols: &[&str], matching: Matching) -> Fact {
+    Fact::inclusion("child", child_cols.iter().copied())
+        .references("parent", parent_cols.iter().copied())
+        .matching(matching)
+        .build()
+        .unwrap()
+}
+
+// ------------------------------------------------------------- B1: counting wrappers
+
+#[test]
+fn a_counting_wrapper_is_read_as_the_plain_query_it_wraps() {
+    let c = child();
+    let p = parent();
+    // The generated inclusion check: grouped by the key, no HAVING.
+    let grouped = "SELECT _c.k AS k, COUNT(*) AS violating_rows FROM child AS _c WHERE NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k) GROUP BY _c.k";
+    let plain =
+        "SELECT * FROM child AS _c WHERE NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k)";
+    assert_eq!(facts(grouped), facts(plain));
+    assert!(mine(grouped)
+        .recognized
+        .iter()
+        .all(|r| r.shape == Shape::NotExists));
+    assert_exact(grouped, &[&c, &p]);
+    // Spellings of "the group has a row" are protective, with or without GROUP BY.
+    for having in [
+        "COUNT(*) > 0",
+        "COUNT(1) >= 1",
+        "0 < COUNT(*)",
+        "1 <= COUNT(1)",
+        "(COUNT(*) > 0)",
+    ] {
+        let sql = format!("{grouped} HAVING {having}");
+        assert_eq!(facts(&sql), facts(plain), "{sql}");
+        assert_exact(&sql, &[&c, &p]);
+    }
+}
+
+#[test]
+fn a_global_count_is_read_only_with_the_protective_having() {
+    let c = child();
+    for having in [
+        "COUNT(*) > 0",
+        "COUNT(1) >= 1",
+        "0 < COUNT(*)",
+        "1 <= COUNT(*)",
+    ] {
+        let sql = format!(
+            "SELECT COUNT(*) AS violating_rows FROM child AS _t WHERE _t.k IS NULL HAVING {having}"
+        );
+        assert_eq!(facts(&sql), vec![not_null("child", "k")], "{sql}");
+        assert_exact(&sql, &[&c]);
+    }
+    // the scope stays
+    let scoped = "SELECT COUNT(*) AS n FROM child AS _t WHERE (_t.kind = 'x') AND _t.k IS NULL HAVING COUNT(*) > 0";
+    let f = Fact::not_null("child", "k")
+        .filter(Predicate::eq(col("kind"), lit("x")))
+        .build()
+        .unwrap();
+    assert_eq!(facts(scoped), vec![f]);
+    assert_exact(scoped, &[&c]);
+}
+
+#[test]
+fn a_grouped_row_predicate_check_keeps_its_unknown_handling() {
+    let c = child();
+    let sql = "SELECT _t.k AS k, COUNT(*) AS violating_rows FROM child AS _t WHERE NOT (_t.k > 1) GROUP BY _t.k";
+    let m = mine(sql);
+    assert_eq!(m.recognized.len(), 1);
+    match &m.recognized[0].fact {
+        Fact::RowPredicate(r) => assert_eq!(r.unknown, UnknownHandling::Permitted),
+        other => panic!("{other:?}"),
+    }
+    assert_exact(sql, &[&c]);
+    // a predicate over no column has no key to group by: the global form needs its HAVING
+    let global = "SELECT COUNT(*) AS n FROM child AS _t WHERE NOT (_t.k > 1) HAVING COUNT(*) > 0";
+    assert_eq!(facts(global), facts(sql));
+}
+
+#[test]
+fn a_counting_wrapper_that_could_change_emptiness_is_declined() {
+    let plain = "FROM child AS _t WHERE _t.k IS NULL";
+    // a global aggregate always returns a row, even over no input
+    declined(
+        &format!("SELECT COUNT(*) AS n {plain}"),
+        UnminedCode::UnsupportedGrouping,
+    );
+    declined(
+        &format!("SELECT COUNT(*) AS n {plain} HAVING COUNT(*) > 1"),
+        UnminedCode::UnsupportedGrouping,
+    );
+    // grouping sets and the grand total add a row over no input
+    for group in [
+        "GROUP BY ROLLUP(_t.kind)",
+        "GROUP BY CUBE(_t.kind)",
+        "GROUP BY GROUPING SETS ((_t.kind), ())",
+        "GROUP BY ()",
+        "GROUP BY ALL",
+        "GROUP BY 1",
+        "GROUP BY UPPER(_t.kind)",
+    ] {
+        declined(
+            &format!("SELECT COUNT(*) AS n {plain} {group}"),
+            UnminedCode::UnsupportedGrouping,
+        );
+    }
+    // thresholds, nullable counts and other tests on the group drop groups
+    for having in [
+        "COUNT(*) > 2",
+        "COUNT(*) >= 0",
+        "COUNT(*) > -1",
+        "COUNT(*) <> 0",
+        "COUNT(_t.kind) > 0",
+        "COUNT(DISTINCT _t.kind) > 0",
+        "SUM(_t.k) > 0",
+        "COUNT(*) > 0 AND MAX(_t.kind) = 'x'",
+        "COUNT(*) > 0 OR TRUE",
+        "COUNT(*) < 5",
+        "MAX(_t.kind) = 'x'",
+    ] {
+        declined(
+            &format!("SELECT _t.kind, COUNT(*) AS n {plain} GROUP BY _t.kind HAVING {having}"),
+            UnminedCode::UnsupportedHaving,
+        );
+        declined(
+            &format!("SELECT COUNT(*) AS n {plain} HAVING {having}"),
+            UnminedCode::UnsupportedHaving,
+        );
+    }
+    // a select list of anything but grouped columns and row counts
+    for item in [
+        "MAX(_t.kind)",
+        "COUNT(_t.kind)",
+        "SUM(_t.k)",
+        "_t.k",
+        "*",
+        "1",
+    ] {
+        declined(
+            &format!("SELECT _t.kind, {item} {plain} GROUP BY _t.kind"),
+            UnminedCode::UnsupportedProjection,
+        );
+    }
+    // the query still has to say which rows it lists
+    declined(
+        "SELECT _t.k, COUNT(*) AS n FROM child AS _t GROUP BY _t.k",
+        UnminedCode::NoWhere,
+    );
+    declined(
+        "SELECT _t.k, COUNT(*) AS n FROM child AS _t GROUP BY _t.k HAVING COUNT(*) > 0",
+        UnminedCode::NoWhere,
+    );
+    // sources and clauses the plain shapes do not read are not read through a wrapper either
+    declined(
+        "SELECT _t.k, COUNT(*) AS n FROM child AS _t JOIN parent AS _p ON _p.k = _t.k WHERE _t.k IS NULL GROUP BY _t.k",
+        UnminedCode::UnsupportedSource,
+    );
+    declined(
+        "SELECT COUNT(*) AS n FROM (SELECT k FROM child WHERE k IS NULL) HAVING COUNT(*) > 0",
+        UnminedCode::UnsupportedSource,
+    );
+    declined(
+        &format!("SELECT _t.k, COUNT(*) AS n {plain} GROUP BY _t.k LIMIT 1"),
+        UnminedCode::Limit,
+    );
+    declined(
+        "SELECT _t.k, COUNT(*) AS n FROM child AS _t WHERE _t.k NOT IN (SELECT k FROM parent) GROUP BY _t.k",
+        UnminedCode::NotInNullSemantics,
+    );
+    declined(
+        "SELECT DISTINCT _t.k, COUNT(*) AS n FROM child AS _t WHERE _t.k IS NULL GROUP BY _t.k",
+        UnminedCode::UnsupportedSelect,
+    );
+}
+
+// ------------------------------------------------- B2: null-safe NOT EXISTS inclusion
+
+#[test]
+fn not_exists_with_is_not_distinct_from_is_a_null_safe_inclusion() {
+    let c = child();
+    let p = parent();
+    for sql in [
+        "SELECT * FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.k IS NOT DISTINCT FROM c.k)",
+        "SELECT * FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE c.k IS NOT DISTINCT FROM p.k)",
+        "SELECT c.k AS k, COUNT(*) AS violating_rows FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.k IS NOT DISTINCT FROM c.k) GROUP BY c.k",
+    ] {
+        // no not-null half: a NULL child key is fine when a parent holds NULL too
+        assert_eq!(
+            facts(sql),
+            vec![inclusion_fact(&["k"], &["k"], Matching::NullSafe)],
+            "{sql}"
+        );
+        assert_exact(sql, &[&c, &p]);
+    }
+}
+
+#[test]
+fn null_safe_and_ordinary_equality_are_not_conflated() {
+    let c = child();
+    let p = parent();
+    let eq =
+        "SELECT * FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.k = c.k)";
+    let ns = "SELECT * FROM child AS c WHERE NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.k IS NOT DISTINCT FROM c.k)";
+    assert_ne!(facts(eq), facts(ns));
+    // a NULL child key and a NULL parent key: `=` lists the child row, the null-safe form does not
+    let nulls = Instance::new()
+        .with_rows("child", vec![row([("k", Value::Null)])])
+        .with_rows("parent", vec![row([("k", Value::Null)])]);
+    assert!(!facts(eq).iter().all(|f| f.holds_in(&nulls).unwrap()));
+    assert!(facts(ns).iter().all(|f| f.holds_in(&nulls).unwrap()));
+    // a NULL child key and no NULL in the parent: both list it
+    let orphan = Instance::new()
+        .with_rows("child", vec![row([("k", Value::Null)])])
+        .with_rows("parent", vec![row([("k", 1)])]);
+    assert!(!facts(ns).iter().all(|f| f.holds_in(&orphan).unwrap()));
+    assert_exact(eq, &[&c, &p]);
+}
+
+#[test]
+fn null_safe_inclusion_keeps_both_scopes_and_composite_keys() {
+    let c = child2();
+    let p = parent2();
+    let sql = "SELECT * FROM child AS c WHERE (c.kind = 'x') AND NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.a IS NOT DISTINCT FROM c.a AND p.b IS NOT DISTINCT FROM c.b)";
+    let expected = Fact::inclusion("child", ["a", "b"])
+        .references("parent", ["a", "b"])
+        .child_filter(Predicate::eq(col("kind"), lit("x")))
+        .matching(Matching::NullSafe)
+        .build()
+        .unwrap();
+    assert_eq!(facts(sql), vec![expected]);
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn a_not_null_guard_beside_null_safe_matching_is_a_real_filter() {
+    // Null-safe matching does not exempt a NULL key, so `k IS NOT NULL` narrows the check.
+    let c = child();
+    let p = parent();
+    let sql = "SELECT * FROM child AS c WHERE c.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS p WHERE p.k IS NOT DISTINCT FROM c.k)";
+    let expected = Fact::inclusion("child", ["k"])
+        .references("parent", ["k"])
+        .child_filter(Predicate::is_not_null(col("k")))
+        .matching(Matching::NullSafe)
+        .build()
+        .unwrap();
+    assert_eq!(facts(sql), vec![expected]);
+    assert_ne!(
+        facts(sql),
+        vec![inclusion_fact(&["k"], &["k"], Matching::NullSafe)]
+    );
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn null_safe_correlation_near_misses() {
+    let head = "SELECT * FROM child AS c WHERE NOT EXISTS";
+    // one inclusion has one matching: a mixture is not approximated by either
+    declined(
+        &format!(
+            "{head} (SELECT 1 FROM parent AS p WHERE p.a = c.a AND p.b IS NOT DISTINCT FROM c.b)"
+        ),
+        UnminedCode::NonKeyJoinCondition,
+    );
+    // IS DISTINCT FROM is the opposite test, not a match
+    declined(
+        &format!("{head} (SELECT 1 FROM parent AS p WHERE p.k IS DISTINCT FROM c.k)"),
+        UnminedCode::NonKeyJoinCondition,
+    );
+    // a null-safe comparison against a literal or within one table is a filter, not a key
+    declined(
+        &format!("{head} (SELECT 1 FROM parent AS p WHERE p.k IS NOT DISTINCT FROM 1)"),
+        UnminedCode::NonKeyJoinCondition,
+    );
+    // functions and ranges around the key are not a key
+    declined(
+        &format!("{head} (SELECT 1 FROM parent AS p WHERE LOWER(p.k) IS NOT DISTINCT FROM c.k)"),
+        UnminedCode::NonKeyJoinCondition,
+    );
+    // the LEFT JOIN anti-join form needs `=`: a matched NULL key is not told from no match
+    declined(
+        "SELECT c.* FROM child AS c LEFT JOIN parent AS p ON c.k IS NOT DISTINCT FROM p.k WHERE p.k IS NULL",
+        UnminedCode::NonKeyJoinCondition,
+    );
+}
+
+// ------------------------------------------------------------- B3: redundant guards
+
+#[test]
+fn a_generated_not_null_guard_is_not_a_scope_and_not_a_not_null_fact() {
+    let c = child();
+    let p = parent();
+    let guarded = "SELECT _c.k AS k, COUNT(*) AS violating_rows FROM child AS _c WHERE _c.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k) GROUP BY _c.k";
+    // exactly the SQL-matching inclusion: no child scope and nothing about NULL children
+    assert_eq!(
+        facts(guarded),
+        vec![inclusion_fact(&["k"], &["k"], Matching::Sql)]
+    );
+    assert_eq!(
+        facts(guarded)[0].id(),
+        inclusion_fact(&["k"], &["k"], Matching::Sql).id()
+    );
+    assert_exact(guarded, &[&c, &p]);
+    // a NULL child key passes the guarded check, so the facts must not reject it
+    let null_child = Instance::new()
+        .with_rows("child", vec![row([("k", Value::Null)])])
+        .with_rows("parent", vec![row([("k", 1)])]);
+    assert!(facts(guarded)
+        .iter()
+        .all(|f| f.holds_in(&null_child).unwrap()));
+    // `NOT (k IS NULL)` is the same guard
+    assert_eq!(
+        facts("SELECT * FROM child AS _c WHERE NOT (_c.k IS NULL) AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k)"),
+        facts(guarded)
+    );
+}
+
+#[test]
+fn without_the_guard_a_null_child_key_is_listed_so_it_stays_not_null() {
+    let c = child();
+    let p = parent();
+    let sql =
+        "SELECT * FROM child AS _c WHERE NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k)";
+    assert_eq!(
+        facts(sql),
+        vec![
+            inclusion_fact(&["k"], &["k"], Matching::Sql),
+            not_null("child", "k")
+        ]
+    );
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn real_filters_survive_when_the_guard_is_removed() {
+    let c = child();
+    let p = parent();
+    let sql = "SELECT * FROM child AS _c WHERE (_c.kind = 'x') AND _c.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE (_p.live = TRUE) AND _p.k = _c.k)";
+    let expected = Fact::inclusion("child", ["k"])
+        .references("parent", ["k"])
+        .child_filter(Predicate::eq(col("kind"), lit("x")))
+        .parent_filter(Predicate::eq(col("live"), lit(true)))
+        .build()
+        .unwrap();
+    assert_eq!(facts(sql), vec![expected]);
+    assert_exact(sql, &[&c, &p]);
+    // a guard on the parent side is a parent filter: it is kept
+    let parent_guard = "SELECT * FROM child AS _c WHERE _c.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k IS NOT NULL AND _p.k = _c.k)";
+    let expected = Fact::inclusion("child", ["k"])
+        .references("parent", ["k"])
+        .parent_filter(Predicate::is_not_null(col("k")))
+        .build()
+        .unwrap();
+    assert_eq!(facts(parent_guard), vec![expected]);
+    assert_exact(parent_guard, &[&c, &p]);
+}
+
+#[test]
+fn a_not_null_test_on_a_non_key_column_is_a_real_scope() {
+    let c = child2();
+    let p = parent2();
+    // `kind` is not the key: the filter stays, and the key's own not-null half stays inside it
+    let sql = "SELECT * FROM child AS _c WHERE _c.kind IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.a = _c.a AND _p.b = _c.b)";
+    let fs = facts(sql);
+    let scope = Predicate::is_not_null(col("kind"));
+    assert_eq!(
+        fs[0],
+        Fact::inclusion("child", ["a", "b"])
+            .references("parent", ["a", "b"])
+            .child_filter(scope.clone())
+            .build()
+            .unwrap()
+    );
+    assert!(fs.contains(
+        &Fact::not_null("child", "a")
+            .filter(scope.clone())
+            .build()
+            .unwrap()
+    ));
+    assert!(fs.contains(&Fact::not_null("child", "b").filter(scope).build().unwrap()));
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn guards_on_every_column_of_a_composite_key_leave_no_not_null() {
+    let c = child2();
+    let p = parent2();
+    let sql = "SELECT * FROM child AS _c WHERE _c.a IS NOT NULL AND _c.b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.a = _c.a AND _p.b = _c.b)";
+    let expected = Fact::inclusion("child", ["a", "b"])
+        .references("parent", ["a", "b"])
+        .build()
+        .unwrap();
+    assert_eq!(facts(sql), vec![expected]);
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn a_guard_on_one_column_of_a_composite_key_does_not_exempt_the_other() {
+    let c = child2();
+    let p = parent2();
+    // A child row with a = 1 and b NULL passes the guard, matches no parent through `=`, and is
+    // listed: so b is non-null where a is. The nullable composite is not declared non-null.
+    let sql = "SELECT * FROM child AS _c WHERE _c.a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.a = _c.a AND _p.b = _c.b)";
+    let fs = facts(sql);
+    assert_eq!(
+        fs,
+        vec![
+            Fact::inclusion("child", ["a", "b"])
+                .references("parent", ["a", "b"])
+                .build()
+                .unwrap(),
+            Fact::not_null("child", "b")
+                .filter(Predicate::is_not_null(col("a")))
+                .build()
+                .unwrap(),
+        ]
+    );
+    // the NULL-a rows are exempt (guarded out) and stay allowed
+    let a_null = Instance::new()
+        .with_rows(
+            "child",
+            vec![row([
+                ("a", Value::Null),
+                ("b", Value::from(1)),
+                ("kind", Value::from("x")),
+            ])],
+        )
+        .with_rows("parent", Vec::<kumosql_facts::Row>::new());
+    assert!(fs.iter().all(|f| f.holds_in(&a_null).unwrap()));
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn the_anti_join_form_drops_the_same_redundant_guard() {
+    let sql = "SELECT c.* FROM child AS c LEFT JOIN parent AS p ON c.k = p.k WHERE p.k IS NULL AND c.k IS NOT NULL";
+    assert_eq!(
+        facts(sql),
+        vec![inclusion_fact(&["k"], &["k"], Matching::Sql)]
+    );
+    let c = child();
+    let p = parent();
+    assert_exact(sql, &[&c, &p]);
+}
+
+#[test]
+fn guarded_inclusion_and_a_separate_not_null_check_state_both_halves() {
+    // the pair #60 generates for "orders.customer_id references customers, and is not null"
+    let c = child();
+    let p = parent();
+    let inc = "SELECT _c.k AS k, COUNT(*) AS violating_rows FROM child AS _c WHERE _c.k IS NOT NULL AND NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k) GROUP BY _c.k";
+    let nn =
+        "SELECT COUNT(*) AS violating_rows FROM child AS _t WHERE _t.k IS NULL HAVING COUNT(*) > 0";
+    let mut both = facts(inc);
+    both.extend(facts(nn));
+    assert_eq!(
+        both,
+        vec![
+            inclusion_fact(&["k"], &["k"], Matching::Sql),
+            not_null("child", "k")
+        ]
+    );
+    // together they say exactly what the unguarded check says
+    let unguarded = facts(
+        "SELECT * FROM child AS _c WHERE NOT EXISTS (SELECT 1 FROM parent AS _p WHERE _p.k = _c.k)",
+    );
+    assert_eq!(both, unguarded);
+    let _ = (c, p);
 }

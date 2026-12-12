@@ -54,6 +54,8 @@ A zero-row assertion passes when its query returns nothing. The mined fact follo
 | `WHERE v` | rows where `v` is `TRUE` | row predicate `NOT v`, `UNKNOWN` permitted |
 | `child LEFT JOIN parent ON c.k = p.k [AND parent filter] WHERE p.k IS NULL [AND child filter]`, `USING (k)` | child rows with no `=` match | inclusion (SQL matching) **and** `NOT NULL` on each child key, both in the child scope |
 | `FROM child WHERE NOT EXISTS (SELECT .. FROM parent WHERE p.k = c.k [AND ..])` | the same | the same facts |
+| `FROM child WHERE NOT EXISTS (SELECT .. FROM parent WHERE p.k IS NOT DISTINCT FROM c.k [AND ..])` | child rows with no null-safe equal | inclusion, null-safe, no `NOT NULL` |
+| the shapes above under `SELECT k, COUNT(*) .. GROUP BY k [HAVING COUNT(*) > 0]`, or `SELECT COUNT(*) .. HAVING COUNT(*) > 0` | a row exactly when the plain query lists one | the same facts as the plain query |
 | `SELECT k FROM child EXCEPT DISTINCT SELECT k FROM parent` | child tuples with no null-safe equal | inclusion, null-safe, no `NOT NULL` |
 | `.. EXCEPT ALL ..` | tuples the child has more often | bag inclusion, null-safe |
 
@@ -65,6 +67,12 @@ Filters are kept as the **scope** of the fact (child scope and parent scope for 
 * An anti-join or `NOT EXISTS` lists a child row whose key is `NULL` (nothing equals it), so passing means the key is non-null. That is why it also yields `NOT NULL`. `EXCEPT DISTINCT` does not list a `NULL` child that has a `NULL` in the parent, so it yields no `NOT NULL`.
 * `rowConditions` and a violation `WHERE` list rows where the condition is `TRUE`/`FALSE` only. A `NULL` amount is not listed by `WHERE amount < 0`, so the fact permits `UNKNOWN` and does not imply non-null.
 * `LEFT JOIN .. WHERE p.col IS NULL` is read only when `col` is one of the join key columns. A matched row can have any other parent column `NULL`.
+* `=` and `IS NOT DISTINCT FROM` are never mixed up. A `NOT EXISTS` that matches a key with `IS NOT DISTINCT FROM` lists a child only when no parent agrees, `NULL` included, so passing means a null-safe inclusion and says nothing about `NULL` children. A subquery that matches some columns each way is declined, because one inclusion has one matching. The `LEFT JOIN` form stays `=` only: its `IS NULL` marker cannot tell no match from a matched `NULL`.
+
+### Guards and wrappers the check generator writes
+
+* **`c.k IS NOT NULL` beside an `=` inclusion.** A child row with a `NULL` key part needs no parent under SQL matching (`MATCH SIMPLE`), so the guard narrows nothing. It is dropped from the inclusion's child scope, and a column it guards gets no `NOT NULL` fact (that fact would only hold inside the scope that guards it). The result is the same fact, with the same id, as an inclusion written without the guard, and the check never implies that the child column is non-null. A guard on one column of a composite key does not exempt the other columns: a row with `a` present and `b` `NULL` is still listed, so `NOT NULL b`, scoped by `a IS NOT NULL`, is kept. Every other child conjunct, and every parent conjunct (a parent `k IS NOT NULL` included), stays a filter. A guard beside null-safe matching is a real filter and stays too, because null-safe matching does not exempt a `NULL`.
+* **Counting wrappers.** `SELECT k, COUNT(*) AS n FROM t WHERE w GROUP BY k` returns a row exactly when `WHERE w` selects one, so it is read as `SELECT .. FROM t WHERE w`. The same holds with `HAVING COUNT(*) > 0` (`COUNT(1) >= 1`, `0 < COUNT(*)`), and a global `SELECT COUNT(*) FROM t WHERE w HAVING COUNT(*) > 0` is accepted only with that protective `HAVING`. The select list may hold only the grouped columns and row counts. Declined: a global aggregate without the `HAVING` (it returns a row even over no input), `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUP BY ()` and `GROUP BY ALL`, a threshold or any other `HAVING` (including `COUNT(col)`, which skips `NULL`s), and a wrapper over a join or derived table. `HAVING COUNT(*) > 1` is still the duplicate-key shape.
 
 ## What is declined, and why
 
@@ -79,12 +87,12 @@ Every declined shape is returned with an `UnminedCode`:
 | `no-where` | no `WHERE`: lists every row |
 | `unsupported-predicate` | functions, arithmetic, casts, `LIKE`, subqueries, float or date literals, nested fields. Facts compare columns and `INT64`/`STRING`/`BOOL`/`NULL` literals only. |
 | `unqualified-column` | a bare column where two tables are in scope. No schema says which table owns it. |
-| `non-key-join-condition` | join or correlation by anything but column equality, uncorrelated `NOT EXISTS`, a child-side condition in `ON` |
+| `non-key-join-condition` | join or correlation by anything but column equality (or, in `NOT EXISTS`, `IS NOT DISTINCT FROM` for every column), a mix of the two, `IS DISTINCT FROM`, uncorrelated `NOT EXISTS`, a child-side condition in `ON` |
 | `parent-column-not-join-key` | `p.payload IS NULL` after a `LEFT JOIN` |
 | `not-in-null-semantics` | `NOT IN (subquery)`: one `NULL` in the subquery makes it return nothing for every row, so passing proves no inclusion |
-| `unsupported-grouping`, `unsupported-having`, `count-of-column` | `GROUP BY` an expression, position, `ALL`, `ROLLUP`; an alias that shadows a key; `HAVING COUNT(*) > 2`; `COUNT(col)` over several columns |
+| `unsupported-grouping`, `unsupported-having`, `count-of-column` | `GROUP BY` an expression, position, `ALL`, `ROLLUP`, `GROUPING SETS`; a global aggregate with no `GROUP BY` and no `HAVING COUNT(*) > 0`; an alias that shadows a key; `HAVING COUNT(*) > 2`, `COUNT(col) > 0`; `COUNT(col)` over several columns |
 | `functional-dependency-null-mix` | `HAVING COUNT(DISTINCT v) > 1` misses a group mixing `NULL` and one value, so it is not a functional dependency |
-| `unsupported-set-operation`, `unsupported-projection` | `INTERSECT`, chained `EXCEPT`, `EXCEPT` without `DISTINCT`/`ALL`, `SELECT *` or expressions as `EXCEPT` columns, aggregates in the select list |
+| `unsupported-set-operation`, `unsupported-projection` | `INTERSECT`, chained `EXCEPT`, `EXCEPT` without `DISTINCT`/`ALL`, `SELECT *` or expressions as `EXCEPT` columns, aggregates in the select list of an ungrouped query, or anything but grouped columns and row counts in a grouped one |
 | `unresolved-claim`, `unreadable-config`, `unresolved-expression` | computed config (kept unknown by the loader), an `assertions` value that is not an object, a Dataform expression left in SQL |
 | `merge-key` | an incremental table's top-level `uniqueKey` is not checked by Dataform |
 | `unparsable-sql`, `not-one-query`, `invalid-claim`, `invalid-fact` | the text is not a query the parser reads, or a claim has no usable columns |
@@ -109,7 +117,7 @@ Relations are the project's lower-case keys (`project.dataset.table`). A table t
 
 ## Unsupported
 
-* Windows (`COUNT(*) OVER (PARTITION BY k) > 1`, `ROW_NUMBER() > 1`), `NOT IN`, `INTERSECT`, aggregate-only checks (`HAVING COUNT(*) > 0`), several joins, and `SELECT *` on both sides of `EXCEPT`.
+* Windows (`COUNT(*) OVER (PARTITION BY k) > 1`, `ROW_NUMBER() > 1`), `NOT IN`, `INTERSECT`, several joins, a counting wrapper over a join, and `SELECT *` on both sides of `EXCEPT`.
 * Functional dependencies, including the exact form `HAVING COUNT(DISTINCT v) > 1 OR (COUNT(v) > 0 AND COUNT(v) < COUNT(*))`.
 * Row conditions that call functions or compare floats or dates. They are unmined; use a custom fact to state them.
 * Compiled graphs keep the generated assertion SQL, which is mined with the shapes above. Dataform's own generated `uniqueKey` and `nonNull` SQL are recognized; anything else generated is mined only if it is one of these shapes.
