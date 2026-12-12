@@ -77,10 +77,14 @@ fn same_sqlx_model_across_analyses() {
 
     let pruning = partition_pruning::check_sql(MODEL, &|name| {
         assert!(matches!(name, "raw.events" | "prior"), "{name}");
-        (name == "raw.events").then(|| Partitioning::new("event_day", Some("DATE")))
+        (name == "raw.events").then(|| Partitioning {
+            require_filter: Some(true),
+            ..Partitioning::new("event_day", Some("DATE"))
+        })
     })
     .unwrap();
     clean(&pruning);
+    assert_eq!(pruning.0.len(), 1, "{pruning:?}");
     assert_eq!(pruning.0[0].rule, "no_filter");
 
     let ratios = ratio_check::check_sql(MODEL, &NoProject).unwrap();
