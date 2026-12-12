@@ -69,11 +69,12 @@ pub mod repeated_work;
 pub mod rollups;
 pub mod shared_logic;
 pub mod source_grain;
-pub mod sqlutil;
-pub mod table_profile;
 pub mod table_roles;
 pub mod value_containment;
 pub mod view_candidates;
+
+// Keep the original module paths for callers of the shared table profiler.
+pub use kumosql_pipeline::{sqlutil, table_profile};
 
 pub use duplicates::{
     duplicate_selects, duplicate_selects_sql, find_duplicates, find_near_duplicates,

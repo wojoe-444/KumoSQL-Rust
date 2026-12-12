@@ -47,6 +47,25 @@ fn actions(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i3
     )
 }
 
+/// `kumosql lineage`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (compiled_graph, jobs=None, schema=None))]
+fn compiled_lineage(
+    py: Python<'_>,
+    compiled_graph: PathBuf,
+    jobs: Option<PathBuf>,
+    schema: Option<PathBuf>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
+            schema,
+        },
+    )
+}
+
 /// `kumosql malloy`: `(exit_status, json_text)`.
 #[pyfunction]
 #[pyo3(signature = (models_dir, schema=None))]
@@ -277,6 +296,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     local::register(m)?;
     malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
+    m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(transforms, m)?)?;

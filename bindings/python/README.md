@@ -4,7 +4,7 @@ Offline JSON reports on inline SQL and SQLX, Dataform projects, Malloy models, M
 
 This package is a thin [PyO3](https://pyo3.rs) wrapper over the [`kumosql` command](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md). Each analysis returns the same report as the matching command, including `schema` (`kumosql/<command>/v1`) and `kumosql_version`. `json_schema(command)` returns the JSON Schema itself, without the report envelope.
 
-Everything runs on your machine. The package opens no network connection, sends no telemetry and writes no files. It reads only the paths you pass to it, and it is built without the BigQuery HTTPS transport.
+Everything runs on your machine. The package opens no network connection, sends no telemetry and writes no files. It reads local inputs, including scripts referenced by job manifests, and is built without the BigQuery HTTPS transport.
 
 ## Install
 
@@ -75,6 +75,8 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | Function | Command | Document |
 | --- | --- | --- |
 | `load_actions(dir, schema=None)` | `kumosql actions` | `kumosql/actions/v1`: one record per Dataform action |
+| `lineage(sql)` | `kumosql lineage SQL` | `kumosql/lineage/v1` with query tables, output columns and row conditions |
+| `lineage(*, compiled_graph, jobs=None, schema=None)` | `kumosql lineage` | `kumosql/lineage/v1` with column sources, job writers and gap counts |
 | `read_malloy(dir, schema=None)` | `kumosql malloy` | `kumosql/malloy/v1`: one record per Malloy source |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve` | `kumosql/malloy-resolve/v1`: whether each field path resolves. Pass a nonempty sequence such as `["regions.name"]`, not a single string |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
@@ -90,7 +92,9 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
-`schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes any name listed in `kumosql.COMMANDS`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
+`kumosql.lineage(compiled_graph="graph.json", jobs="history.json")` reads a compiled Dataform graph and a local job export. You can also pass a trusted job manifest or folder, which reads the scripts the manifest names. The report can contain SQL expressions and filter values.
+
+`schema` is a table schema file, as for the command's `--schema` flag. `kumosql.COMMANDS` lists the names accepted by `json_schema`. `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
 
 The [CLI guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md) describes each document's fields, the determinism guarantees and schema versioning. They apply unchanged.
 

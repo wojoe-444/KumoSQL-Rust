@@ -13,6 +13,7 @@
 | `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
+| `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
@@ -78,7 +79,7 @@ Both methods install a binary named `kumosql`. It is built without the BigQuery 
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads only the paths you pass to it. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -88,7 +89,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## The envelope
 
@@ -124,7 +125,7 @@ The same inputs always produce the same output, byte for byte, on every run and 
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
-The one exception is `serve --equivalence`. Each proof attempt has a 20-second limit, so on a very slow machine `timed_out` could differ between runs.
+Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
 
 ## Commands
 
@@ -180,6 +181,27 @@ kumosql malloy resolve models orders regions.region_label customer.zip --schema 
 ```json
 {"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.3.0","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
 ```
+
+### `kumosql lineage --compiled-graph FILE [--jobs PATH]`
+
+Use `--compiled-graph` without positional SQL. This mode skips stdin and reads a local `dataform compile --json` result with at least one action list (`tables`, `assertions`, `operations` or `declarations`). KumoSQL does not run Dataform or execute the SQL. Supply `--schema` to expand stars over declared sources.
+
+Try the [synthetic fixtures](../crates/kumosql-cli/tests/fixtures/lineage) from the repository root.
+
+```sh
+cd crates/kumosql-cli/tests/fixtures/lineage
+kumosql lineage --compiled-graph graph.json
+kumosql lineage --compiled-graph graph.json --jobs history.json --pretty
+kumosql schema lineage
+```
+
+In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amount`. The second adds the writer of `proj.stage.paid`, so you can follow `amount` back to `proj.raw.orders.amount`. The `node_identities` map names the writer as job `paid_orders`, step 1.
+
+`--jobs` accepts a saved job history (JSON, JSON lines or CSV), a manifest (YAML or JSON), or a folder containing `jobs.yaml`, `jobs.yml` or `jobs.json`. Use trusted manifests. The loader reads each script relative to its manifest. The example folder `jobs/` produces the same result as `history.json`. Failed jobs and dry runs are skipped. Multiple writers for a declaration leave it unresolved.
+
+The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
+
+Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
 ### `kumosql transforms <project-dir> [--table NAME]`
 
@@ -248,7 +270,7 @@ The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, 
 
 ### `kumosql schema <command>`
 
-Prints the JSON Schema for the selected command or `error` exactly as shipped.
+Prints the JSON Schema for the named command or `error` exactly as shipped. The `lineage` schema covers both inline SQL and compiled graph reports.
 
 ## Schema versioning
 

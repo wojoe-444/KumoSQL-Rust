@@ -29,6 +29,9 @@ REPO = BINDINGS.parents[1]
 FIXTURES = REPO / "crates" / "kumosql-cli" / "tests" / "fixtures"
 
 DATAFORM = FIXTURES / "dataform"
+GRAPH = FIXTURES / "lineage" / "graph.json"
+HISTORY = GRAPH.with_name("history.json")
+BAD_JOBS = GRAPH.with_name("invalid-jobs.json")
 MALLOY = FIXTURES / "malloy"
 SCHEMA = FIXTURES / "schema.json"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
@@ -145,6 +148,16 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "prove-unknown",
         lambda: kumosql.prove(VOLATILE, VOLATILE),
         ["prove", VOLATILE, VOLATILE],
+    ),
+    (
+        "lineage-graph",
+        lambda: kumosql.lineage(compiled_graph=GRAPH),
+        ["lineage", "--compiled-graph", GRAPH],
+    ),
+    (
+        "lineage-jobs",
+        lambda: kumosql.lineage(compiled_graph=str(GRAPH), jobs=HISTORY, schema=SCHEMA),
+        ["lineage", "--compiled-graph", GRAPH, "--jobs", HISTORY, "--schema", SCHEMA],
     ),
     ("actions", lambda: kumosql.load_actions(DATAFORM), ["actions", DATAFORM]),
     (
@@ -326,6 +339,18 @@ ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
         ["mcp", "call", DATAFORM, "list_tables", "--arguments", LOCAL / "unsafe.json"],
     ),
     (
+        "lineage-invalid-graph",
+        "bad_input",
+        lambda: kumosql.lineage(compiled_graph=HISTORY),
+        ["lineage", "--compiled-graph", HISTORY],
+    ),
+    (
+        "lineage-invalid-jobs",
+        "bad_input",
+        lambda: kumosql.lineage(compiled_graph=GRAPH, jobs=BAD_JOBS),
+        ["lineage", "--compiled-graph", GRAPH, "--jobs", BAD_JOBS],
+    ),
+    (
         "missing-project",
         "not_found",
         lambda: kumosql.load_actions(FIXTURES / "no_such_project"),
@@ -492,6 +517,14 @@ def test_query_diagnostics_do_not_repeat_input() -> None:
         kumosql.prove("SELECT 'private_literal", GROUPED, contracts=FD)
     assert error.value.kind == "bad_input"
     assert "private_literal" not in str(error.value)
+
+
+def test_lineage_keeps_query_and_file_inputs_separate() -> None:
+    for kwargs in ({"compiled_graph": GRAPH}, {"jobs": HISTORY}, {"schema": SCHEMA}):
+        with pytest.raises(kumosql.KumoSQLError) as caught:
+            kumosql.lineage("SELECT 'private'", **kwargs)
+        assert caught.value.kind == "bad_arguments"
+        assert "private" not in caught.value.message
 
 
 def test_resolve_fields_needs_a_path() -> None:

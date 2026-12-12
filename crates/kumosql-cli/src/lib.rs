@@ -14,8 +14,8 @@
 //! println!("{}", kumosql_cli::render(&doc, false));
 //! ```
 //!
-//! Nothing here opens a network connection, writes a file or reads the environment beyond the
-//! paths given. The analyses live in the underlying libraries. This crate only
+//! Nothing here opens a network connection or writes a file. The pipeline reads its lineage
+//! time limits from the environment. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
@@ -44,7 +44,9 @@ use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTa
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
+mod lineage;
 mod sql;
+pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 mod local;
 pub use local::*;
@@ -746,6 +748,11 @@ pub enum Request {
     Lineage {
         sql: String,
     },
+    CompiledLineage {
+        compiled_graph: PathBuf,
+        jobs: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
     QueryContainment {
         narrow: String,
         broad: String,
@@ -936,6 +943,14 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
         Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::CompiledLineage {
+            compiled_graph,
+            jobs,
+            schema,
+        } => Output::document(
+            compiled_lineage(compiled_graph, jobs.as_deref(), schema.as_deref()),
+            pretty,
+        ),
         Request::QueryContainment {
             narrow,
             broad,

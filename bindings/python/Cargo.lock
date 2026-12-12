@@ -851,6 +851,7 @@ dependencies = [
  "kumosql-bq",
  "kumosql-core",
  "kumosql-facts",
+ "kumosql-prover",
  "kumosql-sql",
  "kumosql-types",
  "regex",
