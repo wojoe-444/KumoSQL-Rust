@@ -21,6 +21,8 @@
 //!   empty input, while the grouped query returns none.
 //! * `ROLLUP`, `CUBE` and `GROUPING SETS`, `QUALIFY`, window functions next to a `GROUP BY` and
 //!   subqueries in the projection are left alone.
+//! * Unexpanded projection stars and unresolved SELECT aliases in `GROUP BY`, `HAVING` or
+//!   `ORDER BY` prevent rewrites, including comparison-only aggregate normalization.
 //! * A dependent of type `FLOAT64` is left alone: values that group together (`0.0`, `-0.0`) can
 //!   still be told apart. When a column's type is unknown the proof assumes they cannot, and says so.
 //!
@@ -405,6 +407,10 @@ impl Ctx<'_> {
         if env.fds.is_empty() {
             return;
         }
+        if let Some(why) = Self::binding_blocker(s, order) {
+            self.decline(label, why);
+            return;
+        }
         self.group_by(s, order, &env, label);
         if self.opts.distinct {
             self.distinct(s, order, &env, label);
@@ -415,6 +421,39 @@ impl Ctx<'_> {
         if self.opts.canonical_aggregates {
             self.canonical_aggregates(s, &env, label);
         }
+    }
+
+    /// Check the original SELECT once, before any pass introduces aggregate aliases.
+    /// An ordinal can resolve even when a later star still projects a dropped key.
+    /// SELECT expressions themselves read inputs, but GROUP BY, HAVING and ORDER BY
+    /// can read output aliases, including inside a larger expression.
+    fn binding_blocker(s: &Select, order: &[OrderByExpr]) -> Option<&'static str> {
+        if s.projection.iter().any(SelectItem::is_star) {
+            return Some("the projection contains an unexpanded wildcard");
+        }
+        if order.iter().any(|o| contains_subquery(&o.expr)) {
+            return Some("an ORDER BY subquery may read a grouping column");
+        }
+        let shadowed = |expr: &Expr| {
+            let mut found = false;
+            crate::util::visit_shallow(expr, &mut |e| found |= fd::shadows_input(e, s));
+            found
+        };
+        if let Some(GroupBy::Items(items)) = &s.group_by {
+            if items
+                .iter()
+                .any(|item| matches!(item, GroupByItem::Expr(e) if shadowed(e)))
+            {
+                return Some("GROUP BY may refer to a shadowing SELECT alias");
+            }
+        }
+        if s.having.as_ref().is_some_and(shadowed) {
+            return Some("HAVING may refer to a shadowing SELECT alias");
+        }
+        if order.iter().any(|o| shadowed(&o.expr)) {
+            return Some("ORDER BY may refer to a shadowing SELECT alias");
+        }
+        None
     }
 
     /// Why a select cannot have a grouping column replaced by an aggregate, if it cannot.
@@ -1244,6 +1283,48 @@ mod tests {
                     .unwrap()
                     .changed()
             );
+        }
+    }
+
+    #[test]
+    fn unresolved_bindings_block_all_grouping_passes() {
+        for sql in [
+            "SELECT a, COUNT(*) AS b, b AS v FROM t GROUP BY 1,3 HAVING b > 1",
+            "SELECT a AS b, b AS v, t.* FROM t GROUP BY 1,2",
+            "SELECT a, b, * FROM t GROUP BY a,b,c",
+            "SELECT t.*, a, b FROM t GROUP BY 1,2,3",
+            "SELECT a, b, * EXCEPT(a) FROM t GROUP BY 1,2,c",
+            "SELECT a, COUNT(*) AS B, t.b AS v FROM t GROUP BY t.a,t.b HAVING ABS(b) > 1",
+            "SELECT a, c.b, b AS v FROM t GROUP BY 1,2,3 HAVING b > 1",
+            "SELECT a, b, c AS t FROM t GROUP BY 1,2,3 HAVING t.b > 1",
+            "SELECT a, b FROM t GROUP BY 1,2 ORDER BY (SELECT t.b)",
+            "SELECT a, b, c AS k FROM t GROUP BY a,b,c,k+1",
+            "SELECT a, b, COUNT(*) AS n FROM t GROUP BY 1,2 ORDER BY n+1",
+            "SELECT DISTINCT a AS k, b FROM t ORDER BY k",
+            // No key to remove: comparison mode could still normalize MIN.
+            "SELECT a, MIN(b), t.* EXCEPT(b) FROM t GROUP BY 1,c",
+            "SELECT a, MIN(b) AS lo FROM t GROUP BY 1 HAVING lo > 1",
+            "SELECT a, MIN(b) AS lo FROM t GROUP BY 1 ORDER BY lo",
+            "SELECT a, COUNT(*) AS n FROM t GROUP BY 1 HAVING MIN(b) > n",
+        ] {
+            for opts in [
+                SimplifyOptions::default(),
+                SimplifyOptions::for_comparison(),
+            ] {
+                let r = simplify_sql(sql, &schema(), &opts).unwrap();
+                assert!(!r.changed(), "{sql} became {}", r.sql());
+            }
+        }
+    }
+
+    #[test]
+    fn qualified_inputs_and_identity_aliases_remain_rewritable() {
+        for sql in [
+            "SELECT a AS a, b AS b FROM t GROUP BY 1,2 HAVING b > 1 ORDER BY b",
+            "SELECT a, COUNT(*) AS b, t.b AS v FROM t GROUP BY 1,3 HAVING t.b > 1 ORDER BY 3",
+        ] {
+            let r = simplify(sql);
+            assert!(r.changed(), "{sql}: {:?}", r.declined);
         }
     }
 

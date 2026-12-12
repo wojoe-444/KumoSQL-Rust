@@ -640,14 +640,20 @@ pub(crate) fn grouping_expr<'a>(e: &'a Expr, s: &'a Select) -> Option<&'a Expr> 
 }
 
 pub(crate) fn shadows_input(e: &Expr, s: &Select) -> bool {
-    let Expr::Identifier(id) = e.unnested() else {
-        return false;
+    // A path can start with a struct-valued output alias as well as a table name.
+    let id = match e.unnested() {
+        Expr::Identifier(id) => id,
+        Expr::CompoundIdentifier(parts) if !parts.is_empty() => &parts[0],
+        _ => return false,
     };
-    s.projection.iter().any(|item| matches!(item,
-        SelectItem::Expr {expr, alias: Some(alias)}
-        if alias.value.eq_ignore_ascii_case(&id.value)
-            && !matches!(expr.unnested(), Expr::Identifier(col) if col.value.eq_ignore_ascii_case(&id.value))
-    ))
+    s.projection.iter().any(|item| {
+        let SelectItem::Expr { expr, .. } = item else {
+            return false;
+        };
+        // Field paths also supply implicit aliases (e.g. payload.b AS b).
+        !matches!(expr.unnested(), Expr::Identifier(col) if col.value.eq_ignore_ascii_case(&id.value))
+            && item.output_name().is_some_and(|name| name.eq_ignore_ascii_case(&id.value))
+    })
 }
 
 /// How many sources a `FROM` factor contributes when flattened (a nested join one per table).

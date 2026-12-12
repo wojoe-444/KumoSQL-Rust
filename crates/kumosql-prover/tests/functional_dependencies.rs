@@ -837,6 +837,31 @@ fn repeated_left_join_key_keeps_matched_and_unmatched_groups() {
 }
 
 #[test]
+fn having_reads_the_count_alias_after_ordinal_grouping() {
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![vec![Value::Int(1), Value::Int(0)]; 2],
+        },
+    );
+    let schema = schema_t(FunctionalDependency::new(["a"], ["b"]));
+    let grouped = "SELECT a, COUNT(*) AS b, b AS v FROM t GROUP BY 1,3";
+    let sql = format!("{grouped} HAVING b > 1");
+    let result = simplify_sql(&sql, &schema, &executable()).unwrap();
+    assert!(!result.changed(), "{}", result.sql());
+    // The local evaluator resolves a colliding HAVING name as an input. Spell
+    // out the SELECT alias to exercise BigQuery's intended predicate.
+    let count = format!("{grouped} HAVING COUNT(*) > 1");
+    // MAX and ANY_VALUE both return zero on these identical rows.
+    let dependent = format!("{grouped} HAVING MAX(b) > 1");
+    let expected = vec![vec![Value::Int(1), Value::Int(2), Value::Int(0)]];
+    assert_eq!(evaluate_sql(&count, &db).unwrap().rows, expected);
+    assert!(evaluate_sql(&dependent, &db).unwrap().rows.is_empty());
+}
+
+#[test]
 fn a_projected_integer_is_not_reinterpreted_as_an_ordinal() {
     let mut db = Database::new();
     db.insert(
