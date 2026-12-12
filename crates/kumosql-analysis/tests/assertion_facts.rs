@@ -96,6 +96,36 @@ fn duplicate_key_derived_table_form_dataform_generates() {
 }
 
 #[test]
+fn duplicate_key_wrapped_requires_an_unambiguous_count_reference() {
+    // With two rows for k = 1, fake.n is still zero and the assertion passes.
+    let inner = "SELECT k, STRUCT(0 AS n) AS fake, COUNT(*) AS n FROM t GROUP BY k";
+    for reference in ["n", "g.n", "G.N"] {
+        let sql = format!("SELECT * FROM ({inner}) AS g WHERE {reference} > 1");
+        assert_eq!(facts(&sql), vec![unique("t", &["k"])], "{sql}");
+    }
+    for reference in ["fake.n", "wrong.n", "g.fake.n"] {
+        let sql = format!("SELECT * FROM ({inner}) AS g WHERE {reference} > 1");
+        declined(&sql, UnminedCode::UnsupportedHaving);
+    }
+    declined(
+        &format!("SELECT * FROM ({inner}) WHERE fake.n > 1"),
+        UnminedCode::UnsupportedHaving,
+    );
+    declined(
+        &format!("SELECT * FROM ({inner}) AS fake WHERE fake.n > 1"),
+        UnminedCode::UnsupportedHaving,
+    );
+    declined(
+        "SELECT * FROM (SELECT k, COUNT(*) AS n, 0 AS N FROM t GROUP BY k) AS g WHERE g.n > 1",
+        UnminedCode::UnsupportedHaving,
+    );
+    declined(
+        "SELECT * FROM (SELECT COUNT(*) AS n, * FROM t GROUP BY k) AS g WHERE n > 1",
+        UnminedCode::UnsupportedHaving,
+    );
+}
+
+#[test]
 fn duplicate_key_with_where_is_scoped_not_whole_table() {
     let m = mine("SELECT k FROM t WHERE status = 'open' GROUP BY k HAVING COUNT(*) > 1");
     let f = &m.recognized[0].fact;
