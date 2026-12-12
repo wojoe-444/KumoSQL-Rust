@@ -35,8 +35,17 @@
 //!
 //! A converted or carried fact keeps the assumptions admission left on it
 //! ([`ConvertedFact::conditions`]). [`ProverBridge::notes`] turns them into text for a proof's
-//! assumption list. Under the [exploratory](kumosql_facts::PolicyKind::Exploratory) policy
-//! nothing is authorized: every note says so.
+//! assumption list.
+//!
+//! The [exploratory](kumosql_facts::PolicyKind::Exploratory) policy authorizes nothing, so
+//! [`ProverBridge::apply`] **writes nothing** under it: an exploratory bridge is for inspection
+//! ([`converted`](ProverBridge::converted), [`carried`](ProverBridge::carried),
+//! [`excluded`](ProverBridge::excluded), [`admission`](ProverBridge::admission)), never for a
+//! proof. A schema carries no marks, so a suggestion written into one would be
+//! indistinguishable from a declared key, and a consumer that ignored [`ProverBridge::notes`]
+//! would report an unconditional verdict resting on a guess. Every converted fact is reported
+//! as not applied instead, with the reason. The conditional `contractual` policy still writes
+//! its facts, and its [notes](ProverBridge::notes) list what each still assumes.
 //!
 //! # Claims
 //!
@@ -130,13 +139,20 @@ pub struct ConvertedFact {
     /// Evidence labels of the live sources behind it.
     pub labels: Vec<String>,
     /// Alternative assumption sets; the fact holds if any one holds. Empty set: unconditional.
+    /// Under the exploratory policy an assumption-free alternative does **not** make the fact
+    /// authorized: see [`authorized`](Self::authorized).
     pub conditions: Vec<Conditions>,
+    /// May a proof present this fact as established? True only when some alternative assumes
+    /// nothing **and** the policy authorizes proofs (never the exploratory one): exactly
+    /// [`AdmissionReport::authorizes`].
+    pub authorized: bool,
 }
 
 impl ConvertedFact {
-    /// True when some alternative assumes nothing and the policy authorizes proofs.
+    /// True when some alternative assumes nothing and the policy authorizes proofs
+    /// ([`authorized`](Self::authorized)).
     pub fn unconditional(&self) -> bool {
-        self.conditions.iter().any(Conditions::is_unconditional)
+        self.authorized
     }
 }
 
@@ -178,6 +194,9 @@ pub struct CarriedFact {
     pub labels: Vec<String>,
     /// Alternative assumption sets, as for [`ConvertedFact::conditions`].
     pub conditions: Vec<Conditions>,
+    /// As [`ConvertedFact::authorized`]: a rule that uses a carried fact as an established
+    /// premise must check this, not [`conditions`](Self::conditions) alone.
+    pub authorized: bool,
 }
 
 /// A fact admission did not let through.
@@ -232,7 +251,8 @@ pub struct AppliedFact {
 pub struct ApplyReport {
     /// Facts written, in fact-id order.
     pub applied: Vec<AppliedFact>,
-    /// Facts that could not be written (an ambiguous table spelling).
+    /// Facts that were not written: an ambiguous table spelling, or every converted fact when
+    /// the policy is exploratory (it authorizes nothing).
     pub unresolved: Vec<UnresolvedFact>,
 }
 
@@ -315,6 +335,7 @@ impl ProverBridge {
                     support,
                     labels,
                     conditions: decision.conditions.clone(),
+                    authorized: report.authorizes(&decision.fact),
                 }),
                 Err((reason, detail)) => carried.push(CarriedFact {
                     fact: fact.clone(),
@@ -325,6 +346,7 @@ impl ProverBridge {
                     support,
                     labels,
                     conditions: decision.conditions.clone(),
+                    authorized: report.authorizes(&decision.fact),
                 }),
             }
         }
@@ -364,6 +386,13 @@ impl ProverBridge {
 
     /// Writes the converted facts into `schema` and reports what was written.
     ///
+    /// **Fails closed under the exploratory policy**: it authorizes nothing, so no fact is
+    /// written, `schema` is left exactly as it was (no fact, table or column is added), and
+    /// every converted fact is listed in [`ApplyReport::unresolved`] with the reason. A schema
+    /// has nowhere to say "suggestion", and an unconditional proof must never rest on one,
+    /// whatever the caller does with [`notes`](Self::notes). Prove with live declarations under
+    /// the contractual policy; inspect an exploratory bridge through its accessors.
+    ///
     /// A table is found the way the prover finds it: its normalized dotted name, or the one table
     /// that has the name as a suffix (or the other way round). A name that fits **two** tables
     /// is left unresolved, never guessed. A name that fits none is registered as a new table with
@@ -371,6 +400,18 @@ impl ProverBridge {
     /// fact written twice changes nothing.
     pub fn apply(&self, schema: &mut ProverSchema) -> ApplyReport {
         let mut report = ApplyReport::default();
+        if self.report.policy.kind == PolicyKind::Exploratory {
+            report.unresolved = self
+                .converted
+                .iter()
+                .map(|c| UnresolvedFact {
+                    fact: c.fact.clone(),
+                    description: c.description.clone(),
+                    reason: "the exploratory policy never authorizes a proof, so this suggestion was not written to the schema (admit it under the strict or contractual policy to prove with it)".to_owned(),
+                })
+                .collect();
+            return report;
+        }
         for c in &self.converted {
             let resolved = match &c.target {
                 ProverFact::NotNull { table, column } => {

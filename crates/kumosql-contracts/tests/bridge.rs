@@ -208,12 +208,18 @@ fn only_what_the_policy_admits_reaches_the_prover() {
         .converted()
         .iter()
         .any(|c| matches!(&c.target, ProverFact::NotNull { column, .. } if column == "status")));
-    let applied = exploratory.apply(&mut ProverSchema::new());
-    assert!(exploratory
-        .notes(&applied)
-        .assumptions
+    // ... for inspection only: nothing is written, and each fact is reported as not applied
+    let mut schema = ProverSchema::new();
+    let applied = exploratory.apply(&mut schema);
+    assert!(schema.is_empty(), "{schema:?}");
+    assert!(applied.applied.is_empty());
+    assert_eq!(applied.unresolved.len(), exploratory.converted().len());
+    let notes = exploratory.notes(&applied);
+    assert!(notes.assumptions.is_empty(), "{notes:?}");
+    assert!(notes
+        .exclusions
         .iter()
-        .all(|a| a.contains("exploratory policy")));
+        .any(|l| l.contains("exploratory policy never authorizes")));
     assert!(exploratory
         .converted()
         .iter()
