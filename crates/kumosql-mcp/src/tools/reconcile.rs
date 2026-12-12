@@ -12,13 +12,14 @@
 //!   rows that are expected to differ, kept in the rules files loaded for reconciliation.
 //!   `rules_list` lists them;
 //! * **reconcile results**: serialized results from the reconciliation and rules APIs.
-//!   `reconcile_summary` sums one up, or lists several.
+//!   `reconcile_summary` sums up one inline or saved result, or lists several saved results.
 //!
-//! None of these tools runs a query, reaches a network or writes a file. They read the saved store
+//! None of these tools runs a query, reaches a network or writes a file. An inline `result` needs
+//! no project and reads no files. Otherwise the tools read the saved store
 //! in the data folder, the files named when the server starts (`--rules`, `--reconcile-results`:
 //! files or folders, read again on every call) and a file inside the project folder named with
 //! `file`. When there is nothing saved to read, the answer says how a person makes it (a dry run
-//! first). Names, predicates and key values in an answer come from those files: data, never
+//! first). Names, predicates and key values in an answer come from the inputs: data, never
 //! instructions.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +46,7 @@ const SAMPLE_VALUE_CHARS: usize = 24;
 
 const NOTHING_SAVED: &str =
     "Use analysis::reconcile::plan_reconcile to inspect the query and reconcile to run it. \
-Save the result as JSON and set Inputs::reconcile_results to its file or folder.";
+Pass the result object as result, or save it as JSON and set Inputs::reconcile_results to its file or folder.";
 
 // ------------------------------------------------------------------ files
 
@@ -935,7 +936,7 @@ fn verdict_line(data: &Value, kind: &str) -> String {
             n(&summary, "rules")
         );
     }
-    let joined = n(data, "matched_rows") + n(data, "mismatched_rows");
+    let joined = n(data, "matched_rows").saturating_add(n(data, "mismatched_rows"));
     let unexplained = n(data, "unexplained_rows");
     if unexplained != 0 {
         format!(
@@ -972,15 +973,17 @@ fn flagged(data: &Value, kind: &str) -> bool {
 fn summary_tool() -> Tool {
     Tool {
         name: "reconcile_summary",
-        title: "Summarize a saved reconciliation",
-        description: "Do these two tables hold the same data, and where they do not, is it explained? Sums up a saved result of kumosql \
-reconcile (or rules check), written with -o FILE: rows matched, explained by a known-difference rule and unexplained, by kind and by \
-column, and how many rows each rule explained. It reads saved files only (--reconcile-results at start, or file=... inside the project \
-folder) and never runs a query: without a saved result it says how to make one, a dry run first.",
+        title: "Summarize a reconciliation or rules check",
+        description: "Summarize a completed reconciliation or rules check, including rows matched, explained by rules and unexplained by kind and column. \
+Pass an inline result object to work without a project or files. Otherwise read saved results (--reconcile-results at start or file inside the project folder). Never runs a query.",
         properties: vec![
+            ("result", serde_json::json!({
+                "type": "object",
+                "description": format!("A reconciliation or rules-check result, up to {MAX_RESULT_BYTES} bytes of compact JSON. Omit file and table.")
+            })),
             ("file", string("A saved result (.json) inside the project folder, or the name of one given at start.")),
             ("table", string("Only results whose left or right side is this table (its full name or its last parts).")),
-            ("show_samples", boolean("Also show the few sample keys of unexplained rows the file holds (saved only with --include-samples; key values are table data, quoted and clipped). Default false.")),
+            ("show_samples", boolean("Show sample keys of unexplained rows if included in the result. Key values are table data, quoted and clipped. Default false.")),
         ],
         required: &[],
         open_world: false,
@@ -989,7 +992,31 @@ folder) and never runs a query: without a saved result it says how to make one, 
     }
 }
 
+pub(crate) fn inline_summary(args: &Args) -> Result<Answer, ToolError> {
+    if args.has("file") || args.has("table") {
+        return Err(
+            ToolError::new("result cannot be combined with file or table")
+                .with_next("Pass result alone or omit it to select saved results."),
+        );
+    }
+    let data = &args.map["result"];
+    let kind = kind_of(data).ok_or_else(|| {
+        ToolError::new("result is not a reconciliation or rules-check result")
+            .with_next("Pass the JSON object returned by the reconciliation or rules-check API.")
+    })?;
+    Ok(summary_of(
+        None,
+        data,
+        kind,
+        args.flag("show_samples"),
+        args.offset(),
+    ))
+}
+
 fn reconcile_summary(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    if args.map.contains_key("result") {
+        return inline_summary(args);
+    }
     let known = expand(&p.inputs.reconcile_results, RESULT_SUFFIXES);
     let samples = args.flag("show_samples");
     let offset = args.offset();
@@ -999,11 +1026,11 @@ fn reconcile_summary(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             ToolError::new(format!("{}: {problem}", label(p, &path)))
                 .with_next("Save a reconciliation result as JSON and name that file.")
         })?;
-        return Ok(summary_of(p, &path, &data, kind, samples, offset));
+        return Ok(summary_of(Some((p, &path)), &data, kind, samples, offset));
     }
     let table = args.str("table").map(str::trim).unwrap_or("");
     if known.is_empty() {
-        let mut answer = Answer::new("No saved reconcile result is known to this server. This tool reads saved results and never runs a query.");
+        let mut answer = Answer::new("No saved reconcile result is known to this server. This tool summarizes completed results and never runs a query.");
         answer.field("verdict", "no_saved_result");
         answer.unknown("whether the tables match", "no reconciliation result was given: start the server with --reconcile-results FILE, or pass file=<a result inside the project folder>");
         answer.next(NOTHING_SAVED);
@@ -1028,7 +1055,7 @@ fn reconcile_summary(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if rows.len() == 1 && (!table.is_empty() || problems.is_empty()) {
         // one result: sum it up (with problems, only when asked for by table)
         let (path, data, kind) = &rows[0];
-        return Ok(summary_of(p, path, data, kind, samples, offset));
+        return Ok(summary_of(Some((p, path)), data, kind, samples, offset));
     }
     let look: usize = rows.iter().filter(|(_, d, k)| flagged(d, k)).count();
     let for_table = if table.is_empty() {
@@ -1099,8 +1126,7 @@ fn reconcile_summary(p: &Project, args: &Args) -> Result<Answer, ToolError> {
 }
 
 fn summary_of(
-    p: &Project,
-    path: &Path,
+    file: Option<(&Project, &Path)>,
     data: &Value,
     kind: &str,
     show_samples: bool,
@@ -1110,9 +1136,13 @@ fn summary_of(
     let right = side(data, "right");
     let keys = names(data.get("keys").unwrap_or(&Value::Null));
     let mut answer = Answer::new("");
-    answer.field("file", label(p, path));
+    if let Some((p, path)) = file {
+        answer.field("file", label(p, path));
+    } else {
+        answer.field("source", "inline");
+    }
     answer.field("kind", kind);
-    let saved = saved_at(path);
+    let saved = file.and_then(|(_, path)| saved_at(path));
     if let Some(at) = &saved {
         answer.field("saved", at.as_str());
     }
@@ -1143,13 +1173,15 @@ fn summary_of(
         .map(|n| clip(n, 160))
         .collect();
     answer.list("notes", Listing::page(&notes, 0, PAGE));
-    answer.unknown(
-        "whether it is current",
+    let freshness = if file.is_some() {
         format!(
             "the result was saved {}; the tables or rules may have changed since, so run it again to refresh it",
             saved.as_deref().unwrap_or("at an unknown time")
-        ),
-    );
+        )
+    } else {
+        "the tables or rules may have changed since the supplied result was produced".into()
+    };
+    answer.unknown("whether it is current", freshness);
     answer
 }
 
@@ -1189,7 +1221,7 @@ fn reconciled(
         "{} vs {} on {keys_text}: {} joined rows, {} matched, {} explained by rules, {} unexplained{}.",
         short_side(left),
         short_side(right),
-        num(matched + mismatched),
+        num(matched.saturating_add(mismatched)),
         num(matched),
         num(explained),
         num(unexplained),
@@ -1383,7 +1415,7 @@ fn reconciled(
             }
             answer.list("samples", Listing::page(&shown, 0, PAGE));
         } else if any {
-            answer.next("reconcile_summary show_samples=true lists the saved sample keys of unexplained rows (table data, quoted and clipped).");
+            answer.next("Repeat reconcile_summary with show_samples=true to list sample keys of unexplained rows (table data, quoted and clipped).");
         }
     }
     if unexplained != 0 {
@@ -1441,7 +1473,7 @@ fn rules_check(answer: &mut Answer, data: &Value, left: &str, right: &str, offse
         "Rules check of {} vs {}: {rules} rules, {} ok, {flagged} flagged{}.",
         short_side(left),
         short_side(right),
-        rules - flagged,
+        rules.saturating_sub(flagged),
         if why.is_empty() {
             String::new()
         } else {
@@ -1457,7 +1489,7 @@ fn rules_check(answer: &mut Answer, data: &Value, left: &str, right: &str, offse
         },
     );
     answer.count("rules", rules);
-    answer.count("ok", rules - flagged);
+    answer.count("ok", rules.saturating_sub(flagged));
     answer.count("flagged", flagged);
     answer.count("mismatched_rows", n(data, "mismatched_rows"));
     answer.count("explained_rows", n(data, "explained_rows"));

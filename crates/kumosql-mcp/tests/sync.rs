@@ -372,6 +372,145 @@ fn a_long_chain_is_cut_from_its_farthest_hops_and_says_how_to_see_them() {
         .all(|h| h["expression"].as_str().unwrap_or("").chars().count() <= 120));
 }
 
+// ------------------------------------------------------------------ inline joins
+
+#[test]
+fn join_profile_inline_matches_files_and_needs_no_project() {
+    let left = json!([{"id": 1}, {"id": 1}, {"id": 2}]);
+    let right = json!([{"id": 1}, {"id": 3}]);
+    let server = Server::new(Session::new(Settings::default(), Options::default()));
+    let reply = server
+        .dispatch(
+            "tools/call",
+            &json!({
+                "name": "join_profile",
+                "arguments": {"keys": "id", "left_rows": left, "right_rows": right}
+            }),
+        )
+        .unwrap();
+    assert_eq!(reply["isError"], false, "{reply}");
+    let inline: Value =
+        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inline["source"], "inline");
+    assert_eq!(inline["mode"], "profiled");
+    assert_eq!(inline["cardinality"], "N:1");
+    assert_eq!(inline["join_rows"], 2);
+    assert_eq!(inline["left"]["duplicate_rows"], 1);
+    assert_eq!(inline["left"]["unmatched_rows"], 1);
+    assert_eq!(inline["right"]["unmatched_rows"], 1);
+    assert_ne!(inline["left"]["table"], inline["right"]["table"]);
+    assert!(inline.get("saved").is_none() && inline.get("scan").is_none());
+    assert_eq!(server.session.counters().builds, 0);
+
+    let f = common::fixture();
+    write(f.root(), "first.json", &text(&left));
+    write(f.root(), "second.json", &text(&right));
+    let p = common::project(&f, false);
+    let files = ask(
+        &p,
+        "join_profile",
+        json!({
+            "left": "first", "right": "second", "keys": "id",
+            "left_file": "first.json", "right_file": "second.json"
+        }),
+    );
+    for side in ["left", "right"] {
+        for field in [
+            "rows",
+            "duplicate_rows",
+            "unmatched_rows",
+            "match_rate",
+            "null_key_rate",
+        ] {
+            assert_eq!(inline[side][field], files[side][field], "{side}.{field}");
+        }
+    }
+    assert_eq!(inline["join_rows"], files["join_rows"]);
+    assert_eq!(inline["cardinality"], files["cardinality"]);
+}
+
+#[test]
+fn join_profile_inline_counts_null_keys_and_clips_split_values() {
+    let outside = TempDir::new().unwrap();
+    let (f, p) = fixture_project(inputs(outside.path()));
+    let before = snapshot_tree(f.root());
+    let profile = ask(
+        &p,
+        "join_profile",
+        json!({
+            "left_rows": [{"id": 1}, {"id": null}],
+            "right_rows": [
+                {"key_id": 1, "label": "matched"},
+                {"key_id": null, "label": "synthetic long split value hidden-tail"},
+                {"key_id": 2, "label": "synthetic long split value hidden-tail"},
+                {"key_id": 3, "label": "other"}
+            ],
+            "keys": "id=key_id", "split_by": "right.label", "top": 1
+        }),
+    );
+    assert_eq!(profile["join_rows"], 1);
+    assert_eq!(profile["left"]["null_key_rate"], 0.5);
+    assert_eq!(profile["right"]["null_key_rate"], 0.25);
+    assert_eq!(profile["unmatched_rows"], 3);
+    assert_eq!(profile["unmatched_by"].as_array().unwrap().len(), 1);
+    let line = profile["unmatched_by"][0].as_str().unwrap();
+    assert!(
+        line.starts_with("\"synthetic") && line.contains("2 of 2 unmatched"),
+        "{line}"
+    );
+    assert!(!text(&profile).contains("hidden-tail"));
+    assert_eq!(snapshot_tree(f.root()), before);
+    assert!(snapshot_tree(outside.path()).is_empty());
+}
+
+#[test]
+fn join_profile_inline_rejects_mixed_modes_invalid_keys_and_excess_input() {
+    let outside = TempDir::new().unwrap();
+    let (_f, p) = fixture_project(inputs(outside.path()));
+    let base = json!({"keys":"id", "left_rows":[{"id":1}], "right_rows":[{"id":1}]});
+    let refused = |args: Value| {
+        let (body, failed, used) = call(&p, "join_profile", args);
+        assert!(failed && used <= 1000, "{body}");
+        assert!(!text(&body).contains("sensitive"));
+        assert!(body.get("where").is_none());
+        body
+    };
+    for name in ["left_rows", "right_rows"] {
+        let mut args = base.clone();
+        args.as_object_mut().unwrap().remove(name);
+        refused(args);
+    }
+    for (name, value) in [
+        ("left", json!("sensitive")),
+        ("right", json!("sensitive")),
+        ("left_file", json!("sensitive")),
+        ("right_file", json!("sensitive")),
+        ("duckdb", json!("sensitive")),
+        ("project", json!("sensitive")),
+        ("run", json!(true)),
+        ("run", json!(false)),
+        ("keys", json!("id; sensitive")),
+        ("keys", json!("missing")),
+        ("split_by", json!("right.missing")),
+        ("top", json!(0)),
+        ("left_rows", json!(null)),
+        ("right_rows", json!([])),
+        ("left_rows", json!(["sensitive"])),
+        ("right_rows", json!([{"id": ["sensitive"]}])),
+    ] {
+        let mut args = base.clone();
+        args[name] = value;
+        refused(args);
+    }
+    let large = json!([{"id":1, "extra": "x".repeat(2_500_000)}]);
+    let bytes = refused(json!({"keys":"id", "left_rows":large, "right_rows":large}));
+    assert!(bytes["error"].as_str().unwrap().contains("bytes"));
+    let rows = vec![json!({"id":1}); 5001];
+    let many = refused(json!({"keys":"id", "left_rows":rows, "right_rows":rows}));
+    assert!(many["error"].as_str().unwrap().contains("rows combined"));
+    assert!(snapshot_tree(outside.path()).is_empty());
+}
+
 // ------------------------------------------------------------------ crosswalk, rules, reconcile
 
 fn reconcile_inputs(outside: &Path) -> Inputs {
@@ -524,6 +663,139 @@ fn rules_list_lists_rules_in_order_and_shows_one_in_full() {
     let empty = Project::new(p.pipeline.clone(), p.settings.clone());
     let none = ask(&empty, "rules_list", json!({}));
     assert_eq!(none["verdict"], "no_rules_file");
+}
+
+#[test]
+fn reconcile_summary_inline_matches_saved_results_without_file_metadata() {
+    let outside = TempDir::new().unwrap();
+    let given = reconcile_inputs(outside.path());
+    let results = outside.path().join("results");
+    let minimal = json!({"matched_rows": 2, "unexplained_rows": 0, "keys_both": 2});
+    std::fs::write(results.join("minimal.json"), minimal.to_string()).unwrap();
+    let (_f, p) = fixture_project(given);
+    let before = snapshot_tree(outside.path());
+    for file in ["minimal.json", "check.json", "orders.json"] {
+        let data: Value =
+            serde_json::from_slice(&std::fs::read(results.join(file)).unwrap()).unwrap();
+        let saved = ask(&p, "reconcile_summary", json!({"file": file}));
+        let inline = ask(&p, "reconcile_summary", json!({"result": data}));
+        assert_eq!(inline["source"], "inline");
+        assert!(inline.get("file").is_none() && inline.get("saved").is_none());
+        assert!(!text(&inline["unknown"]).contains("was saved"));
+        assert!(saved["file"].is_string() && saved["saved"].is_string());
+        for key in [
+            "kind",
+            "answer",
+            "counts",
+            "verdict",
+            "rules",
+            "columns_differing",
+            "sample_keys",
+        ] {
+            assert_eq!(inline[key], saved[key], "{file}: {key}");
+        }
+    }
+    assert_eq!(snapshot_tree(outside.path()), before);
+}
+
+#[test]
+fn reconcile_summary_inline_needs_no_project_and_keeps_samples_opt_in() {
+    let server = Server::new(Session::new(Settings::default(), Options::default()));
+    let definitions = server.dispatch("tools/list", &json!({})).unwrap();
+    let tool = definitions["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reconcile_summary")
+        .unwrap();
+    assert_eq!(
+        tool["inputSchema"]["properties"]["result"]["type"],
+        "object"
+    );
+    let mut result = json!({
+        "matched_rows": 2, "unexplained_rows": 1, "keys_both": 3, "mismatched_rows": 1,
+        "samples_included": true, "samples": {"amount": [{"id": "synthetic-key-1234567890-hidden-tail"}]},
+        "column_mismatches": {"amount": 1, "status": 1},
+    });
+    let summarize = |args: Value| {
+        let reply = server
+            .dispatch(
+                "tools/call",
+                &json!({"name": "reconcile_summary", "arguments": args}),
+            )
+            .unwrap();
+        assert_eq!(reply["isError"], false, "{reply}");
+        let body = reply["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(body).unwrap()
+    };
+    let hidden = summarize(json!({"result": result}));
+    assert_eq!(hidden["sample_keys"]["amount"], 1);
+    assert!(!text(&hidden).contains("synthetic-key"));
+    let shown = summarize(json!({"result": result, "show_samples": true, "offset": 1}));
+    assert_eq!(
+        shown["samples"][0],
+        r#"amount: {"id":"synthetic-key-1234567..."}"#
+    );
+    assert!(shown["columns_differing"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("status:"));
+    result["notes"] = json!(vec!["long note ".repeat(40); 20]);
+    let small = summarize(json!({"result": result, "max_bytes": 1000}));
+    assert!(common::size(&small) <= 1000);
+    assert!(small["more"].is_string());
+    assert_eq!(server.session.counters().builds, 0);
+    assert!(server.session.project().is_none());
+}
+
+#[test]
+fn reconcile_summary_rejects_invalid_inline_inputs_without_echoing_them() {
+    let outside = TempDir::new().unwrap();
+    let (_f, p) = fixture_project(inputs(outside.path()));
+    assert_eq!(
+        ask(&p, "reconcile_summary", json!({}))["verdict"],
+        "no_saved_result"
+    );
+    let result = json!({"matched_rows": 2, "unexplained_rows": 0, "keys_both": 2});
+    for (args, reason) in [
+        (json!({"result": null}), "object"),
+        (json!({"result": "sensitive"}), "object"),
+        (json!({"result": ["sensitive"]}), "object"),
+        (json!({"result": {"sql": "sensitive"}}), "reconciliation"),
+        (
+            json!({"result": result, "file": "sensitive"}),
+            "cannot be combined",
+        ),
+        (
+            json!({"result": result, "table": "sensitive"}),
+            "cannot be combined",
+        ),
+    ] {
+        let (body, failed, used) = call(&p, "reconcile_summary", args);
+        assert!(failed && used <= 1000);
+        assert!(body["error"].as_str().unwrap().contains(reason), "{body}");
+        assert!(!text(&body).contains("sensitive"));
+    }
+    assert!(!outside.path().join("home").exists());
+}
+
+#[test]
+fn reconcile_summary_bounds_compact_json_bytes_before_rendering() {
+    use kumosql_mcp::tools::reconcile::MAX_RESULT_BYTES;
+    let outside = TempDir::new().unwrap();
+    let (_f, p) = fixture_project(inputs(outside.path()));
+    let mut data =
+        json!({"matched_rows": 2, "unexplained_rows": 0, "keys_both": 2, "extra": "sensitive\né"});
+    let padding = MAX_RESULT_BYTES as usize - common::size(&data);
+    data["extra"] = json!(format!("sensitive\né{}", "x".repeat(padding)));
+    assert_eq!(common::size(&data), MAX_RESULT_BYTES as usize);
+    let (body, failed, _) = call(&p, "reconcile_summary", json!({"result": data}));
+    assert!(!failed && body["counts"]["matched_rows"] == 2);
+    data["extra"] = json!(format!("{}x", data["extra"].as_str().unwrap()));
+    let (body, failed, used) = call(&p, "reconcile_summary", json!({"result": data}));
+    assert!(failed && used <= 1000);
+    assert!(body["error"].as_str().unwrap().contains("bytes"));
+    assert!(!text(&body).contains("sensitive"));
 }
 
 #[test]
