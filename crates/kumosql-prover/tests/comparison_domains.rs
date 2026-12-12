@@ -80,6 +80,61 @@ fn decimal_overflow() {
 }
 
 #[test]
+fn interval_null_predicates() {
+    let f = PredicateFacts::default();
+    for value in ["n", "(n + 1)", "CAST(NULL AS INT64)"] {
+        let test = p(&format!("(INTERVAL {value} YEAR) IS NULL"));
+        assert!(!never_true(&test, &f).holds(), "{value}");
+        assert!(!equivalent_3vl(&test, &p("FALSE"), &f).holds());
+    }
+    assert!(never_true(&p("(INTERVAL 1 YEAR) IS NULL"), &f).holds());
+}
+
+#[test]
+fn interval_null_public_proofs() {
+    use kumosql_prover::*;
+    let mut s = ProverSchema::new();
+    s.add_table("t", TableSchema::new(["n"]).with_types([("n", "INT64")]));
+    // With one NULL row, the nullable interval passes IS NULL and COUNT skips it.
+    for schema in [None, Some(&s)] {
+        let options = ProveOptions {
+            schema: schema.cloned(),
+            counterexamples: false,
+            conditional: false,
+            ..Default::default()
+        };
+        let smt = SmtOptions {
+            schema,
+            counterexamples: false,
+            conditional: false,
+            ..Default::default()
+        };
+        for (value, expected, expected_smt) in [
+            ("n", EquivalenceStatus::Unknown, SmtStatus::Unknown),
+            ("1", EquivalenceStatus::Proven, SmtStatus::Proven),
+        ] {
+            for (query, other) in [
+                (
+                    format!("SELECT n FROM t WHERE (INTERVAL {value} YEAR) IS NULL"),
+                    "SELECT n FROM t WHERE FALSE",
+                ),
+                (
+                    format!("SELECT COUNT(INTERVAL {value} YEAR) FROM t"),
+                    "SELECT COUNT(*) FROM t",
+                ),
+            ] {
+                for (a, b) in [(query.as_str(), other), (other, query.as_str())] {
+                    let proof = prove_equivalent(a, b, &options);
+                    let solver = prove_equivalent_smt(a, b, &smt);
+                    assert_eq!(proof.status, expected, "{a} vs {b}");
+                    assert_eq!(solver.status, expected_smt, "{a} vs {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn public_static_proofs() {
     use kumosql_prover::*;
     let mut failures = Vec::new();

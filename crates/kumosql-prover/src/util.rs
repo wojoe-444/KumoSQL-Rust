@@ -98,10 +98,12 @@ pub(crate) fn unchanged_branches<'a>(
         })
 }
 
-/// A literal other than `NULL` (its value is never NULL).
+/// A literal whose value is known to be non-NULL.
 pub fn is_non_null_literal(e: &Expr) -> bool {
     match e.unnested() {
         Expr::Literal(Literal::Null) => false,
+        // INTERVAL accepts an expression and propagates NULL from its value.
+        Expr::Literal(Literal::Interval(i)) => is_non_null_literal(&i.value),
         Expr::Literal(_) => true,
         Expr::UnaryOp {
             op: UnaryOperator::Minus,
