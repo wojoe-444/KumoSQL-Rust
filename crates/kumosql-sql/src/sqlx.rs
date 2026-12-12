@@ -3,8 +3,7 @@
 //! Mirrors `kumo_sql_prover.sqlx` and `sqlx_fragments`. A SQLX file splits into `config`, `js`,
 //! `pre_operations`, `post_operations` and `input "name"` blocks (kept byte for byte) and SQL
 //! sections. `${...}` interpolations in SQL are masked with SQL-safe sentinels for parsing and
-//! restored afterwards. Restoration checks every occurrence, except that verified AST edits
-//! may remove or repeat a literal table reference via [`restore_sqlx_after_rewrite`].
+//! restored afterwards. Only AST rewrites may drop or repeat literal relation calls.
 //!
 //! Dataform leaves a `${...}` inside a `--` or `/* */` comment as text, so those are never masked
 //! or read as references. A `#` comment is not one of them: `@dataform/cli` 3.0.71 evaluates
@@ -19,8 +18,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SqlError};
 use crate::js::{
-    lenient_array_ranges, lenient_object_ranges, parse_lenient, skip_js_braces, skip_js_string,
-    JsValue,
+    lenient_array_ranges, lenient_object_ranges, parse_lenient, parse_literal, skip_js_braces,
+    JsScanner, JsValue,
 };
 use crate::token::{tokenize, Span, TokenKind};
 
@@ -30,7 +29,7 @@ fn block_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?im)^[ \t]*(?:(config|js|pre_operations|post_operations)|input\s+(?:"([^"\n]*)"|'([^'\n]*)'))\s*\{"#,
+            r#"(?i)\A[ \t]*(?:(config|js|pre_operations|post_operations)|input\s+(?:"([^"\n]*)"|'([^'\n]*)'))\s*\{"#,
         )
         .expect("valid regex")
     })
@@ -39,7 +38,12 @@ fn block_re() -> &'static Regex {
 /// Whether `text` looks like Dataform SQLX: it has a block (`config {`, `js {`, ...) at the start
 /// of a line, or a `${` anywhere.
 pub fn looks_like_sqlx(text: &str) -> bool {
-    block_re().is_match(text) || text.contains("${")
+    text.contains("${")
+        || SqlScanner::default()
+            .next_block(text)
+            .ok()
+            .flatten()
+            .is_some()
 }
 
 /// File text from bytes: UTF-8 with any byte-order mark dropped (it would hide a leading config
@@ -87,63 +91,110 @@ impl SqlxSection {
         if !self.is_block() {
             return &self.text;
         }
-        match (self.text.find('{'), self.text.rfind('}')) {
-            (Some(open), Some(close)) if close > open => &self.text[open + 1..close],
+        match (block_re().find(&self.text), self.text.rfind('}')) {
+            (Some(header), Some(close)) if close >= header.end() => &self.text[header.end()..close],
             _ => "",
         }
     }
 }
 
-/// The closing brace of the SQLX block opening at `opening`. Strings, `--`, `/* */` and `//`
-/// comments are skipped: a JavaScript comment's apostrophes and braces are not code.
-fn find_balanced_brace(text: &str, opening: usize) -> Result<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 1;
-    let mut index = opening + 1;
-    let mut quote: Option<u8> = None;
-    let mut line_comment = false;
-    let mut block_comment = false;
-    while index < bytes.len() {
-        let c = bytes[index];
-        let next = bytes.get(index + 1).copied().unwrap_or(0);
-        if line_comment {
-            if c == b'\r' || c == b'\n' {
-                line_comment = false;
+/// SQLX evaluates interpolations even in SQL strings and after #. Only SQL code
+/// can start a block, close an operations block or supply a synthetic clause.
+#[derive(Default)]
+struct SqlScanner {
+    pos: usize,
+    quote: Option<(u8, usize)>,
+    hash: bool,
+}
+
+enum SqlPart {
+    Code(u8),
+    Comment,
+    Interpolation,
+    Text,
+}
+
+impl SqlScanner {
+    fn in_code(&self) -> bool {
+        self.quote.is_none() && !self.hash
+    }
+
+    fn step(&mut self, text: &str) -> Result<SqlPart> {
+        let i = self.pos;
+        let rest = &text.as_bytes()[i..];
+        let c = rest[0];
+        self.pos += 1;
+        if rest.starts_with(b"${") {
+            self.pos = skip_js_braces(text, i + 1)
+                .ok_or_else(|| SqlError::Sqlx("unterminated SQLX interpolation".into()))?;
+            return Ok(SqlPart::Interpolation);
+        }
+        if self.hash {
+            self.hash = !matches!(c, b'\r' | b'\n');
+        } else if let Some((quote, width)) = self.quote {
+            // Raw strings retain the backslash, but it still protects the next quote.
+            if c == b'\\' && rest.len() > 1 && !rest[1..].starts_with(b"${") {
+                self.pos += 1;
+            } else if rest.starts_with(&[quote; 3][..width]) {
+                self.pos = i + width;
+                self.quote = None;
             }
-        } else if block_comment {
-            if c == b'*' && next == b'/' {
-                block_comment = false;
-                index += 1;
-            }
-        } else if let Some(q) = quote {
-            if c == b'\\' {
-                index += 1;
-            } else if c == q {
-                if next == q {
-                    index += 1;
-                } else {
-                    quote = None;
+        } else if c == b'#' {
+            self.hash = true;
+        } else if rest.starts_with(b"--") {
+            self.pos = i + text[i..].find(['\r', '\n']).unwrap_or(rest.len());
+            return Ok(SqlPart::Comment);
+        } else if rest.starts_with(b"/*") {
+            self.pos = text[i + 2..].find("*/").map_or(text.len(), |n| i + n + 4);
+            return Ok(SqlPart::Comment);
+        } else if matches!(c, b'\'' | b'"' | b'`') {
+            let width = if c != b'`' && rest.starts_with(&[c; 3]) {
+                3
+            } else {
+                1
+            };
+            self.quote = Some((c, width));
+            self.pos = i + width;
+        } else {
+            return Ok(SqlPart::Code(c));
+        }
+        Ok(SqlPart::Text)
+    }
+
+    fn next_block<'a>(&mut self, text: &'a str) -> Result<Option<regex::Captures<'a>>> {
+        while self.pos < text.len() {
+            if self.in_code()
+                && (self.pos == 0 || matches!(text.as_bytes()[self.pos - 1], b'\n' | b'\r'))
+            {
+                if let Some(header) = block_re().captures(&text[self.pos..]) {
+                    return Ok(Some(header));
                 }
             }
-        } else if (c == b'-' && next == b'-') || (c == b'/' && next == b'/') {
-            line_comment = true;
-            index += 1;
-        } else if c == b'/' && next == b'*' {
-            block_comment = true;
-            index += 1;
-        } else if c == b'\'' || c == b'"' || c == b'`' {
-            quote = Some(c);
-        } else if c == b'{' {
-            depth += 1;
-        } else if c == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                return Ok(index);
+            self.step(text)?;
+        }
+        Ok(None)
+    }
+
+    fn skip_block(&mut self, text: &str, opening: usize, kind: &SqlxSectionKind) -> Result<()> {
+        if matches!(kind, SqlxSectionKind::Config | SqlxSectionKind::Js) {
+            if let Some(end) = skip_js_braces(text, opening) {
+                self.pos = end;
+                return Ok(());
+            }
+        } else {
+            self.pos = opening + 1;
+            let mut depth = 1;
+            while self.pos < text.len() {
+                match self.step(text)? {
+                    SqlPart::Code(b'{') => depth += 1,
+                    SqlPart::Code(b'}') if depth == 1 => return Ok(()),
+                    SqlPart::Code(b'}') => depth -= 1,
+                    _ => {}
+                }
             }
         }
-        index += 1;
+        Err(SqlError::Sqlx("unterminated SQLX block".into()))
     }
-    Err(SqlError::Sqlx("unterminated SQLX block".to_string()))
 }
 
 /// Split SQLX into SQL sections and blocks, in order. The result always ends with a SQL section
@@ -151,13 +202,14 @@ fn find_balanced_brace(text: &str, opening: usize) -> Result<usize> {
 pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
     let mut pieces = Vec::new();
     let mut cursor = 0;
-    while let Some(caps) = block_re().captures_at(text, cursor) {
-        let whole = caps.get(0).expect("match");
-        if whole.start() > cursor {
+    let mut scanner = SqlScanner::default();
+    while let Some(caps) = scanner.next_block(text)? {
+        let start = scanner.pos;
+        if start > cursor {
             pieces.push(SqlxSection {
                 kind: SqlxSectionKind::Sql,
-                text: text[cursor..whole.start()].to_string(),
-                span: Span::new(cursor, whole.start()),
+                text: text[cursor..start].to_string(),
+                span: Span::new(cursor, start),
             });
         }
         let kind = match caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) {
@@ -173,14 +225,14 @@ pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
                     .map_or(String::new(), |m| m.as_str().to_string()),
             ),
         };
-        let opening = whole.end() - 1;
-        let closing = find_balanced_brace(text, opening)?;
+        let opening = start + caps.get(0).expect("match").end() - 1;
+        scanner.skip_block(text, opening, &kind)?;
+        cursor = scanner.pos;
         pieces.push(SqlxSection {
             kind,
-            text: text[whole.start()..=closing].to_string(),
-            span: Span::new(whole.start(), closing + 1),
+            text: text[start..cursor].to_string(),
+            span: Span::new(start, cursor),
         });
-        cursor = closing + 1;
     }
     pieces.push(SqlxSection {
         kind: SqlxSectionKind::Sql,
@@ -192,97 +244,20 @@ pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
 
 // ------------------------------------------------------------------------ comments
 
-/// The closing `}` of the `${` at `opening`.
-fn find_interpolation_end(text: &str, opening: usize) -> Result<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 1;
-    let mut index = opening + 2;
-    let mut quote: Option<u8> = None;
-    while index < bytes.len() {
-        let c = bytes[index];
-        let next = bytes.get(index + 1).copied().unwrap_or(0);
-        if let Some(q) = quote {
-            if c == b'\\' {
-                index += 1;
-            } else if c == q {
-                if next == q {
-                    index += 1;
-                } else {
-                    quote = None;
-                }
-            }
-        } else if c == b'\'' || c == b'"' || c == b'`' {
-            quote = Some(c);
-        } else if c == b'{' {
-            depth += 1;
-        } else if c == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                return Ok(index);
-            }
-        }
-        index += 1;
-    }
-    Err(SqlError::Sqlx(
-        "unterminated SQLX interpolation".to_string(),
-    ))
-}
-
 /// `(start, end)` of every `--` and `/* */` comment in SQL.
 ///
 /// Dataform leaves a `${...}` inside these as text. A `#` comment is not one of them, nor is a
 /// `--` inside a string. Quotes inside a comment do not open a string, and comment markers inside
 /// a string or a `${...}` do not open a comment. An unterminated block comment runs to the end.
 pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
-    let bytes = sql.as_bytes();
-    let size = bytes.len();
+    let mut scanner = SqlScanner::default();
     let mut spans = Vec::new();
-    let mut index = 0;
-    while index < size {
-        let c = bytes[index];
-        // bytes, not `&sql[index..]`: `index` may stand inside a multi-byte character
-        let rest = &bytes[index..];
-        if rest.starts_with(b"${") {
-            match find_interpolation_end(sql, index) {
-                Ok(end) => index = end + 1,
-                Err(_) => return spans,
-            }
-        } else if rest.starts_with(b"--") {
-            let mut end = index;
-            while end < size && bytes[end] != b'\r' && bytes[end] != b'\n' {
-                end += 1;
-            }
-            spans.push((index, end));
-            index = end;
-        } else if rest.starts_with(b"/*") {
-            let end = sql[index + 2..]
-                .find("*/")
-                .map_or(size, |e| index + 2 + e + 2);
-            spans.push((index, end));
-            index = end;
-        } else if c == b'\'' || c == b'"' || c == b'`' {
-            let triple = &bytes[index..(index + 3).min(size)];
-            let quote: &[u8] = if triple == b"'''" || triple == b"\"\"\"" {
-                triple
-            } else {
-                &bytes[index..index + 1]
-            };
-            index += quote.len();
-            while index < size && !bytes[index..].starts_with(quote) {
-                if bytes[index..].starts_with(b"${") {
-                    match find_interpolation_end(sql, index) {
-                        Ok(end) => {
-                            index = end + 1;
-                            continue;
-                        }
-                        Err(_) => return spans,
-                    }
-                }
-                index += if bytes[index] == b'\\' { 2 } else { 1 };
-            }
-            index += quote.len();
-        } else {
-            index += 1;
+    while scanner.pos < sql.len() {
+        let start = scanner.pos;
+        match scanner.step(sql) {
+            Ok(SqlPart::Comment) => spans.push((start, scanner.pos)),
+            Err(_) => break,
+            _ => {}
         }
     }
     spans
@@ -424,16 +399,32 @@ pub struct MaskedSqlx {
 }
 
 impl MaskedSqlx {
-    /// Give identical, literal relation references the same name while comparing CTE
-    /// bodies. Keep the positional mask and restorations intact for strict callers.
+    /// Give identical literal relations the same name for AST comparisons.
+    /// Only share bare identifiers, leaving the positional mask intact for
+    /// strict restoration and preserving quotes in strings and table paths.
     pub fn rewrite_mask(&self) -> String {
-        let mut first = std::collections::HashMap::new();
         let mut sql = self.masked.clone();
-        for item in &self.restorations {
-            if item.is_pure_reference() {
-                let token = *first.entry(&item.original).or_insert(item.token.as_str());
-                if token != item.token {
-                    sql = sql.replace(&item.token, token);
+        if self.restorations.len() < 2 {
+            return sql;
+        }
+        let relations: IndexMap<_, _> = self
+            .restorations
+            .iter()
+            .filter(|item| is_table_reference(&item.original))
+            .map(|item| (item.token.as_str(), item.original.as_str()))
+            .collect();
+        if relations.len() < 2 {
+            return sql;
+        }
+        let Ok(tokens) = tokenize(&sql) else {
+            return sql;
+        };
+        let mut names = IndexMap::new();
+        for token in tokens.iter().rev().filter(|t| t.is_word()) {
+            if let Some(original) = relations.get(token.text.as_str()) {
+                let name = names.entry(*original).or_insert(token.text.as_str());
+                if *name != token.text {
+                    sql.replace_range(token.span.start..token.span.end, name);
                 }
             }
         }
@@ -451,48 +442,59 @@ impl MaskedSqlx {
     }
 }
 
-fn when_connective_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?i)^\s*when\s*\([^,()]*(?:\([^()]*\))?[^,()]*,\s*[`'"]\s*(AND|OR)\b"#)
-            .expect("valid regex")
-    })
+/// Only a complete string or an actual branch of when() supplies SQL. A
+/// keyword in a ref name, JS condition, comment or nested query is unrelated.
+fn sql_fragment(body: &str) -> Option<&str> {
+    let body = body.trim();
+    let literal = |text: &str| {
+        let mut scanner = JsScanner::new(text, 0);
+        matches!(text.as_bytes().first(), Some(b'\'' | b'"' | b'`')) && scanner.next() == Some(text)
+    };
+    let branch = if literal(body) {
+        body
+    } else {
+        let (RefFunction::When, args) = whole_call(body)? else {
+            return None;
+        };
+        let args = arguments(args);
+        let main = *args.get(1)?;
+        if matches!(main, "''" | "\"\"" | "``") {
+            *args.get(2)?
+        } else {
+            main
+        }
+    };
+    literal(branch).then(|| branch[1..branch.len() - 1].trim())
 }
 
-fn when_trailing_re() -> &'static Regex {
-    // `(?P<q>[`'"])(?:(?!(?P=q))[^$])*?\b(AND|OR)\s*(?P=q)` without back-references: one branch per quote
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        let head = r"^\s*when\s*\([^,()]*(?:\([^()]*\))?[^,()]*,\s*";
-        let tail = r"\s*\)\s*$";
-        let branch = |q: &str| format!("{head}{q}[^{q}$]*?\\b(AND|OR)\\s*{q}{tail}");
-        Regex::new(&format!(
-            "(?i)(?:{})|(?:{})|(?:{})",
-            branch("`"),
-            branch("'"),
-            branch("\"")
+/// Return the extra SQL on each side of a placeholder. It must be consumed
+/// together with the placeholder on restoration.
+fn clause_keywords(body: &str, prefix: &str) -> Option<(String, bool)> {
+    static LEADING: OnceLock<Regex> = OnceLock::new();
+    static TRAILING: OnceLock<Regex> = OnceLock::new();
+    static PRECEDING: OnceLock<Regex> = OnceLock::new();
+    let fragment = sql_fragment(body)?;
+    let preceding = PRECEDING.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:WHERE|QUALIFY|HAVING|ORDER\s+BY|AND|OR)$").expect("valid regex")
+    });
+    if preceding.is_match(prefix) {
+        let trailing =
+            TRAILING.get_or_init(|| Regex::new(r"(?i)\b(AND|OR)$").expect("valid regex"));
+        Some((trailing.find(fragment)?.as_str().to_ascii_uppercase(), true))
+    } else {
+        let leading = LEADING.get_or_init(|| {
+            Regex::new(r"(?i)^(WHERE|QUALIFY|HAVING|ORDER\s+BY|AND|OR)\b").expect("valid regex")
+        });
+        let keyword = leading.find(fragment)?.as_str().to_ascii_uppercase();
+        Some((
+            if keyword.starts_with("ORDER") {
+                "ORDER BY".into()
+            } else {
+                keyword
+            },
+            false,
         ))
-        .expect("valid regex")
-    })
-}
-
-fn clause_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(WHERE|QUALIFY|HAVING|ORDER\s+BY)\b").expect("valid regex")
-    })
-}
-
-fn preceding_clause_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:WHERE|QUALIFY|HAVING|ORDER\s+BY)\s*$").expect("valid regex")
-    })
-}
-
-fn preceding_condition_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b(?:AND|OR)\s*$").expect("valid regex"))
+    }
 }
 
 /// Replace every `${...}` outside `--`/`/* */` comments with a SQL-safe sentinel and record how
@@ -500,34 +502,29 @@ fn preceding_condition_re() -> &'static Regex {
 /// (`${when(incremental(), "WHERE x > 1")}`) is masked with the clause keyword beside it so the
 /// masked text still parses.
 pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
-    let comments = sql_comment_spans(sql);
+    let mut scanner = SqlScanner::default();
     let mut output = String::with_capacity(sql.len());
     let mut restorations = Vec::new();
     let mut refs = Vec::new();
     let mut cursor = 0;
     let mut ordinal = 0usize;
-    loop {
-        let mut search = cursor;
-        let opening = loop {
-            match sql[search..].find("${") {
-                None => break None,
-                Some(found) => {
-                    let at = search + found;
-                    if in_spans(&comments, at) {
-                        search = at + 2;
-                        continue;
-                    }
-                    break Some(at);
+    let mut last_code = 0;
+    while scanner.pos < sql.len() {
+        let opening = scanner.pos;
+        let in_code = scanner.in_code();
+        match scanner.step(sql)? {
+            SqlPart::Interpolation => {}
+            SqlPart::Comment => continue,
+            SqlPart::Code(c) if c.is_ascii_whitespace() => continue,
+            _ => {
+                if in_code {
+                    last_code = scanner.pos;
                 }
+                continue;
             }
-        };
-        let Some(opening) = opening else {
-            output.push_str(&sql[cursor..]);
-            break;
-        };
+        }
         output.push_str(&sql[cursor..opening]);
-        let closing = find_interpolation_end(sql, opening)?;
-        let original = &sql[opening..=closing];
+        let original = &sql[opening..scanner.pos];
         let mut token = format!("__sqlx_token_{ordinal:03}__");
         while sql.contains(&token) {
             ordinal += 1;
@@ -535,56 +532,61 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
         }
         ordinal += 1;
 
-        let prefix = output.trim_end();
         let body = &original[2..original.len() - 1];
-        // A quoted table name such as ref("orders.where") cannot open a SQL clause.
-        let clause = if is_table_reference(original) {
-            None
+        // A printer can quote a bare identifier. Preserve quotes already in
+        // the source, including backticks around a complete interpolation.
+        let placeholder = if in_code && !sql[..opening].ends_with('`') {
+            format!("(?:`{token}`|{token})")
         } else {
-            clause_re().captures(body)
+            token.clone()
         };
-        let preceding_clause = preceding_clause_re().is_match(prefix);
-        let preceding_condition = preceding_condition_re().is_match(prefix);
-        let escaped = regex::escape(&token);
-        let mut replacement = token.clone();
-        let mut pattern = escaped.clone();
-        let mut whole = false;
-        let trailing = when_trailing_re().captures(body);
-        let connective = when_connective_re().captures(body);
-        if let (Some(t), true) = (&trailing, preceding_clause || preceding_condition) {
-            let keyword = (1..=3)
-                .find_map(|g| t.get(g))
-                .map_or("AND".to_string(), |m| m.as_str().to_ascii_uppercase());
-            replacement = format!("{token} {keyword}");
-            pattern = format!(r"(?i)\b{escaped}\s+{keyword}\b");
-            whole = true;
-        } else if let (Some(c), None, false, false) =
-            (&connective, &clause, preceding_clause, preceding_condition)
-        {
-            let keyword = c[1].to_ascii_uppercase();
-            replacement = format!("{keyword} {token}");
-            pattern = format!(r"(?i)\b{keyword}\s+{escaped}\b");
-        } else if let (Some(c), false, false) = (&clause, preceding_clause, preceding_condition) {
-            let keyword = c[1].to_ascii_uppercase();
-            if keyword.starts_with("ORDER") {
-                replacement = format!("ORDER BY {token}");
-                pattern = format!(r"(?i)\bORDER\s+BY\s+{escaped}\b");
-            } else {
-                replacement = format!("{keyword} {token}");
-                pattern = format!(r"(?i)\b{keyword}\s+{escaped}\b");
-            }
+        let keywords = if in_code {
+            clause_keywords(body, &sql[..last_code])
+        } else {
+            None
+        };
+        let whole = keywords.is_some();
+        // A fragment can carry its own separating whitespace, e.g.
+        // t${" WHERE x"}. Keep any spaces we insert inside its pattern.
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let separate_left = whole && output.ends_with(word);
+        if separate_left {
+            output.push(' ');
         }
-        output.push_str(&replacement);
-        scan_calls(body, &token, 0, &mut refs);
+        let mut pattern = match keywords {
+            Some((keyword, true)) => {
+                output.push_str(&format!("{token} {keyword}"));
+                format!(r"{placeholder}\s+(?i:{keyword})\b")
+            }
+            Some((keyword, false)) => {
+                output.push_str(&format!("{keyword} {token}"));
+                let keyword = keyword.replace(' ', r"\s+");
+                format!(r"\b(?i:{keyword})\s+{placeholder}")
+            }
+            None => {
+                output.push_str(&token);
+                placeholder
+            }
+        };
+        if separate_left {
+            pattern.insert_str(0, r"\s+");
+        }
+        if whole && sql[scanner.pos..].starts_with(word) {
+            output.push(' ');
+            pattern.push_str(r"\s+");
+        }
+        scan_calls(body, &token, false, &mut refs);
         restorations.push(SqlxRestoration {
             token,
             original: original.to_string(),
             pattern,
             whole,
-            span: Span::new(opening, closing + 1),
+            span: Span::new(opening, scanner.pos),
         });
-        cursor = closing + 1;
+        cursor = scanner.pos;
+        last_code = cursor;
     }
+    output.push_str(&sql[cursor..]);
     Ok(MaskedSqlx {
         original: sql.to_string(),
         masked: output,
@@ -593,8 +595,7 @@ pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
     })
 }
 
-/// Put the interpolations back into `rewritten` (a rewrite of `masked.masked`). Fails when a
-/// sentinel was lost or duplicated, or separated from the connective it stands with.
+/// Put interpolations back, requiring exactly one copy of each placeholder.
 pub fn restore_sqlx(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
     restore_sqlx_interpolations(rewritten, &masked.restorations)
 }
@@ -604,15 +605,8 @@ pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) 
     restore_interpolations(sql, restorations, false)
 }
 
-impl SqlxRestoration {
-    fn is_pure_reference(&self) -> bool {
-        !self.whole && self.pattern == self.token && is_table_reference(&self.original)
-    }
-}
-
-/// Restore an AST rewrite that can eliminate or copy a pure relation reference.
-/// Dynamic expressions and synthetic clause/connective masks still require one copy.
-/// Ordinary, lossless restoration uses [`restore_sqlx`] instead.
+/// An AST rewrite may remove or duplicate a standalone literal relation call.
+/// Dynamic expressions and synthetic clauses must still survive exactly once.
 pub fn restore_sqlx_after_rewrite(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
     let restored = restore_interpolations(rewritten, &masked.restorations, true)?;
     static SENTINEL: OnceLock<Regex> = OnceLock::new();
@@ -634,207 +628,188 @@ fn restore_interpolations(
     restorations: &[SqlxRestoration],
     rewrite: bool,
 ) -> Result<String> {
+    let mut restored = sql.to_string();
     for item in restorations {
-        if rewrite && item.is_pure_reference() {
-            continue;
-        }
         let count = sql.matches(item.token.as_str()).count();
-        if count != 1 {
+        if count != 1 && (!rewrite || item.whole || !is_table_reference(&item.original)) {
             return Err(SqlError::SqlxRestoration(format!(
                 "SQLX interpolation placeholder was lost or duplicated during rewriting ({count} copies found; expected one)"
             )));
         }
-    }
-    let mut restored = sql.to_string();
-    for item in restorations {
         let pattern = Regex::new(&item.pattern)
             .map_err(|e| SqlError::SqlxRestoration(format!("bad restoration pattern: {e}")))?;
-        if item.whole && pattern.find_iter(&restored).count() != 1 {
+        if pattern.find_iter(&restored).count() != count {
             return Err(SqlError::SqlxRestoration(
-                "a rewrite separated a SQLX interpolation from the connective it ends with"
-                    .to_string(),
+                "a rewrite separated a SQLX interpolation from its synthetic SQL".into(),
             ));
         }
-        // a printer may quote an identifier sentinel inside a table path: restore that spelling first
-        restored = restored.replace(&format!("`{}`", item.token), &item.original);
         restored = pattern
             .replace_all(&restored, regex::NoExpand(&item.original))
             .into_owned();
-        restored = restored.replace(&item.token, &item.original);
     }
     Ok(restored)
 }
 
-/// Find Dataform calls in JavaScript `text` (an interpolation's body), descending into template
-/// literals' `${...}` parts and into call arguments.
-fn scan_calls(text: &str, token: &str, depth: usize, out: &mut Vec<RefCall>) {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match c {
-            b'\'' | b'"' => match skip_js_string(text, i) {
-                Some(end) => i = end,
-                None => return,
-            },
-            b'`' => {
-                // walk the template, scanning each `${...}` as code
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] != b'`' {
-                    if bytes[j] == b'\\' {
-                        j += 2;
-                        continue;
-                    }
-                    if bytes[j] == b'$' && bytes.get(j + 1) == Some(&b'{') {
-                        let Some(end) = skip_js_braces(text, j + 1) else {
-                            return;
-                        };
-                        scan_calls(&text[j + 2..end - 1], token, depth, out);
-                        j = end;
-                        continue;
-                    }
-                    j += 1;
-                }
-                i = j + 1;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = text[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |e| i + 2 + e + 2);
-            }
-            c if c.is_ascii_alphabetic() || c == b'_' || c == b'$' => {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-                {
-                    i += 1;
-                }
-                let word = &text[start..i];
-                let before = text[..start].trim_end();
-                let member_of_ctx = before.ends_with("ctx.");
-                let is_member = before.ends_with('.') && !member_of_ctx;
-                let function = match word {
-                    "ref" => Some(RefFunction::Ref),
-                    "resolve" => Some(RefFunction::Resolve),
-                    "self" => Some(RefFunction::SelfRef),
-                    "when" => Some(RefFunction::When),
-                    _ => None,
-                };
-                let after = text[i..].trim_start();
-                if let (Some(function), false, true) = (function, is_member, after.starts_with('('))
-                {
-                    let open = i + (text[i..].len() - after.len());
-                    if let Some(close) = skip_js_braces(text, open) {
-                        let args_text = &text[open + 1..close - 1];
-                        out.push(RefCall {
-                            function,
-                            args: parse_arguments(args_text),
-                            text: text[start..close].to_string(),
-                            token: token.to_string(),
-                            nested: depth > 0,
-                        });
-                        scan_calls(args_text, token, depth + 1, out);
-                        i = close;
-                    }
-                }
-            }
-            _ => i += 1,
-        }
+/// Names recognized as bare functions or members of the Dataform context.
+fn function(name: &str) -> Option<RefFunction> {
+    match name {
+        "ref" => Some(RefFunction::Ref),
+        "resolve" => Some(RefFunction::Resolve),
+        "self" => Some(RefFunction::SelfRef),
+        "when" => Some(RefFunction::When),
+        _ => None,
     }
 }
 
-/// Call arguments read leniently: literals as values, anything else as an expression.
-fn parse_arguments(text: &str) -> Vec<JsValue> {
+/// Return the argument source only when the call occupies the entire expression.
+fn whole_call(body: &str) -> Option<(RefFunction, &str)> {
+    let mut scanner = JsScanner::new(body, 0);
+    let mut name = scanner.next()?;
+    if name == "ctx" && scanner.next()? == "." {
+        name = scanner.next()?;
+    }
+    let kind = function(name)?;
+    if scanner.next()? != "(" {
+        return None;
+    }
+    let end = skip_js_braces(body, scanner.pos - 1)?;
+    body[end..]
+        .trim()
+        .is_empty()
+        .then_some((kind, &body[scanner.pos..end - 1]))
+}
+
+/// Split at top-level commas, keeping nested calls and template literals intact.
+fn arguments(text: &str) -> Vec<&str> {
+    let mut scanner = JsScanner::new(text, 0);
     let mut args = Vec::new();
-    let mut pos = 0;
-    loop {
-        let rest = &text[pos..];
-        if rest.trim().is_empty() {
-            break;
+    let mut start = None;
+    let mut end = 0;
+    let mut depth = 0usize;
+    while let Some(token) = scanner.next() {
+        if token == "," && depth == 0 {
+            args.push(&text[start.take().unwrap_or(end)..end]);
+            continue;
         }
-        let Some((value, end)) = parse_lenient(text, pos) else {
-            args.push(JsValue::Expression(rest.trim().to_string()));
-            break;
-        };
-        args.push(value);
-        let after = &text[end..];
-        let trimmed = after.trim_start();
-        if let Some(next) = trimmed.strip_prefix(',') {
-            pos = text.len() - next.len();
-        } else {
-            break;
+        start.get_or_insert(scanner.pos - token.len());
+        end = scanner.pos;
+        match token {
+            "{" | "[" | "(" => depth += 1,
+            "}" | "]" | ")" => depth = depth.saturating_sub(1),
+            _ => {}
         }
+    }
+    if let Some(start) = start {
+        args.push(&text[start..end]);
     }
     args
 }
 
-fn quoted() -> &'static str {
-    r#"(?:"[^"\\]*"|'[^'\\]*'|`[^`\\]*`)"#
-}
-
-fn table_reference_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        let q = quoted();
-        Regex::new(&format!(
-            r"^\$\{{\s*(?:(?:ref|resolve)\s*\(\s*{q}(?:\s*,\s*{q})?\s*\)|self\s*\(\s*\))\s*\}}$"
-        ))
-        .expect("valid regex")
-    })
-}
-
-/// `${ref("t")}`, `${ref("dataset", "t")}`, `${resolve("t")}` or `${self()}`: one table name once compiled.
-pub fn is_table_reference(original: &str) -> bool {
-    // Backtick arguments can contain arbitrary JavaScript in a nested interpolation.
-    table_reference_re().is_match(original) && !original[2..].contains("${")
-}
-
-/// Whether a `${...}` always expands to exactly one table or view name: `self()`, or one
-/// `ref(...)`/`resolve(...)` call whose closing parenthesis ends the expression, with no template
-/// literal, comment, `/` or backslash in its arguments.
-pub fn is_relation_reference(interpolation: &str) -> bool {
-    static SELF_RE: OnceLock<Regex> = OnceLock::new();
-    static CALL_RE: OnceLock<Regex> = OnceLock::new();
-    static CLOSE_RE: OnceLock<Regex> = OnceLock::new();
-    let self_re =
-        SELF_RE.get_or_init(|| Regex::new(r"^\$\{\s*self\(\s*\)\s*\}$").expect("valid regex"));
-    let call_re =
-        CALL_RE.get_or_init(|| Regex::new(r"^\$\{\s*(?:ref|resolve)\s*\(").expect("valid regex"));
-    let close_re = CLOSE_RE.get_or_init(|| Regex::new(r"^\s*\}$").expect("valid regex"));
-    if self_re.is_match(interpolation) {
-        return true;
+/// Find calls in executable JS, including the expressions inside template literals.
+/// Walk arguments in the same pass, tracking their ends for the nested flag.
+fn scan_calls(text: &str, token: &str, nested: bool, out: &mut Vec<RefCall>) {
+    let mut scanner = JsScanner::new(text, 0);
+    let mut ends = Vec::new();
+    let mut previous = "";
+    let mut bare_ctx = false;
+    let mut ctx_member = false;
+    while let Some(word) = scanner.next() {
+        let start = scanner.pos - word.len();
+        while ends.last().is_some_and(|end| *end <= start) {
+            ends.pop();
+        }
+        let inside = nested || !ends.is_empty();
+        if word.starts_with('`') {
+            let bytes = word.as_bytes();
+            let mut i = 1;
+            while i < bytes.len() - 1 {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i..].starts_with(b"${") {
+                    let Some(end) = skip_js_braces(word, i + 1) else {
+                        return;
+                    };
+                    scan_calls(&word[i + 2..end - 1], token, inside, out);
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if let Some(function) = function(word).filter(|_| previous != "." || ctx_member) {
+            let mut after = JsScanner::new(text, scanner.pos);
+            if after.next() == Some("(") {
+                if let Some(end) = skip_js_braces(text, after.pos - 1) {
+                    let args = arguments(&text[after.pos..end - 1])
+                        .into_iter()
+                        .map(|arg| {
+                            parse_lenient(arg, 0)
+                                .map_or_else(|| JsValue::Expression(arg.into()), |(value, _)| value)
+                        })
+                        .collect();
+                    out.push(RefCall {
+                        function,
+                        args,
+                        text: text[start..end].to_string(),
+                        token: token.to_string(),
+                        nested: inside,
+                    });
+                    ends.push(end);
+                }
+            }
+        }
+        ctx_member = bare_ctx && word == ".";
+        bare_ctx = word == "ctx" && previous != ".";
+        previous = word;
     }
-    let Some(call) = call_re.find(interpolation) else {
+}
+
+fn relation_call(interpolation: &str) -> Option<(RefFunction, &str)> {
+    let body = interpolation.strip_prefix("${")?.strip_suffix('}')?;
+    match whole_call(body)? {
+        (RefFunction::SelfRef, args) if args.trim().is_empty() => Some((RefFunction::SelfRef, "")),
+        call @ (RefFunction::Ref | RefFunction::Resolve, _) => Some(call),
+        _ => None,
+    }
+}
+
+/// A standalone self() or ref/resolve with one to three literal names or a
+/// literal target object. Only these can safely disappear or repeat in a rewrite.
+pub fn is_table_reference(original: &str) -> bool {
+    let Some((kind, args)) = relation_call(original) else {
         return false;
     };
-    let mut depth = 1;
-    let mut quote: Option<char> = None;
-    for (index, c) in interpolation[call.end()..].char_indices() {
-        let at = call.end() + index;
-        if "`/\\".contains(c) || (quote.is_some() && c == '\n') {
-            return false;
-        }
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-        } else if c == '\'' || c == '"' {
-            quote = Some(c);
-        } else if "([{".contains(c) {
-            depth += 1;
-        } else if ")]}".contains(c) {
-            depth -= 1;
-            if depth == 0 {
-                return c == ')' && close_re.is_match(&interpolation[at + 1..]);
-            }
-        }
+    if kind == RefFunction::SelfRef {
+        return true;
     }
-    false
+    let Some(values) = arguments(args)
+        .into_iter()
+        .map(|arg| {
+            let (value, end) = parse_literal(arg, 0)?;
+            (end == arg.len()).then_some(value)
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    match values.as_slice() {
+        [JsValue::Object(map)] => {
+            map.contains_key("name")
+                && map.iter().all(|(key, value)| {
+                    matches!(
+                        key.as_str(),
+                        "database" | "project" | "schema" | "dataset" | "name"
+                    ) && value.as_str().is_some()
+                })
+        }
+        names => (1..=3).contains(&names.len()) && names.iter().all(|v| v.as_str().is_some()),
+    }
+}
+
+/// The verifier also recognizes computed arguments to one relation call. Keep
+/// complex syntax opaque when the argument could hide another expression.
+pub fn is_relation_reference(interpolation: &str) -> bool {
+    is_table_reference(interpolation)
+        || relation_call(interpolation).is_some_and(|(_, args)| !args.contains(['`', '/', '\\']))
 }
 
 /// The content-derived sentinel for an interpolation: `__sqlx_<16 hex of sha256>__`.
@@ -1639,13 +1614,13 @@ mod tests {
         assert!(restore_sqlx(&masked, &rewritten)
             .unwrap()
             .contains("${ref(\"ds\", \"t\")} AS u"));
-        // lost or duplicated sentinels refuse
-        let lost = masked.masked.replace("__sqlx_token_000__", "x");
+        // Opaque interpolations still require exactly one copy.
+        let lost = masked.masked.replace("__sqlx_token_002__", "x");
         assert!(matches!(
             restore_sqlx(&masked, &lost),
             Err(SqlError::SqlxRestoration(_))
         ));
-        let dup = format!("{} {}", masked.masked, "__sqlx_token_001__");
+        let dup = format!("{} {}", masked.masked, "__sqlx_token_002__");
         assert!(restore_sqlx(&masked, &dup).is_err());
         // separating a `whole` sentinel from its connective refuses
         let separated = masked
@@ -1701,7 +1676,7 @@ mod tests {
         assert!(is_table_reference("${ref(\"t\")}"));
         assert!(is_table_reference("${ ref('d', 't') }"));
         assert!(is_table_reference("${self()}"));
-        assert!(!is_table_reference("${ref({schema: 's', name: 't'})}"));
+        assert!(is_table_reference("${ref({schema: 's', name: 't'})}"));
         assert!(is_relation_reference(
             "${ref({schema: vars.S, name: \"t\"})}"
         ));

@@ -24,7 +24,19 @@ impl RewriteRule for LiftSubqueriesRule {
         if sql.trim().is_empty() {
             return RuleOutput::unchanged(sql, 0, 0, Vec::new());
         }
-        if has_template_tags(sql) {
+        let sqlx = kumosql_sql::looks_like_sqlx(sql);
+        // JavaScript and config blocks may contain braces that look like Jinja. Only
+        // inspect SQL here and leave malformed SQLX to the lifter's diagnostics.
+        let templated = if sqlx {
+            kumosql_sql::split_sqlx_sections(sql).is_ok_and(|sections| {
+                sections.iter().filter(|s| !s.is_block()).any(|s| {
+                    kumosql_sql::mask_sqlx(&s.text).is_ok_and(|m| has_template_tags(&m.masked))
+                })
+            })
+        } else {
+            has_template_tags(sql)
+        };
+        if templated {
             return RuleOutput::unchanged(
                 sql,
                 0,
@@ -42,7 +54,7 @@ impl RewriteRule for LiftSubqueriesRule {
             .iter()
             .map(|d| {
                 let code = match d.code.as_str() {
-                    "parse_error" if kumosql_sql::looks_like_sqlx(sql) => "sqlx_parse_error",
+                    "parse_error" if sqlx => "sqlx_parse_error",
                     "sqlx_restore_failed" => "sqlx_restore_error",
                     "source_splice_error" => "source_splice_error",
                     "pipe_syntax" => "pipe_syntax_kept",
@@ -50,7 +62,12 @@ impl RewriteRule for LiftSubqueriesRule {
                     other => other,
                 };
                 let index = d.statement.map(|n| n as i64 - 1).unwrap_or(-1);
-                RuleDiagnostic::new(index, code, d.message.clone())
+                let message = if sqlx && (d.fatal || d.message.contains("__sqlx_")) {
+                    "The SQLX statement could not be lifted safely."
+                } else {
+                    &d.message
+                };
+                RuleDiagnostic::new(index, code, message)
             })
             .collect();
         let failed = lifted.diagnostics.iter().any(|d| d.fatal);

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/lineage.schema.json",
+  "title": "kumosql lineage",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "tables", "columns", "conditions", "opaque", "unresolved"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/lineage/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "tables": {"type": "array", "items": {"type": "string"}},
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "sources", "transform", "unknown"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
+          "transform": {"type": "string"},
+          "unknown": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "conditions": {"type": "array", "items": {"$ref": "#/$defs/source"}},
+    "opaque": {"type": ["string", "null"]},
+    "unresolved": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": ["table", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"type": "string"},
+        "column": {"type": "string"},
+        "path": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

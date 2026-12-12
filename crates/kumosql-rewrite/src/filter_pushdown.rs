@@ -27,6 +27,7 @@ use crate::ast_util::{
     has_aggregate, has_subquery, has_window, one_part,
 };
 use crate::cleanup::factor_name;
+use crate::sqlx::{resolver, Input};
 
 /// The kind of every proposal.
 pub const KIND: &str = "upstream_filter";
@@ -441,11 +442,67 @@ fn map_to_sources(
     }
 }
 
-/// Propose upstream filters for every model whose consumers all agree.
+fn unresolved_sqlx(model: &str) -> FilterPushdownResult {
+    FilterPushdownResult {
+        proposals: Vec::new(),
+        refusals: vec![Refusal {
+            model: model.to_owned(),
+            reason: "graph_incomplete".into(),
+            detail: "SQLX could not be resolved statically, so the consumer set is unknown".into(),
+        }],
+    }
+}
+
+/// Propose upstream filters for every model whose consumers all agree. Literal SQLX refs
+/// resolve against the supplied models and sources. Unknown reads block all advice.
 pub fn find_upstream_filter_proposals(
     pipeline: &Pipeline,
     observed_reads: &[ObservedRead],
 ) -> FilterPushdownResult {
+    // In-memory lineage renders a full-refresh query before building the graph.
+    // That query alone cannot establish the set of readers in other branches.
+    // Check the source too, without replacing a caller's already prepared SQL.
+    let resolver = resolver(pipeline.models.keys().chain(pipeline.sources.keys()));
+    for (key, model) in &pipeline.models {
+        if model.raw_text != model.sql
+            && kumosql_sql::looks_like_sqlx(&model.raw_text)
+            && Input::new(&model.raw_text)
+                .and_then(|input| input.static_sql(&resolver, Some(&model.target)))
+                .is_none()
+        {
+            return unresolved_sqlx(key);
+        }
+    }
+    let mut prepared;
+    let pipeline = if pipeline
+        .models
+        .values()
+        .any(|m| kumosql_sql::looks_like_sqlx(&m.sql))
+    {
+        prepared = pipeline.clone();
+        prepared.invalidate();
+        for (key, model) in &mut prepared.models {
+            if !kumosql_sql::looks_like_sqlx(&model.sql) {
+                continue;
+            }
+            let Some(input) = Input::new(&model.sql) else {
+                return unresolved_sqlx(key);
+            };
+            let Some(sql) = input.static_sql(&resolver, Some(&model.target)) else {
+                return unresolved_sqlx(key);
+            };
+            if model.kind == ModelKind::Sql {
+                if let Some(config) = input.config() {
+                    model.kind =
+                        ModelKind::parse(config.effective_type()).unwrap_or(ModelKind::Unknown);
+                }
+            }
+            model.sql = sql;
+        }
+        &prepared
+    } else {
+        pipeline
+    };
     let graph = build_query_graph(pipeline, observed_reads, &GraphOptions::default());
     let key_of: BTreeMap<String, String> = pipeline
         .models
@@ -515,6 +572,18 @@ pub fn find_upstream_filter_proposals_script(
     schema: Option<&SchemaFile>,
     observed_reads: &[ObservedRead],
 ) -> FilterPushdownResult {
+    let body;
+    let sql = if kumosql_sql::looks_like_sqlx(sql) {
+        let Some(text) =
+            Input::new(sql).and_then(|input| input.static_sql(&Default::default(), None))
+        else {
+            return unresolved_sqlx("script");
+        };
+        body = text;
+        &body
+    } else {
+        sql
+    };
     let pipeline = Pipeline::from_sql_with_schema(sql, schema);
     find_upstream_filter_proposals(&pipeline, observed_reads)
 }

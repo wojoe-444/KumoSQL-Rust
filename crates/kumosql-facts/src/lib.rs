@@ -8,7 +8,7 @@
 //! * [`check`]: the reference semantics, executable on small in-memory instances.
 //! * [`evidence`]: origin, enforcement, verification and freshness in a side table keyed by
 //!   [`FactId`], never part of fact identity.
-//! * [`admission`]: strict, contractual, snapshot and exploratory selection; inherited
+//! * [`admission`]: analysis, strict, contractual, snapshot and exploratory selection; inherited
 //!   assumptions, alternative support, withheld conclusions, explanations of every decision.
 //! * [`consistency`]: bounded direct-contradiction and vacuity detection.
 //! * [`graph`]: [`FactGraph`], alternative derivations with exact premise ids, support and

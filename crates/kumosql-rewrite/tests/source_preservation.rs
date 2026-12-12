@@ -93,6 +93,23 @@ fn identical_sqlx_relations_deduplicate_but_distinct_ones_do_not() {
 }
 
 #[test]
+fn shared_relation_names_do_not_change_quoted_interpolations() {
+    let source = "SELECT '${ref('t')}' FROM ${ref('t')} a JOIN ${ref('t')} b ON a.id = b.id";
+    let masked = mask_sqlx(source).unwrap();
+    let shared = masked.rewrite_mask();
+    assert!(shared.contains(&format!("'{}'", masked.restorations[0].token)));
+    assert_ne!(shared, masked.masked);
+    assert_eq!(
+        kumosql_sql::sqlx::restore_sqlx_after_rewrite(&masked, &shared).unwrap(),
+        source
+    );
+    assert_eq!(
+        kumosql_sql::restore_sqlx(&masked, &masked.masked).unwrap(),
+        source
+    );
+}
+
+#[test]
 fn strict_restoration_and_dynamic_expressions_stay_guarded() {
     use kumosql_sql::sqlx::{restore_sqlx, restore_sqlx_after_rewrite};
     let pure = mask_sqlx("SELECT * FROM ${ref('where')}").unwrap();
