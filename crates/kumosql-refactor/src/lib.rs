@@ -56,6 +56,7 @@ pub mod shared_models;
 pub mod table_minimizer;
 
 pub mod advisor;
+mod advisor_inputs;
 pub mod backtest;
 pub mod change_report;
 pub mod ci_check;
