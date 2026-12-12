@@ -9,13 +9,15 @@ use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use kumosql_cli::{run, CliError, Command, ErrorKind, Output, Request};
 
+mod local_args;
+
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
-Malloy serving and saved data profiles";
+Malloy serving, saved data profiles and assets";
 
 const LONG_ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
-Malloy serving and saved data profiles.
+Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
@@ -44,13 +46,13 @@ struct Cli {
     command: Cmd,
 }
 
-/// Flags for commands that read files.
+/// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
     /// Table schema file: {"table": {"fields": [...]}} with nested records, or
     /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms` (columns of declared tables) and `serve` (column types);
-    /// elsewhere it is read and checked but changes nothing.
+    /// (record paths), `transforms`, `change-report` and `mcp call` (columns of declared tables)
+    /// and `serve` (column types). Other commands that accept this flag validate the file.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -143,6 +145,8 @@ enum Cmd {
         #[arg(long)]
         set: bool,
     },
+    #[command(flatten)]
+    Local(local_args::Local),
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -344,6 +348,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 pair.output.pretty,
             )
         }
+        Cmd::Local(local) => local.request(),
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }

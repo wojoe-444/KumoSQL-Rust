@@ -9,6 +9,9 @@ use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
+#[path = "commands/local.rs"]
+mod local;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -542,7 +545,14 @@ fn containment_reads_profiles() {
 
 #[test]
 fn every_schema_prints_with_its_id() {
-    for command in kumosql_cli::Command::ALL.map(kumosql_cli::Command::name) {
+    // Exercise every shipped file through the binary. Linking the analysis stack
+    // into this JSON Schema test runner too can break startup on Windows GNU.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let file = entry.unwrap().file_name();
+        let Some(command) = file.to_str().unwrap().strip_suffix(".schema.json") else {
+            continue;
+        };
         let schema = schema_of(command);
         assert_eq!(
             schema["$id"],

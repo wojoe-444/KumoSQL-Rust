@@ -24,6 +24,11 @@ __all__ = [
     "KumoSQLError",
     "__version__",
     "check",
+    "change_report",
+    "mcp_call",
+    "mcp_tools",
+    "scan_notebook",
+    "scan_tableau",
     "containment",
     "format_sql",
     "json_schema",
@@ -208,3 +213,34 @@ def json_schema(command: str) -> dict[str, Any]:
     ``command`` is one of :data:`COMMANDS`.
     """
     return _document(_native.json_schema(command))
+
+
+def scan_tableau(path: StrPath) -> dict[str, Any]:
+    """List table reads from a local Tableau workbook (.twb or .twbx) or folder."""
+    return _document(_native.scan_tableau(path))
+
+
+def scan_notebook(path: StrPath) -> dict[str, Any]:
+    """List table reads and writes in SQL magic cells of a notebook or folder."""
+    return _document(_native.scan_notebook(path))
+
+
+def change_report(base: StrPath, head: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+    """Compare two local Dataform folders, optionally using the same schema for both."""
+    return _document(_native.change_report(base, head, schema))
+
+
+def mcp_tools() -> dict[str, Any]:
+    """List supported offline MCP tools with their input schemas."""
+    return _document(_native.mcp_tools())
+
+
+def mcp_call(
+    project_dir: StrPath,
+    tool: str,
+    arguments: dict[str, Any] | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Run one supported MCP tool locally on a Dataform project, without a server."""
+    payload = json.dumps({} if arguments is None else arguments, allow_nan=False)
+    return _document(_native.mcp_call(project_dir, tool, payload, schema))

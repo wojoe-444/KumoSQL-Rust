@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use kumosql_cli::{CliError, Command, ErrorKind, Output, Request};
 use pyo3::prelude::*;
 
+mod local;
+
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
 ///
 /// [`kumosql_cli::run`] already turns a panic inside an analysis into an `internal` error
@@ -222,6 +224,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // extension module's copy of the Rust runtime only.
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_cli::VERSION)?;
+    local::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;

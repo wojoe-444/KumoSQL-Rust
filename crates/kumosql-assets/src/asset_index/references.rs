@@ -1352,6 +1352,12 @@ pub struct Walk {
 /// The files under `root` (or `root` itself), with their paths relative to it: each folder's files
 /// in name order, then its subfolders in name order; tool folders are skipped.
 pub fn files_under(root: &Path) -> Vec<(PathBuf, String)> {
+    walk_files(root, true)
+}
+
+/// Workbook and notebook folder scans must not follow file links outside the
+/// selected tree. The general reference walker also supports linked files.
+pub(super) fn walk_files(root: &Path, follow_file_links: bool) -> Vec<(PathBuf, String)> {
     if root.is_file() {
         let name = root
             .file_name()
@@ -1376,7 +1382,7 @@ pub fn files_under(root: &Path) -> Vec<(PathBuf, String)> {
                 if !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with(".git") {
                     dirs.push(name);
                 }
-            } else if kind.is_file() || entry.path().is_file() {
+            } else if kind.is_file() || (follow_file_links && entry.path().is_file()) {
                 files.push(name);
             }
         }

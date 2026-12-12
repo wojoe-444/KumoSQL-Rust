@@ -37,6 +37,8 @@ use serde::Serialize;
 
 mod sql;
 pub use sql::*;
+mod local;
+pub use local::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -66,12 +68,16 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Assets,
+    ChangeReport,
+    McpTools,
+    McpCall,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 17] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -84,6 +90,10 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Assets,
+        Command::ChangeReport,
+        Command::McpTools,
+        Command::McpCall,
         Command::Error,
     ];
 
@@ -102,6 +112,10 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Assets => "assets",
+            Command::ChangeReport => "change-report",
+            Command::McpTools => "mcp-tools",
+            Command::McpCall => "mcp-call",
             Command::Error => "error",
         }
     }
@@ -126,6 +140,10 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Assets => "kumosql/assets/v1",
+            Command::ChangeReport => "kumosql/change-report/v1",
+            Command::McpTools => "kumosql/mcp-tools/v1",
+            Command::McpCall => "kumosql/mcp-call/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -147,6 +165,10 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Assets => include_str!("../schemas/v1/assets.schema.json"),
+            Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
+            Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
+            Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -672,6 +694,22 @@ pub enum Request {
         set: bool,
         same_tie_breaking: bool,
     },
+    Assets {
+        kind: AssetKind,
+        path: PathBuf,
+    },
+    ChangeReport {
+        base: PathBuf,
+        head: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    McpTools,
+    McpCall {
+        project_dir: PathBuf,
+        tool: String,
+        arguments: ToolArguments,
+        schema: Option<PathBuf>,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -808,6 +846,20 @@ fn run_inner(request: &Request, pretty: bool) -> Output {
             same_tie_breaking,
         } => Output::document(
             query_containment(narrow, broad, *set, *same_tie_breaking),
+            pretty,
+        ),
+        Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
+        Request::ChangeReport { base, head, schema } => {
+            Output::document(change_report(base, head, schema.as_deref()), pretty)
+        }
+        Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::McpCall {
+            project_dir,
+            tool,
+            arguments,
+            schema,
+        } => Output::document(
+            mcp_call(project_dir, tool, arguments, schema.as_deref()),
             pretty,
         ),
         Request::Schema { command } => {

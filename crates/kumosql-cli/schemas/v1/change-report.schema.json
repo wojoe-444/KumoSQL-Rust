@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/change-report.schema.json",
+  "title": "kumosql change-report",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "changes", "diagnostics"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/change-report/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "changes": { "type": "array", "items": { "$ref": "#/$defs/change" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "change": {
+      "type": "object",
+      "required": ["model", "kind", "verification", "consumers", "cost"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "kind": { "enum": ["added", "removed", "modified"] },
+        "verification": {
+          "type": "object",
+          "required": ["label", "checks"],
+          "additionalProperties": false,
+          "properties": {
+            "label": { "type": "string", "minLength": 1 },
+            "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } }
+          }
+        },
+        "consumers": {
+          "type": "object",
+          "required": ["models", "complete"],
+          "additionalProperties": false,
+          "properties": {
+            "models": { "$ref": "#/$defs/strings" },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "cost": { "const": { "basis": "unavailable" } },
+        "contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "columns_added": { "$ref": "#/$defs/strings" },
+            "columns_removed": { "$ref": "#/$defs/strings" },
+            "columns_reordered": { "type": "boolean" },
+            "lineage_changed": { "$ref": "#/$defs/strings" },
+            "reads_added": { "$ref": "#/$defs/strings" },
+            "reads_removed": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["kind", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string" },
+        "outcome": { "type": "string" }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["snapshot", "asset", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": { "enum": ["base", "head"] },
+        "asset": { "type": "string" },
+        "code": { "type": "string" }
+      }
+    }
+  }
+}

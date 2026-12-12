@@ -15,7 +15,9 @@ import json
 import os
 import pickle
 import re
+import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,6 +34,7 @@ SCHEMA = FIXTURES / "schema.json"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
 PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
+LOCAL = FIXTURES / "local"
 
 
 # ---------------------------------------------------------------------------- the binary
@@ -210,6 +213,37 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "tableau",
+        lambda: kumosql.scan_tableau(LOCAL / "sales.twb"),
+        ["assets", "tableau", LOCAL / "sales.twb"],
+    ),
+    (
+        "notebooks",
+        lambda: kumosql.scan_notebook(LOCAL),
+        ["assets", "notebook", LOCAL],
+    ),
+    (
+        "change-report",
+        lambda: kumosql.change_report(LOCAL / "base", LOCAL / "head", schema=SCHEMA),
+        ["change-report", LOCAL / "base", LOCAL / "head", "--schema", SCHEMA],
+    ),
+    ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
+    (
+        "mcp-call",
+        lambda: kumosql.mcp_call(DATAFORM, "list_tables"),
+        ["mcp", "call", DATAFORM, "list_tables"],
+    ),
+    (
+        "mcp-call-arguments",
+        lambda: kumosql.mcp_call(
+            DATAFORM, "describe_table", {"table": "summary", "max_bytes": 1000}, schema=SCHEMA
+        ),
+        [
+            "mcp", "call", DATAFORM, "describe_table", "--arguments", LOCAL / "describe.json",
+            "--schema", SCHEMA,
+        ],
+    ),
+    (
         "containment-contained",
         lambda: kumosql.containment(PROFILES, "sales.region_code", "regions.code"),
         ["containment", PROFILES, "sales.region_code", "regions.code"],
@@ -243,6 +277,30 @@ def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -
 # ---------------------------------------------------------------------------- errors
 
 ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    (
+        "wrong-asset-kind",
+        "bad_input",
+        lambda: kumosql.scan_notebook(LOCAL / "sales.twb"),
+        ["assets", "notebook", LOCAL / "sales.twb"],
+    ),
+    (
+        "missing-snapshot",
+        "not_found",
+        lambda: kumosql.change_report(DATAFORM, LOCAL / "missing"),
+        ["change-report", DATAFORM, LOCAL / "missing"],
+    ),
+    (
+        "unsupported-tool",
+        "bad_arguments",
+        lambda: kumosql.mcp_call(DATAFORM, "profile_table"),
+        ["mcp", "call", DATAFORM, "profile_table"],
+    ),
+    (
+        "unsupported-arguments",
+        "bad_arguments",
+        lambda: kumosql.mcp_call(DATAFORM, "list_tables", {"run": True}),
+        ["mcp", "call", DATAFORM, "list_tables", "--arguments", LOCAL / "unsafe.json"],
+    ),
     (
         "missing-project",
         "not_found",
@@ -317,6 +375,57 @@ def test_errors_match_the_binary_error_document(
     with pytest.raises(kumosql.KumoSQLError) as caught:
         call()
     assert (caught.value.kind, caught.value.message) == (expected["kind"], expected["message"])
+
+
+def test_packaged_tableau_custom_sql(kumosql_bin: Path, tmp_path: Path) -> None:
+    package = tmp_path / "bundle.twbx"
+    workbook = (LOCAL / "sales.twb").read_text(encoding="utf-8").replace(
+        '<relation type="table" name="orders" table="[demo.sales].[orders]" />',
+        '<relation type="text" name="regions">SELECT * FROM demo.sales.regions</relation>',
+    )
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("sales.twb", workbook)
+    document = kumosql.scan_tableau(package)
+    assert document["references"][0]["table"] == "demo.sales.regions"
+    assert document["references"][0]["origin"] == "parsed"
+    run = run_cli(kumosql_bin, ["assets", "tableau", package])
+    assert run.returncode == 0
+    assert_same_document(document, run.stdout)
+    assert list(tmp_path.iterdir()) == [package]
+
+
+def test_asset_folders_skip_linked_files(tmp_path: Path) -> None:
+    link = tmp_path / "linked.ipynb"
+    try:
+        link.symlink_to(LOCAL / "sales.ipynb")
+    except OSError:
+        pytest.skip("creating symlinks is unavailable")
+    assert kumosql.scan_notebook(tmp_path)["files"] == 0
+    explicit = kumosql.scan_notebook(link)
+    assert explicit["references"][0]["file"] == "sales.ipynb"
+
+
+def test_local_reports_leave_inputs_and_home_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = shutil.copytree(LOCAL, tmp_path / "inputs")
+    monkeypatch.setenv("KUMOSQL_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
+    kumosql.scan_tableau(folder)
+    kumosql.scan_notebook(folder / "sales.ipynb")
+    kumosql.change_report(folder / "base", folder / "head")
+    kumosql.mcp_tools()
+    kumosql.mcp_call(folder / "head", "describe_table", {"table": "summary"})
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.mcp_call(folder / "head", "describe_table", {"table": "unused_private_text"})
+    assert caught.value.kind == "bad_arguments"
+    assert "unused_private_text" not in caught.value.message
+    assert snapshot() == before
 
 
 def test_resolve_fields_needs_a_path() -> None:
@@ -421,6 +530,10 @@ def test_json_schema_returns_dicts() -> None:
         "check",
         "lineage",
         "query-containment",
+        "assets",
+        "change-report",
+        "mcp-tools",
+        "mcp-call",
         "error",
     )
     for command in kumosql.COMMANDS:
