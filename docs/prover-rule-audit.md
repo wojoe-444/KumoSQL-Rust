@@ -91,6 +91,15 @@ rows and unmatched groups. With no keys the aggregate is global, even over
 empty input. Unknown layouts, mixed literal domains, ambiguous output names
 and unsupported aggregate shapes prevent this expansion. See `tests/reshape.rs`.
 
+The private shadow plan in `plan/lower/reshape.rs` requires a closed, typed
+input with unique names. It records a separate result binding and preserves
+the input slot order for implicit keys and carried columns. Its PIVOT subset
+uses direct reads, INT64, BOOL or binary STRING selectors, and INT64 results
+from counts or integer SUM, MIN and MAX. It rejects more than 1,024 output
+cells from the bucket and aggregate lists. UNPIVOT requires equal types at
+each tuple position and uniform STRING or INT64 labels. EXCLUDE NULLS drops
+only an all-NULL tuple. No verdict or certificate rule relies on these nodes.
+
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | R-RES-01 | Inline non-recursive CTEs, scope-correct | `canonical.rs:inline_ctes`, `substitute_ctes` | Unique CTE names per `WITH`; no `FOR SYSTEM_TIME` on a CTE | none | `Unsupported` on repeat names, `FOR SYSTEM_TIME` | `features.rs::cte_and_alias_scoping`; canonical test `ctes_and_derived_tables` | `[untested]` a CTE inlined twice duplicates its volatile sites (blocked by R-GATE-04). |

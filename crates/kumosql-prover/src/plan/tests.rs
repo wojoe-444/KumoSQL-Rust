@@ -1,6 +1,8 @@
 use super::*;
 use kumosql_sql::parse_query;
 
+mod reshape;
+
 fn source(table: &str) -> Source {
     Source {
         environment: "prod".into(),
