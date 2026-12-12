@@ -54,6 +54,8 @@ use crate::util::{
 
 /// Assumption recorded when `NOT (a < b)` becomes `a >= b`.
 pub const NAN_ASSUMPTION: &str = "FLOAT64 values are never NaN";
+/// Matching reductions can still round differently on separate executions.
+pub const FLOAT_AGGREGATION_ASSUMPTION: &str = "matching FLOAT64 SUM/AVG over the same multiset per group use the same floating-point aggregation order and rounding on both sides (BigQuery does not guarantee this across executions)";
 /// Assumption every proof carries: evaluation order and runtime errors are not modeled.
 pub const ERRORS_ASSUMPTION: &str =
     "runtime errors (division by zero, overflow, failed casts) are not modeled";
@@ -703,6 +705,7 @@ pub(crate) enum Pos {
 
 struct Canon<'a> {
     opts: CanonOptions<'a>,
+    preserve_input_order: bool,
     steps: Vec<String>,
     assumptions: Vec<String>,
     next_alias: usize,
@@ -716,6 +719,7 @@ impl<'a> Canon<'a> {
     fn new(opts: CanonOptions<'a>) -> Self {
         Canon {
             opts,
+            preserve_input_order: false,
             steps: Vec::new(),
             assumptions: Vec::new(),
             next_alias: 0,
@@ -1443,6 +1447,7 @@ impl<'a> Canon<'a> {
         }
         if q.limit.is_none()
             && !q.order_by.is_empty()
+            && !self.preserve_input_order
             && !matches!(pos, Pos::Root | Pos::Array)
             && q.order_by.iter().all(|o| cannot_fail(&o.expr))
         {
@@ -1685,7 +1690,7 @@ impl<'a> Canon<'a> {
             } => {
                 let left = self.norm_set_expr(*left)?;
                 let right = self.norm_set_expr(*right)?;
-                if mode.is_some() || corresponding.is_some() {
+                if self.preserve_input_order || mode.is_some() || corresponding.is_some() {
                     return Ok(SetExpr::SetOperation {
                         op,
                         quantifier,
@@ -1873,10 +1878,19 @@ impl<'a> Canon<'a> {
 
     fn norm_select(&mut self, s: Select, order_by: &mut [OrderByExpr]) -> CResult<Select> {
         let mut s = s;
+        // CTEs have been inlined. Keep inner ordering and set-operation trees
+        // through every layer feeding a potentially inexact reduction.
+        let outer = self.preserve_input_order;
+        let reductions = crate::input_checks::reductions(&s, self.opts.schema, &|_| false);
+        self.preserve_input_order |= reductions != crate::exact::Class::Exact;
+        if reductions == crate::exact::Class::Reject {
+            self.assume(FLOAT_AGGREGATION_ASSUMPTION);
+        }
         let mut from = Vec::new();
         for t in std::mem::take(&mut s.from) {
             from.push(self.norm_twj(t)?);
         }
+        self.preserve_input_order = outer;
         s.from = from;
         self.expand_star(&mut s);
         s.where_clause = match s.where_clause.take() {
