@@ -3701,8 +3701,9 @@ impl<'a> Canon<'a> {
     fn norm_function(&mut self, f: Function) -> CResult<Expr> {
         let mut f = f;
         let upper = f.upper_name();
-        let builtin = f.name.0.len() == 1
-            || (f.name.0.len() == 2 && f.name.0[0].value.eq_ignore_ascii_case("SAFE"));
+        // Unknown names can denote case-sensitive routines, even without a dataset.
+        let builtin = matches!(f.name.0.as_slice(), [name]
+            if !name.quoted && kumosql_sql::formatting::is_builtin_function(&name.value));
         if builtin {
             f.name = ObjectName(
                 f.name

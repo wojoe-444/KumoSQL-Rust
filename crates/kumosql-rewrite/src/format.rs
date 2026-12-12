@@ -1,13 +1,16 @@
 //! `format_sql`: the formatter of `kumosql-sql` as a registered rule, and the layout check that
 //! verifies a formatting step independently of the equivalence prover.
 //!
-//! Formatting only moves whitespace and changes the case of keywords, function names, type names
+//! Formatting only moves whitespace and changes the case of keywords, built-in names, type names
 //! and `TRUE`/`FALSE`/`NULL`; [`layout_only_change`] accepts exactly that, token by token, with
 //! every comment kept. SQLX blocks and interpolation text must match exactly.
 
-use kumosql_sql::formatting::{format_with_diagnostics, FormatPreferences};
+use std::collections::HashSet;
+
+use kumosql_sql::ast::Statement;
+use kumosql_sql::formatting::{format_with_diagnostics, is_builtin_function, FormatPreferences};
 use kumosql_sql::parser::TokenRole;
-use kumosql_sql::token::Token;
+use kumosql_sql::token::{Punct, Token, TokenKind};
 use kumosql_sql::{looks_like_sqlx, mask_sqlx, split_sqlx_sections};
 
 use crate::engine::{has_template_tags, RewriteRule, RuleDiagnostic, RuleOutput};
@@ -103,41 +106,15 @@ fn normalize_comment(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Significant tokens with whether each may change case (keywords, built-in names, literals).
-fn tokens_with_case(text: &str) -> Option<Vec<(Token, bool)>> {
-    match kumosql_sql::parse_script(text) {
-        Ok(parsed) => Some(
-            parsed
-                .tokens
-                .into_iter()
-                .zip(
-                    parsed
-                        .roles
-                        .into_iter()
-                        .map(Some)
-                        .chain(std::iter::repeat(None)),
-                )
-                .map(|(t, role)| {
-                    let recase = t.is_word()
-                        && match role {
-                            Some(TokenRole::Identifier) => false,
-                            Some(_) => true,
-                            None => kumosql_sql::token::is_reserved_keyword(&t.text),
-                        };
-                    (t, recase)
-                })
-                .collect(),
-        ),
-        Err(_) => kumosql_sql::tokenize(text).ok().map(|tokens| {
-            tokens
-                .into_iter()
-                .map(|t| {
-                    let recase = t.is_word() && kumosql_sql::token::is_reserved_keyword(&t.text);
-                    (t, recase)
-                })
-                .collect()
-        }),
-    }
+/// The parser joins adjacent tokens in dashed and numeric path components. An
+/// arithmetic minus has no identifier role, so its surrounding spaces are free.
+fn sensitive_boundary(a: &Token, b: &Token, roles: &[TokenRole]) -> bool {
+    let string = |t: &Token| matches!(t.kind, TokenKind::String { .. } | TokenKind::Bytes { .. });
+    (string(a) && string(b))
+        || (roles == [TokenRole::Identifier, TokenRole::Identifier]
+            && (a.is_punct(Punct::Minus)
+                || b.is_punct(Punct::Minus)
+                || matches!(a.kind, TokenKind::Integer)))
 }
 
 /// Whether only whitespace and the case of keywords, built-in names and `TRUE`/`FALSE`/`NULL`
@@ -175,6 +152,9 @@ pub fn layout_only_change(before: &str, after: &str) -> bool {
 }
 
 fn sql_layout_only_change(before: &str, after: &str) -> bool {
+    if before == after {
+        return true;
+    }
     let comments = |text: &str| -> Option<Vec<String>> {
         kumosql_sql::token::comments(text)
             .ok()
@@ -184,14 +164,58 @@ fn sql_layout_only_change(before: &str, after: &str) -> bool {
         (Some(a), Some(b)) if a == b => {}
         _ => return false,
     }
-    let (Some(left), Some(right)) = (tokens_with_case(before), tokens_with_case(after)) else {
+    // Tokens alone cannot tell whether a gap split a table name or a word is a UDF.
+    let (Ok(left), Ok(right)) = (
+        kumosql_sql::parse_script(before),
+        kumosql_sql::parse_script(after),
+    ) else {
         return false;
     };
-    if left.len() != right.len() {
+    if left.roles != right.roles || left.tokens.len() != right.tokens.len() {
         return false;
     }
-    left.iter().zip(&right).all(|((a, ra), (b, rb))| {
-        a.kind == b.kind
-            && (a.text == b.text || (*ra && *rb && a.text.eq_ignore_ascii_case(&b.text)))
-    })
+    let created: HashSet<_> = left
+        .statements
+        .iter()
+        .filter_map(|s| match s {
+            Statement::CreateFunction(f) => Some(&f.name),
+            Statement::CreateTableFunction(f) => Some(&f.name),
+            Statement::CreateProcedure(p) => Some(&p.name),
+            _ => None,
+        })
+        .map(|name| name.dotted().to_ascii_uppercase())
+        .collect();
+    left.tokens
+        .iter()
+        .zip(&right.tokens)
+        .enumerate()
+        .all(|(i, (a, b))| {
+            if i > 0
+                && sensitive_boundary(&left.tokens[i - 1], a, &left.roles[i - 1..=i])
+                && (left.tokens[i - 1].span.end == a.span.start)
+                    != (right.tokens[i - 1].span.end == b.span.start)
+            {
+                return false;
+            }
+            if a.kind != b.kind {
+                return false;
+            }
+            if a.text == b.text {
+                return true;
+            }
+            if !a.is_word() || !a.text.eq_ignore_ascii_case(&b.text) {
+                return false;
+            }
+            match left.roles[i] {
+                TokenRole::Keyword | TokenRole::Literal | TokenRole::Type => true,
+                TokenRole::Function => {
+                    is_builtin_function(&a.text)
+                        && !created.contains(&a.upper())
+                        && !(i > 0
+                            && (left.tokens[i - 1].is_punct(Punct::Dot)
+                                || left.tokens[i - 1].is_keyword("CALL")))
+                }
+                TokenRole::Identifier | TokenRole::Other => false,
+            }
+        })
 }
