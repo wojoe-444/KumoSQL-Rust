@@ -15,7 +15,10 @@
 //! * **set operations**: `A EXCEPT DISTINCT B` is within `A`, `A INTERSECT B` within `A` and `B`,
 //!   a query within one branch of a `UNION ALL` (or, for sets, a `UNION`) is within the union;
 //!   only for a set operation that nothing wraps (no `WITH`, `ORDER BY`, `LIMIT` or pipe);
-//! * **set semantics**: `DISTINCT` is added to both root selects before comparing.
+//! * **set semantics**: queries equal as bags are equal as sets; otherwise `DISTINCT` is added to
+//!   both root selects before comparing, or, where a `LIMIT`/`OFFSET` or a pipe follows the root
+//!   select, observed after it as a trailing `|> DISTINCT` (a `DISTINCT` before the limit changes
+//!   which rows it keeps).
 //!
 //! A refutation is a checked database on which `narrow` returns a row `broad` does not return as
 //! often (bags) or at all (sets).
@@ -151,9 +154,24 @@ pub fn check_containment_with(
     ContainmentResult::unknown(semantics, "no proof and no counterexample was found")
 }
 
+/// `q` observed as a set of rows: its output with duplicates removed.
+///
+/// `DISTINCT` goes on the root select only when nothing runs after that select. Anything after
+/// it (`LIMIT`/`OFFSET`, a pipe) reads the select's rows, so a `DISTINCT` there would change
+/// what it keeps or computes: `SELECT DISTINCT a ... ORDER BY a LIMIT 2` over 1, 1, 2 returns
+/// {1, 2} where `SELECT a ... ORDER BY a LIMIT 2` returns {1, 1}, and `FROM t |> AGGREGATE
+/// COUNT(*)` counts every row where the `DISTINCT` one counts each value once. The observation
+/// is then a trailing `|> DISTINCT`, which removes duplicates from the output, after the
+/// positional selection. A set operation root is left alone: its set steps below read it as it
+/// is.
 fn distinct_root(q: &Query) -> Query {
     let mut q = q.clone();
-    if let SetExpr::Select(s) = &mut q.body {
+    if !matches!(q.body, SetExpr::Select(_)) {
+        return q;
+    }
+    if q.limit.is_some() || !q.pipes.is_empty() {
+        q.pipes.push(PipeOperator::Distinct);
+    } else if let SetExpr::Select(s) = &mut q.body {
         s.distinct = true;
     }
     q
@@ -188,7 +206,18 @@ fn prove_contained(
         return None;
     }
     let (n, b) = match semantics {
-        ContainmentSemantics::Set => (distinct_root(n), distinct_root(b)),
+        ContainmentSemantics::Set => {
+            // queries that return the same bag return the same set, whatever picks their rows
+            let eq = prove_queries(n, b, opts);
+            if eq.status == SmtStatus::Proven {
+                return Some(ContainmentResult::contained_by(
+                    semantics,
+                    "equal",
+                    eq.assumptions,
+                ));
+            }
+            (distinct_root(n), distinct_root(b))
+        }
         ContainmentSemantics::Bag => (n.clone(), b.clone()),
     };
     let eq = prove_queries(&n, &b, opts);
@@ -662,6 +691,153 @@ mod tests {
             "SELECT a FROM u",
             "set operation+equal",
         );
+    }
+
+    fn contained_as_set(
+        narrow: &str,
+        broad: &str,
+        schema: Option<&ProverSchema>,
+    ) -> ContainmentResult {
+        parsed(narrow);
+        parsed(broad);
+        check_containment_with(
+            narrow,
+            broad,
+            schema,
+            ContainmentSemantics::Set,
+            &SearchConfig::default(),
+        )
+    }
+
+    #[test]
+    fn the_set_observation_stays_outside_a_limit() {
+        // over 1, 1, 2: the DISTINCT query returns {1, 2}, the plain one {1, 1}, so as sets the
+        // first is not within the second. `DISTINCT` before `LIMIT` would make both queries one.
+        for (n, b) in [
+            (
+                "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+                "SELECT a FROM t ORDER BY a LIMIT 2",
+            ),
+            // OFFSET: {2} against {1}
+            (
+                "SELECT DISTINCT a FROM t ORDER BY a LIMIT 1 OFFSET 1",
+                "SELECT a FROM t ORDER BY a LIMIT 1 OFFSET 1",
+            ),
+            // grouped: counts 1, 1, 2 for three keys, {1, 2} against {1, 1}
+            (
+                "SELECT DISTINCT COUNT(*) AS c FROM t GROUP BY k ORDER BY c LIMIT 2",
+                "SELECT COUNT(*) AS c FROM t GROUP BY k ORDER BY c LIMIT 2",
+            ),
+            // the same with the limit in a pipe
+            (
+                "SELECT DISTINCT a FROM t ORDER BY a |> LIMIT 2",
+                "SELECT a FROM t ORDER BY a |> LIMIT 2",
+            ),
+            (
+                "FROM t |> SELECT DISTINCT a |> ORDER BY a |> LIMIT 2",
+                "FROM t |> SELECT a |> ORDER BY a |> LIMIT 2",
+            ),
+        ] {
+            let r = contained_as_set(n, b, None);
+            assert!(!r.contained(), "{n} in {b}: {r:?}");
+        }
+        // the same pairs are not bag-contained either
+        for (n, b) in [
+            (
+                "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+                "SELECT a FROM t ORDER BY a LIMIT 2",
+            ),
+            (
+                "SELECT DISTINCT a FROM t ORDER BY a LIMIT 1 OFFSET 1",
+                "SELECT a FROM t ORDER BY a LIMIT 1 OFFSET 1",
+            ),
+        ] {
+            assert_not_proven(n, b);
+        }
+    }
+
+    #[test]
+    fn the_set_observation_stays_outside_a_pipe() {
+        // `SELECT a FROM t |> AGGREGATE COUNT(*)` over 1, 1 counts 2 rows; with the DISTINCT before
+        // the aggregate it would count 1
+        let (n, b) = (
+            "SELECT a FROM t |> AGGREGATE COUNT(*) AS c",
+            "SELECT DISTINCT a FROM t |> AGGREGATE COUNT(*) AS c",
+        );
+        let r = contained_as_set(n, b, None);
+        assert!(!r.contained(), "{n} in {b}: {r:?}");
+        let r = contained_as_set(b, n, None);
+        assert!(!r.contained(), "{b} in {n}: {r:?}");
+    }
+
+    #[test]
+    fn distinct_root_adds_distinct_after_what_selects_rows() {
+        let root_distinct = |q: &Query| root_select(q).is_some_and(|s| s.distinct);
+        // nothing runs after the root select: DISTINCT goes on it, as before
+        let q = distinct_root(&parsed("SELECT a FROM t ORDER BY a"));
+        assert!(root_distinct(&q) && q.pipes.is_empty());
+        let q = distinct_root(&parsed("SELECT a, SUM(b) AS s FROM t GROUP BY a"));
+        assert!(root_distinct(&q) && q.pipes.is_empty());
+        // a limit, or a pipe, reads the root select's rows: the observation comes after them
+        for sql in [
+            "SELECT a FROM t ORDER BY a LIMIT 2",
+            "SELECT a FROM t ORDER BY a LIMIT 2 OFFSET 1",
+            "SELECT a FROM t ORDER BY a |> LIMIT 2",
+            "SELECT a FROM t |> AGGREGATE COUNT(*) AS c",
+            "SELECT a FROM t |> WHERE a > 1 |> SELECT a",
+        ] {
+            let before = parsed(sql);
+            let q = distinct_root(&before);
+            assert!(!root_distinct(&q), "{sql}");
+            assert_eq!(q.limit, before.limit, "{sql}");
+            assert_eq!(q.pipes.len(), before.pipes.len() + 1, "{sql}");
+            assert!(
+                matches!(q.pipes.last(), Some(PipeOperator::Distinct)),
+                "{sql}"
+            );
+        }
+        // a set operation root and a `FROM` pipe start are left alone: a bag proof stands
+        for sql in [
+            "SELECT a FROM t UNION ALL SELECT a FROM u",
+            "FROM t |> AGGREGATE COUNT(*) AS c",
+        ] {
+            let before = parsed(sql);
+            assert_eq!(distinct_root(&before), before, "{sql}");
+        }
+    }
+
+    #[test]
+    fn limited_queries_keep_the_proofs_that_do_not_rely_on_the_observation() {
+        let ordered = "SELECT a FROM t ORDER BY a LIMIT 2";
+        let distinct_ordered = "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2";
+        // a declared unique key orders the rows totally: a query is equal to itself, with or
+        // without DISTINCT, under both semantics
+        let keyed = ProverSchema::new().with_table(
+            "t",
+            crate::schema::TableSchema::new(["a"]).with_unique_key(["a"]),
+        );
+        for sem in [ContainmentSemantics::Bag, ContainmentSemantics::Set] {
+            for q in [
+                ordered,
+                distinct_ordered,
+                "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2 OFFSET 1",
+            ] {
+                let r = check_containment_with(q, q, Some(&keyed), sem, &SearchConfig::default());
+                assert!(r.contained(), "{q} {sem:?}: {r:?}");
+                assert_eq!(r.method.as_deref(), Some("equal"), "{q} {sem:?}");
+            }
+        }
+        // the observation stays outside the limit with a key too: `a` is unique, so DISTINCT
+        // changes nothing, and nothing may refute that
+        let r = contained_as_set(distinct_ordered, ordered, Some(&keyed));
+        assert_ne!(r.status, ContainmentStatus::NotContained, "{r:?}");
+        // as sets a limited plain query is within its limited DISTINCT self (its rows are among
+        // the first two distinct values); that is not proven, but must not be refuted either
+        let r = contained_as_set(ordered, distinct_ordered, None);
+        assert_ne!(r.status, ContainmentStatus::NotContained, "{r:?}");
+        // without a limit the set observation is unchanged
+        let r = contained_as_set("SELECT a FROM t", "SELECT DISTINCT a FROM t", None);
+        assert!(r.contained(), "{r:?}");
     }
 
     #[test]
