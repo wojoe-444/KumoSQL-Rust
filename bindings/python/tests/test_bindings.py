@@ -385,6 +385,81 @@ def test_calls_run_from_several_threads() -> None:
     assert all(ordered(r) == ordered(expected) for r in results)
 
 
+def test_inline_schema_sources() -> None:
+    ddl = FIXTURES / "orders.sql"
+    assert kumosql.transforms(DATAFORM, schema_text=ddl.read_text()) == kumosql.transforms(
+        DATAFORM, schema=ddl
+    )
+    args = (MALLOY, "orders", ["customer.address.city"])
+    expected = kumosql.resolve_fields(*args, schema=SCHEMA)
+    assert expected["results"][0]["status"] == "ok"
+    assert kumosql.resolve_fields(*args, schema=json.loads(SCHEMA.read_text())) == expected
+    assert kumosql.resolve_fields(*args, schema_text=SCHEMA.read_text()) == expected
+    assert kumosql.resolve_fields(*args)["results"][0]["status"] != "ok"
+
+
+def test_inline_schema_errors() -> None:
+    for schema in [SCHEMA, {}]:
+        with pytest.raises(kumosql.KumoSQLError) as exc:
+            kumosql.load_actions(DATAFORM, schema=schema, schema_text="private_marker")
+        assert exc.value.kind == "bad_arguments"
+        assert "private_marker" not in str(exc.value)
+    for text in ["", "{}", "CREATE TABLE private_marker ("]:
+        with pytest.raises(kumosql.KumoSQLError) as exc:
+            kumosql.containment_values([], [], schema_text=text)
+        assert exc.value.kind == "bad_schema_file"
+        assert "private_marker" not in str(exc.value)
+
+
+def test_containment_in_memory_profiles() -> None:
+    a, b = "sales.region_code", "regions.code"
+    text = PROFILES.read_text(encoding="utf-8")
+    profiles = json.loads(text)
+    expected = kumosql.containment(PROFILES, a, b)
+    assert kumosql.containment_json(text, a, b) == expected
+    assert kumosql.containment(profiles, a, b) == expected
+    assert kumosql.containment(profiles["profiles"], a, b) == expected
+    assert kumosql.containment(profiles["profiles"][0], a, a)["status"] == "contained"
+
+    profiles["profiles"][0]["version"] = "private_marker"
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.containment(profiles, a, b)
+    assert exc.value.kind == "bad_input"
+    assert "private_marker" not in str(exc.value)
+
+
+def test_containment_values() -> None:
+    compare = kumosql.containment_values
+    assert compare({"EU"}, {"EU", "US"}, a_complete=True, b_complete=True)["status"] == "contained"
+    assert compare(["EU"], ["EU"])["status"] == "unknown"
+    assert compare([1], ["1"], a_complete=True, b_complete=True)["comparison"] == "none"
+    missing = compare(["FR", None], ["EU"], a_nulls=2, b_complete=True)
+    assert missing["status"] == "not_contained"
+    assert missing["missing_examples"] == ["FR"]
+    assert missing["nulls_in_a"] == 3
+
+
+def test_containment_values_cli_parity(kumosql_bin: Path) -> None:
+    data = {"a_values": [1, None], "b_values": [1.0], "a_complete": True, "a_nulls": 3}
+    out = subprocess.run(
+        [str(kumosql_bin), "containment", "--values"],
+        input=json.dumps(data).encode(),
+        capture_output=True,
+        check=True,
+    )
+    assert_same_document(kumosql.containment_values(**data), out.stdout)
+
+
+@pytest.mark.parametrize(
+    "bad", [object(), float("nan"), "x" * (8 * 1024 * 1024)], ids=["object", "nan", "size"]
+)
+def test_containment_values_bad_input(bad: Any) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.containment_values(["private_marker", bad], [])
+    assert exc.value.kind == "bad_input"
+    assert "private_marker" not in str(exc.value)
+
+
 # ---------------------------------------------------------------------------- versions
 
 

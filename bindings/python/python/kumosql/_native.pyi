@@ -8,14 +8,22 @@ from typing_extensions import TypeAlias
 _Path: TypeAlias = str | os.PathLike[str]
 
 VERSION: str
+MAX_CONTAINMENT_BYTES: int
+MAX_SCHEMA_BYTES: int
 
-def actions(project_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
-def malloy(models_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
+def actions(
+    project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def malloy(
+    models_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
 def malloy_resolve(
-    models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None
+    models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def transforms(
-    project_dir: _Path, table: str | None = None, schema: _Path | None = None
+    project_dir: _Path, table: str | None = None, schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -24,9 +32,16 @@ def serve(
     equivalence: bool = False,
     synthetic: bool = False,
     schema: _Path | None = None,
+    schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def containment(
-    profiles: _Path, a: str, b: str, schema: _Path | None = None
+    profiles: _Path, a: str, b: str, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def containment_json(
+    profiles: str, a: str, b: str, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def containment_values(
+    json: str, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
 def json_schema(command: str) -> tuple[int, str]: ...
 def command_names() -> list[str]: ...

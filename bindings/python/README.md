@@ -62,11 +62,47 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
+| `containment_json(profiles, a, b, schema=None)` | `kumosql containment - A B` | The same report from profile JSON text |
+| `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
-`schema` is a table schema file, as for the command's `--schema` flag. `json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
+`json_schema` takes `actions`, `malloy`, `malloy-resolve`, `transforms`, `serve`, `containment` or `error` (also listed in `kumosql.COMMANDS`). `kumosql.__version__` is the KumoSQL version, the same as each analysis report's `kumosql_version`.
 
 The [CLI guide](https://github.com/wojoe-444/KumoSQL-Rust/blob/main/docs/cli.md) describes each document's fields, the determinism guarantees and schema versioning. They apply unchanged.
+
+## Optional schemas
+
+All analyses accept a path, a nested schema dict or a list of column snapshot rows as `schema=`. For DDL, JSON, CSV or JSON lines text, pass the keyword `schema_text=` instead. Supply at most one source. Without a schema, facts that need schema evidence may remain unknown.
+
+```python
+ddl = "CREATE TABLE demo.ds.orders (id INT64, amount NUMERIC);"
+doc = kumosql.transforms("my_dataform_project", schema_text=ddl)
+doc = kumosql.transforms("my_dataform_project", schema={"demo.ds.orders": ["id", "amount"]})
+```
+
+The CLI reads the same formats from stdin with `--schema -`. Only one input may use stdin per command. The file and inline size limit is 200,000,000 UTF-8 bytes. No warehouse connection is made.
+
+## Containment without files
+
+`containment` accepts a v1 profile dict, a list of profile dicts, or a dict with a `profiles` list. Strings passed to `containment` are paths. For JSON text, use `containment_json(text, "sales.region_code", "regions.code")` or pipe the text to `kumosql containment - sales.region_code regions.code`.
+
+For raw values, supply two lists, tuples or sets of JSON values. Each side defaults to observations. Mark a side complete only when it includes every distinct non-null value.
+
+```python
+import kumosql
+
+result = kumosql.containment_values(["EU"], ["EU", "US"], a_complete=True, b_complete=True)
+assert result["status"] == "contained"
+assert kumosql.containment_values(["EU"], ["EU", "US"])["status"] == "unknown"
+```
+
+The equivalent CLI call reads one JSON object from stdin.
+
+```sh
+echo '{"a_values":["EU"],"b_values":["EU","US"],"a_complete":true,"b_complete":true}' | kumosql containment --values
+```
+
+A complete A can be contained in observed B values. A missing value proves non-containment only when B is complete. Results may include missing values from A. Nulls in A are ignored for comparison and counted in `nulls_in_a`, along with any additional `a_nulls`. Numbers and strings are distinct kinds, so comparing `[1]` with `["1"]` yields `unknown`. Both inline forms accept up to 8 MiB of UTF-8 JSON.
 
 ## Errors
 
