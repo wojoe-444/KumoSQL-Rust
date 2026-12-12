@@ -519,7 +519,8 @@ fn prove_with_parser(
             {
                 Ok((l, r)) if left.dynamic => dynamic_identity(&l, &r, opts),
                 Ok((l, r)) => {
-                    let mut result = prove_queries(&l, &r, opts);
+                    let (mut result, _) =
+                        prove_queries_with_keys(&l, &r, opts, &left.output_keys());
                     left.restore_smt(&mut result);
                     result
                 }
@@ -575,6 +576,15 @@ pub(crate) fn nondeterminism(
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
+    nondeterminism_with_keys(q, schema, same_tie_breaking, &[])
+}
+
+fn nondeterminism_with_keys(
+    q: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
+) -> (Vec<String>, Vec<String>) {
     let scan = crate::volatile::scan_query(q);
     let mut blocking = scan.hard_blocking();
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
@@ -624,7 +634,7 @@ pub(crate) fn nondeterminism(
     }
     if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
         let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
-        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        let report = crate::tie_determinism::check_query_ties_with_keys(q, &facts, keys);
         for f in report
             .findings
             .iter()
@@ -664,6 +674,15 @@ pub(crate) fn prove_queries_for_fallback(
     r: &Query,
     opts: &SmtOptions,
 ) -> (SmtEquivalenceResult, bool) {
+    prove_queries_with_keys(l, r, opts, &[])
+}
+
+pub(crate) fn prove_queries_with_keys(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+    keys: &[crate::tie_determinism::SqlxKey],
+) -> (SmtEquivalenceResult, bool) {
     let _limit = crate::deadline::scope(opts.timeout);
     if crate::deadline::expired() {
         return (
@@ -671,14 +690,24 @@ pub(crate) fn prove_queries_for_fallback(
             false,
         );
     }
-    let forms = match checked_forms(l, r, opts, true) {
+    let forms = match checked_forms(l, r, opts, true, keys) {
         Ok(forms) => forms,
         Err(result) => return (settle_deadline(*result, opts), false),
+    };
+    // Neither synthetic databases nor external evaluators enforce SQLX output keys.
+    // Keep the structural-only restriction for floating-point reductions independent.
+    let relies_on_output = keys
+        .iter()
+        .any(|k| forms.assumptions.contains(&k.premise()));
+    let opts = &SmtOptions {
+        counterexamples: opts.counterexamples && !relies_on_output,
+        ..*opts
     };
     let structural_only = forms.structural_only;
     let rewritten = forms.fd.is_some();
     let result = settle_deadline(prove_queries_within(l, r, opts, forms), opts);
     let allow_fallback = !structural_only
+        && !relies_on_output
         && !result.timed_out
         && matches!(
             result.status,
@@ -778,7 +807,7 @@ pub(crate) fn external_input_refusal(
         schema,
         ..SmtOptions::default()
     };
-    let mut refusal = match checked_forms(l, r, &opts, false) {
+    let mut refusal = match checked_forms(l, r, &opts, false, &[]) {
         Ok(forms) if forms.structural_only => SmtEquivalenceResult::unknown(AGGREGATION_ORDER),
         Ok(_) => return None,
         Err(result) => *result,
@@ -792,7 +821,7 @@ pub(crate) fn check_inputs(
     r: &Query,
     opts: &SmtOptions,
 ) -> Result<Vec<String>, Box<SmtEquivalenceResult>> {
-    checked_forms(l, r, opts, false).map(|forms| forms.assumptions)
+    checked_forms(l, r, opts, false, &[]).map(|forms| forms.assumptions)
 }
 
 fn checked_forms(
@@ -800,6 +829,7 @@ fn checked_forms(
     r: &Query,
     opts: &SmtOptions,
     simplify: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
 ) -> Result<CheckedForms, Box<SmtEquivalenceResult>> {
     // Validate the original inputs before any rewrite can hide an invalid reference.
     let mut structural_only = false;
@@ -809,8 +839,8 @@ fn checked_forms(
     }
     let fd = if simplify { fd_forms(l, r, opts) } else { None };
     let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
-    let (lb, la) = nondeterminism(pl, opts.schema, opts.same_tie_breaking);
-    let (rb, ra) = nondeterminism(pr, opts.schema, opts.same_tie_breaking);
+    let (lb, la) = nondeterminism_with_keys(pl, opts.schema, opts.same_tie_breaking, keys);
+    let (rb, ra) = nondeterminism_with_keys(pr, opts.schema, opts.same_tie_breaking, keys);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
         let mut out = SmtEquivalenceResult::unknown(
