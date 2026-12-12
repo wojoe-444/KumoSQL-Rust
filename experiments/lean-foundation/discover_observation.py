@@ -92,8 +92,25 @@ theorem inferred_{mode} {{Row Output : Type}} (rows : List Row) (gate : Row → 
 '''
 
 
+def check_corpus(corpus):
+    seen = set()
+    for rows, *_ in corpus:
+        if len(rows) > 3 or any(
+                type(gate) is not bool or outcome not in ('T', 'F', 'U', 'E')
+                or type(value) is not int or value not in (0, 1)
+                for gate, outcome, value in rows):
+            raise ValueError('unexpected restriction example')
+        key = tuple(sorted(rows))
+        if key in seen:
+            raise ValueError('duplicate restriction multiset')
+        seen.add(key)
+    if len(seen) != 969:
+        raise ValueError('incomplete restriction corpus')
+
+
 def discover():
     corpus = list(examples(3))
+    check_corpus(corpus)
     print(len(corpus), 'synthetic restriction examples')
     source = 'import MinimalObservation\nopen Foundation JoinTrial.GuardedErrors\n'
     for mode in ('bag', 'support'):
