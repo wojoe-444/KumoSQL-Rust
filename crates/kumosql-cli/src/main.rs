@@ -142,8 +142,23 @@ enum Cmd {
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
-    /// Trace output columns to input tables and columns.
-    Lineage(Query),
+    /// Trace output columns in a query or a compiled Dataform graph.
+    Lineage {
+        /// SQL or SQLX text. Omit or pass - for stdin unless using --compiled-graph.
+        #[arg(conflicts_with = "compiled_graph")]
+        sql: Option<String>,
+        /// Local JSON output of dataform compile --json.
+        #[arg(long, value_name = "FILE")]
+        compiled_graph: Option<PathBuf>,
+        /// Local job history export, job manifest, or folder containing a manifest.
+        #[arg(long, requires = "compiled_graph", value_name = "PATH")]
+        jobs: Option<PathBuf>,
+        /// Source table schema for expanding stars in the compiled graph.
+        #[arg(long, requires = "compiled_graph", value_name = "FILE")]
+        schema: Option<PathBuf>,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Is the first query contained in the second, including multiplicities by default?
     QueryContainment {
         #[command(flatten)]
@@ -360,7 +375,25 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             )
         }
         Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
-        Cmd::Lineage(q) => (Request::Lineage { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Lineage {
+            sql,
+            compiled_graph,
+            jobs,
+            schema,
+            output,
+        } => {
+            let request = match compiled_graph {
+                Some(compiled_graph) => Request::CompiledLineage {
+                    compiled_graph,
+                    jobs,
+                    schema,
+                },
+                None => Request::Lineage {
+                    sql: input(sql.unwrap_or_else(|| "-".into()))?,
+                },
+            };
+            (request, output.pretty)
+        }
         Cmd::QueryContainment { pair, set } => {
             let (narrow, broad) = inputs(pair.left, pair.right)?;
             (

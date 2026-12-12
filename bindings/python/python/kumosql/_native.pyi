@@ -10,6 +10,9 @@ _Path: TypeAlias = str | os.PathLike[str]
 VERSION: str
 
 def actions(project_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
+def compiled_lineage(
+    compiled_graph: _Path, jobs: _Path | None = None, schema: _Path | None = None
+) -> tuple[int, str]: ...
 def malloy(models_dir: _Path, schema: _Path | None = None) -> tuple[int, str]: ...
 def malloy_resolve(
     models_dir: _Path, source: str, paths: list[str], schema: _Path | None = None

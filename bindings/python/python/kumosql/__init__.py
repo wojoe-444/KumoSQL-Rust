@@ -6,8 +6,8 @@ document as a ``dict``: the same keys, in the same order, with the same values, 
 ``schema`` (``kumosql/<command>/v1``) and ``kumosql_version``. ``json_schema(command)`` returns
 the JSON Schema of each document.
 
-Everything runs locally: no network connection, no telemetry, no files written. Only the paths
-passed in are read. An input that cannot be used raises :class:`KumoSQLError`.
+Everything runs locally with no network connection, telemetry or writes. Job manifests also
+read the scripts they name. An input that cannot be used raises :class:`KumoSQLError`.
 """
 
 from __future__ import annotations
@@ -210,8 +210,27 @@ def check(sql: str) -> dict[str, Any]:
     return _document(_native.check(sql))
 
 
-def lineage(sql: str) -> dict[str, Any]:
-    """Trace output columns and row conditions of an inline query."""
+def lineage(
+    sql: str | None = None,
+    *,
+    compiled_graph: StrPath | None = None,
+    jobs: StrPath | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Trace output columns of an inline query or a local compiled Dataform graph.
+
+    Pass either ``sql`` or ``compiled_graph``. Graph mode accepts an optional job history,
+    manifest or job folder and a source table schema. Manifests read the scripts they name.
+    The ``kumosql/lineage/v1`` graph report can contain SQL expressions and filter values.
+    """
+    if compiled_graph is not None:
+        if sql is not None:
+            raise KumoSQLError("bad_arguments", "pass only one of sql and compiled_graph")
+        return _document(_native.compiled_lineage(compiled_graph, jobs, schema))
+    if jobs is not None or schema is not None:
+        raise KumoSQLError("bad_arguments", "jobs and schema require compiled_graph")
+    if sql is None:
+        raise KumoSQLError("bad_arguments", "pass sql or compiled_graph")
     return _document(_native.lineage(sql))
 
 

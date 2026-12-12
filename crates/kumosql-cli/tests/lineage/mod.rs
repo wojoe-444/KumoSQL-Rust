@@ -1,0 +1,160 @@
+use super::{checked, compact, fixture, input_error, kumosql, ok, schema_of};
+use serde_json::json;
+
+#[test]
+fn jobs_extend_a_declared_source_and_identify_its_writer() {
+    let graph = fixture("lineage/graph.json");
+    let plain = kumosql(&["lineage", "--compiled-graph", &graph]);
+    compact(&plain);
+    let doc = checked(&plain, "lineage");
+    assert_eq!(doc["complete"], true);
+    assert_eq!(doc["node_identities"], json!({}));
+    let rows = doc["column_lineage"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let total = &rows[0];
+    assert_eq!(total["node"], "proj.core.totals");
+    assert_eq!(total["column"], "revenue");
+    assert_eq!(total["transform"], "aggregated");
+    assert_eq!(total["status"], "traced");
+    assert_eq!(
+        total["sources"],
+        json!([{"node":"proj.stage.paid","column":"amount"}])
+    );
+
+    let history = fixture("lineage/history.json");
+    let args = ["lineage", "--compiled-graph", &graph, "--jobs", &history];
+    let enriched = kumosql(&args);
+    compact(&enriched);
+    assert_eq!(enriched.stdout, kumosql(&args).stdout);
+    let doc = checked(&enriched, "lineage");
+    assert_eq!(
+        doc["node_identities"]["proj.stage.paid"],
+        json!({"job_id":"paid_orders","step":1})
+    );
+    let rows = doc["column_lineage"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], *total);
+    assert_eq!(rows[1]["node"], "proj.stage.paid");
+    assert_eq!(
+        rows[1]["sources"],
+        json!([{"node":"proj.raw.orders","column":"amount"}])
+    );
+    assert_eq!(rows[1]["filters"][0]["kind"], "where");
+
+    let folder = kumosql(&[
+        "lineage",
+        "--compiled-graph",
+        &graph,
+        "--jobs",
+        &fixture("lineage/jobs"),
+        "--offline",
+        "--pretty",
+    ]);
+    ok(&folder);
+    assert!(folder.stdout.starts_with("{\n"));
+    assert_eq!(checked(&folder, "lineage"), doc);
+
+    let mut invalid = doc;
+    invalid["column_lineage"][0]["sources"][0]["column"] = json!(123);
+    let validator = jsonschema::validator_for(&schema_of("lineage")).unwrap();
+    assert!(!validator.is_valid(&invalid));
+}
+
+#[test]
+fn competing_jobs_leave_the_declaration_unresolved() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("competing.json");
+    let history = json!([
+        {"job_id":"first","destination_table":"proj.stage.paid","query":"SELECT amount FROM `proj.raw.orders`"},
+        {"job_id":"second","destination_table":"proj.stage.paid","query":"SELECT total AS amount FROM `proj.raw.orders`"}
+    ]);
+    std::fs::write(&path, history.to_string()).unwrap();
+    let run = kumosql(&[
+        "lineage",
+        "--compiled-graph",
+        &fixture("lineage/graph.json"),
+        "--jobs",
+        &path.to_string_lossy(),
+    ]);
+    compact(&run);
+    let doc = checked(&run, "lineage");
+    assert_eq!(doc["complete"], false);
+    assert_eq!(doc["gaps"]["job_writer_ambiguous"], 1);
+    assert_eq!(doc["node_identities"], json!({}));
+    assert_eq!(doc["column_lineage"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn schema_expands_stars_without_hiding_compilation_errors() {
+    let graph = fixture("lineage/partial.json");
+    let plain = kumosql(&["lineage", "--compiled-graph", &graph]);
+    compact(&plain);
+    let partial = checked(&plain, "lineage");
+    assert_eq!(partial["gaps"]["unexpanded_star"], 1);
+    let expanded = kumosql(&[
+        "lineage",
+        "--compiled-graph",
+        &graph,
+        "--schema",
+        &fixture("schema.json"),
+    ]);
+    compact(&expanded);
+    let doc = checked(&expanded, "lineage");
+    assert_eq!(doc["complete"], false);
+    assert_eq!(doc["gaps"], json!({"compilation_error": 1}));
+    assert!(doc["column_lineage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["column"] == "amount"));
+    assert!(!expanded.stdout.contains("private"));
+}
+
+#[test]
+fn errors_are_structured_and_keep_inputs_private() {
+    for args in [
+        vec!["lineage", "--jobs", "jobs.json"],
+        vec!["lineage", "--schema", "schema.json"],
+        vec![
+            "lineage",
+            "SELECT 'private'",
+            "--compiled-graph",
+            "graph.json",
+        ],
+    ] {
+        let run = kumosql(&args);
+        input_error(&run, "bad_arguments");
+        assert!(!run.stdout.contains("private") && !run.stderr.contains("private"));
+    }
+    for (file, kind) in [
+        ("missing.json", "not_found"),
+        ("lineage/jobs", "not_readable"),
+        ("lineage/history.json", "bad_input"),
+        ("schema.json", "bad_input"),
+        ("lineage/jobs/paid.sql", "bad_input"),
+    ] {
+        let run = kumosql(&["lineage", "--compiled-graph", &fixture(file)]);
+        input_error(&run, kind);
+        assert!(!run.stdout.contains("SELECT") && !run.stderr.contains("SELECT"));
+    }
+    for (flag, file, kind) in [
+        ("--jobs", "missing.json", "not_found"),
+        ("--jobs", "lineage/invalid-jobs.json", "bad_input"),
+        ("--jobs", "bad_schema.json", "bad_input"),
+        ("--schema", "bad_schema.json", "bad_schema_file"),
+    ] {
+        let run = kumosql(&[
+            "lineage",
+            "--compiled-graph",
+            &fixture("lineage/graph.json"),
+            flag,
+            &fixture(file),
+        ]);
+        input_error(&run, kind);
+        for text in [&run.stdout, &run.stderr] {
+            assert!(
+                !text.contains("private") && !text.contains("fixtures"),
+                "{text}"
+            );
+        }
+    }
+}

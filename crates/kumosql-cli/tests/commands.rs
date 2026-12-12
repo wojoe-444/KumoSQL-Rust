@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+mod lineage;
 mod proofs;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
