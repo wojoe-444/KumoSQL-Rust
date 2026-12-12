@@ -1,0 +1,22 @@
+{
+  "id": "smoke_project_model_wrong_filter",
+  "family": "project",
+  "left_sql": "SELECT order_id FROM refunded_orders WHERE amount > 10",
+  "right_sql": "SELECT order_id FROM orders WHERE status = 'paid' AND amount > 10",
+  "expected": "different",
+  "weakest_mode": "project",
+  "split": "held_out",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "x_project_models": {
+    "refunded_orders": "SELECT order_id, amount FROM orders WHERE status = 'refunded'"
+  },
+  "notes": "The model keeps refunded orders, the other query keeps paid ones. Synthetic; reasoned by hand, not by the prover."
+}

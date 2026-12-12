@@ -1,0 +1,19 @@
+{
+  "id": "smoke_unknown_function",
+  "family": "filters",
+  "left_sql": "SELECT NOT_A_BIGQUERY_FUNCTION(order_id) AS x FROM orders",
+  "right_sql": "SELECT order_id AS x FROM orders",
+  "expected": "invalid",
+  "weakest_mode": "sql",
+  "split": "held_out",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "The text parses but BigQuery has no such function; a prover that reads syntax only cannot tell. Synthetic; reasoned by hand, not by the prover."
+}

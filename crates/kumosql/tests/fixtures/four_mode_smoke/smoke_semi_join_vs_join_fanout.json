@@ -1,0 +1,56 @@
+{
+  "id": "smoke_semi_join_vs_join_fanout",
+  "family": "joins",
+  "left_sql": "SELECT order_id FROM orders WHERE customer_id IN (SELECT customer_id FROM customers)",
+  "right_sql": "SELECT o.order_id FROM orders o JOIN customers c ON o.customer_id = c.customer_id",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "customers": {
+      "customer_id": "INT64",
+      "region": "STRING"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": [
+        {
+          "order_id": 1,
+          "customer_id": 1
+        }
+      ],
+      "customers": [
+        {
+          "customer_id": 1,
+          "region": "a"
+        },
+        {
+          "customer_id": 1,
+          "region": "b"
+        }
+      ]
+    },
+    "left_bag": [
+      [
+        1
+      ]
+    ],
+    "right_bag": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  "notes": "A duplicated customer repeats the order in the join. Synthetic; reasoned by hand, not by the prover."
+}

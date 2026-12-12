@@ -1,0 +1,53 @@
+{
+  "id": "smoke_promotion_fanout_sum",
+  "family": "joins",
+  "left_sql": "SELECT SUM(amount) AS total FROM orders",
+  "right_sql": "SELECT SUM(o.amount) AS total FROM orders o JOIN promotions p ON o.order_id = p.order_id",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "promotions": {
+      "order_id": "INT64",
+      "promo": "STRING"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": [
+        {
+          "order_id": 1,
+          "amount": 10
+        }
+      ],
+      "promotions": [
+        {
+          "order_id": 1,
+          "promo": "a"
+        },
+        {
+          "order_id": 1,
+          "promo": "b"
+        }
+      ]
+    },
+    "left_bag": [
+      [
+        10
+      ]
+    ],
+    "right_bag": [
+      [
+        20
+      ]
+    ]
+  },
+  "notes": "An order with two promotions is counted twice. Synthetic; reasoned by hand, not by the prover."
+}

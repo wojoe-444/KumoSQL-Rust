@@ -1,0 +1,43 @@
+{
+  "id": "smoke_sum_of_all_null_column",
+  "family": "grouping",
+  "left_sql": "SELECT SUM(amount) AS s FROM orders",
+  "right_sql": "SELECT COALESCE(SUM(amount), 0) AS s FROM orders",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "held_out",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": [
+        {
+          "order_id": 1,
+          "amount": null
+        },
+        {
+          "order_id": 2,
+          "amount": null
+        }
+      ]
+    },
+    "left_bag": [
+      [
+        null
+      ]
+    ],
+    "right_bag": [
+      [
+        0
+      ]
+    ]
+  },
+  "notes": "SUM of only NULLs is NULL, not 0. Synthetic; reasoned by hand, not by the prover."
+}

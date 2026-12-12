@@ -1,0 +1,19 @@
+{
+  "id": "smoke_window_sum_filter_reorder",
+  "family": "windows",
+  "left_sql": "SELECT order_id, SUM(amount) OVER (PARTITION BY customer_id) AS s FROM orders WHERE status = 'paid'",
+  "right_sql": "SELECT order_id, SUM(amount) OVER (PARTITION BY customer_id) AS s FROM orders WHERE 'paid' = status",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "Equality is symmetric; the window runs after the filter in both. Synthetic; reasoned by hand, not by the prover."
+}

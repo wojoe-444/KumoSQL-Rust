@@ -1,0 +1,32 @@
+{
+  "id": "smoke_semi_join_vs_join_unique_parent",
+  "family": "joins",
+  "left_sql": "SELECT order_id FROM orders WHERE customer_id IN (SELECT customer_id FROM customers)",
+  "right_sql": "SELECT o.order_id FROM orders o JOIN customers c ON o.customer_id = c.customer_id",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "customers": {
+      "customer_id": "INT64",
+      "region": "STRING"
+    }
+  },
+  "x_contracts": {
+    "unique_keys": {
+      "customers": [
+        [
+          "customer_id"
+        ]
+      ]
+    }
+  },
+  "notes": "With customer_id unique in customers the join cannot repeat an order. Synthetic; reasoned by hand, not by the prover."
+}

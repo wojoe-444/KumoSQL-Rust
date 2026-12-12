@@ -1,0 +1,23 @@
+{
+  "id": "smoke_count_distinct_ignores_fanout",
+  "family": "joins",
+  "left_sql": "SELECT COUNT(DISTINCT o.order_id) AS n FROM orders o LEFT JOIN promotions p ON o.order_id = p.order_id",
+  "right_sql": "SELECT COUNT(DISTINCT order_id) AS n FROM orders",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "promotions": {
+      "order_id": "INT64",
+      "promo": "STRING"
+    }
+  },
+  "notes": "A left join keeps every order at least once and DISTINCT removes the repeats from promotions. Synthetic; reasoned by hand, not by the prover."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "smoke_filter_reorder",
+  "family": "filters",
+  "left_sql": "SELECT order_id FROM orders WHERE amount > 10 AND status = 'paid'",
+  "right_sql": "SELECT order_id FROM orders WHERE status = 'paid' AND amount > 10",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "notes": "AND is commutative under three-valued logic. Synthetic; reasoned by hand, not by the prover."
+}

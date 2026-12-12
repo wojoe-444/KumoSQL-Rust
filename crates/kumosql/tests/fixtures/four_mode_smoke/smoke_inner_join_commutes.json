@@ -1,0 +1,23 @@
+{
+  "id": "smoke_inner_join_commutes",
+  "family": "joins",
+  "left_sql": "SELECT o.order_id, c.region FROM orders o JOIN customers c ON o.customer_id = c.customer_id",
+  "right_sql": "SELECT o.order_id, c.region FROM customers c JOIN orders o ON c.customer_id = o.customer_id",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "customers": {
+      "customer_id": "INT64",
+      "region": "STRING"
+    }
+  },
+  "notes": "Inner join is symmetric; the select list fixes the column order. Synthetic; reasoned by hand, not by the prover."
+}

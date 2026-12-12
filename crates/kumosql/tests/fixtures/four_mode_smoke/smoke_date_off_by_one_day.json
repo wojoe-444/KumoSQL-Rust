@@ -1,0 +1,35 @@
+{
+  "id": "smoke_date_off_by_one_day",
+  "family": "calendar",
+  "left_sql": "SELECT order_id FROM orders WHERE created < DATE '2024-01-31'",
+  "right_sql": "SELECT order_id FROM orders WHERE created < DATE '2024-02-01'",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "held_out",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": [
+        {
+          "order_id": 1,
+          "created": "2024-01-31"
+        }
+      ]
+    },
+    "left_bag": [],
+    "right_bag": [
+      [
+        1
+      ]
+    ]
+  },
+  "notes": "The last day of January falls in only the second range. Synthetic; reasoned by hand, not by the prover."
+}

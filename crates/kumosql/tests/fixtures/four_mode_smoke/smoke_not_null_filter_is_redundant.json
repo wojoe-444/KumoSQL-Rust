@@ -1,0 +1,26 @@
+{
+  "id": "smoke_not_null_filter_is_redundant",
+  "family": "filters",
+  "left_sql": "SELECT order_id FROM orders WHERE customer_id IS NOT NULL",
+  "right_sql": "SELECT order_id FROM orders",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "x_contracts": {
+    "not_null": {
+      "orders": [
+        "customer_id"
+      ]
+    }
+  },
+  "notes": "Removing the filter changes nothing only when customer_id is declared NOT NULL. Synthetic; reasoned by hand, not by the prover."
+}
