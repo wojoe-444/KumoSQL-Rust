@@ -40,17 +40,21 @@ fn input_refusals_remain_terminal_with_dependencies() {
         )),
         ..Default::default()
     };
-    for (sql, reason) in [
-        ("SELECT t.missing FROM t GROUP BY a, b, t.missing", "absent"),
-        (
-            "SELECT SUM(amount) FROM t GROUP BY a, b",
-            "aggregation order",
-        ),
-    ] {
-        let result = prove_equivalent(sql, sql, &opts);
-        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
-        assert!(result.reason.contains(reason), "{result:?}");
-    }
+    let missing = "SELECT t.missing FROM t GROUP BY a, b, t.missing";
+    let result = prove_equivalent(missing, missing, &opts);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+    assert!(result.reason.contains("absent"), "{result:?}");
+
+    let sum = "SELECT SUM(amount) FROM t GROUP BY a, b";
+    let result = prove_equivalent(sum, "SELECT SUM(amount) FROM t GROUP BY a", &opts);
+    assert!(result.proven(), "{result:?}");
+    assert!(result
+        .assumptions
+        .iter()
+        .any(|a| a == kumosql_prover::canonical::FLOAT_AGGREGATION_ASSUMPTION));
+    let result = prove_equivalent(sum, "SELECT SUM(DISTINCT amount) FROM t GROUP BY a", &opts);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+    assert!(result.reason.contains("aggregation order"), "{result:?}");
 }
 
 /// The dependencies of a corpus case, by premise id, in the prover's vocabulary.

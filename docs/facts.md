@@ -78,8 +78,17 @@ Logical derivation, enforcement, declaration and observation are separate dimens
 
 ### Policies
 
+`SelectionPolicy::default()` selects `analysis` with a one-day observation window.
+Supply the clock with `AdmissionContext::at`. Adjust the window with
+`with_max_observation_age(seconds)`. For example, a matching pass from 61 seconds
+ago under `SelectionPolicy::analysis().with_max_observation_age(60)` leaves a
+`stale_observation` assumption on the fact and its dependent conclusions.
+`SelectionPolicy::strict().with_max_observation_age(60)` excludes that pass.
+The explicit `strict()` constructor alone retains its unlimited age window.
+
 | Policy | A given fact is admitted when | Assumption left |
 | --- | --- | --- |
+| `analysis` | as strict, or a pass qualifies in every respect except age | the stale fact still holds |
 | `strict` | the warehouse enforces it, or a passing check of exactly this fact is applicable, fresh and non-vacuous | none |
 | `contractual` | as strict, or a live declaration or assertion stands behind it | the unverified claim, plus why (stale, other snapshot, mismatched check, ...) |
 | `snapshot` | a passing check of exactly this fact ran on the context snapshot. Enforcement alone does not speak for a past snapshot | none, but the result is valid for that snapshot only |

@@ -130,3 +130,109 @@ fn complexity_of_the_corpus() {
     assert_eq!(deep.metrics.subqueries, 3);
     assert_eq!(deep.score, 15.0);
 }
+
+#[test]
+fn sqlx_formats_only_sql_between_blocks() {
+    let header = concat!(
+        "config { type: 'incremental', tags: [ 'a' ] }\r\n",
+        "  js { const label = `${1 + 2}`; /* } */ }\r\n",
+        "pre_operations { select 1 from ${self()} }\r\n\r\n",
+    );
+    let footer = concat!(
+        "\r\npost_operations { select  2 }\r\n",
+        "input \"raw\" { select  3 as id }\r\n",
+    );
+    let sql = format!("{header}select a,b from ${{ref('raw')}} where a>1{footer}");
+    let outcome = format_with_diagnostics(&sql, &FormatPreferences::default());
+    assert!(
+        outcome.changed && outcome.diagnostics.is_empty(),
+        "{outcome:?}"
+    );
+    assert!(outcome.sql.starts_with(header));
+    assert!(outcome.sql.ends_with(footer));
+    assert!(outcome.sql.contains("SELECT"));
+    assert!(outcome.sql.contains("${ref('raw')}"));
+    assert_eq!(
+        format_sql(&outcome.sql, &FormatPreferences::default()).unwrap(),
+        outcome.sql
+    );
+}
+
+#[test]
+fn sqlx_restores_expressions_verbatim_and_is_a_fixed_point() {
+    let cases = [
+        "select * from ${ref('raw')} ${when(incremental(), `WHERE n > (SELECT MAX(n) FROM ${self()})`)}",
+        "select a,b from ${self()} where a>1 ${when(flag, 'AND b > 2')}",
+        "select a from ${ref('raw')} where ${when(flag, 'a > 1 AND')} a<10",
+        "select ${x},${x},'__sqlx_token_000__', '${label}' from `${ref('src')}`",
+        "select   ${items.map(x => ({k: `${x + `${suffix}`}` /* } */})).length} as n",
+        "select ${value // }\n + 2} as n from ${ref('src')}",
+        "select ${opts.where || /[}]/.test(tag)} as n from ${ref('where')}",
+        "select ${`first\njs { inside template }\nlast`} as n from ${self()}",
+        "select x, -- ${comment}\n y /* ${ignored} */ from ${ref('src')}; select ${value} as z;",
+        "select a,b from ${ref('src')}\njs { const x = 1; }\nselect c,d from ${self()}",
+    ];
+    for prefs in [
+        FormatPreferences::default(),
+        FormatPreferences {
+            keyword_case: KeywordCase::Lower,
+            comma_position: CommaPosition::Leading,
+            max_line_length: 40,
+            ..Default::default()
+        },
+    ] {
+        for sql in cases {
+            let first = format_with_diagnostics(sql, &prefs);
+            assert!(first.changed && first.diagnostics.is_empty(), "{first:?}");
+            assert_eq!(format_sql(&first.sql, &prefs).unwrap(), first.sql);
+            let expressions = |text: &str| {
+                kumosql_sql::mask_sqlx(text)
+                    .unwrap()
+                    .restorations
+                    .into_iter()
+                    .map(|r| r.original)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(expressions(sql), expressions(&first.sql));
+            assert_eq!(sql.matches('`').count(), first.sql.matches('`').count());
+            assert!(complexity(sql).is_ok(), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn sqlx_complexity_combines_queries_and_ignores_block_bodies() {
+    let sql = "config {}\nselect a from ${ref('a')} join ${ref('b')} using (id)\n\
+               post_operations { select a from x join y using (id) }\n\
+               select * from (select ${value} as a)";
+    let score = complexity(sql).unwrap();
+    assert_eq!(score.metrics.lines, 2);
+    assert_eq!(score.metrics.joins, 1);
+    assert_eq!(score.metrics.subqueries, 1);
+    assert_eq!(score.metrics.max_nesting, 1);
+    assert_eq!(score.score, 7.0);
+    for source in [
+        "config { type: 'declaration' }\njs { const n = 2; }\n",
+        "config {}\n-- generated\n${buildQuery({ limit: 3 })};",
+    ] {
+        assert_eq!(complexity(source).unwrap().score, 0.0);
+        assert_eq!(
+            format_sql(source, &FormatPreferences::default()).unwrap(),
+            source
+        );
+    }
+}
+
+#[test]
+fn malformed_sqlx_keeps_the_entire_source() {
+    for sql in [
+        "config { type: 'view'\nselect 1",
+        "select 1\njs {}\nselect ${ref('a')",
+    ] {
+        let outcome = format_with_diagnostics(sql, &FormatPreferences::default());
+        assert_eq!(outcome.sql, sql);
+        assert!(!outcome.changed);
+        assert_eq!(outcome.diagnostics[0].code, "sqlx_parse_error");
+        assert!(complexity(sql).is_err());
+    }
+}
