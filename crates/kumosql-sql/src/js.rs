@@ -114,6 +114,7 @@ pub(crate) struct JsScanner<'a> {
     pub pos: usize,
     operand: bool,
     template_depth: usize,
+    pub line_break_in_string: Option<usize>,
 }
 
 impl<'a> JsScanner<'a> {
@@ -123,6 +124,7 @@ impl<'a> JsScanner<'a> {
             pos,
             operand: true,
             template_depth: 0,
+            line_break_in_string: None,
         }
     }
 
@@ -146,7 +148,7 @@ impl<'a> JsScanner<'a> {
         let rest = &text[start..];
         let c = rest.chars().next()?;
         self.pos = match c {
-            '\'' | '"' | '`' => string_end(text, start, self.template_depth)?,
+            '\'' | '"' | '`' => self.string_end(start)?,
             '/' if self.operand => regex_end(text, start)?,
             '+' | '-' if rest.as_bytes().get(1) == Some(&(c as u8)) => start + 2,
             _ if is_ident_char(c) => {
@@ -194,54 +196,63 @@ fn regex_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-fn string_end(text: &str, start: usize, depth: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let quote = bytes[start];
-    let mut i = start + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if bytes[i..].starts_with(b"\\\r\n") => i += 3,
-            b'\\' => i += 2,
-            b'$' if quote == b'`' && bytes.get(i + 1) == Some(&b'{') => {
-                if depth >= MAX_LITERAL_DEPTH {
+impl JsScanner<'_> {
+    fn string_end(&mut self, start: usize) -> Option<usize> {
+        let text = self.text;
+        let depth = self.template_depth;
+        let bytes = text.as_bytes();
+        let quote = bytes[start];
+        let mut i = start + 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if bytes[i..].starts_with(b"\\\r\n") => i += 3,
+                b'\\' => i += 2,
+                b'$' if quote == b'`' && bytes.get(i + 1) == Some(&b'{') => {
+                    if depth >= MAX_LITERAL_DEPTH {
+                        return None;
+                    }
+                    let mut nested = JsScanner::new(text, i + 1);
+                    nested.template_depth = depth + 1;
+                    let end = nested.group_end();
+                    self.line_break_in_string = nested.line_break_in_string;
+                    i = end?;
+                }
+                c if c == quote => return Some(i + 1),
+                b'\r' | b'\n' if quote != b'`' => {
+                    self.line_break_in_string = Some(i);
                     return None;
                 }
-                i = group_end(text, i + 1, depth + 1)?;
+                _ => i += 1,
             }
-            c if c == quote => return Some(i + 1),
-            b'\r' | b'\n' if quote != b'`' => return None,
-            _ => i += 1,
         }
+        None
     }
-    None
+
+    pub fn group_end(&mut self) -> Option<usize> {
+        let mut expected = Vec::new();
+        while let Some(token) = self.next() {
+            match token {
+                "{" => expected.push("}"),
+                "[" => expected.push("]"),
+                "(" => expected.push(")"),
+                "}" | "]" | ")" => {
+                    if expected.pop()? != token {
+                        return None;
+                    }
+                    if expected.is_empty() {
+                        return Some(self.pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 /// The end (exclusive) of the balanced group opening at `start`.
 pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
-    group_end(text, start, 0)
-}
-
-fn group_end(text: &str, start: usize, depth: usize) -> Option<usize> {
-    let mut scanner = JsScanner::new(text, start);
-    scanner.template_depth = depth;
-    let mut expected = Vec::new();
-    while let Some(token) = scanner.next() {
-        match token {
-            "{" => expected.push("}"),
-            "[" => expected.push("]"),
-            "(" => expected.push(")"),
-            "}" | "]" | ")" => {
-                if expected.pop()? != token {
-                    return None;
-                }
-                if expected.is_empty() {
-                    return Some(scanner.pos);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    JsScanner::new(text, start).group_end()
 }
 
 /// `text` without `//` and `/* */` comments (string contents are left alone).
