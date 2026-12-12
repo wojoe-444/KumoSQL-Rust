@@ -13,6 +13,9 @@
 //! * [`consistency`]: bounded direct-contradiction and vacuity detection.
 //! * [`graph`]: [`FactGraph`], alternative derivations with exact premise ids, support and
 //!   loss queries, deterministic explanations, circular-support rejection.
+//! * [`propagation`]: rules that carry facts across projections, filters, grouping and unions,
+//!   driven by plain step descriptions (no SQL, no project loading); every step is a recorded
+//!   derivation and every dropped fact has a reason.
 //!
 //! The crate is data only. It does not load projects, run SQL or search for proofs, and it has
 //! no network or file access. See `docs/facts.md` for semantics and extension points.
@@ -26,6 +29,7 @@ pub mod fact;
 pub mod graph;
 pub mod ident;
 pub mod predicate;
+pub mod propagation;
 pub mod value;
 
 pub use admission::{

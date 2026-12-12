@@ -741,6 +741,7 @@ dependencies = [
  "indexmap",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-facts",
  "kumosql-sql",
  "kumosql-types",
  "regex",

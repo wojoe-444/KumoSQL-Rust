@@ -15,8 +15,8 @@
 //!
 //! It deliberately does **not** reason about: transitive column-to-column order (`a < b`,
 //! `b < c`, `c < a`), arithmetic (the predicate language has none), mixed value types in one
-//! column (left alone), more than two facts at a time (conflicts are pairwise and each fact
-//! alone), row predicates that permit `UNKNOWN`, uniqueness, functional dependencies and
+//! column (left alone), joint checks beyond pairs across different scopes,
+//! row predicates that permit `UNKNOWN`, uniqueness, functional dependencies and
 //! custom facts (beyond their scopes), or any data. A complete decision procedure is out of
 //! scope; callers that need one run a solver over the same facts.
 //!
@@ -62,13 +62,17 @@ pub fn satisfiability(predicate: &Predicate) -> Satisfiability {
     let Some(branches) = dnf(predicate, false) else {
         return Satisfiability::NotRefuted;
     };
+    check_branches(&branches)
+}
+
+fn check_branches(branches: &[Branch]) -> Satisfiability {
     if branches.is_empty() {
         return Satisfiability::Impossible {
             reason: "the condition is constantly FALSE or UNKNOWN".to_owned(),
         };
     }
     let mut first = None;
-    for branch in &branches {
+    for branch in branches {
         match refute(branch) {
             Some(reason) => {
                 first.get_or_insert(reason);
@@ -173,16 +177,23 @@ fn cross(operands: &[Predicate], neg: bool) -> Option<Vec<Branch>> {
     let mut acc: Vec<Branch> = vec![Vec::new()];
     for op in operands {
         let next = dnf(op, neg)?;
-        let mut merged = Vec::with_capacity(acc.len() * next.len());
+        let size = acc.len() * next.len();
+        if size > MAX_BRANCHES {
+            return None;
+        }
+        if next.len() == 1 {
+            for branch in &mut acc {
+                branch.extend(next[0].iter().cloned());
+            }
+            continue;
+        }
+        let mut merged = Vec::with_capacity(size);
         for a in &acc {
             for b in &next {
                 let mut branch = a.clone();
                 branch.extend(b.iter().cloned());
                 merged.push(branch);
             }
-        }
-        if merged.len() > MAX_BRANCHES {
-            return None;
         }
         acc = merged;
     }
@@ -492,8 +503,7 @@ pub enum ConflictKind {
     /// One fact requires something no in-scope row can satisfy (an impossible range, `x IS
     /// NULL` under a non-null requirement) while its scope is known to have rows.
     ImpossibleConstraint,
-    /// Two facts on overlapping scopes cannot both hold for any row, and the overlap is known to
-    /// have rows.
+    /// Multiple facts cannot all hold for any row in a known nonempty overlap.
     ContradictoryConstraints,
     /// An inclusion whose parent scope can never contain a row, while child tuples that need a
     /// parent are known to exist.
@@ -507,7 +517,7 @@ pub struct Conflict {
     pub kind: ConflictKind,
     /// The facts involved, ascending.
     pub facts: Vec<FactId>,
-    /// The rows both facts are about (the intersection of their scopes).
+    /// The rows the facts are about (the intersection of their scopes).
     pub scope: Scope,
     /// Structural explanation: columns and facts, never values.
     pub detail: String,
@@ -577,10 +587,23 @@ fn constraint_of(id: &FactId, fact: &Fact) -> Option<Constraint> {
 /// when the relation and the normalized filter are equal; a hint on any scope of a relation also
 /// covers an unfiltered scope of that relation. Without a matching hint an impossible
 /// constraint is a [`Vacuity`], not a [`Conflict`]. Deterministic: results are sorted.
+///
+/// Checks connected groups of strong constraints within each exact scope in addition to
+/// single facts and pairs. Groups exceeding 256 alternatives contribute no joint proof.
+/// Admission separately withholds claims whose joint check exceeded this limit.
 pub fn check_consistency<'a>(
     facts: impl IntoIterator<Item = (&'a FactId, &'a Fact)>,
     nonempty: &BTreeSet<Scope>,
 ) -> ConsistencyReport {
+    check_for_admission(facts, nonempty).0
+}
+
+// Only proofs belong in the public report. Admission also needs to know
+// which claims could not be checked within the expansion budget.
+pub(crate) fn check_for_admission<'a>(
+    facts: impl IntoIterator<Item = (&'a FactId, &'a Fact)>,
+    nonempty: &BTreeSet<Scope>,
+) -> (ConsistencyReport, BTreeSet<FactId>) {
     let facts: Vec<(&FactId, &Fact)> = facts.into_iter().collect();
     let mut conflicts: BTreeSet<Conflict> = BTreeSet::new();
     let mut vacuities: BTreeSet<Vacuity> = BTreeSet::new();
@@ -639,6 +662,7 @@ pub fn check_consistency<'a>(
         }
     }
 
+    let mut reported_pairs = BTreeSet::new();
     for (i, a) in constraints.iter().enumerate() {
         for b in &constraints[i + 1..] {
             if a.scope.relation != b.scope.relation || a.id == b.id {
@@ -654,6 +678,7 @@ pub fn check_consistency<'a>(
             };
             let mut ids = vec![a.id.clone(), b.id.clone()];
             ids.sort();
+            reported_pairs.insert(ids.clone());
             let scope = normalized_scope(&a.scope.relation, overlap);
             if known_nonempty(nonempty, &scope) {
                 conflicts.insert(Conflict {
@@ -678,10 +703,119 @@ pub fn check_consistency<'a>(
         }
     }
 
-    ConsistencyReport {
-        conflicts: conflicts.into_iter().collect(),
-        vacuities: vacuities.into_iter().collect(),
+    let mut exhausted = BTreeSet::new();
+    for (scope, terms) in scoped_terms(&constraints) {
+        for component in components(&terms) {
+            let ids: BTreeSet<_> = component.iter().flat_map(|p| &terms[*p]).cloned().collect();
+            let predicate = Predicate::all(component.into_iter().cloned());
+            let Some(branches) = dnf(&predicate, false) else {
+                if ids.is_empty() {
+                    // A filter-only component governs the entire scope.
+                    exhausted.extend(terms.values().flatten().cloned());
+                } else {
+                    exhausted.extend(ids);
+                }
+                continue;
+            };
+            if ids.is_empty() {
+                continue;
+            }
+            let Satisfiability::Impossible { reason } = check_branches(&branches) else {
+                continue;
+            };
+            let facts: Vec<_> = ids.into_iter().collect();
+            if reported_pairs.contains(&facts) {
+                continue;
+            }
+            let detail = format!(
+                "no row of {} satisfies these constraints together ({reason})",
+                scope.relation
+            );
+            if known_nonempty(nonempty, &scope) {
+                conflicts.insert(Conflict {
+                    kind: if facts.len() == 1 {
+                        ConflictKind::ImpossibleConstraint
+                    } else {
+                        ConflictKind::ContradictoryConstraints
+                    },
+                    facts,
+                    detail,
+                    scope: scope.clone(),
+                });
+            } else {
+                vacuities.insert(Vacuity {
+                    facts,
+                    detail,
+                    scope: scope.clone(),
+                });
+            }
+        }
     }
+    (
+        ConsistencyReport {
+            conflicts: conflicts.into_iter().collect(),
+            vacuities: vacuities.into_iter().collect(),
+        },
+        exhausted,
+    )
+}
+
+// Checked AND edges only regroup terms. Deduplicate before expansion so
+// redundant conjunctions cannot spend budget or join independent columns.
+// Scope filters participate in connectivity without adding fact owners.
+type Owners = BTreeMap<Predicate, BTreeSet<FactId>>;
+
+fn scoped_terms(constraints: &[Constraint]) -> BTreeMap<Scope, Owners> {
+    let mut scopes = BTreeMap::new();
+    for c in constraints {
+        let terms = scopes.entry(c.scope.clone()).or_insert_with(|| {
+            let mut terms = Owners::new();
+            for p in conjuncts(&c.scope.filter) {
+                terms.entry(p.clone()).or_default();
+            }
+            terms
+        });
+        for p in conjuncts(&c.predicate) {
+            terms.entry(p.clone()).or_default().insert(c.id.clone());
+        }
+    }
+    scopes
+}
+
+fn conjuncts(p: &Predicate) -> &[Predicate] {
+    match p {
+        Predicate::And { operands } => operands,
+        _ => std::slice::from_ref(p),
+    }
+}
+
+// Traverse the term/column incidence graph once, keeping OR intact.
+fn components(terms: &Owners) -> Vec<Vec<&Predicate>> {
+    let mut index = BTreeMap::<Column, Vec<&Predicate>>::new();
+    for p in terms.keys() {
+        for column in p.columns() {
+            index.entry(column).or_default().push(p);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut groups = Vec::new();
+    for p in terms.keys() {
+        if !seen.insert(p) {
+            continue;
+        }
+        let mut group = vec![p];
+        let mut i = 0;
+        while i < group.len() {
+            for column in group[i].columns() {
+                if let Some(neighbors) = index.remove(&column) {
+                    group.extend(neighbors.into_iter().filter(|q| seen.insert(*q)));
+                }
+            }
+            i += 1;
+        }
+        groups.push(group);
+    }
+    groups
 }
 
 fn inclusion_vs_empty_parent(

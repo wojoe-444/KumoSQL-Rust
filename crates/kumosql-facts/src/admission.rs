@@ -38,10 +38,10 @@
 //!
 //! # Conflicts
 //!
-//! After admission, [`check_consistency`](crate::check_consistency) runs over every admitted
-//! fact. Facts that directly contradict each other (see the [`consistency`](crate::consistency)
-//! module for what that means and what it does not catch) are **not** admitted: they and every
-//! fact that depends only on them get [`Status::Withheld`]. A fact with a surviving alternative
+//! Ordinary admission checks all initially supported facts with [`crate::check_consistency`].
+//! Plan replay checks independent sources and exports before propagating their decisions.
+//! Contradictory facts and claims exceeding the same-scope consistency budget receive
+//! [`Status::Withheld`], as do facts that depend only on them. A fact with a surviving alternative
 //! derivation stays admitted. Facts that hold only on an empty population are admitted with a
 //! [`AssumptionKind::VacuousPopulation`] assumption, which flows to what depends on them.
 
@@ -50,15 +50,16 @@ use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 
-use crate::consistency::{check_consistency, ConsistencyReport};
+use crate::consistency::{check_for_admission, ConsistencyReport};
 use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
 };
 use crate::fact::{Fact, Scope, UnknownHandling};
-use crate::graph::{FactGraph, GraphError};
-use crate::ident::FactId;
+use crate::graph::{Derivation, FactGraph, GraphError};
+use crate::ident::{DerivationId, FactId};
 use crate::predicate::{col, CmpOp, Predicate, Term};
+use crate::propagation::PropagationPlan;
 
 /// Most alternative condition sets kept per fact. Dropping alternatives is sound (each kept one
 /// is a valid way to hold) and never drops an unconditional alternative.
@@ -276,6 +277,10 @@ pub enum ReasonCode {
     OtherSnapshot,
     /// The policy needs a snapshot and the context has none.
     SnapshotRequired,
+    /// Evidence needed to check for conflicts has no corresponding fact.
+    UnresolvedEvidence,
+    /// Same-scope consistency exceeded the expansion limit.
+    ConsistencyLimit,
     /// A check passed over an empty population.
     VacuousObservation,
     /// The policy requires enforcement or a passing check and there is neither.
@@ -313,6 +318,8 @@ impl ReasonCode {
             ReasonCode::StaleObservation => "stale_observation",
             ReasonCode::OtherSnapshot => "other_snapshot",
             ReasonCode::SnapshotRequired => "snapshot_required",
+            ReasonCode::ConsistencyLimit => "consistency_limit",
+            ReasonCode::UnresolvedEvidence => "unresolved_evidence",
             ReasonCode::VacuousObservation => "vacuous_observation",
             ReasonCode::NotVerified => "not_verified",
             ReasonCode::EnforcementIgnored => "enforcement_ignored",
@@ -382,10 +389,12 @@ pub struct AdmissionReport {
     pub snapshot: Option<SnapshotId>,
     /// The time of the context.
     pub now: Option<Timestamp>,
-    /// Contradictions and vacuities among the facts that would otherwise be admitted.
+    /// Contradictions and vacuities, including veto-only claims during plan replay.
     pub consistency: ConsistencyReport,
-    /// Evidence keys with neither a given claim nor a considered refutation.
+    /// Evidence keys with neither a given claim nor a considered veto.
     pub unused_evidence: Vec<FactId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    replayed: BTreeSet<DerivationId>,
     decisions: BTreeMap<FactId, Decision>,
 }
 
@@ -468,7 +477,8 @@ impl AdmissionReport {
                             rule: dv.rule.clone(),
                             premises: dv.premises.clone(),
                             admitted: d.status == Status::Admitted
-                                && establishes(graph, &s.fact, &dv.premises)
+                                && (self.replayed.contains(&dv.id)
+                                    || establishes(graph, &s.fact, &dv.premises))
                                 && dv.premises.iter().all(|p| {
                                     self.decisions
                                         .get(p)
@@ -1023,6 +1033,14 @@ struct Propagated {
     truncated: BTreeSet<FactId>,
 }
 
+impl Propagated {
+    fn supports(&self, edge: &Derivation) -> bool {
+        edge.premises
+            .iter()
+            .all(|p| self.alternatives.contains_key(p))
+    }
+}
+
 // An edge is provenance, including after deserialization. Reconstruct a small
 // proof from the normalized facts alone. No rule label can grant authority.
 fn conjuncts(fact: &Fact) -> Option<(&Scope, BTreeSet<Predicate>)> {
@@ -1124,13 +1142,10 @@ fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
     !premises.is_empty() && required.is_subset(&known)
 }
 
-// Checked edges can only copy atoms from same-scope givens. Removing the
-// sources before final propagation therefore covers every depth and every
-// combination of exported facts, even when conditions collapse to the same
-// empty set. Test all failures against the same pool to avoid order bias.
-fn joint_conflicts(
-    graph: &FactGraph,
-    given: &BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)>,
+// Include replayed guarantees at their destination alongside qualifying
+// givens. Several independent exports may jointly imply a failed check.
+fn joint_conflicts<'a>(
+    sources_in_scope: impl Iterator<Item = (&'a FactId, &'a Fact)>,
     failures: &BTreeMap<FactId, (&Scope, BTreeSet<Requirement>)>,
 ) -> BTreeMap<FactId, BTreeSet<FactId>> {
     let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
@@ -1138,8 +1153,8 @@ fn joint_conflicts(
         return conflicts;
     }
     let mut sources = BTreeMap::<&Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
-    for id in given.keys() {
-        if let Some((scope, terms)) = graph.fact(id).and_then(guarantees) {
+    for (id, fact) in sources_in_scope {
+        if let Some((scope, terms)) = guarantees(fact) {
             let index = sources.entry(scope).or_default();
             for term in terms {
                 index.entry(term).or_default().push(id);
@@ -1165,6 +1180,7 @@ fn joint_conflicts(
 }
 
 fn propagate(
+    checked: &BTreeSet<DerivationId>,
     graph: &FactGraph,
     order: &[FactId],
     given: &BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)>,
@@ -1196,8 +1212,7 @@ fn propagate(
         }
         let mut cut = false;
         for d in graph.derivations(id) {
-            if !establishes(graph, id, &d.premises)
-                || !d.premises.iter().all(|p| alternatives.contains_key(p))
+            if !checked.contains(&d.id) || !d.premises.iter().all(|p| alternatives.contains_key(p))
             {
                 continue;
             }
@@ -1233,12 +1248,12 @@ fn propagate(
     }
 }
 
-fn ancestors(graph: &FactGraph, id: &FactId) -> BTreeSet<FactId> {
+fn ancestors(checked: &BTreeSet<DerivationId>, graph: &FactGraph, id: &FactId) -> BTreeSet<FactId> {
     let mut seen = BTreeSet::new();
     let mut stack = vec![id.clone()];
     while let Some(cur) = stack.pop() {
         for d in graph.derivations(&cur) {
-            if !establishes(graph, &cur, &d.premises) {
+            if !checked.contains(&d.id) {
                 continue;
             }
             for p in &d.premises {
@@ -1260,9 +1275,28 @@ pub fn admit(
     policy: SelectionPolicy,
     ctx: &AdmissionContext,
 ) -> AdmissionReport {
-    let order = graph.topological_order();
+    admit_replayed(graph, evidence, policy, ctx, BTreeSet::new(), None)
+}
 
-    // 1. Only givens can seed support, but a failure blocks every path
+pub(crate) fn admit_replayed(
+    graph: &FactGraph,
+    evidence: &EvidenceTable,
+    policy: SelectionPolicy,
+    ctx: &AdmissionContext,
+    replayed: BTreeSet<DerivationId>,
+    plan: Option<&PropagationPlan>,
+) -> AdmissionReport {
+    let order = graph.topological_order();
+    let mut checked = replayed.clone();
+    for id in &order {
+        for d in graph.derivations(id) {
+            if establishes(graph, id, &d.premises) {
+                checked.insert(d.id.clone());
+            }
+        }
+    }
+
+    // 1. Only givens seed evidence. A failure blocks every path
     // to its conclusion, including paths to derived-only facts.
     let mut evaluated = BTreeMap::new();
     let mut blocked = BTreeSet::new();
@@ -1280,12 +1314,6 @@ pub fn admit(
             evaluated.insert(id.clone(), result);
         }
     }
-    let unused_evidence = evidence
-        .facts()
-        .filter(|id| !evaluated.contains_key(*id))
-        .cloned()
-        .collect();
-
     // A counterexample to F refutes any single claim that establishes F.
     // Exclude these first so they cannot implicate independent givens.
     let failures: BTreeMap<_, _> = blocked
@@ -1320,6 +1348,34 @@ pub fn admit(
             }
         }
     }
+    // Plan consistency and joint failures both need possible contributors,
+    // even if the graph omitted their given flag. Evaluate eligibility as a
+    // given, but keep these claims out of evaluated and thus out of given_ok.
+    let check_contributors = plan.is_some() || !failures.is_empty();
+    let mut unresolved = Vec::new();
+    let mut potential = BTreeMap::new();
+    let mut unused_evidence = Vec::new();
+    for id in evidence.facts().filter(|id| !graph.is_given(id)) {
+        let result = evaluate_fact(id, evidence.records(id), true, policy, ctx);
+        let contributor = check_contributors && result.qualified.is_some();
+        match graph.fact(id) {
+            Some(fact) if contributor && !blocked.contains(id) => {
+                potential.insert(id.clone(), fact.clone());
+            }
+            // A digest alone cannot identify the affected scope.
+            None if result.hard_failed || contributor => unresolved.push(id.clone()),
+            _ if !evaluated.contains_key(id) => unused_evidence.push(id.clone()),
+            _ => {}
+        }
+    }
+    let missing_snapshot = policy.kind == PolicyKind::Snapshot
+        && ctx
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.as_str().trim().is_empty());
+    if missing_snapshot || !unresolved.is_empty() {
+        blocked.extend(order.iter().cloned());
+    }
     let given_ok: BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)> = evaluated
         .iter()
         .filter_map(|(id, g)| {
@@ -1341,19 +1397,81 @@ pub fn admit(
 
     // 2. Everything that holds before looking for contradictions.
     let no_extra = BTreeMap::new();
-    let first = propagate(graph, &order, &given_ok, &blocked, &no_extra);
+    let first = propagate(&checked, graph, &order, &given_ok, &blocked, &no_extra);
 
-    // 3. Contradictions and vacuities among those facts.
-    let consistency = check_consistency(
+    // 3. Reconstruct possible vetoes even when no check has failed.
+    let mut removed = blocked;
+    let mut partners: BTreeMap<FactId, Vec<(String, Vec<FactId>)>> = BTreeMap::new();
+    let sources = order.iter().filter(|id| {
+        given_ok.contains_key(*id)
+            || (first.alternatives.contains_key(*id)
+                && graph
+                    .derivations(id)
+                    .iter()
+                    .any(|d| replayed.contains(&d.id) && first.supports(d)))
+    });
+    if let Some(plan) = plan {
+        let mut known = BTreeMap::<Scope, BTreeSet<_>>::new();
+        // Same-scope derivations can only rearrange existing conjuncts.
+        // Seed from evidence so removing a replay record cannot shrink this set.
+        for fact in given_ok
+            .keys()
+            .filter(|id| !removed.contains(*id))
+            .filter_map(|id| graph.fact(id))
+            .chain(potential.values())
+        {
+            if let Some((scope, terms)) = strong_conjuncts(fact) {
+                for term in terms {
+                    if let Predicate::Not { operand } = term {
+                        if let Predicate::IsNull {
+                            term: Term::Column { name },
+                        } = *operand
+                        {
+                            known.entry(scope.clone()).or_default().insert(name);
+                        }
+                    }
+                }
+            }
+        }
+        plan.conflict_exports(known, |fact| {
+            let id = fact.id();
+            if removed.contains(&id)
+                || guarantees(&fact).is_some_and(|(scope, known)| {
+                    failures
+                        .values()
+                        .any(|(target, required)| *target == scope && required.is_subset(&known))
+                })
+            {
+                return false;
+            }
+            potential.insert(id, fact);
+            true
+        });
+    }
+    // Same-scope derivations only rearrange strong conjuncts. Check the
+    // independent sources and trusted plan exports directly, so optional
+    // grouping nodes cannot change the constraints or spend branch budget.
+    // Withholding and vacuity flow to derived facts through propagate.
+    let constraints: BTreeMap<_, _> = if plan.is_some() {
+        sources
+            .clone()
+            .filter(|id| !removed.contains(*id))
+            .filter_map(|id| Some((id, graph.fact(id)?)))
+            .chain(&potential)
+            .collect()
+    } else {
         first
             .alternatives
             .keys()
-            .filter_map(|id| graph.fact(id).map(|f| (id, f))),
-        &nonempty,
-    );
-    let mut removed = blocked;
-    let mut partners: BTreeMap<FactId, Vec<(String, Vec<FactId>)>> = BTreeMap::new();
-    for (id, failed) in joint_conflicts(graph, &given_ok, &failures) {
+            .filter_map(|id| Some((id, graph.fact(id)?)))
+            .collect()
+    };
+    let (consistency, exhausted) = check_for_admission(constraints, &nonempty);
+    removed.extend(exhausted.iter().cloned());
+    let claims = sources
+        .filter_map(|id| Some((id, graph.fact(id)?)))
+        .chain(&potential);
+    for (id, failed) in joint_conflicts(claims, &failures) {
         removed.insert(id.clone());
         partners.entry(id).or_default().push((
             "this claim and other qualifying claims jointly imply a failed check".into(),
@@ -1379,18 +1497,34 @@ pub fn admit(
     }
 
     // 4. Final support without the contradicted facts, vacuity carried as an assumption.
-    let fin = propagate(graph, &order, &given_ok, &removed, &extra);
+    let fin = propagate(&checked, graph, &order, &given_ok, &removed, &extra);
 
     // 5. One decision per fact.
     let mut decisions = BTreeMap::new();
     for id in &order {
         let fact = graph.fact(id).expect("ordered ids are in the graph");
         let mut reasons = Vec::new();
+        if missing_snapshot {
+            reasons.push(reason(
+                ReasonCode::SnapshotRequired,
+                None,
+                vec![],
+                "snapshot policy requires a nonempty snapshot identifier",
+            ));
+        }
+        if !unresolved.is_empty() {
+            reasons.push(reason(
+                ReasonCode::UnresolvedEvidence,
+                None,
+                unresolved.clone(),
+                "missing facts prevent checking applicable evidence for conflicts",
+            ));
+        }
         if let Some(g) = evaluated.get(id) {
             reasons.extend(g.reasons.iter().cloned());
         }
         for d in graph.derivations(id) {
-            if !establishes(graph, id, &d.premises) {
+            if !checked.contains(&d.id) {
                 reasons.push(reason(ReasonCode::UncheckedDerivation, None, d.premises.clone(), "the premises do not establish this conclusion under the supported inference rules"));
             }
         }
@@ -1407,9 +1541,7 @@ pub fn admit(
         match status {
             Status::Admitted => {
                 for d in graph.derivations(id) {
-                    if establishes(graph, id, &d.premises)
-                        && d.premises.iter().all(|p| fin.alternatives.contains_key(p))
-                    {
+                    if checked.contains(&d.id) && fin.supports(d) {
                         reasons.push(Reason {
                             code: ReasonCode::Derived,
                             evidence: None,
@@ -1423,7 +1555,14 @@ pub fn admit(
                 }
             }
             Status::Withheld => {
-                if let Some(list) = partners.get(id) {
+                if exhausted.contains(id) {
+                    reasons.push(reason(
+                        ReasonCode::ConsistencyLimit,
+                        None,
+                        vec![],
+                        "same-scope consistency exceeded the alternative limit",
+                    ));
+                } else if let Some(list) = partners.get(id) {
                     for (detail, others) in list {
                         reasons.push(reason(
                             ReasonCode::Conflicting,
@@ -1433,7 +1572,7 @@ pub fn admit(
                         ));
                     }
                 } else {
-                    let culprits: Vec<FactId> = ancestors(graph, id)
+                    let culprits: Vec<FactId> = ancestors(&checked, graph, id)
                         .intersection(&removed)
                         .cloned()
                         .collect();
@@ -1441,7 +1580,7 @@ pub fn admit(
                         ReasonCode::Withheld,
                         None,
                         culprits,
-                        "every support for this fact rests on facts that contradict each other",
+                        "every support for this fact depends on withheld premises",
                     ));
                 }
             }
@@ -1450,7 +1589,7 @@ pub fn admit(
                     let missing: BTreeSet<FactId> = graph
                         .derivations(id)
                         .iter()
-                        .filter(|d| establishes(graph, id, &d.premises))
+                        .filter(|d| checked.contains(&d.id))
                         .flat_map(|d| d.premises.iter())
                         .filter(|p| !fin.alternatives.contains_key(*p))
                         .cloned()
@@ -1494,6 +1633,7 @@ pub fn admit(
         now: ctx.now,
         consistency,
         unused_evidence,
+        replayed,
         decisions,
     }
 }
