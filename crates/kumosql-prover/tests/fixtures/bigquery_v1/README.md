@@ -69,7 +69,7 @@ Runtime errors are out of scope: no case depends on a query failing on some data
 
 ## Held-out partition
 
-About a quarter of the cases are `held_out`. They are kept apart from the development cases so rule work is not tuned to them;
+About a third of the cases are `held_out`. They are kept apart from the development cases so rule work is not tuned to them;
 they cover the same families but are not copies of the development pairs. Rule work, debugging and threshold choices use
 `development` only. Read `held_out` results as an evaluation: report them separately, and do not edit a
 held-out case after seeing an engine's answer for it unless the expected answer is wrong on the merits.
