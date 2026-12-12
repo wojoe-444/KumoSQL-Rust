@@ -459,13 +459,26 @@ pub fn find_upstream_filter_proposals(
     pipeline: &Pipeline,
     observed_reads: &[ObservedRead],
 ) -> FilterPushdownResult {
+    // In-memory lineage renders a full-refresh query before building the graph.
+    // That query alone cannot establish the set of readers in other branches.
+    // Check the source too, without replacing a caller's already prepared SQL.
+    let resolver = resolver(pipeline.models.keys().chain(pipeline.sources.keys()));
+    for (key, model) in &pipeline.models {
+        if model.raw_text != model.sql
+            && kumosql_sql::looks_like_sqlx(&model.raw_text)
+            && Input::new(&model.raw_text)
+                .and_then(|input| input.static_sql(&resolver, Some(&model.target)))
+                .is_none()
+        {
+            return unresolved_sqlx(key);
+        }
+    }
     let mut prepared;
     let pipeline = if pipeline
         .models
         .values()
         .any(|m| kumosql_sql::looks_like_sqlx(&m.sql))
     {
-        let resolver = resolver(pipeline.models.keys().chain(pipeline.sources.keys()));
         prepared = pipeline.clone();
         prepared.invalidate();
         for (key, model) in &mut prepared.models {
