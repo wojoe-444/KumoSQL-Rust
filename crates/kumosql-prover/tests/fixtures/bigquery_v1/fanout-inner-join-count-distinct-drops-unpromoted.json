@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "fanout-inner-join-count-distinct-drops-unpromoted",
+  "family": "fanout",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT COUNT(DISTINCT o.order_id) AS n_orders FROM shop.orders AS o INNER JOIN shop.promotions AS p ON o.order_id = p.order_id",
+  "right_sql": "SELECT COUNT(DISTINCT order_id) AS n_orders FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64"},
+    "shop.promotions": {"order_id":"INT64","promo_code":"STRING"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1},{"order_id":2}],
+      "shop.promotions": [{"order_id":1,"promo_code":"A"}]
+    },
+    "left_bag": [[1]],
+    "right_bag": [[2]]
+  },
+  "tags": ["orders_fanout"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "INNER JOIN loses unmatched rows even under COUNT(DISTINCT)"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Order 2 has no promotion. COUNT(DISTINCT) hides the multiplication but not the dropped row."
+}

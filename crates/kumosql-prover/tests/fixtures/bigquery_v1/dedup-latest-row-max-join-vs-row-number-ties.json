@@ -1,0 +1,34 @@
+{
+  "format_version": 1,
+  "id": "dedup-latest-row-max-join-vs-row-number-ties",
+  "family": "dedup",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC, order_id DESC) = 1",
+  "right_sql": "SELECT o.order_id FROM shop.orders AS o JOIN (SELECT customer_id, MAX(created_at) AS latest FROM shop.orders GROUP BY customer_id) AS m ON o.customer_id = m.customer_id AND o.created_at = m.latest",
+  "schema": {"shop.orders":{"order_id":"INT64","customer_id":"INT64","created_at":"TIMESTAMP"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"order_id":1,"customer_id":10,"created_at":"2024-03-01T10:00:00Z"},
+        {"order_id":2,"customer_id":10,"created_at":"2024-03-01T10:00:00Z"}
+      ]
+    },
+    "left_bag": [[2]],
+    "right_bag": [[1],[2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "latest row per key with ties"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The window query picks exactly one row per customer (the tie is broken by order_id). The MAX join returns every row that ties for the latest timestamp."
+}

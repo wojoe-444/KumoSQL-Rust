@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "grouping-having-vs-where-aggregate",
+  "family": "grouping",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT customer_id, SUM(amount) AS total FROM shop.orders GROUP BY customer_id HAVING SUM(amount) > 100",
+  "right_sql": "SELECT customer_id, SUM(amount) AS total FROM shop.orders WHERE amount > 100 GROUP BY customer_id",
+  "schema": {"shop.orders":{"customer_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {"shop.orders":[{"customer_id":10,"amount":60},{"customer_id":10,"amount":60}]},
+    "left_bag": [[10,120]],
+    "right_bag": []
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "HAVING on an aggregate versus WHERE on rows"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The customer total is 120 but no single order exceeds 100."
+}

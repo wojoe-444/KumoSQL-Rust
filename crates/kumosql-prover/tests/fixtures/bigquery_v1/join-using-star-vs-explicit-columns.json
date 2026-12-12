@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "id": "join-using-star-vs-explicit-columns",
+  "family": "join",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT * FROM shop.orders AS o JOIN shop.customers AS c USING (customer_id)",
+  "right_sql": "SELECT o.customer_id, o.order_id, c.region FROM shop.orders AS o JOIN shop.customers AS c ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","customer_id":"INT64"},
+    "shop.customers": {"customer_id":"INT64","region":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "one matching pair",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"customer_id":10},
+          {"order_id":2,"customer_id":null}
+        ],
+        "shop.customers": [
+          {"customer_id":10,"region":"EU"},
+          {"customer_id":null,"region":"XX"}
+        ]
+      },
+      "bag": [[10,1,"EU"]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "JOIN ... USING star expansion"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "SELECT * needs the column lists (schema mode). Under USING the joined column appears once and first, followed by the remaining columns of each side in table order."
+}

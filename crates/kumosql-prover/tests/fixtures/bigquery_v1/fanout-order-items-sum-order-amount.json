@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "fanout-order-items-sum-order-amount",
+  "family": "fanout",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o JOIN shop.order_items AS i ON o.order_id = i.order_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","amount":"INT64"},
+    "shop.order_items": {"order_id":"INT64","sku":"STRING","qty":"INT64"}
+  },
+  "witness": {
+    "tables": {
+      "shop.orders": [{"order_id":1,"amount":100}],
+      "shop.order_items": [
+        {"order_id":1,"sku":"a","qty":1},
+        {"order_id":1,"sku":"b","qty":2}
+      ]
+    },
+    "left_bag": [[200]],
+    "right_bag": [[100]]
+  },
+  "tags": ["orders_fanout"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "order-level measure summed over line items"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The order amount is repeated for each of its two lines."
+}

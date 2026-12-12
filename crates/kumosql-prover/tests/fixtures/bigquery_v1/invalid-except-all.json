@@ -1,0 +1,27 @@
+{
+  "format_version": 1,
+  "id": "invalid-except-all",
+  "family": "set_op",
+  "split": "development",
+  "expected": "invalid",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"invalid","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT customer_id FROM shop.customers EXCEPT ALL SELECT customer_id FROM shop.orders",
+  "right_sql": "SELECT customer_id FROM shop.customers EXCEPT DISTINCT SELECT customer_id FROM shop.orders",
+  "schema": {"shop.orders":{"customer_id":"INT64"},"shop.customers":{"customer_id":"INT64"}},
+  "invalid_side": "left",
+  "invalid_kind": "syntax",
+  "reference_check": {"status":"unsupported","reason_contains":"EXCEPT ALL"},
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "operator BigQuery lacks"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "hand only (reference engine declines; see reference_check)",
+    "independent_reviewer": null
+  },
+  "notes": "GoogleSQL supports only EXCEPT DISTINCT (and INTERSECT DISTINCT, UNION ALL, UNION DISTINCT). Dialects that have EXCEPT ALL give a different answer, so this must not be treated as a rewrite."
+}

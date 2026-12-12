@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "id": "calendar-timestamp-trunc-day-vs-half-open",
+  "family": "calendar",
+  "split": "development",
+  "expected": "equivalent",
+  "weakest_mode": "schema",
+  "mode_verdicts": {"sql":"unknown","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE TIMESTAMP_TRUNC(created_at, DAY) = TIMESTAMP '2024-03-10'",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE created_at >= TIMESTAMP '2024-03-10' AND created_at < TIMESTAMP '2024-03-11'",
+  "schema": {"shop.orders":{"order_id":"INT64","created_at":"TIMESTAMP"}},
+  "agreement_checks": [
+    {
+      "name": "last second before, first and last second of the day, first second after",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"created_at":"2024-03-09T23:59:59Z"},
+          {"order_id":2,"created_at":"2024-03-10T00:00:00Z"},
+          {"order_id":3,"created_at":"2024-03-10T23:59:59Z"},
+          {"order_id":4,"created_at":"2024-03-11T00:00:00Z"}
+        ]
+      },
+      "bag": [[2],[3]]
+    }
+  ],
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "day truncation versus a half-open timestamp range"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Both read the day in UTC, the default zone for TIMESTAMP_TRUNC and for timestamp literals."
+}

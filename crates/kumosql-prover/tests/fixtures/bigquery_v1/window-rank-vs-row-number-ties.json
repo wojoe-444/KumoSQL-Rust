@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "window-rank-vs-row-number-ties",
+  "family": "window",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT customer_id FROM shop.orders QUALIFY RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC) = 1",
+  "right_sql": "SELECT customer_id FROM shop.orders QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY amount DESC) = 1",
+  "schema": {"shop.orders":{"customer_id":"INT64","amount":"INT64"}},
+  "witness": {
+    "tables": {"shop.orders":[{"customer_id":10,"amount":50},{"customer_id":10,"amount":50}]},
+    "left_bag": [[10],[10]],
+    "right_bag": [[10]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "RANK versus ROW_NUMBER with ties"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "Both orders of customer 10 tie for the top amount: RANK gives both rank 1, ROW_NUMBER gives rank 1 to exactly one of them. Only customer_id is selected, so the result does not depend on which row ROW_NUMBER picks."
+}

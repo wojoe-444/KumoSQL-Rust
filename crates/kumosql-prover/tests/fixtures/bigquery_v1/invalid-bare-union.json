@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "invalid-bare-union",
+  "family": "set_op",
+  "split": "held_out",
+  "expected": "invalid",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"invalid","schema":"invalid","project":"invalid","contracts":"invalid"},
+  "left_sql": "SELECT customer_id FROM shop.customers UNION SELECT customer_id FROM shop.orders",
+  "right_sql": "SELECT customer_id FROM shop.customers UNION DISTINCT SELECT customer_id FROM shop.orders",
+  "schema": {"shop.orders":{"customer_id":"INT64"},"shop.customers":{"customer_id":"INT64"}},
+  "invalid_side": "left",
+  "invalid_kind": "syntax",
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "set operator without a quantifier"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "GoogleSQL requires ALL or DISTINCT after UNION; a bare UNION is a syntax error even though other dialects accept it as UNION DISTINCT."
+}

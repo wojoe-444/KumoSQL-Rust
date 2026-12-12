@@ -1,0 +1,34 @@
+{
+  "format_version": 1,
+  "id": "grouping-count-distinct-sum-over-days",
+  "family": "grouping",
+  "split": "held_out",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT COUNT(DISTINCT customer_id) AS n FROM shop.orders",
+  "right_sql": "SELECT SUM(n) AS n FROM (SELECT order_date, COUNT(DISTINCT customer_id) AS n FROM shop.orders GROUP BY order_date)",
+  "schema": {"shop.orders":{"customer_id":"INT64","order_date":"DATE"}},
+  "witness": {
+    "tables": {
+      "shop.orders": [
+        {"customer_id":10,"order_date":"2024-03-01"},
+        {"customer_id":10,"order_date":"2024-03-02"}
+      ]
+    },
+    "left_bag": [[1]],
+    "right_bag": [[2]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "COUNT(DISTINCT) is not additive"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "One customer ordering on two days is counted once overall and once per day."
+}

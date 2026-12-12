@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "id": "array-length-vs-count-unnest-null-array",
+  "family": "array",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"different","schema":"different","project":"different","contracts":"different"},
+  "left_sql": "SELECT order_id, ARRAY_LENGTH(tags) AS n FROM shop.orders",
+  "right_sql": "SELECT o.order_id, COUNT(t) AS n FROM shop.orders AS o LEFT JOIN UNNEST(o.tags) AS t GROUP BY o.order_id",
+  "schema": {"shop.orders":{"order_id":"INT64","tags":"ARRAY<STRING>"}},
+  "witness": {
+    "tables": {"shop.orders":[{"order_id":1,"tags":["a"]},{"order_id":2,"tags":null}]},
+    "left_bag": [[1,1],[2,null]],
+    "right_bag": [[1,1],[2,0]]
+  },
+  "tags": [],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "ARRAY_LENGTH of a NULL array"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "ARRAY_LENGTH(NULL) is NULL whereas COUNT over the unnested NULL array is 0."
+}

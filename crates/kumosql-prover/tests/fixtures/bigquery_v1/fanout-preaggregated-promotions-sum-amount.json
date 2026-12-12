@@ -1,0 +1,46 @@
+{
+  "format_version": 1,
+  "id": "fanout-preaggregated-promotions-sum-amount",
+  "family": "fanout",
+  "split": "held_out",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql":"equivalent","schema":"equivalent","project":"equivalent","contracts":"equivalent"},
+  "left_sql": "SELECT SUM(o.amount) AS revenue FROM shop.orders AS o LEFT JOIN (SELECT order_id, COUNT(*) AS n_promos FROM shop.promotions GROUP BY order_id) AS p ON o.order_id = p.order_id",
+  "right_sql": "SELECT SUM(amount) AS revenue FROM shop.orders",
+  "schema": {
+    "shop.orders": {"order_id":"INT64","amount":"INT64"},
+    "shop.promotions": {"order_id":"INT64","promo_code":"STRING"}
+  },
+  "agreement_checks": [
+    {
+      "name": "several promotions per order and NULL order ids",
+      "tables": {
+        "shop.orders": [
+          {"order_id":1,"amount":100},
+          {"order_id":2,"amount":50},
+          {"order_id":null,"amount":7}
+        ],
+        "shop.promotions": [
+          {"order_id":1,"promo_code":"A"},
+          {"order_id":1,"promo_code":"B"},
+          {"order_id":null,"promo_code":"C"}
+        ]
+      },
+      "bag": [[157]]
+    },
+    {"name":"empty promotions","tables":{"shop.orders":[{"order_id":1,"amount":100}]},"bag":[[100]]}
+  ],
+  "tags": ["orders_fanout"],
+  "provenance": {
+    "source": "original",
+    "note": "Authored for KumoSQL-Rust on the synthetic shop schema. No imported or private SQL.",
+    "technique": "pre-aggregating the many side removes the fanout"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover)",
+    "independent_reviewer": null
+  },
+  "notes": "The derived table has at most one row per order_id, so the LEFT JOIN preserves each order exactly once. Contrast fanout-promotions-sum-amount, which joins the raw promotions."
+}
