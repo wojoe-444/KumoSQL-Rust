@@ -165,7 +165,8 @@ pub struct Model {
     pub target: Target,
     pub kind: ModelKind,
     /// The query (refs resolved, other interpolations masked). For an incremental table this is the
-    /// full-refresh query; [`Model::incremental_sql`] holds the incremental one.
+    /// full-refresh query. See [`Model::incremental_query`] for SQLX and
+    /// [`Model::incremental_sql`] for compiled graphs.
     pub sql: String,
     /// The file text as read (the whole `.sqlx`, or the compiled query).
     pub raw_text: String,
@@ -179,11 +180,19 @@ pub struct Model {
     pub has_output: bool,
     /// Dependencies the config or compilation declares (`dependencies`, `dependencyTargets`, refs).
     pub dependencies: Vec<Target>,
-    /// `pre_operations` statements, refs resolved.
+    /// Full-refresh `pre_operations` statements, refs resolved.
     pub pre_operations: Vec<String>,
-    /// `post_operations` statements, refs resolved.
+    /// Full-refresh `post_operations` statements, refs resolved.
     pub post_operations: Vec<String>,
-    /// The query an incremental table runs after its first run (and its pre/post operations).
+    /// SQLX pre-operations on incremental runs, when different from the full refresh.
+    /// An empty list means the incremental run skips all pre-operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incremental_pre_operations: Option<Vec<String>>,
+    /// SQLX post-operations on incremental runs, when different from the full refresh.
+    /// An empty list means the incremental run skips all post-operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incremental_post_operations: Option<Vec<String>>,
+    /// The compiled graph's incremental query and its pre/post operations.
     pub incremental_sql: Vec<String>,
     /// The SQL of `${when(incremental(), ...)}` branches, as resolved.
     pub incremental_conditions: Vec<String>,
@@ -489,6 +498,8 @@ impl Model {
             dependencies: Vec::new(),
             pre_operations: Vec::new(),
             post_operations: Vec::new(),
+            incremental_pre_operations: None,
+            incremental_post_operations: None,
             incremental_sql: Vec::new(),
             incremental_conditions: Vec::new(),
             incremental_query: None,
@@ -532,6 +543,18 @@ impl Model {
             .iter()
             .chain(self.post_operations.iter())
             .chain(self.incremental_sql.iter())
+            .chain(
+                self.incremental_pre_operations
+                    .iter()
+                    .flatten()
+                    .filter(|sql| !self.pre_operations.contains(sql)),
+            )
+            .chain(
+                self.incremental_post_operations
+                    .iter()
+                    .flatten()
+                    .filter(|sql| !self.post_operations.contains(sql)),
+            )
     }
 
     /// `(sentinel, original)` for every masked expression.
