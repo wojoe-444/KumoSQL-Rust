@@ -147,10 +147,38 @@ fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
 }
 
 #[pyfunction]
-fn prove(py: Python<'_>, left: String, right: String, same_tie_breaking: bool) -> (i32, String) {
+#[pyo3(signature = (project_dir, schema=None))]
+fn facts(py: Python<'_>, project_dir: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
     run(
         py,
-        Request::Prove {
+        Request::Facts {
+            project_dir,
+            schema,
+        },
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (contracts, schema=None))]
+fn checks(py: Python<'_>, contracts: PathBuf, schema: Option<PathBuf>) -> (i32, String) {
+    run(py, Request::Checks { contracts, schema })
+}
+
+#[pyfunction]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None))]
+fn prove(
+    py: Python<'_>,
+    left: String,
+    right: String,
+    same_tie_breaking: bool,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ProveWithContracts {
+            contracts,
+            schema,
             left,
             right,
             same_tie_breaking,
@@ -230,6 +258,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(containment, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
+    m.add_function(wrap_pyfunction!(facts, m)?)?;
+    m.add_function(wrap_pyfunction!(checks, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;

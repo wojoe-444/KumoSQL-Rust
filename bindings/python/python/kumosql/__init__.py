@@ -24,7 +24,9 @@ __all__ = [
     "KumoSQLError",
     "__version__",
     "check",
+    "checks",
     "containment",
+    "facts",
     "format_sql",
     "json_schema",
     "lineage",
@@ -177,9 +179,30 @@ def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
     return _document(_native.rewrite(sql, list(rules)))
 
 
-def prove(left: str, right: str, *, same_tie_breaking: bool = False) -> dict[str, Any]:
-    """Prove query equivalence. Opt in only if ties break identically on both sides."""
-    return _document(_native.prove(left, right, same_tie_breaking))
+def facts(project_dir: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+    """Extract local Dataform assertion facts, refusals and a reusable contract manifest."""
+    return _document(_native.facts(project_dir, schema))
+
+
+def checks(contracts: StrPath, schema: StrPath | None = None) -> dict[str, Any]:
+    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    return _document(_native.checks(contracts, schema))
+
+
+def prove(
+    left: str,
+    right: str,
+    *,
+    same_tie_breaking: bool = False,
+    contracts: StrPath | None = None,
+    schema: StrPath | None = None,
+) -> dict[str, Any]:
+    """Prove query equivalence under optional assumptions from a manifest or facts report.
+
+    Opt in to same_tie_breaking only if ties break identically on both sides.
+    Read status together with assumptions, contract_assumptions and excluded_contracts.
+    """
+    return _document(_native.prove(left, right, same_tie_breaking, contracts, schema))
 
 
 def check(sql: str) -> dict[str, Any]:
