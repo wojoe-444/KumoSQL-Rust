@@ -175,6 +175,25 @@ fn joint_failure_on_destination_withholds_both_exports() {
         Evidence::asserted("check").observed(Observation::failed(both, Timestamp(1))),
     )
     .unwrap();
+    let mut partial = trace.clone();
+    let b = nn("u", "b").id();
+    partial.steps[0].derived.retain(|r| r.fact != b);
+    let a = nn("u", "a").id();
+    assert!(!strict(&partial, &plan, &g, &e).authorizes(&a));
+    let mut missing = FactGraph::new();
+    for id in g.assumptions() {
+        missing.assume(g.fact(id).unwrap().clone()).unwrap();
+    }
+    missing
+        .derive(nn("u", "a"), "project/not_null", [nn("t", "x").id()])
+        .unwrap();
+    assert!(!strict(&partial, &plan, &missing, &e).authorizes(&a));
+    assert!(!strict(&trace, &plan, &missing, &e).authorizes(&a));
+    let mut no_failure = e.clone();
+    no_failure.disable_label("check");
+    let unaffected = strict(&partial, &plan, &g, &no_failure);
+    assert!(unaffected.authorizes(&a));
+    assert!(!unaffected.authorizes(&b));
     let report = strict(&trace, &plan, &g, &e);
     for c in ["a", "b"] {
         assert_eq!(
@@ -306,4 +325,122 @@ fn composite_keys_require_a_bijection_and_the_same_null_semantics() {
     for goal in invalid {
         assert!(!report.authorizes(&goal.id()));
     }
+}
+
+#[test]
+fn orphan_failure_cannot_be_hidden_by_omitting_its_node() {
+    let plan = PropagationPlan::new().with_step(ProjectStep::new("t", "u").column("k", "x"));
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    enforce(&mut g, &mut e, nn("t", "x"));
+    let trace = Propagator::new().run(&plan, &mut g);
+    let k = nn("u", "k").id();
+    assert!(strict(&trace, &plan, &g, &e).authorizes(&k));
+    let omitted = g.clone();
+    let id = g
+        .assume(
+            Fact::row_predicate("u", Predicate::is_not_null(col("k")))
+                .build()
+                .unwrap(),
+        )
+        .unwrap();
+    e.attach(
+        id.clone(),
+        Evidence::asserted("check").observed(Observation::failed(id, Timestamp(1))),
+    )
+    .unwrap();
+    assert!(!strict(&trace, &plan, &g, &e).authorizes(&k));
+    let unresolved = strict(&trace, &plan, &omitted, &e);
+    assert!(!unresolved.authorizes(&k));
+    assert!(unresolved
+        .decision(&k)
+        .unwrap()
+        .reasons
+        .iter()
+        .any(|r| r.code == ReasonCode::UnresolvedEvidence));
+    e.disable_label("check");
+    assert!(strict(&trace, &plan, &omitted, &e).authorizes(&k));
+}
+
+#[test]
+fn premise_free_filter_requires_a_snapshot_under_snapshot_policy() {
+    let plan = PropagationPlan::new().with_step(FilterStep::where_clause(
+        "t",
+        "u",
+        Predicate::gt(col("x"), lit(0)),
+    ));
+    let mut g = FactGraph::new();
+    let trace = Propagator::new().run(&plan, &mut g);
+    let run = |ctx| {
+        trace.admit_with_plan(
+            &plan,
+            &g,
+            &EvidenceTable::new(),
+            SelectionPolicy::snapshot(),
+            &ctx,
+        )
+    };
+    assert!(run(AdmissionContext::new()).admitted().is_empty());
+    assert!(run(AdmissionContext::new().on_snapshot(" "))
+        .admitted()
+        .is_empty());
+    assert!(run(AdmissionContext::new().on_snapshot("s")).authorizes(&nn("u", "x").id()));
+}
+
+#[test]
+fn omitted_filter_guarantee_still_counts_after_projection() {
+    let plan = PropagationPlan::new()
+        .with_step(FilterStep::where_clause(
+            "t",
+            "f",
+            Predicate::gt(col("y"), lit(0)),
+        ))
+        .with_step(
+            ProjectStep::new("f", "u")
+                .column("a", "x")
+                .column("b", "y")
+                .column("c", "z"),
+        );
+    let mut g = FactGraph::new();
+    let mut e = EvidenceTable::new();
+    let mut partial = Propagator::new().run(&plan, &mut FactGraph::new());
+    for step in &mut partial.steps {
+        step.derived.clear();
+    }
+    for (src, dest) in [("x", "a"), ("z", "c")] {
+        let mut premise = enforce(&mut g, &mut e, nn("t", src));
+        for (step, goal, rule) in [
+            (0, nn("f", src), "filter/not_null"),
+            (1, nn("u", dest), "project/not_null"),
+        ] {
+            let fact = g.derive(goal, rule, [premise.clone()]).unwrap();
+            partial.steps[step].derived.push(DerivationRecord {
+                fact: fact.clone(),
+                rule: rule.into(),
+                premises: vec![premise],
+            });
+            premise = fact;
+        }
+    }
+    let a = nn("u", "a").id();
+    assert!(strict(&partial, &plan, &g, &e).authorizes(&a));
+    let both = g
+        .assume(
+            Fact::row_predicate(
+                "u",
+                Predicate::is_not_null(col("a")).and(Predicate::is_not_null(col("b"))),
+            )
+            .build()
+            .unwrap(),
+        )
+        .unwrap();
+    e.attach(
+        both.clone(),
+        Evidence::asserted("check").observed(Observation::failed(both, Timestamp(1))),
+    )
+    .unwrap();
+    let report = strict(&partial, &plan, &g, &e);
+    assert!(!report.authorizes(&a));
+    assert!(report.authorizes(&nn("u", "c").id()));
+    assert!(report.decision(&nn("u", "b").id()).is_none());
 }

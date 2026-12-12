@@ -15,9 +15,53 @@ use crate::{
 impl PropagationPlan {
     pub(super) fn fingerprint(&self) -> Option<String> {
         let mut digest = Sha256::new();
-        digest.update(b"kumosql-facts/filter-project/v1\0");
+        digest.update(b"kumosql-facts/filter-project/v2\0");
         digest.update(serde_json::to_vec(self).ok()?);
         Some(hex::encode(digest.finalize()))
+    }
+
+    // Reconstruct the row guarantees relevant to joint failures independently
+    // of both serialized artifacts. These claims can only veto support.
+    pub(crate) fn conflict_exports(
+        &self,
+        mut known: BTreeMap<Scope, BTreeSet<Column>>,
+        mut accept: impl FnMut(Fact) -> bool,
+    ) {
+        let (order, skipped) = self.schedule();
+        if !skipped.is_empty() {
+            return;
+        }
+        for i in order {
+            let Some(t) = Transform::check(&self.steps[i]) else {
+                continue;
+            };
+            let mut columns = BTreeSet::new();
+            if let Some(p) = t.predicate {
+                if !p.is_always() {
+                    if let Ok(f) = Fact::row_predicate(t.output.relation.clone(), p.clone()).build()
+                    {
+                        accept(f);
+                    }
+                }
+                columns.extend(p.columns().into_iter().filter(|c| rejects_null(p, c)));
+                if let Some(input) = known.get(&t.input) {
+                    columns.extend(input.iter().cloned());
+                }
+            } else if let Some(input) = known.get(&t.input) {
+                for (dest, src) in t.sources {
+                    if input.contains(src) {
+                        columns.insert(dest.clone());
+                    }
+                }
+            }
+            for c in columns {
+                if let Ok(f) = Fact::not_null(t.output.relation.clone(), c.clone()).build() {
+                    if accept(f) {
+                        known.entry(t.output.clone()).or_default().insert(c);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -37,7 +81,14 @@ impl PropagationReport {
         policy: SelectionPolicy,
         ctx: &AdmissionContext,
     ) -> AdmissionReport {
-        admit_replayed(graph, evidence, policy, ctx, self.replay(plan, graph))
+        admit_replayed(
+            graph,
+            evidence,
+            policy,
+            ctx,
+            self.replay(plan, graph),
+            Some(plan),
+        )
     }
 
     fn replay(&self, plan: &PropagationPlan, graph: &FactGraph) -> BTreeSet<DerivationId> {

@@ -59,6 +59,7 @@ use crate::fact::{Fact, Scope, UnknownHandling};
 use crate::graph::{Derivation, FactGraph, GraphError};
 use crate::ident::{DerivationId, FactId};
 use crate::predicate::{col, CmpOp, Predicate, Term};
+use crate::propagation::PropagationPlan;
 
 /// Most alternative condition sets kept per fact. Dropping alternatives is sound (each kept one
 /// is a valid way to hold) and never drops an unconditional alternative.
@@ -276,6 +277,8 @@ pub enum ReasonCode {
     OtherSnapshot,
     /// The policy needs a snapshot and the context has none.
     SnapshotRequired,
+    /// Evidence needed to check for conflicts has no corresponding fact.
+    UnresolvedEvidence,
     /// A check passed over an empty population.
     VacuousObservation,
     /// The policy requires enforcement or a passing check and there is neither.
@@ -313,6 +316,7 @@ impl ReasonCode {
             ReasonCode::StaleObservation => "stale_observation",
             ReasonCode::OtherSnapshot => "other_snapshot",
             ReasonCode::SnapshotRequired => "snapshot_required",
+            ReasonCode::UnresolvedEvidence => "unresolved_evidence",
             ReasonCode::VacuousObservation => "vacuous_observation",
             ReasonCode::NotVerified => "not_verified",
             ReasonCode::EnforcementIgnored => "enforcement_ignored",
@@ -1138,8 +1142,7 @@ fn establishes(graph: &FactGraph, goal: &FactId, premises: &[FactId]) -> bool {
 // Include replayed guarantees at their destination alongside qualifying
 // givens. Several independent exports may jointly imply a failed check.
 fn joint_conflicts<'a>(
-    graph: &FactGraph,
-    sources_in_scope: impl Iterator<Item = &'a FactId>,
+    sources_in_scope: impl Iterator<Item = (&'a FactId, &'a Fact)>,
     failures: &BTreeMap<FactId, (&Scope, BTreeSet<Requirement>)>,
 ) -> BTreeMap<FactId, BTreeSet<FactId>> {
     let mut conflicts = BTreeMap::<FactId, BTreeSet<FactId>>::new();
@@ -1147,8 +1150,8 @@ fn joint_conflicts<'a>(
         return conflicts;
     }
     let mut sources = BTreeMap::<&Scope, BTreeMap<Requirement, Vec<&FactId>>>::new();
-    for id in sources_in_scope {
-        if let Some((scope, terms)) = graph.fact(id).and_then(guarantees) {
+    for (id, fact) in sources_in_scope {
+        if let Some((scope, terms)) = guarantees(fact) {
             let index = sources.entry(scope).or_default();
             for term in terms {
                 index.entry(term).or_default().push(id);
@@ -1269,7 +1272,7 @@ pub fn admit(
     policy: SelectionPolicy,
     ctx: &AdmissionContext,
 ) -> AdmissionReport {
-    admit_replayed(graph, evidence, policy, ctx, BTreeSet::new())
+    admit_replayed(graph, evidence, policy, ctx, BTreeSet::new(), None)
 }
 
 pub(crate) fn admit_replayed(
@@ -1278,6 +1281,7 @@ pub(crate) fn admit_replayed(
     policy: SelectionPolicy,
     ctx: &AdmissionContext,
     replayed: BTreeSet<DerivationId>,
+    plan: Option<&PropagationPlan>,
 ) -> AdmissionReport {
     let order = graph.topological_order();
     let mut checked = replayed.clone();
@@ -1347,6 +1351,29 @@ pub(crate) fn admit_replayed(
             }
         }
     }
+    // A digest alone cannot tell us which scopes a missing fact refutes.
+    // With a failure present, a missing qualifying input could also hide a
+    // contributor to a joint conflict. Never use these records to grant support.
+    let mut unresolved = Vec::new();
+    let mut potential = BTreeMap::new();
+    for id in evidence.facts().filter(|id| !graph.is_given(id)) {
+        let result = evaluate_fact(id, evidence.records(id), true, policy, ctx);
+        if let Some(fact) = graph.fact(id) {
+            if !failures.is_empty() && result.qualified.is_some() && !blocked.contains(id) {
+                potential.insert(id.clone(), fact.clone());
+            }
+        } else if result.hard_failed || (!failures.is_empty() && result.qualified.is_some()) {
+            unresolved.push(id.clone());
+        }
+    }
+    let missing_snapshot = policy.kind == PolicyKind::Snapshot
+        && ctx
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.as_str().trim().is_empty());
+    if missing_snapshot || !unresolved.is_empty() {
+        blocked.extend(order.iter().cloned());
+    }
     let given_ok: BTreeMap<FactId, (Basis, BTreeSet<AssumptionKind>)> = evaluated
         .iter()
         .filter_map(|(id, g)| {
@@ -1388,7 +1415,46 @@ pub(crate) fn admit_replayed(
                     .iter()
                     .any(|d| replayed.contains(&d.id) && first.supports(d)))
     });
-    for (id, failed) in joint_conflicts(graph, sources, &failures) {
+    if let Some(plan) = plan.filter(|_| !failures.is_empty()) {
+        let mut known = BTreeMap::<Scope, BTreeSet<_>>::new();
+        for fact in first
+            .alternatives
+            .keys()
+            .filter_map(|id| graph.fact(id))
+            .chain(potential.values())
+        {
+            if let Some((scope, terms)) = strong_conjuncts(fact) {
+                for term in terms {
+                    if let Predicate::Not { operand } = term {
+                        if let Predicate::IsNull {
+                            term: Term::Column { name },
+                        } = *operand
+                        {
+                            known.entry(scope.clone()).or_default().insert(name);
+                        }
+                    }
+                }
+            }
+        }
+        plan.conflict_exports(known, |fact| {
+            let id = fact.id();
+            if removed.contains(&id)
+                || guarantees(&fact).is_some_and(|(scope, known)| {
+                    failures
+                        .values()
+                        .any(|(target, required)| *target == scope && required.is_subset(&known))
+                })
+            {
+                return false;
+            }
+            potential.insert(id, fact);
+            true
+        });
+    }
+    let claims = sources
+        .filter_map(|id| Some((id, graph.fact(id)?)))
+        .chain(&potential);
+    for (id, failed) in joint_conflicts(claims, &failures) {
         removed.insert(id.clone());
         partners.entry(id).or_default().push((
             "this claim and other qualifying claims jointly imply a failed check".into(),
@@ -1421,6 +1487,22 @@ pub(crate) fn admit_replayed(
     for id in &order {
         let fact = graph.fact(id).expect("ordered ids are in the graph");
         let mut reasons = Vec::new();
+        if missing_snapshot {
+            reasons.push(reason(
+                ReasonCode::SnapshotRequired,
+                None,
+                vec![],
+                "snapshot policy requires a nonempty snapshot identifier",
+            ));
+        }
+        if !unresolved.is_empty() {
+            reasons.push(reason(
+                ReasonCode::UnresolvedEvidence,
+                None,
+                unresolved.clone(),
+                "missing facts prevent checking applicable evidence for conflicts",
+            ));
+        }
         if let Some(g) = evaluated.get(id) {
             reasons.extend(g.reasons.iter().cloned());
         }
