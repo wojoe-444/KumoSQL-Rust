@@ -274,6 +274,7 @@ fn declared_facts() {
         .with_table(
             "shop.customers",
             TableSchema::new(["id", "name"])
+                .with_types([("id", "INT64")])
                 .with_not_null(["id"])
                 .with_unique_key(["id"]),
         );

@@ -133,20 +133,13 @@ struct Conversion {
 
 impl Canon<'_> {
     /// Read the joins described in the module documentation as `EXISTS` / `NOT EXISTS`.
-    pub(super) fn derived_joins_to_exists(
-        &mut self,
-        s: &mut Select,
-        order_by: &[OrderByExpr],
-    ) -> CResult<()> {
-        if !self.unresolved.is_empty() {
-            return Ok(());
-        }
+    pub(super) fn derived_joins_to_exists(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {
         loop {
             let found = (0..s.from.len())
                 .flat_map(|t| (0..s.from[t].joins.len()).map(move |j| (t, j)))
                 .find_map(|(t, j)| self.semi_or_anti(s, order_by, t, j));
             let Some(found) = found else {
-                return Ok(());
+                return;
             };
             s.from[found.table].joins.remove(found.join);
             let parts = s
@@ -161,8 +154,7 @@ impl Canon<'_> {
                 .map(|(_, e)| e)
                 .collect();
             kept.push(found.exists);
-            let all = and_all(kept).expect("a conjunct");
-            s.where_clause = Some(self.norm_expr(all)?);
+            s.where_clause = and_all(kept);
             for fact in found.assumptions {
                 self.assume(fact);
             }
@@ -228,12 +220,8 @@ impl Canon<'_> {
                                 (None, Some(c)) if !reads_alias(left, &d) => (c, left),
                                 _ => return None,
                             };
-                            let (inner_name, inner_type) = self.join_key_type(column_expr(inner, &column)?)?;
-                            let (probe_name, probe_type) = self.join_key_type(probe)?;
-                            if inner_type != probe_type {
-                                return None;
-                            }
-                            assumptions.push(format!("{inner_name} and {probe_name} have the same {inner_type} type (declared)"));
+                            assumptions
+                                .push(self.join_comparison(column_expr(inner, &column)?, probe)?);
                             Some(column)
                         }
                         _ => None,
@@ -318,6 +306,15 @@ impl Canon<'_> {
             tests,
             assumptions,
         })
+    }
+
+    /// The same exact scalar domain gives both distinction-preserving equality
+    /// and reflexive equality on non-NULL values. STRING lacks collation
+    /// metadata and FLOAT64 admits NaN. Never infer a domain from the other side.
+    pub(super) fn join_comparison(&self, key: &Expr, probe: &Expr) -> Option<String> {
+        let (k, kt) = self.join_key_type(key)?;
+        let (p, pt) = self.join_key_type(probe)?;
+        (kt == pt).then(|| format!("join columns {k} and {p} have the same {kt} type (declared)"))
     }
 
     fn join_key_type(&self, expr: &Expr) -> Option<(String, String)> {

@@ -112,11 +112,23 @@ fn conditional_proofs_carry_check_sql() {
     assert_eq!(e.status, EquivalenceStatus::Unknown);
     assert_eq!(e.conditions.len(), 1);
 
-    // join elimination needs a unique key on the joined table
+    // join elimination needs compatible declared comparisons and a unique key
+    let schema = ProverSchema::new()
+        .with_table(
+            "orders",
+            TableSchema::new(["id", "customer_id"]).with_types([("customer_id", "INT64")]),
+        )
+        .with_table(
+            "customers",
+            TableSchema::new(["id"]).with_types([("id", "INT64")]),
+        );
     let r = prove_equivalent_smt(
         "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer_id = c.id",
         "SELECT o.id FROM orders o",
-        &smt,
+        &SmtOptions {
+            schema: Some(&schema),
+            ..smt
+        },
     );
     assert_eq!(r.status, SmtStatus::ProvenConditionally, "{r:#?}");
     assert_eq!(r.conditions.len(), 1, "{:#?}", r.conditions);
