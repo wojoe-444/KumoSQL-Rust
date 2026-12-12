@@ -10,7 +10,8 @@
 //!
 //! The pairs are written for MySQL, Spark and Calcite. The prover reads BigQuery; with `extended_syntax` it also reads
 //! the Spark/Calcite constructs that desugar to BigQuery (`LEFT SEMI/ANTI JOIN`, `VALUES` tables, `SUBSTRING ... FROM
-//! ... FOR`), so every pair is run in both modes. Pairs whose equivalence rests on MySQL semantics (decimal `/` and
+//! ... FOR`), so every pair is run in both modes. For Calcite 14 the proof floor uses the GoogleSQL spelling
+//! `EXCEPT DISTINCT` after checking the original syntax is rejected. Pairs relying on MySQL semantics (decimal `/` and
 //! literal arithmetic, `DATE(...) + INTERVAL '3' MONTH`, a literal GROUP BY ordinal) are not equivalent in BigQuery
 //! or not valid there, and stay Unknown with the reasons printed by the run.
 
@@ -192,11 +193,20 @@ fn run_proven(extended: bool, floor: &[(&str, &[u64])]) {
         let options = options(family, extended);
         for case in pairs(family, "proven") {
             let index = case["index"].as_u64().unwrap();
-            let result = prove_equivalent(
-                case["left"].as_str().unwrap(),
-                case["right"].as_str().unwrap(),
-                &options,
-            );
+            let left = case["left"].as_str().unwrap();
+            let right = case["right"].as_str().unwrap();
+            let result = prove_equivalent(left, right, &options);
+            // Calcite defaults EXCEPT to DISTINCT. Require GoogleSQL to reject
+            // the original spelling and prove the same pair with it explicit.
+            let result = if name == "calcite" && index == 14 {
+                assert_eq!(result.status, EquivalenceStatus::Unknown);
+                assert!(result.reason.contains("invalid set operator quantifier"));
+                let google_sql =
+                    |sql: &str| sql.replace(" EXCEPT SELECT ", " EXCEPT DISTINCT SELECT ");
+                prove_equivalent(&google_sql(left), &google_sql(right), &options)
+            } else {
+                result
+            };
             match result.status {
                 EquivalenceStatus::Proven => {
                     assert!(

@@ -1,0 +1,26 @@
+{
+  "id": "smoke_count_column_vs_count_star",
+  "family": "grouping",
+  "left_sql": "SELECT COUNT(customer_id) AS n FROM orders",
+  "right_sql": "SELECT COUNT(*) AS n FROM orders",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "x_contracts": {
+    "not_null": {
+      "orders": [
+        "customer_id"
+      ]
+    }
+  },
+  "notes": "COUNT(col) skips NULLs; with customer_id NOT NULL it equals COUNT(*). Synthetic; reasoned by hand, not by the prover."
+}

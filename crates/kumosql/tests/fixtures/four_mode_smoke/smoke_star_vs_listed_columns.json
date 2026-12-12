@@ -1,0 +1,16 @@
+{
+  "id": "smoke_star_vs_listed_columns",
+  "family": "projection",
+  "left_sql": "SELECT * FROM customers",
+  "right_sql": "SELECT customer_id, region FROM customers",
+  "expected": "equivalent",
+  "weakest_mode": "schema",
+  "split": "development",
+  "schema": {
+    "customers": {
+      "customer_id": "INT64",
+      "region": "STRING"
+    }
+  },
+  "notes": "The star expands to the declared columns, in order. Synthetic; reasoned by hand, not by the prover."
+}

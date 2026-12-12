@@ -1,0 +1,52 @@
+{
+  "id": "smoke_distinct_without_key",
+  "family": "deduplication",
+  "left_sql": "SELECT DISTINCT customer_id FROM orders",
+  "right_sql": "SELECT customer_id FROM orders",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "witness": {
+    "tables": {
+      "orders": [
+        {
+          "order_id": 1,
+          "customer_id": 5,
+          "amount": null,
+          "status": null,
+          "created": null
+        },
+        {
+          "order_id": 2,
+          "customer_id": 5,
+          "amount": null,
+          "status": null,
+          "created": null
+        }
+      ]
+    },
+    "left_bag": [
+      [
+        5
+      ]
+    ],
+    "right_bag": [
+      [
+        5
+      ],
+      [
+        5
+      ]
+    ]
+  },
+  "notes": "Two orders of one customer repeat the customer without DISTINCT. Synthetic; reasoned by hand, not by the prover."
+}

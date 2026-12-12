@@ -37,6 +37,27 @@ fn independent_grouped_left_fixture() {
 }
 
 #[test]
+fn independent_filter_fixture() {
+    let mut schema = ProverSchema::new();
+    schema.add_table(
+        "orders",
+        TableSchema::default().with_types([("id", "INT64"), ("k", "INT64")]),
+    );
+    let opts = ProveOptions {
+        schema: Some(schema),
+        ..Default::default()
+    };
+    let encoded = include_str!("fixtures/filter_certificate.json");
+    let fixture: Certificate = serde_json::from_str(encoded).unwrap();
+    replay(&fixture, FILTER, SIMPLE, &opts).unwrap();
+    let recorded = record(FILTER, SIMPLE, &opts).unwrap();
+    assert_eq!(
+        serde_json::to_value(recorded).unwrap(),
+        serde_json::from_str::<Value>(encoded).unwrap()
+    );
+}
+
+#[test]
 fn stronger_filter_round_trip_and_scope() {
     let mut opts = options();
     let certificate = record(FILTER, SIMPLE, &opts).unwrap();

@@ -577,13 +577,33 @@ pub(crate) fn nondeterminism(
 
 /// The prover on parsed queries.
 pub fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    prove_queries_for_fallback(l, r, opts).0
+}
+
+/// Only a pair that passed the input checks may go to another evaluator.
+pub(crate) fn prove_queries_for_fallback(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+) -> (SmtEquivalenceResult, bool) {
     let _limit = crate::deadline::scope(opts.timeout);
-    let result = if crate::deadline::expired() {
-        SmtEquivalenceResult::unknown("")
-    } else {
-        prove_queries_within(l, r, opts)
+    if crate::deadline::expired() {
+        return (
+            settle_deadline(SmtEquivalenceResult::unknown(""), opts),
+            false,
+        );
+    }
+    let assumptions = match check_inputs(l, r, opts) {
+        Ok(assumptions) => assumptions,
+        Err(result) => return (settle_deadline(*result, opts), false),
     };
-    settle_deadline(result, opts)
+    let result = settle_deadline(prove_queries_within(l, r, opts, assumptions), opts);
+    let allow_fallback = !result.timed_out
+        && matches!(
+            result.status,
+            SmtStatus::Unknown | SmtStatus::ProvenConditionally
+        );
+    (result, allow_fallback)
 }
 
 /// What a result may claim after some step noticed the deadline had passed.
@@ -632,7 +652,32 @@ fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEq
     result
 }
 
-fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+/// An explicit external backend may decline a pair here, but only the
+/// constraint prover reports a local output-shape mismatch as a refutation.
+pub(crate) fn external_input_refusal(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+) -> Option<SmtEquivalenceResult> {
+    let opts = SmtOptions {
+        schema,
+        ..SmtOptions::default()
+    };
+    let mut refusal = *check_inputs(l, r, &opts).err()?;
+    refusal.status = SmtStatus::Unknown;
+    Some(refusal)
+}
+
+pub(crate) fn check_inputs(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+) -> Result<Vec<String>, Box<SmtEquivalenceResult>> {
+    for (query, side) in [(l, "left"), (r, "right")] {
+        if let Err(reason) = crate::input_checks::check(query, opts.schema, side) {
+            return Err(Box::new(SmtEquivalenceResult::unknown(reason)));
+        }
+    }
     let (lb, la) = nondeterminism(l, opts.schema, opts.same_tie_breaking);
     let (rb, ra) = nondeterminism(r, opts.schema, opts.same_tie_breaking);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
@@ -648,7 +693,7 @@ fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalen
         {
             out.diagnostics.push(TIE_HINT.to_string());
         }
-        return out;
+        return Err(Box::new(out));
     }
     let mut assumptions: Vec<String> = crate::util::dedup(la.into_iter().chain(ra));
     if opts.exact_arithmetic {
@@ -663,22 +708,40 @@ fn prove_queries_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalen
                 rn.len()
             ));
             out.status = SmtStatus::NotEquivalent;
-            return out;
+            return Err(Box::new(out));
         }
         if opts.compare_names
             && ln.iter().all(|n| !n.is_empty())
             && rn.iter().all(|n| !n.is_empty())
             && ln != rn
         {
+            if ln.iter().zip(&rn).enumerate().any(|(i, (a, b))| {
+                a != b
+                    && (crate::input_checks::unresolved_label(l, i, opts.schema)
+                        || crate::input_checks::unresolved_label(r, i, opts.schema))
+            }) {
+                return Err(Box::new(SmtEquivalenceResult::unknown(
+                    "cannot validate differing implicit output names without declared columns",
+                )));
+            }
             let mut out = SmtEquivalenceResult::unknown(format!(
                 "the queries name their output columns differently ({} vs {})",
                 ln.join(", "),
                 rn.join(", ")
             ));
             out.status = SmtStatus::NotEquivalent;
-            return out;
+            return Err(Box::new(out));
         }
     }
+    Ok(assumptions)
+}
+
+fn prove_queries_within(
+    l: &Query,
+    r: &Query,
+    opts: &SmtOptions,
+    mut assumptions: Vec<String>,
+) -> SmtEquivalenceResult {
     if opts.ignore_row_order {
         if let Some(reason) = crate::closed::prove_closed(l, r, opts.compare_names) {
             return SmtEquivalenceResult {
@@ -1325,6 +1388,26 @@ mod tests {
 
     fn prove(a: &str, b: &str) -> SmtEquivalenceResult {
         prove_equivalent_smt(a, b, &SmtOptions::default())
+    }
+
+    #[test]
+    fn external_backends_cannot_override_input_refusals() {
+        let table = TableSchema::new(["a"]).with_types([("a", "FLOAT64")]);
+        let schema = ProverSchema::new()
+            .with_table("u", table.clone())
+            .with_table("t", table);
+        for (sql, reason) in [
+            (
+                "WITH u AS (SELECT 1 AS x) SELECT t.missing AS x FROM t",
+                "absent",
+            ),
+            ("SELECT SUM(a) FROM t", "aggregation order"),
+        ] {
+            let query = kumosql_sql::parse_query(sql).unwrap();
+            let refusal = external_input_refusal(&query, &query, Some(&schema)).unwrap();
+            assert_eq!(refusal.status, SmtStatus::Unknown);
+            assert!(refusal.reason.contains(reason), "{refusal:?}");
+        }
     }
 
     #[test]

@@ -273,24 +273,55 @@ fn deeply_nested_sql_prints_a_document_instead_of_overflowing_the_stack() {
 
 #[test]
 fn serve_checks_runs_against_a_project_target() {
-    let run = kumosql(&[
-        "serve",
-        &fixture("serve/runs.malloy"),
-        "--target",
-        "summary",
-        "--project",
-        &fixture("dataform"),
-        "--schema",
-        &fixture("schema.json"),
-        "--equivalence",
-    ]);
-    compact(&run);
-    let doc = checked(&run, "serve");
-    assert_eq!(doc["target_model"], "proj.core.summary");
-    assert_eq!(doc["runs"][0]["status"], "compiled");
-    assert_eq!(doc["columns"]["missing_in_runs"], serde_json::json!([]));
+    let serve = |schema: &str| {
+        let run = kumosql(&[
+            "serve",
+            &fixture("serve/runs.malloy"),
+            "--target",
+            "summary",
+            "--project",
+            &fixture("dataform"),
+            "--schema",
+            schema,
+            "--equivalence",
+        ]);
+        compact(&run);
+        let doc = checked(&run, "serve");
+        assert_eq!(doc["target_model"], "proj.core.summary");
+        assert_eq!(doc["runs"][0]["status"], "compiled");
+        assert_eq!(doc["columns"]["missing_in_runs"], serde_json::json!([]));
+        assert_eq!(doc["unread"][0]["file"], "definitions/broken.sqlx");
+        doc
+    };
+
+    let doc = serve(&fixture("schema.json"));
+    assert_eq!(doc["equivalence"]["status"], "unknown");
+    let prover = &doc["equivalence"]["stacked"]["prover"];
+    assert_eq!(prover["status"], "unknown");
+    assert!(prover["reason"]
+        .as_str()
+        .unwrap()
+        .contains("aggregation order"));
+
+    // Keep both the input amount and the declared target revenue exact.
+    let mut schema: Value = serde_json::from_str(include_str!("fixtures/schema.json")).unwrap();
+    for (table, name) in [
+        ("proj.raw.orders", "amount"),
+        ("proj.core.summary", "revenue"),
+    ] {
+        let field = schema[table]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|field| field["name"] == name)
+            .unwrap();
+        assert_eq!(field["type"], "FLOAT64");
+        field["type"] = "NUMERIC".into();
+    }
+    let exact = Path::new(env!("CARGO_TARGET_TMPDIR")).join("serve_numeric.json");
+    std::fs::write(&exact, schema.to_string()).unwrap();
+    let doc = serve(&exact.to_string_lossy());
     assert_eq!(doc["equivalence"]["status"], "proved");
-    assert_eq!(doc["unread"][0]["file"], "definitions/broken.sqlx");
 
     // A target known only from the schema; no project, no equivalence.
     let run = kumosql(&[

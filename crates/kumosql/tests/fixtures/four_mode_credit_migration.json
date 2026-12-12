@@ -1,0 +1,16 @@
+{
+  "smoke_count_column_vs_count_star": {
+    "contracts": "rests on declared or discharged premises"
+  },
+  "smoke_date_inclusive_vs_exclusive_bound": {
+    "project": "rests on undischarged assumptions: FLOAT64 values are never NaN",
+    "schema": "rests on undischarged assumptions: FLOAT64 values are never NaN",
+    "sql": "rests on undischarged assumptions: FLOAT64 values are never NaN"
+  },
+  "smoke_distinct_on_unique_key": {
+    "contracts": "rests on declared or discharged premises"
+  },
+  "smoke_not_null_filter_is_redundant": {
+    "contracts": "rests on declared or discharged premises; rests on undischarged assumptions: FLOAT64 values are never NaN"
+  }
+}

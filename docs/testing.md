@@ -17,3 +17,11 @@ cargo test -p kumosql-prover --test prover_canary -- --nocapture
 ```
 
 The canary covers shared Python proof cases and negative controls under both BigQuery parsing and optional extended syntax. See [the architecture notes](../ARCHITECTURE.md#python-reference) for the reference revision and what the canary measures. The [archived scoreboard](upstream/docs/scoreboard.md) and [eval inventory](upstream/docs/evals/README.md) give the Python project's historical results and corpus provenance.
+
+## Four-mode proof harness
+
+```sh
+cargo test -p kumosql --test four_mode_harness -- --nocapture
+```
+
+Runs the same BigQuery pairs with SQL alone, names and types, assertion-free project definitions and explicit contracts, and prints per-family denominators for each mode, raw and credited. See [the harness guide](four-mode-harness.md) for the fixture format and scoring rules.

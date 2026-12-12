@@ -1549,15 +1549,6 @@ pub fn prove_equivalent_z3(
         Ok(path) => path,
         Err(why) => return SmtEquivalenceResult::unknown(format!("Z3 unavailable: {why}")),
     };
-    let remaining = timeout.saturating_sub(started.elapsed());
-    if remaining.is_zero() {
-        return timed_out(SmtEquivalenceResult::unknown(""));
-    }
-    let version = match runner.version(&exe, remaining) {
-        Ok(Some(v)) => v,
-        Ok(None) => return timed_out(SmtEquivalenceResult::unknown("")),
-        Err(why) => return SmtEquivalenceResult::unknown(format!("Z3 unavailable: {why}")),
-    };
     let schema = schema.filter(|s| !s.is_empty());
     if kumosql_sql::looks_like_sqlx(left_sql) || kumosql_sql::looks_like_sqlx(right_sql) {
         return SmtEquivalenceResult::unknown(
@@ -1581,6 +1572,20 @@ pub fn prove_equivalent_z3(
         }
     };
 
+    let prover_schema = schema.map(SqlSolverSchema::to_prover_schema);
+    if let Some(result) = crate::smt::external_input_refusal(&left, &right, prover_schema.as_ref())
+    {
+        return result;
+    }
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return timed_out(SmtEquivalenceResult::unknown(""));
+    }
+    let version = match runner.version(&exe, remaining) {
+        Ok(Some(v)) => v,
+        Ok(None) => return timed_out(SmtEquivalenceResult::unknown("")),
+        Err(why) => return SmtEquivalenceResult::unknown(format!("Z3 unavailable: {why}")),
+    };
     let mut result = SmtEquivalenceResult::unknown("");
     result
         .diagnostics

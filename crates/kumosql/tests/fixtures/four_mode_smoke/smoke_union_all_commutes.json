@@ -1,0 +1,23 @@
+{
+  "id": "smoke_union_all_commutes",
+  "family": "sets",
+  "left_sql": "SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers",
+  "right_sql": "SELECT customer_id FROM customers UNION ALL SELECT customer_id FROM orders",
+  "expected": "equivalent",
+  "weakest_mode": "sql",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    },
+    "customers": {
+      "customer_id": "INT64",
+      "region": "STRING"
+    }
+  },
+  "notes": "UNION ALL is a bag union. Synthetic; reasoned by hand, not by the prover."
+}

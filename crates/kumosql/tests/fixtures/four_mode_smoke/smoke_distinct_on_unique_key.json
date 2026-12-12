@@ -1,0 +1,28 @@
+{
+  "id": "smoke_distinct_on_unique_key",
+  "family": "deduplication",
+  "left_sql": "SELECT DISTINCT order_id, amount FROM orders",
+  "right_sql": "SELECT order_id, amount FROM orders",
+  "expected": "equivalent",
+  "weakest_mode": "contracts",
+  "split": "development",
+  "schema": {
+    "orders": {
+      "order_id": "INT64",
+      "customer_id": "INT64",
+      "amount": "INT64",
+      "status": "STRING",
+      "created": "DATE"
+    }
+  },
+  "x_contracts": {
+    "unique_keys": {
+      "orders": [
+        [
+          "order_id"
+        ]
+      ]
+    }
+  },
+  "notes": "DISTINCT removes nothing when order_id is unique. Synthetic; reasoned by hand, not by the prover."
+}

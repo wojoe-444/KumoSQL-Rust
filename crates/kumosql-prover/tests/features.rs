@@ -341,6 +341,52 @@ fn containment_for_reuse() {
 // ------------------------------------------------------------- synthetic & oracle
 
 #[test]
+fn oracle_cannot_overturn_input_guards() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let disagree = move |sql: &str, _: &SyntheticDataset| -> Result<QueryOutput, RunnerError> {
+        seen.fetch_add(1, Ordering::Relaxed);
+        Ok(QueryOutput {
+            columns: vec!["x".into()],
+            rows: vec![vec![Value::Int(i64::from(sql.contains("WHERE")))]],
+        })
+    };
+    let opts = ProveOptions {
+        counterexamples: false,
+        oracle: Some(Arc::new(disagree)),
+        ..Default::default()
+    }
+    .with_schema(
+        ProverSchema::new().with_table("t", TableSchema::new(["a"]).with_types([("a", "FLOAT64")])),
+    );
+    for right in [
+        "SELECT t.missing AS x FROM t",
+        "SELECT SUM(a) AS x FROM t",
+        "SELECT a AS x FROM t UNION SELECT a AS x FROM t",
+        "SELECT RAND() AS x FROM t",
+        "SELECT a AS x FROM t LIMIT 1",
+    ] {
+        let result = prove_equivalent("SELECT a AS x FROM t WHERE a > 1", right, &opts);
+        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "{right}");
+    }
+    let unresolved = prove_equivalent("SELECT a FROM u WHERE a > 1", "SELECT b FROM u", &opts);
+    assert_eq!(unresolved.status, EquivalenceStatus::Unknown);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let control = prove_equivalent(
+        "SELECT a AS x FROM t WHERE a > 1",
+        "SELECT a AS x FROM t",
+        &opts,
+    );
+    assert_eq!(
+        control.proof_method.as_deref(),
+        Some("oracle execution"),
+        "{control:?}"
+    );
+}
+
+#[test]
 fn oracle_hook() {
     // the static prover cannot tell a > 1 from a >= 2 without types; ask an evaluator
     let a = "SELECT a FROM t WHERE a > 1";
