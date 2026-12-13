@@ -152,14 +152,32 @@ fn consolidation_previews_a_proved_fold_and_refuses_outside_readers() {
             "SELECT id, doubled FROM `p.d.b` WHERE doubled > 10",
         ),
     ]);
-    let result = consolidate_tables(
+    // `amount * 2` can overflow: the fold is proved only where both versions build, which the
+    // default policy reports without admitting
+    let strict = consolidate_tables(
         &p,
         &["a".into(), "b".into()],
         "c",
         &ConsolidateOptions::default(),
     )
     .unwrap();
+    assert_eq!(strict.status, "unknown", "{}", strict.to_json());
+    assert!(!strict.admission.permitted);
+    let result = consolidate_tables(
+        &p,
+        &["a".into(), "b".into()],
+        "c",
+        &ConsolidateOptions {
+            admission: kumosql_prover::admission::AdmissionPolicy {
+                authorized_facts: false,
+                accept_error_scope: true,
+            },
+            ..ConsolidateOptions::default()
+        },
+    )
+    .unwrap();
     assert!(result.proven(), "{}", result.to_json());
+    assert!(result.admission.permitted);
     assert_eq!(result.folded, vec!["p.d.a", "p.d.b"]);
     assert!(result.sql.starts_with("WITH a AS"), "{}", result.sql);
     assert_eq!(

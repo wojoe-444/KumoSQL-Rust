@@ -16,6 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kumosql_prover::admission::{
+    assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, ProofOutcome,
+};
 use kumosql_prover::{
     prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
@@ -32,7 +35,7 @@ pub const ORDER_ASSUMPTION: &str =
 /// The outcome of asking whether a model can answer a query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelReuse {
-    /// `rewritten`, `no_rewrite`, `unsupported` or `error`.
+    /// `rewritten`, `proven_not_admitted`, `no_rewrite`, `unsupported` or `error`.
     pub status: String,
     pub reason: String,
     /// The replacement query, reading the model by its name.
@@ -45,6 +48,14 @@ pub struct ModelReuse {
     pub inlined_sql: Option<String>,
     /// The query as compared, with normalized columns and aliases.
     pub query_sql: Option<String>,
+    /// What the prover established for the returned (or refused) candidate.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ProofOutcome>,
+    /// Whether the replacement may stand in for the query automatically, under
+    /// [`ReuseOptions::admission`]. Not read back from JSON: a deserialized result carries no
+    /// admission and is not [`ModelReuse::rewritten`].
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Admission>,
 }
 
 impl ModelReuse {
@@ -59,11 +70,15 @@ impl ModelReuse {
             candidates_tried: 0,
             inlined_sql: None,
             query_sql: None,
+            outcome: None,
+            admission: None,
         }
     }
 
+    /// A replacement was proven **and** admitted. A proof that was found but refused is
+    /// `proven_not_admitted`, with the refusal in `reason` and `admission`.
     pub fn rewritten(&self) -> bool {
-        self.status == "rewritten"
+        self.status == "rewritten" && self.admission.as_ref().is_some_and(|a| a.permitted)
     }
 }
 
@@ -80,6 +95,11 @@ pub struct ReuseOptions {
     pub model_name: String,
     /// Only accept a replacement that returns the model's columns unchanged (a pure row filter).
     pub identity: bool,
+    /// What a returned replacement may rest on beyond an unconditional proof. The default admits
+    /// only unconditional proofs: one that rests on `not_null` or `unique_keys`, holds only where
+    /// both queries succeed (for example a SUM that can overflow, or view merging), or compares an
+    /// ordered query as a bag is reported as `proven_not_admitted`.
+    pub admission: AdmissionPolicy,
 }
 
 impl Default for ReuseOptions {
@@ -90,6 +110,7 @@ impl Default for ReuseOptions {
             unique_keys: BTreeMap::new(),
             model_name: "mv0".into(),
             identity: false,
+            admission: AdmissionPolicy::default(),
         }
     }
 }
@@ -1364,21 +1385,41 @@ fn lineage_candidates(
     }]
 }
 
-fn prove(
-    query_sql: &str,
-    replacement_sql: &str,
-    options: &ReuseOptions,
-) -> kumosql_prover::EquivalenceResult {
-    let prove_options = ProveOptions {
+/// The note a proof through merged derived tables carries.
+pub const VIEW_MERGING_ASSUMPTION: &str =
+    "derived tables merged into the queries that read them (view merging)";
+
+/// A prover answer and the exact pair it answers.
+struct Proof {
+    result: kumosql_prover::EquivalenceResult,
+    left: String,
+    right: String,
+    /// The pair is the view-merged form of the queries asked about.
+    merged: bool,
+}
+
+fn prove_options(options: &ReuseOptions) -> ProveOptions {
+    ProveOptions {
         compare_names: false,
         schema: Some(options.prover_schema()),
         ..ProveOptions::default()
-    };
-    let first = prove_equivalent(query_sql, replacement_sql, &prove_options);
-    if first.status != EquivalenceStatus::Unknown {
-        return first;
     }
-    // View merging keeps the meaning; the prover may see through the merged forms.
+}
+
+fn prove(query_sql: &str, replacement_sql: &str, options: &ReuseOptions) -> Proof {
+    let prove_options = prove_options(options);
+    let first = prove_equivalent(query_sql, replacement_sql, &prove_options);
+    let asked = |result| Proof {
+        result,
+        left: query_sql.to_string(),
+        right: replacement_sql.to_string(),
+        merged: false,
+    };
+    if first.status != EquivalenceStatus::Unknown {
+        return asked(first);
+    }
+    // View merging keeps the meaning on successful runs; the prover may see through the merged
+    // forms.
     let merged = |sql: &str| {
         parse_one(sql)
             .ok()
@@ -1388,15 +1429,82 @@ fn prove(
         (Some(l), Some(r)) if l != query_sql || r != replacement_sql => {
             let mut second = prove_equivalent(&l, &r, &prove_options);
             if second.status == EquivalenceStatus::Proven {
-                second.assumptions.push(
-                    "derived tables merged into the queries that read them (view merging)".into(),
-                );
-                return second;
+                second.assumptions.push(VIEW_MERGING_ASSUMPTION.into());
+                return Proof {
+                    result: second,
+                    left: l,
+                    right: r,
+                    merged: true,
+                };
             }
-            first
+            asked(first)
         }
-        _ => first,
+        _ => asked(first),
     }
+}
+
+/// Lower-case output names of `sql`, when every one is known.
+fn known_names(sql: &str) -> Option<Vec<String>> {
+    let names = parse_one(sql).ok()?.output_names()?;
+    if names.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(names.iter().map(|n| n.to_lowercase()).collect())
+}
+
+/// What `proof` establishes and whether a caller may substitute the replacement automatically
+/// under [`ReuseOptions::admission`]. The positional proof covers names only when both output
+/// name lists are known and equal; a proof through view merging holds only where both queries
+/// succeed (merging can drop or move a failing expression); a query with ORDER BY is compared as
+/// a bag, so its order is never admitted.
+fn admit(proof: &Proof, options: &ReuseOptions, ordered: bool) -> (ProofOutcome, Admission) {
+    let mut assessment = assess(
+        &proof.left,
+        &proof.right,
+        &proof.result,
+        &prove_options(options),
+    );
+    let outcome = assessment.outcome;
+    let mut notes: Vec<AdmissionReason> = Vec::new();
+    if !assessment.observation.names {
+        if let (Some(l), Some(r)) = (known_names(&proof.left), known_names(&proof.right)) {
+            if l == r {
+                assessment.observation.names = true;
+                notes.push(AdmissionReason::new(
+                    AdmissionCode::Proven,
+                    "the output names are the same in the same order, so the positional proof covers them",
+                ));
+            }
+        }
+    }
+    // the note is a consumer premise, judged below
+    assessment
+        .premises
+        .retain(|p| !(proof.merged && p.text == VIEW_MERGING_ASSUMPTION));
+    let mut admission = decide(&assessment, &options.admission);
+    if proof.merged {
+        admission = admission.and(if options.admission.accept_error_scope {
+            Admission::permit(AdmissionReason::new(
+                AdmissionCode::AuthorizedPremise,
+                VIEW_MERGING_ASSUMPTION,
+            ))
+        } else {
+            Admission::refuse(AdmissionReason::new(
+                AdmissionCode::OutOfScope,
+                format!("{VIEW_MERGING_ASSUMPTION}: only inputs on which both queries succeed"),
+            ))
+        });
+    }
+    if ordered {
+        admission = admission.and(Admission::refuse(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            ORDER_ASSUMPTION,
+        )));
+    }
+    if admission.permitted {
+        admission.reasons.extend(notes);
+    }
+    (outcome, admission)
 }
 
 /// Merge every plain projection-and-filter over one derived table into that table, repeatedly.
@@ -1652,6 +1760,7 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
         ));
     }
     let mut tried = 0;
+    let mut refused: Option<ModelReuse> = None;
     for candidate in &candidates {
         let Ok(replacement) = parse_one(&candidate.sql) else {
             continue;
@@ -1663,11 +1772,42 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
         let Some(replacement_sql) = inline(&replacement, &model_name, &named_model) else {
             continue;
         };
-        let result = prove(&plain_query_sql, &replacement_sql, options);
-        if result.status == EquivalenceStatus::Proven {
-            let mut assumptions = result.assumptions.clone();
-            if !plain_query.order_by.is_empty() {
+        let proof = prove(&plain_query_sql, &replacement_sql, options);
+        if proof.result.status == EquivalenceStatus::Proven {
+            let ordered = !plain_query.order_by.is_empty();
+            let mut assumptions = proof.result.assumptions.clone();
+            if ordered {
                 assumptions.push(ORDER_ASSUMPTION.into());
+            }
+            let (outcome, admission) = admit(&proof, options, ordered);
+            if !admission.permitted {
+                // proved but not admitted: keep the first such proof for the report and try the
+                // other candidates, which may be admitted
+                if refused.is_none() {
+                    refused = Some(ModelReuse {
+                        status: "proven_not_admitted".into(),
+                        reason: format!(
+                            "candidate `{}` is proven equivalent but not admitted for automatic use: {}",
+                            candidate.sql,
+                            admission
+                                .reasons
+                                .iter()
+                                .map(|r| r.detail.as_str())
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ),
+                        sql: None,
+                        strategy: Some(candidate.strategy.clone()),
+                        assumptions,
+                        model_columns: names.clone(),
+                        candidates_tried: tried,
+                        inlined_sql: Some(replacement_sql),
+                        query_sql: Some(plain_query_sql.clone()),
+                        outcome: Some(outcome),
+                        admission: Some(admission),
+                    });
+                }
+                continue;
             }
             return ModelReuse {
                 status: "rewritten".into(),
@@ -1680,8 +1820,14 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
                 candidates_tried: tried,
                 inlined_sql: Some(replacement_sql),
                 query_sql: Some(plain_query_sql),
+                outcome: Some(outcome),
+                admission: Some(admission),
             };
         }
+    }
+    if let Some(mut refused) = refused {
+        refused.candidates_tried = tried;
+        return refused;
     }
     let base = |status: &str, reason: String| ModelReuse {
         model_columns: names.clone(),
@@ -1784,12 +1930,20 @@ fn nested_pieces(
 /// The verdict on a replacement someone else proposed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementCheck {
-    /// `proven`, `refuted`, `unknown` or `unsupported`.
+    /// `proven` (admitted), `proven_with_assumptions`, `refuted`, `unknown` or `unsupported`.
     pub status: String,
     pub reason: String,
     /// The counterexample's description when refuted.
     pub witness: Option<String>,
     pub assumptions: Vec<String>,
+    /// What the prover established (absent when the input was not read).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ProofOutcome>,
+    /// Whether the replacement may stand in for the query automatically. `proven` is reported
+    /// only when this permits it; a proof it refuses is `proven_with_assumptions`. Not read back
+    /// from JSON.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Admission>,
 }
 
 /// Is `replacement_sql` (reading the model by name) equal to `query_sql` once the model is
@@ -1806,6 +1960,8 @@ pub fn check_replacement(
         reason,
         witness: None,
         assumptions: Vec::new(),
+        outcome: None,
+        admission: None,
     };
     let model_name = options.model_name.to_lowercase();
     let model_tree = match prepare(model_sql, options) {
@@ -1829,26 +1985,45 @@ pub fn check_replacement(
     let Some(inlined) = inline(&replacement, &model_name, &named) else {
         return unsupported("the model could not be inlined".into());
     };
-    let result = prove(&query_to_sql_compact(&plain_query), &inlined, options);
+    let proof = prove(&query_to_sql_compact(&plain_query), &inlined, options);
+    let (outcome, admission) = admit(&proof, options, !plain_query.order_by.is_empty());
+    let result = proof.result;
+    let check =
+        |status: &str, reason: String, witness: Option<String>, assumptions: Vec<String>| {
+            ReplacementCheck {
+                status: status.into(),
+                reason,
+                witness,
+                assumptions,
+                outcome: Some(outcome),
+                admission: Some(admission.clone()),
+            }
+        };
     match result.status {
-        EquivalenceStatus::Proven => ReplacementCheck {
-            status: "proven".into(),
-            reason: result.reason,
-            witness: None,
-            assumptions: result.assumptions,
-        },
-        EquivalenceStatus::NotEquivalent => ReplacementCheck {
-            status: "refuted".into(),
-            reason: "a database on which the two return different rows".into(),
-            witness: result.counterexample.map(|c| c.description),
-            assumptions: Vec::new(),
-        },
-        EquivalenceStatus::Unknown => ReplacementCheck {
-            status: "unknown".into(),
-            reason: result.reason,
-            witness: None,
-            assumptions: Vec::new(),
-        },
+        // `proven` only with a proof automatic use admits; otherwise the proof is reported with
+        // what it rests on
+        EquivalenceStatus::Proven => check(
+            if admission.permitted {
+                "proven"
+            } else {
+                "proven_with_assumptions"
+            },
+            result.reason,
+            None,
+            result.assumptions,
+        ),
+        EquivalenceStatus::NotEquivalent => check(
+            "refuted",
+            "a database on which the two return different rows".into(),
+            result.counterexample.map(|c| c.description),
+            Vec::new(),
+        ),
+        EquivalenceStatus::Unknown => check(
+            "unknown",
+            result.reason,
+            None,
+            result.conditional_assumptions,
+        ),
     }
 }
 

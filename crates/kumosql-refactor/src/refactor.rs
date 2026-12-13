@@ -11,19 +11,24 @@
 //! [`search`] explores moves (drop an unread editable model, inline an editable model into its
 //! readers, merge two editable models that return the same columns from the same tables) and keeps
 //! a state only when every observable model of the new pipeline is **proved** equal to the original
-//! ([`crate::pipeline_equivalence::prove_models`]); a result that is not proved is rejected, so
-//! unknown never passes. The kept states are reduced to the Pareto front over total complexity and
+//! ([`crate::pipeline_equivalence::prove_models`]) **and** the proof is admitted for automatic use
+//! under [`SearchOptions::admission`]; a result that is not proved is rejected, so unknown never
+//! passes, and a proof that is only scoped or conditional is rejected with its refusal reasons. The kept states are reduced to the Pareto front over total complexity and
 //! model count. The result is a set of suggestions: nothing here edits a project file.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use kumosql_pipeline::{Model, Pipeline, Target};
 use kumosql_prover::ProverSchema;
 use serde_json::{json, Value};
 
-use crate::pipeline_equivalence::{prove_models, Equivalence, ProveModelsOptions};
+use crate::pipeline_equivalence::{
+    all_of, prove_models, refusal_of, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason,
+    Authority, Equivalence, ProveModelsOptions,
+};
 use crate::scopes::{self, ScopeLookup, ValueSource};
 use crate::sqltools::{
     inline_into, redirect, replace_tables, select_names, single_query, table_for,
@@ -191,6 +196,8 @@ pub fn classify(
 /// Which pipeline models each SQL text reads (cached per text).
 pub struct Reads<'p> {
     pipeline: &'p Pipeline,
+    // A new immutable pipeline binding (including extra names) starts a new cache scope.
+    scope: Arc<()>,
     extra: BTreeSet<String>,
     cache: RefCell<BTreeMap<String, BTreeSet<String>>>,
 }
@@ -199,6 +206,7 @@ impl<'p> Reads<'p> {
     pub fn new(pipeline: &'p Pipeline) -> Self {
         Reads {
             pipeline,
+            scope: Arc::new(()),
             extra: BTreeSet::new(),
             cache: RefCell::default(),
         }
@@ -208,6 +216,7 @@ impl<'p> Reads<'p> {
     pub fn with_extra(pipeline: &'p Pipeline, extra: BTreeSet<String>) -> Self {
         Reads {
             pipeline,
+            scope: Arc::new(()),
             extra,
             cache: RefCell::default(),
         }
@@ -384,11 +393,41 @@ fn closure_signature(
     seen.into_iter().collect()
 }
 
-/// Shared proof cache: a proof depends only on the SQL an observable model reads.
-pub type ProofCache =
-    RefCell<BTreeMap<(String, Vec<(String, String)>), (bool, Vec<String>, String)>>;
+/// Create with `ProofCache::default()`. Reuse is restricted to a single set of proof inputs.
+pub type ProofCache = RefCell<CachedProofs>;
 
-/// `(every observable model proved equal, assumptions, why not)` for a candidate pipeline.
+#[derive(Default)]
+pub struct CachedProofs {
+    scope: Option<Arc<()>>,
+    schema: Option<ProverSchema>,
+    declared: Vec<Equivalence>,
+    authority: Authority,
+    entries: BTreeMap<(String, Vec<(String, String)>), AdmittedHit>,
+}
+
+/// Whether every observable model of a candidate pipeline is proved equal **and** admitted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservableCheck {
+    /// Every changed observable model has an admitted proof.
+    pub ok: bool,
+    /// The premises the admitted proofs rest on (with the declared equivalences used).
+    pub assumptions: Vec<String>,
+    /// Why not, when not `ok`: a model that was not proved, or a proof automatic use refuses.
+    pub why: String,
+    /// The conjunction of the changed observable models' admissions (permitted when nothing
+    /// observable changed).
+    pub admission: Admission,
+}
+
+fn unchanged_admission() -> Admission {
+    Admission::permit(AdmissionReason::new(
+        AdmissionCode::Unchanged,
+        "no observable model or anything upstream of one changed",
+    ))
+}
+
+/// `(every observable model proved equal and admitted, assumptions, why not)` for a candidate
+/// pipeline, under the default (strict) [`AdmissionPolicy`]: see [`check_observable_admitting`].
 pub fn check_observable(
     pipeline: &Pipeline,
     candidate: &BTreeMap<String, String>,
@@ -417,17 +456,75 @@ pub fn check_observable_within(
     declared: &[Equivalence],
     timeout: Option<std::time::Duration>,
 ) -> (bool, Vec<String>, String) {
+    let check = check_observable_admitting(
+        pipeline,
+        candidate,
+        observable,
+        reads,
+        schema,
+        cache,
+        declared,
+        timeout,
+        Authority::default(),
+    );
+    (check.ok, check.assumptions, check.why)
+}
+
+/// [`check_observable_within`] under an explicit [`Authority`]: a changed observable model counts
+/// only when [`prove_models`] proves it equal to its original **and** the verdict's
+/// [`crate::pipeline_equivalence::PipelineResult::admission`] permits the edit. A proof that is
+/// found but refused (scoped to successful runs, resting on declared keys or equivalences, ...)
+/// rejects the candidate with the refusal as its reason.
+#[allow(clippy::too_many_arguments)]
+pub fn check_observable_admitting(
+    pipeline: &Pipeline,
+    candidate: &BTreeMap<String, String>,
+    observable: &[String],
+    reads: &Reads<'_>,
+    schema: Option<&ProverSchema>,
+    cache: Option<&ProofCache>,
+    declared: &[Equivalence],
+    timeout: Option<std::time::Duration>,
+    authority: Authority,
+) -> ObservableCheck {
+    let refused = |why: String| ObservableCheck {
+        ok: false,
+        assumptions: Vec::new(),
+        admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, why.clone())),
+        why,
+    };
+    if !std::ptr::eq(pipeline, reads.pipeline) {
+        return refused("the read bindings belong to another pipeline".to_string());
+    }
+    if let Some(cache) = cache {
+        let mut c = cache.borrow_mut();
+        if !c
+            .scope
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &reads.scope))
+            || c.schema.as_ref() != schema
+            || c.declared != declared
+            || c.authority != authority
+        {
+            c.entries.clear();
+            c.scope = Some(reads.scope.clone());
+            c.schema = schema.cloned();
+            c.declared = declared.to_vec();
+            c.authority = authority;
+        }
+    }
     if let Some(missing) = observable.iter().find(|k| !candidate.contains_key(*k)) {
-        return (false, Vec::new(), format!("{missing} no longer exists"));
+        return refused(format!("{missing} no longer exists"));
     }
     let (combined, renamed) = combined_pipeline(pipeline, candidate, reads, observable);
     let mut assumptions: Vec<String> = Vec::new();
+    let mut admissions: Vec<Admission> = Vec::new();
     for key in observable {
         let Some(after) = renamed.get(key) else {
             continue; // neither it nor anything upstream changed
         };
         let signature = (key.clone(), closure_signature(candidate, key, reads));
-        let hit = cache.and_then(|c| c.borrow().get(&signature).cloned());
+        let hit = cache.and_then(|c| c.borrow().entries.get(&signature).cloned());
         let hit = match hit {
             Some(hit) => hit,
             None => {
@@ -436,35 +533,76 @@ pub fn check_observable_within(
                     schema: schema.cloned(),
                     edited_copy: true,
                     timeout,
+                    admission: authority.policy,
+                    stable_selection: authority.stable_selection,
                     ..ProveModelsOptions::default()
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {
-                    Ok(result) => (
-                        result.proven(),
-                        result
-                            .assumptions
-                            .iter()
-                            .chain(&result.equivalences)
-                            .cloned()
-                            .collect(),
-                        format!("{key}: {}", result.reason),
-                    ),
-                    Err(error) => (false, Vec::new(), format!("{key}: {error}")),
+                    Ok(result) => {
+                        let why = if result.proven() && !result.admitted() {
+                            format!("{key}: {}", refusal_of(&result.admission))
+                        } else {
+                            format!("{key}: {}", result.reason)
+                        };
+                        AdmittedHit {
+                            ok: result.admitted(),
+                            assumptions: result
+                                .assumptions
+                                .iter()
+                                .chain(&result.equivalences)
+                                .cloned()
+                                .collect(),
+                            why,
+                            admission: result.admission,
+                        }
+                    }
+                    Err(error) => AdmittedHit {
+                        ok: false,
+                        assumptions: Vec::new(),
+                        why: format!("{key}: {error}"),
+                        admission: Admission::refuse(AdmissionReason::new(
+                            AdmissionCode::Unsupported,
+                            error,
+                        )),
+                    },
                 };
                 if let Some(cache) = cache {
-                    cache.borrow_mut().insert(signature, outcome.clone());
+                    cache
+                        .borrow_mut()
+                        .entries
+                        .insert(signature, outcome.clone());
                 }
                 outcome
             }
         };
-        if !hit.0 {
-            return (false, Vec::new(), hit.2);
+        if !hit.ok {
+            return ObservableCheck {
+                ok: false,
+                assumptions: Vec::new(),
+                why: hit.why,
+                admission: hit.admission,
+            };
         }
-        for a in hit.1 {
+        for a in hit.assumptions {
             crate::util::push_unique(&mut assumptions, a);
         }
+        admissions.push(hit.admission);
     }
-    (true, assumptions, String::new())
+    ObservableCheck {
+        ok: true,
+        assumptions,
+        why: String::new(),
+        admission: all_of(admissions, unchanged_admission()),
+    }
+}
+
+/// A cached answer of [`check_observable_admitting`] for one observable model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedHit {
+    pub ok: bool,
+    pub assumptions: Vec<String>,
+    pub why: String,
+    pub admission: Admission,
 }
 
 // ---------------------------------------------------------------------------------- costs
@@ -510,6 +648,9 @@ pub struct RefactorState {
     pub complexity: f64,
     pub models: usize,
     pub assumptions: Vec<String>,
+    /// Why the moves may be applied: the conjunction of every accepted move's admission (the
+    /// baseline is `unchanged`).
+    pub admission: Admission,
 }
 
 impl RefactorState {
@@ -550,6 +691,10 @@ impl Setup<'_> {
             sql,
             moves,
             assumptions,
+            admission: Admission::permit(AdmissionReason::new(
+                AdmissionCode::Unchanged,
+                "the project as given",
+            )),
         }
     }
 
@@ -696,6 +841,7 @@ impl RefactorResult {
                 "moves": entry.moves, "complexity": entry.complexity, "models": entry.models,
                 "deleted": self.baseline.sql.keys().filter(|k| !entry.sql.contains_key(*k)).collect::<Vec<_>>(),
                 "changed": changed, "assumptions": entry.assumptions,
+                "admission": entry.admission,
             })
         };
         let count = |label: &str| self.roles.values().filter(|r| *r == label).count();
@@ -710,7 +856,7 @@ impl RefactorResult {
             "rejected_reasons": reasons.into_iter().take(5).map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
             "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 1),
             "complexity_unscored_models": self.unscored,
-            "evidence": "proof: every observable model is proved equal to its original by prove_models",
+            "evidence": "proof: every observable model is proved equal to its original by prove_models, and the proof is admitted for automatic use",
         })
     }
 }
@@ -723,6 +869,10 @@ pub struct SearchOptions {
     pub max_seconds: f64,
     pub cancelled: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+    /// What a kept move may rest on beyond an unconditional proof. The default admits only
+    /// unconditional proofs: a move proved only for inputs on which both pipelines succeed, or
+    /// only with the declared keys and NOT NULL columns, is rejected with that reason.
+    pub admission: AdmissionPolicy,
 }
 
 impl Default for SearchOptions {
@@ -733,6 +883,7 @@ impl Default for SearchOptions {
             max_seconds: 300.0,
             cancelled: None,
             progress: None,
+            admission: AdmissionPolicy::default(),
         }
     }
 }
@@ -831,7 +982,7 @@ pub fn search(
                     break 'weights;
                 }
                 result.tried += 1;
-                let (ok, assumptions, why) = check_observable(
+                let check = check_observable_admitting(
                     pipeline,
                     &child.sql,
                     &observable_list,
@@ -839,7 +990,10 @@ pub fn search(
                     options.schema.as_ref(),
                     Some(&cache),
                     &[],
+                    None,
+                    Authority::from(options.admission),
                 );
+                let (ok, assumptions, why) = (check.ok, check.assumptions, check.why);
                 if !ok {
                     result.rejected += 1;
                     let reason: String = why
@@ -863,6 +1017,7 @@ pub fn search(
                 state.assumptions = crate::util::dedup_keep_order(
                     current.assumptions.iter().cloned().chain(assumptions),
                 );
+                state.admission = current.admission.clone().and(check.admission);
                 if let Some(progress) = &options.progress {
                     progress(&format!(
                         "{label}: proved ({} models, complexity {})",

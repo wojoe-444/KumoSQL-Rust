@@ -16,6 +16,14 @@
 //! to run (a clock, RAND, a UUID) is never matched with another model nor inlined into a reader. Two
 //! models with the same SQL are matched without the prover only when nothing in it depends on row
 //! order or ties.
+//!
+//! A verdict says what was proved; [`PipelineResult::admission`] says whether a project edit may
+//! rest on it (see docs/project-proof-admission.md). Every prover call behind an `equivalent`
+//! verdict (the final pair and each layer lemma it used) is classified with
+//! [`kumosql_prover::admission::assess`] and decided under [`ProveModelsOptions::admission`]; the
+//! declared equivalences and contract notes the proof also rests on are external premises that
+//! only [`AdmissionPolicy::authorized_facts`] authorizes. [`PipelineResult::proven`] keeps its
+//! meaning (the claim was proved); [`PipelineResult::admitted`] is the permission.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -23,11 +31,213 @@ use std::time::Duration;
 use kumosql_pipeline::{
     AssertionClaimKind, ClaimOrigin, DisabledState, Model, ModelKind, Pipeline,
 };
+pub use kumosql_prover::admission::{
+    Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Premise, PremiseKind, ProofOutcome,
+    UnresolvedCause,
+};
+use kumosql_prover::smt::Condition;
 use kumosql_prover::{
     prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
 use kumosql_sql::ast::*;
+use serde::Serialize;
 use serde_json::{json, Value};
+
+// ---------------------------------------------------------------------------------- admission
+
+/// One prover call behind a project verdict: what it established and whether automatic use may
+/// rest on it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProofDecision {
+    /// What was proved: `layers`, `inlined`, `lemma <member> ≡ <representative>`, or the model.
+    pub step: String,
+    pub outcome: ProofOutcome,
+    /// The premises the proof consumed, with how each stands.
+    pub premises: Vec<Premise>,
+    /// Conditions a conditional proof still needs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Condition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<UnresolvedCause>,
+    pub admission: Admission,
+}
+
+impl ProofDecision {
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// What a consumer authorizes for one operation: the [`AdmissionPolicy`], plus the stable-selection
+/// contract of [`crate::consolidate::ConsolidateOptions::stable_selection`] (a LIMIT picks the same
+/// rows from a stored or a recomputed table), which no policy flag covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Authority {
+    pub policy: AdmissionPolicy,
+    pub stable_selection: bool,
+}
+
+impl From<AdmissionPolicy> for Authority {
+    fn from(policy: AdmissionPolicy) -> Self {
+        Authority {
+            policy,
+            stable_selection: false,
+        }
+    }
+}
+
+/// The output names of `sql` when they are all known, lower case (BigQuery resolves column names
+/// without regard to case).
+fn known_output_names(sql: &str) -> Option<Vec<String>> {
+    let names = single_query(sql)?.output_names()?;
+    if names.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(names.iter().map(|n| n.to_lowercase()).collect())
+}
+
+/// Classify `result` (the prover's answer for `left` versus `right` under `options`) and decide
+/// automatic use under `authority`.
+///
+/// A positional proof (`compare_names = false`) covers the named observation only when the
+/// output names are also the same: read from both texts, or `names_checked` when the caller
+/// compared them itself (as the table minimizer does). Nothing else widens what was proved.
+pub fn decide_proof(
+    step: impl Into<String>,
+    left: &str,
+    right: &str,
+    result: &kumosql_prover::EquivalenceResult,
+    options: &ProveOptions,
+    authority: Authority,
+    names_checked: bool,
+) -> ProofDecision {
+    let assessment = kumosql_prover::admission::assess(left, right, result, options);
+    let mut judged = assessment.clone();
+    let mut notes: Vec<AdmissionReason> = Vec::new();
+    if !judged.observation.names {
+        let same = names_checked
+            || matches!(
+                (known_output_names(left), known_output_names(right)),
+                (Some(l), Some(r)) if l == r
+            );
+        if same {
+            judged.observation.names = true;
+            notes.push(AdmissionReason::new(
+                AdmissionCode::Proven,
+                "the output names are the same in the same order, so the positional proof covers them",
+            ));
+        }
+    }
+    // Independently materialized results can differ even for identical expanded SQL.
+    // The stable-selection contract covers LIMIT alone, never a window, unordered
+    // aggregate, array or an input whose tie sites could not be inspected.
+    if result.proven() {
+        use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieKind};
+        let mut facts = options
+            .schema
+            .as_ref()
+            .map(ProverSchema::tie_facts)
+            .unwrap_or_default();
+        if !authority.policy.authorized_facts {
+            facts = kumosql_prover::tie_determinism::TieFacts {
+                types: facts.types,
+                ..Default::default()
+            };
+        }
+        let reports = [left, right].map(|sql| check_tie_determinism_with(sql, &facts));
+        let has_choice = reports.iter().any(|r| !r.deterministic());
+        if has_choice && assessment.deterministic {
+            // The identity shortcut in query rewriting preserves the computation,
+            // but the two executions here need not pick the same rows.
+            judged.deterministic = false;
+            judged.deterministic_given_facts = false;
+        }
+        if authority.stable_selection
+            && has_choice
+            && reports.iter().all(|r| {
+                r.unsupported.is_none() && r.findings.iter().all(|site| site.kind == TieKind::Limit)
+            })
+        {
+            judged
+                .premises
+                .retain(|p| p.kind != PremiseKind::SameTieBreaking);
+            judged.deterministic = true;
+            notes.push(AdmissionReason::new(
+                AdmissionCode::AuthorizedPremise,
+                "the caller's stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table",
+            ));
+        }
+    }
+    let mut admission = kumosql_prover::admission::decide(&judged, &authority.policy);
+    if admission.permitted {
+        admission.reasons.extend(notes);
+    }
+    ProofDecision {
+        step: step.into(),
+        outcome: assessment.outcome,
+        premises: assessment.premises,
+        missing: assessment.missing,
+        unresolved: assessment.unresolved,
+        admission,
+    }
+}
+
+/// Premises a consumer adds to a proof (declared equivalences, contract notes): external, so
+/// permitted only when the policy authorizes the caller's declared facts.
+pub fn declared_premises(texts: &[String], policy: &AdmissionPolicy) -> Admission {
+    let mut out = Admission::permit(AdmissionReason::new(
+        AdmissionCode::Proven,
+        "no declared premise beyond the proof",
+    ));
+    if texts.is_empty() {
+        return out;
+    }
+    let (code, permitted) = if policy.authorized_facts {
+        (AdmissionCode::AuthorizedPremise, true)
+    } else {
+        (AdmissionCode::ExternalPremise, false)
+    };
+    out = Admission {
+        permitted,
+        reasons: texts
+            .iter()
+            .map(|t| AdmissionReason::new(code, t.clone()))
+            .collect(),
+    };
+    out
+}
+
+/// The conjunction of several decisions (refusal reasons first); an empty list is `empty`.
+pub fn all_of(admissions: impl IntoIterator<Item = Admission>, empty: Admission) -> Admission {
+    admissions
+        .into_iter()
+        .reduce(Admission::and)
+        .unwrap_or(empty)
+}
+
+/// One line for a proof the prover found but automatic use does not admit: the refusal reasons.
+pub fn refusal_of(admission: &Admission) -> String {
+    let reasons: Vec<&str> = admission
+        .reasons
+        .iter()
+        .filter(|r| {
+            !matches!(
+                r.code,
+                AdmissionCode::Proven | AdmissionCode::AuthorizedPremise | AdmissionCode::Unchanged
+            )
+        })
+        .map(|r| r.detail.as_str())
+        .collect();
+    format!(
+        "proved, but automatic use does not admit the proof: {}",
+        reasons.join("; ")
+    )
+}
+
+/// The admission of a verdict that is not `equivalent`.
+fn refused_verdict(code: AdmissionCode, detail: impl Into<String>) -> Admission {
+    Admission::refuse(AdmissionReason::new(code, detail))
+}
 
 use crate::sqltools::{
     bare_reads, cte_names, nondeterministic, print, query_or_error, replace_in_query,
@@ -61,13 +271,22 @@ pub struct PipelineResult {
     /// not used (a merge key, the assertions of a disabled model, assertions a strict or snapshot
     /// policy does not admit; see [`model_proof_facts`]), with or without contracts.
     pub excluded_contracts: Vec<String>,
+    /// Each prover call the verdict rests on (or, when nothing was proved, the attempts that
+    /// decided it), classified and decided.
+    pub proofs: Vec<ProofDecision>,
+    /// Whether a project edit may rest on this verdict under
+    /// [`ProveModelsOptions::admission`]: permitted only for an `equivalent` verdict whose every
+    /// proof and declared premise is admitted, or for the same table.
+    pub admission: Admission,
 }
 
 impl PipelineResult {
     fn unknown(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
         PipelineResult {
             status: "unknown".into(),
-            reason: reason.into(),
+            admission: refused_verdict(AdmissionCode::Inconclusive, reason.clone()),
+            reason,
             method: String::new(),
             lemmas: Vec::new(),
             equivalences: Vec::new(),
@@ -76,17 +295,27 @@ impl PipelineResult {
             conditions: Vec::new(),
             timed_out: false,
             excluded_contracts: Vec::new(),
+            proofs: Vec::new(),
         }
     }
 
+    /// The two tables were proved to return the same rows, under the listed assumptions. A
+    /// claim, not permission: see [`PipelineResult::admitted`].
     pub fn proven(&self) -> bool {
         self.status == "equivalent"
+    }
+
+    /// The verdict is `equivalent` and its admission permits automatic use.
+    pub fn admitted(&self) -> bool {
+        self.status == "equivalent" && self.admission.permitted
     }
 
     pub fn to_json(&self) -> Value {
         let mut out = json!({
             "status": self.status, "reason": self.reason, "method": self.method,
             "lemmas": self.lemmas, "equivalences": self.equivalences, "assumptions": self.assumptions,
+            "admission": self.admission,
+            "proofs": self.proofs.iter().map(ProofDecision::to_json).collect::<Vec<_>>(),
         });
         if let Some(bounded) = &self.bounded {
             out["bounded"] = bounded.clone();
@@ -99,6 +328,25 @@ impl PipelineResult {
         }
         out
     }
+}
+
+/// What a layer lemma rests on.
+struct LemmaSupport {
+    /// The decision of its proof; `None` when both sides had the same SQL.
+    decision: Option<ProofDecision>,
+    assumptions: Vec<String>,
+    /// The lemmas its two sides were read through.
+    deps: Vec<Equivalence>,
+}
+
+/// A model visited by the lemma search and not matched.
+struct Processed {
+    key: String,
+    sql: String,
+    reads: BTreeSet<String>,
+    names: Vec<String>,
+    /// The lemmas its SQL was read through.
+    through: Vec<Equivalence>,
 }
 
 /// A declared fact: two tables hold the same rows with the same column names. Proofs that use it
@@ -147,6 +395,22 @@ pub struct ProveModelsOptions {
     /// conditional lists it in `assumptions`; what was left out is in
     /// [`PipelineResult::excluded_contracts`].
     pub contracts: Option<std::sync::Arc<kumosql_contracts::ProverBridge>>,
+    /// What a project edit may rest on beyond an unconditional proof ([`PipelineResult::admission`]).
+    /// The default admits only unconditional proofs: declared keys, NOT NULL columns, declared
+    /// equivalences, contract facts and the successful-results scope are refused until authorized.
+    /// It never changes the verdict itself.
+    pub admission: AdmissionPolicy,
+    /// The caller's stable-selection contract (see [`Authority`]).
+    pub stable_selection: bool,
+}
+
+impl ProveModelsOptions {
+    fn authority(&self) -> Authority {
+        Authority {
+            policy: self.admission,
+            stable_selection: self.stable_selection,
+        }
+    }
 }
 
 /// The text is not one query the prover can read.
@@ -593,15 +857,23 @@ pub fn prove_pair_within(
     conditional: bool,
     timeout: Option<Duration>,
 ) -> kumosql_prover::EquivalenceResult {
-    let options = ProveOptions {
+    prove_equivalent(left, right, &pair_options(schema, conditional, timeout))
+}
+
+/// The options of [`prove_pair_within`], for classifying its results.
+pub fn pair_options(
+    schema: &ProverSchema,
+    conditional: bool,
+    timeout: Option<Duration>,
+) -> ProveOptions {
+    ProveOptions {
         compare_names: false,
         schema: Some(schema.clone()),
         counterexamples: false,
         conditional,
         timeout,
         ..ProveOptions::default()
-    };
-    prove_equivalent(left, right, &options)
+    }
 }
 
 fn resolver(pipeline: &Pipeline) -> impl Fn(&str) -> Option<String> + '_ {
@@ -666,6 +938,10 @@ pub fn prove_models(
         let mut same = PipelineResult::unknown("the same table");
         same.status = "equivalent".into();
         same.method = "same".into();
+        same.admission = Admission::permit(AdmissionReason::new(
+            AdmissionCode::Unchanged,
+            "the same table",
+        ));
         return Ok(same);
     }
     for key in [&a, &b] {
@@ -708,6 +984,23 @@ pub fn prove_models(
     let prove = |left: &str, right: &str, conditional: bool| {
         prove_pair_within(left, right, &schema, conditional, options.timeout)
     };
+    let authority = options.authority();
+    let decide = |step: String,
+                  left: &str,
+                  right: &str,
+                  result: &kumosql_prover::EquivalenceResult,
+                  conditional: bool,
+                  names_checked: bool| {
+        decide_proof(
+            step,
+            left,
+            right,
+            result,
+            &pair_options(&schema, conditional, options.timeout),
+            authority,
+            names_checked,
+        )
+    };
 
     // upstream of both targets, sources first
     let upstream = pipeline.upstream();
@@ -727,22 +1020,25 @@ pub fn prove_models(
         .collect();
 
     let mut lemmas: Vec<Equivalence> = Vec::new();
+    // per lemma, at the same index: what it rests on
+    let mut support: Vec<LemmaSupport> = Vec::new();
     let mut used_declared: Vec<Equivalence> = Vec::new();
-    let mut processed: Vec<(String, String, BTreeSet<String>, Vec<String>)> = Vec::new();
+    let mut processed: Vec<Processed> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
-    let mut lemma_assumptions: Vec<String> = Vec::new();
 
+    // the SQL with declared equivalences and lemmas applied, its reads, and the lemmas it read
+    // through
     let substituted = |key: &str,
                        lemmas: &[Equivalence],
                        used: &mut Vec<Equivalence>|
-     -> Result<(String, BTreeSet<String>), String> {
+     -> Result<(String, BTreeSet<String>, Vec<Equivalence>), String> {
         let mut query = query_or_error(&pipeline.models[key].sql)?;
         for rule in rewrite_reads(pipeline, &mut query, &options.declared) {
             crate::util::push_unique(used, rule);
         }
-        rewrite_reads(pipeline, &mut query, lemmas);
+        let through = rewrite_reads(pipeline, &mut query, lemmas);
         let reads = reads_of(pipeline, &query);
-        Ok((print(&query), reads))
+        Ok((print(&query), reads, through))
     };
 
     for key in &order {
@@ -750,7 +1046,7 @@ pub fn prove_models(
         if *key == a || *key == b || opaque(model) || !stored_rows_differ(model).is_empty() {
             continue;
         }
-        let Ok((sql, reads)) = substituted(key, &lemmas, &mut used_declared) else {
+        let Ok((sql, reads, through)) = substituted(key, &lemmas, &mut used_declared) else {
             continue;
         };
         let Some(parsed) = single_query(&sql) else {
@@ -764,52 +1060,103 @@ pub fn prove_models(
             continue; // a model with unknown columns stays out of the lemma search
         };
         let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-        let mut matched_with: Option<String> = None;
-        for (other, other_sql, other_reads, other_names) in &processed {
-            if *other_reads != reads || calls >= MAX_SOLVER_CALLS || *other_names != names {
+        let mut matched_with: Option<(String, LemmaSupport)> = None;
+        for other in &processed {
+            if other.reads != reads || calls >= MAX_SOLVER_CALLS || other.names != names {
                 continue;
             }
-            let mut matched = shortcut && sql == *other_sql;
-            if !matched {
-                calls += 1;
-                let proof = prove(&sql, other_sql, false);
-                timed_out |= proof.timed_out;
-                matched = proof.status == EquivalenceStatus::Proven;
-                if matched {
-                    lemma_assumptions.extend(proof.assumptions);
-                }
+            let mut deps = through.clone();
+            for d in &other.through {
+                crate::util::push_unique(&mut deps, d.clone());
             }
-            if matched {
-                matched_with = Some(other.clone());
+            if shortcut && sql == other.sql {
+                // the same SQL: no proof and no premise
+                matched_with = Some((
+                    other.key.clone(),
+                    LemmaSupport {
+                        decision: None,
+                        assumptions: Vec::new(),
+                        deps,
+                    },
+                ));
+                break;
+            }
+            calls += 1;
+            let proof = prove(&sql, &other.sql, false);
+            timed_out |= proof.timed_out;
+            if proof.status == EquivalenceStatus::Proven {
+                // the output names were compared above, so the positional proof covers them
+                let decision = decide(
+                    format!("lemma {key} ≡ {}", other.key),
+                    &sql,
+                    &other.sql,
+                    &proof,
+                    false,
+                    true,
+                );
+                matched_with = Some((
+                    other.key.clone(),
+                    LemmaSupport {
+                        decision: Some(decision),
+                        assumptions: proof.assumptions,
+                        deps,
+                    },
+                ));
                 break;
             }
         }
         match matched_with {
-            Some(other) => {
+            Some((other, rests_on)) => {
                 lemmas.push(Equivalence::new(&other, key));
+                support.push(rests_on);
                 notes.push(format!("{key} ≡ {other}"));
             }
-            None => processed.push((key.clone(), sql, reads, names)),
+            None => processed.push(Processed {
+                key: key.clone(),
+                sql,
+                reads,
+                names,
+                through,
+            }),
         }
     }
 
-    let (left_sql, _) =
+    let (left_sql, _, left_through) =
         substituted(&a, &lemmas, &mut used_declared).map_err(|e| format!("parse error: {e}"))?;
-    let (right_sql, _) = match substituted(&b, &lemmas, &mut used_declared) {
+    let (right_sql, _, right_through) = match substituted(&b, &lemmas, &mut used_declared) {
         Ok(x) => x,
         Err(e) => return Ok(PipelineResult::unknown(format!("parse error: {e}"))),
+    };
+    // every lemma the final pair reads through, and the lemmas those were proved through
+    let used_lemmas: Vec<usize> = {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut todo: Vec<Equivalence> = left_through.into_iter().chain(right_through).collect();
+        while let Some(rule) = todo.pop() {
+            if let Some(i) = lemmas.iter().position(|l| *l == rule) {
+                if seen.insert(i) {
+                    todo.extend(support[i].deps.iter().cloned());
+                }
+            }
+        }
+        seen.into_iter().collect()
     };
 
     let finish = |method: &str,
                   result: &kumosql_prover::EquivalenceResult,
+                  decision: ProofDecision,
                   used: &[Equivalence],
-                  extra_lemmas: &[String]| {
+                  lemma_ids: &[usize]| {
         let mut extra: Vec<String> = schema.notes();
-        if method == "layers" {
-            extra.extend(extra_lemmas.iter().cloned());
+        let mut proofs = vec![decision];
+        for &i in lemma_ids {
+            extra.extend(support[i].assumptions.iter().cloned());
+            if let Some(d) = &support[i].decision {
+                proofs.push(d.clone());
+            }
         }
+        let mut declared: Vec<String> = Vec::new();
         if !used.is_empty() {
-            extra.push(format!(
+            declared.push(format!(
                 "declared equivalences hold in the data: {}",
                 used.iter()
                     .map(Equivalence::label)
@@ -817,8 +1164,13 @@ pub fn prove_models(
                     .join("; ")
             ));
         }
-        extra.extend(contract_notes.assumptions.iter().cloned());
+        declared.extend(contract_notes.assumptions.iter().cloned());
+        extra.extend(declared.iter().cloned());
         extra.extend(result.assumptions.iter().cloned());
+        let mut admissions: Vec<Admission> = proofs.iter().map(|p| p.admission.clone()).collect();
+        if !declared.is_empty() {
+            admissions.push(declared_premises(&declared, &options.admission));
+        }
         PipelineResult {
             status: "equivalent".into(),
             reason: result.reason.clone(),
@@ -830,18 +1182,42 @@ pub fn prove_models(
             conditions: Vec::new(),
             timed_out: false,
             excluded_contracts: contract_notes.exclusions.clone(),
+            admission: all_of(
+                admissions,
+                refused_verdict(AdmissionCode::Inconclusive, "no proof"),
+            ),
+            proofs,
         }
     };
 
+    // A proof that is found but not admitted is kept as the verdict unless another route is both
+    // proved and admitted: the claim is reported, never upgraded by a weaker route.
+    let mut attempts: Vec<ProofDecision> = Vec::new();
+    let mut refused_proof: Option<PipelineResult> = None;
     let layered = prove(&left_sql, &right_sql, false);
     timed_out |= layered.timed_out;
+    let layered_decision = decide(
+        "layers".into(),
+        &left_sql,
+        &right_sql,
+        &layered,
+        false,
+        false,
+    );
     if layered.status == EquivalenceStatus::Proven {
-        return Ok(finish(
+        let verdict = finish(
             "layers",
             &layered,
+            layered_decision,
             &used_declared,
-            &lemma_assumptions,
-        ));
+            &used_lemmas,
+        );
+        if verdict.admission.permitted {
+            return Ok(verdict);
+        }
+        refused_proof = Some(verdict);
+    } else {
+        attempts.push(layered_decision);
     }
     let flat_a = inlined(pipeline, &a, &options.declared);
     let flat_b = inlined(pipeline, &b, &options.declared);
@@ -849,12 +1225,21 @@ pub fn prove_models(
     if let (Some((fa, ua)), Some((fb, ub))) = (&flat_a, &flat_b) {
         let direct = prove(fa, fb, false);
         timed_out |= direct.timed_out;
+        let decision = decide("inlined".into(), fa, fb, &direct, false, false);
         if direct.status == EquivalenceStatus::Proven {
             let used: Vec<Equivalence> =
                 crate::util::dedup_keep_order(ua.iter().chain(ub).cloned());
-            return Ok(finish("inlined", &direct, &used, &[]));
+            let verdict = finish("inlined", &direct, decision, &used, &[]);
+            if verdict.admission.permitted || refused_proof.is_none() {
+                return Ok(verdict);
+            }
+        } else {
+            direct_reason = Some(direct.reason);
+            attempts.push(decision);
         }
-        direct_reason = Some(direct.reason);
+    }
+    if let Some(verdict) = refused_proof {
+        return Ok(verdict);
     }
     if options.conditional {
         let mut pairs: Vec<(&str, String, String)> =
@@ -866,10 +1251,15 @@ pub fn prove_models(
             let attempt = prove(&left, &right, true);
             timed_out |= attempt.timed_out;
             if attempt.status == EquivalenceStatus::Unknown && !attempt.conditions.is_empty() {
+                let decision = decide(method.to_string(), &left, &right, &attempt, true, false);
                 let mut extra = schema.notes();
                 extra.extend(contract_notes.assumptions.iter().cloned());
                 extra.extend(attempt.assumptions.iter().cloned());
+                // what the conditional proof rests on besides its conditions
+                extra.extend(attempt.conditional_assumptions.iter().cloned());
                 return Ok(PipelineResult {
+                    admission: decision.admission.clone(),
+                    proofs: vec![decision],
                     status: "conditional".into(),
                     reason: attempt.reason.clone(),
                     method: method.into(),
@@ -902,6 +1292,11 @@ pub fn prove_models(
         );
     }
     let mut outcome = PipelineResult::unknown(reason);
+    outcome.admission = all_of(
+        attempts.iter().map(|d| d.admission.clone()),
+        outcome.admission.clone(),
+    );
+    outcome.proofs = attempts;
     outcome.timed_out = timed_out;
     outcome.excluded_contracts = contract_notes.exclusions.clone();
     outcome.lemmas = notes;
@@ -999,10 +1394,13 @@ pub fn prove_queries(
         EquivalenceStatus::Unknown if !result.conditions.is_empty() => "proven_conditionally",
         EquivalenceStatus::Unknown => "unknown",
     };
-    let mut data =
-        json!({"status": status, "reason": result.reason, "assumptions": result.assumptions});
+    // the status is what was proved; the admission whether it may replace the query as it stands
+    let admission = result.admission(left, right, &options, &AdmissionPolicy::default());
+    let mut data = json!({"status": status, "reason": result.reason, "assumptions": result.assumptions,
+                          "admission": admission});
     if status == "proven_conditionally" {
         data["conditions"] = serde_json::to_value(&result.conditions).unwrap_or(Value::Null);
+        data["conditional_assumptions"] = json!(result.conditional_assumptions);
     }
     if let Some(example) = &result.counterexample {
         data["counterexample"] = serde_json::to_value(example).unwrap_or(Value::Null);

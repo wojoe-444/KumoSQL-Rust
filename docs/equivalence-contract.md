@@ -370,12 +370,16 @@ code in these crates reads a proof status more often than audited here.
 | `query_optimizer.rs` `prove_reason`, `prove_chain`, deletions | Returns a rewritten query | Uses `EquivalenceResult::admission` under `OptimizeOptions::admission` |
 | `kumosql-cli` `sql.rs` rewrite, `kumosql-mcp` `clean.rs` | Return changed SQL only on `success()` | Inherit the gate |
 | `kumosql-cli` `proofs.rs`, `kumosql-mcp` `compare.rs` | Report comparison results | Expose `proof_outcome` and the default policy decision with reason codes. The Python CLI adapters share the same response fields |
-| `kumosql-analysis` `shared_logic.rs`, `malloy_serving.rs` | Report a prover status or level | Reporting only |
+| `kumosql-analysis` `malloy_serving.rs` | Report a prover status or level | Reporting only |
 | `kumosql-rewrite` `rewrite/lean.rs` | Replay proof evidence | Uses the same default gate for changed SQL |
-| `kumosql-analysis` `model_reuse.rs` | Reports a replacement as `proven` with its assumptions | Suggestion with listed premises. Does not edit. Outstanding: classify with `assess` |
-| `kumosql-refactor` `refactor.rs`, `pipeline_equivalence.rs`, `shared_models.rs`, `table_minimizer.rs` | Accept a project edit on a proven model-level result | Accept only `Proven`, so conditions never turn into an acceptance, and carry the assumptions and declared contracts in the result. Not yet decided by an admission policy: a scoped or fact-dependent model proof is still accepted with its premises listed. Outstanding |
-| `kumosql-refactor` `materialization.rs` | Selects candidates whose caller-supplied evidence label is `proven` | Label supplied by the caller, not a prover result |
+| `kumosql-analysis` `model_reuse.rs`, `shared_logic.rs` | Suggest reuse or replace a query | Require a permitted decision before offering rewritten SQL or marking a replacement ready |
+| `kumosql-refactor` `refactor.rs`, `pipeline_equivalence.rs`, `shared_models.rs`, `consolidate.rs` | Check project edits, shared models and folds | Require admission for each affected observable model, including the lemmas and declared equivalences it uses |
+| `table_minimizer.rs`, `project_reduction.rs` | Select and reverify a reduction | Require `ProtectedProof::holds()` and preserve the same policy on re-verification |
+| `materialization.rs`, `advisor.rs` | Select materializations and count savings | Require `Evidence::admitted()`. Neither matching schedules nor past build times establish freshness |
 | `kumosql-prover` `containment.rs` | Directional containment | `ContainmentResult::decision` checks the observation and premises under a [containment policy](containment-admission.md). The CLI reports the decision. `contained()` alone grants no permission |
+
+See [project proof admission](project-proof-admission.md) for the decision fields,
+consumer-specific checks and compatibility notes.
 
 ## Offline examples
 
