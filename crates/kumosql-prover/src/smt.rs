@@ -1757,6 +1757,166 @@ fn conditional_proof(
 }
 
 #[cfg(test)]
+mod lean {
+    use super::*;
+
+    // Only the closed suite below is exported. Refuse a new column, table,
+    // expression, premise or kind rather than silently abstracting it away.
+    fn expr(e: &Expr) -> String {
+        match e.unnested() {
+            Expr::CompoundIdentifier(parts) if parts.len() == 2 && parts[0].value == "__t0" => {
+                match parts[1].value.as_str() {
+                    "p" => "(.col 0)".into(),
+                    "q" => "(.col 1)".into(),
+                    _ => panic!("unexpected column"),
+                }
+            }
+            Expr::Literal(Literal::Bool(true)) => "unconditional".into(),
+            Expr::IsBool {
+                expr: a,
+                value: Some(true),
+                negated: false,
+            } => format!("(.isTrue {})", expr(a)),
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr: a,
+            } => format!("(.neg {})", expr(a)),
+            Expr::BinaryOp { left, op, right } => {
+                let op = match op {
+                    BinaryOperator::And => "conj",
+                    BinaryOperator::Or => "disj",
+                    _ => panic!("unexpected operator"),
+                };
+                format!("(.{op} {} {})", expr(left), expr(right))
+            }
+            _ => panic!("unexpected Boolean expression"),
+        }
+    }
+
+    // Read each canonical SELECT independently of the slot extractor.
+    // The residual AST must be precisely the one-table fixture.
+    fn select(q: &Query) -> String {
+        let mut rest = q.clone();
+        let SetExpr::Select(s) = &mut rest.body else {
+            panic!("unexpected query shape");
+        };
+        let condition = match s.where_clause.take() {
+            Some(w) => format!("(some {})", expr(&w)),
+            None => "none".into(),
+        };
+        let mut columns = Vec::new();
+        for item in s.projection.drain(..) {
+            let SelectItem::Expr {
+                expr: e,
+                alias: Some(name),
+            } = item
+            else {
+                panic!("unexpected projection");
+            };
+            assert!(matches!(name.value.as_str(), "k" | "j"));
+            columns.push(format!("(\"{}\", {})", name.value, expr(&e)));
+        }
+        s.projection
+            .push(SelectItem::expr(crate::util::bool_lit(true), None));
+        assert!(rest == kumosql_sql::parse_query("SELECT TRUE FROM t AS __t0").unwrap());
+        format!("(Select.mk \"t\" {condition} [{}])", columns.join(", "))
+    }
+
+    fn pair((a, b): &(Slot, Slot)) -> String {
+        assert_eq!(a.kind, b.kind);
+        let kind = match a.kind {
+            SlotKind::Projection => ".projection",
+            SlotKind::Where => ".whereSlot",
+            _ => panic!("unexpected slot"),
+        };
+        assert!(a.fact_texts.is_empty());
+        let same = a.expr == b.expr;
+        let free = filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()).holds();
+        let plain = filter_equivalent(&a.expr, &b.expr, &a.facts.without_row_axioms()).holds();
+        let row = |filter| {
+            let proof = crate::row_conditions::prove_pair(&a.expr, &b.expr, filter, &a.facts);
+            if let Some(p) = &proof {
+                assert!(p.notes.is_empty() && p.premises.is_empty());
+            }
+            proof.is_some()
+        };
+        format!(
+            "(observed {kind} {same} {free} {plain} {} {} {} {})",
+            row(true),
+            row(false),
+            expr(&a.expr),
+            expr(&b.expr)
+        )
+    }
+
+    #[test]
+    #[ignore = "run with experiments/check_lean.py"]
+    fn replay_verdict() {
+        let schema = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["p", "q"]).with_types([("p", "BOOL"), ("q", "BOOL")]),
+        );
+        let opts = CanonOptions {
+            schema: Some(&schema),
+            ..CanonOptions::default()
+        };
+        for (i, (left, right, expected)) in [
+            (
+                "q AS k FROM t WHERE p",
+                "q AS k FROM t WHERE p IS TRUE",
+                true,
+            ),
+            ("p AS k FROM t", "p IS TRUE AS k FROM t", false),
+            (
+                "p AS k FROM t WHERE p",
+                "p IS TRUE AS k FROM t WHERE p IS TRUE",
+                true,
+            ),
+            (
+                "p AS k, q AS j FROM t WHERE p",
+                "p IS TRUE AS k, q IS TRUE AS j FROM t WHERE p",
+                false,
+            ),
+            (
+                "p AS k, q AS j FROM t WHERE p AND q",
+                "p IS TRUE AS k, q IS TRUE AS j FROM t WHERE p AND q",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let parse = |s| kumosql_sql::parse_query(&format!("SELECT {s}")).unwrap();
+            let (l, r) = (parse(left), parse(right));
+            let proof = static_proof_with(&l, &r, opts.schema, &SmtOptions::default(), false);
+            assert_eq!(proof.proven, expected, "fixture {i}");
+            if proof.proven {
+                assert_eq!(proof.method, "canonical + predicate solver");
+            }
+            let result = match proof.assumptions.as_slice() {
+                [] if !proof.proven => "none",
+                [] => "(some [])",
+                [note] if proof.proven && note == crate::canonical::NAN_ASSUMPTION => {
+                    "(some [\"NaN\"])"
+                }
+                _ => panic!("unexpected assumptions"),
+            };
+            let canon = |q| canonicalize_query(q, &opts).unwrap();
+            let (lc, rc) = (canon(&l), canon(&r));
+            let slots = align_with_rows(&lc, &rc, opts.schema).unwrap();
+            let (w, cols) = slots.pairs.split_first().unwrap();
+            let columns = cols.iter().map(pair).collect::<Vec<_>>().join(", ");
+            println!(
+                "VERDICT {i} {} {} {} [{columns}] {result}",
+                select(&lc.query),
+                select(&rc.query),
+                pair(w)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::schema::TableSchema;
@@ -1783,6 +1943,26 @@ mod tests {
             assert_eq!(refusal.status, SmtStatus::Unknown);
             assert!(refusal.reason.contains(reason), "{refusal:?}");
         }
+    }
+
+    #[test]
+    fn filter_agreement_is_weaker_than_projected_boolean_equality() {
+        // For NULL input the two expressions yield UNKNOWN and FALSE respectively.
+        let filter = prove(
+            "SELECT a FROM t WHERE a > 0",
+            "SELECT a FROM t WHERE a > 0 AND a IS NOT NULL",
+        );
+        assert_eq!(filter.status, SmtStatus::Proven, "{filter:?}");
+        let values = prove(
+            "SELECT a > 0 AS k FROM t",
+            "SELECT a > 0 AND a IS NOT NULL AS k FROM t",
+        );
+        assert_eq!(values.status, SmtStatus::NotEquivalent, "{values:?}");
+        let restricted = prove(
+            "SELECT a > 0 AS k FROM t WHERE a IS NOT NULL",
+            "SELECT a > 0 AND a IS NOT NULL AS k FROM t WHERE a IS NOT NULL",
+        );
+        assert_eq!(restricted.status, SmtStatus::Proven, "{restricted:?}");
     }
 
     #[test]

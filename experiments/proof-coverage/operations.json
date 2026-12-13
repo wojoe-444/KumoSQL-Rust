@@ -43,5 +43,47 @@
     "SqlPart::Interpolation": "Each substitution has a fresh token and correctly paired original and masked spans.",
     "SqlPart::Comment": "Comments remain byte-preserved and do not extend the last code boundary.",
     "SqlPart::Code": "Preserve SQL bytes, quoted content and the boundary before trailing whitespace."
+  },
+  "prover/smt:static_proof_with": {
+    "Decision::Holds": "Only a filter may skip the value proof on truth agreement. Preserve all labels for the fact-dependent route."
+  },
+  "prover/smt:slots_set_expr": {
+    "SetExpr::Select": "Slots are local to the same SELECT and preserve their phase.",
+    "SetExpr::Query": "Descend through the same query wrapper, retaining its modifiers.",
+    "SetExpr::SetOperation": "Pair left and right children in order, preserving operator, duplicate policy and column matching.",
+    "SetExpr::From": "Any unvisited FROM-only body must agree structurally."
+  },
+  "prover/smt:slots_select::factors": {
+    "TableFactor::Derived": "An aligned derived table preserves names, multiplicities and bindings visible outside it.",
+    "TableFactor::NestedJoin": "Preserve nested relation and join order, keeping each condition within its binding scope.",
+    "TableFactor::Pivot": "Only equivalent inputs may share the same pivot specification and aggregate domains.",
+    "TableFactor::Unpivot": "Equivalent inputs must expose the same columns and NULL treatment to UNPIVOT."
+  },
+  "prover/smt:slots_select": {
+    "JoinKind::Left": "Later ON conditions cannot assume base facts unconditionally for the right input after null extension.",
+    "JoinKind::Right": "Later ON conditions cannot assume base facts unconditionally for the preceding left inputs after null extension.",
+    "JoinKind::Full": "Later ON conditions must account for null extension on both sides."
+  },
+  "prover/logic:Solver < 'f >::pred": {
+    "Expr::Literal": "TRUE, FALSE and NULL have distinct truth and falsity bit pairs.",
+    "Expr::BinaryOp": "AND and OR combine both bits under SQL three-valued logic. Comparisons need a common domain and unordered-value semantics.",
+    "Expr::UnaryOp": "NOT swaps the truth and falsity bits, preserving UNKNOWN.",
+    "Expr::IsNull": "For predicates, NULL is exactly the absence of both truth and falsity. Negation still produces a total Boolean.",
+    "Expr::IsBool": "IS TRUE, IS FALSE and IS UNKNOWN select exactly one truth class. Negation complements that total test.",
+    "Expr::IsDistinctFrom": "Group two NULLs or two NaNs together and preserve the negated form even when ordinary equality is UNKNOWN.",
+    "Expr::InList": "Expanding a nonempty list preserves the shared comparison domain and UNKNOWN when only NULL prevents a definitive miss.",
+    "Expr::Between": "Splitting into two comparisons must preserve coercions, evaluation stability and three-valued negation.",
+    "Expr::Case": "Only the first selected branch contributes a value. A missing ELSE yields NULL.",
+    "Expr::Function": "Boolean IF and fallback forms preserve branch priority, NULL selection and evaluation scope.",
+    "Expr::Exists": "The opaque existence test is total and must distinguish its query and correlation context.",
+    "Expr::Like": "The opaque pattern test is UNKNOWN on NULL input. Reused atoms must agree on pattern, escape and domain.",
+    "Expr::Identifier": "Each local reference denotes one nullable Boolean in its resolved scope.",
+    "Expr::CompoundIdentifier": "Qualification and path boundaries must survive term interning without collisions.",
+    "Expr::Parameter": "Repeated references share one value only where parameter binding guarantees it."
+  },
+  "prover/logic:Solver < 'f >::valid": {
+    "Atom::PairLe": "A model requiring abstract pair ordering cannot refute the query without a realizable comparison domain.",
+    "Atom::EnumLabel": "A model assigning enum labels needs an admissible domain before it can stand as a counterexample.",
+    "Atom::Unordered": "A candidate requiring NaN needs evidence that its input can be unordered."
   }
 }

@@ -165,6 +165,7 @@ impl<'ast> Visit<'ast> for Index {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--admission") => return admission::run(),
+        Some("--verdict") => return admission::verdict::run(),
         Some("--filters") => return admission::containment::filter::run(),
         Some("--containment") => return admission::containment::run(),
         Some("--readonly") => return admission::readonly::run(),

@@ -120,23 +120,56 @@
       "entry": [
         "prover/logic:filter_equivalent",
         "prover/smt:align_with_rows",
-        "prover/row_conditions:prove_pair"
+        "prover/row_conditions:prove_pair",
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:slots_select",
+        "prover/smt:facts_for",
+        "prover/logic:value_equivalent",
+        "prover/smt:align_impl",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid"
       ],
       "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
-      "trust": "Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.",
+      "trust": "The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.",
       "requires": [
         "proof.canonical"
       ],
       "model": [
         "BoolCertificate.unsatisfiable",
-        "OrderedFormula.checked"
+        "OrderedFormula.checked",
+        "VerdictProof.projection",
+        "VerdictProof.filter_step",
+        "VerdictProof.loop_success",
+        "VerdictProof.labels_mem",
+        "VerdictProof.disclosed",
+        "VerdictProof.projection_requires_value",
+        "VerdictProof.fact_required",
+        "VerdictBoolean.inverted",
+        "VerdictBoolean.lowers",
+        "VerdictBoolean.checked",
+        "VerdictRecheck.valid_pair",
+        "VerdictRecheck.checked_query",
+        "VerdictProof.aligned_iff",
+        "VerdictProof.aligned_slots",
+        "VerdictAlignment.recover",
+        "VerdictAlignment.run_slots",
+        "VerdictAlignment.checked_select"
       ],
       "replay": [
         "predicates",
-        "ordered"
+        "ordered",
+        "predicate_verdicts"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:align_impl"
+      ]
     },
     {
       "id": "proof.facts",
