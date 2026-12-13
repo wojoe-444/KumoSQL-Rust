@@ -56,6 +56,10 @@ jobs:
       - name: Check SQL proof inventory against production sources
         run: python3 -ISB experiments/proof-coverage/coverage.py
       - run: cargo test --locked --workspace --all-features
+      - name: Exercise the language server over stdio
+        run: |
+          cargo build --locked -p kumosql-cli --features lsp
+          python3 scripts/test-lsp.py target/debug/kumosql
       - name: Exercise the public API from an independent Cargo workspace
         run: cargo run --manifest-path examples/kumo-query/Cargo.toml --target-dir target
 

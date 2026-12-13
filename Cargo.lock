@@ -1168,6 +1168,7 @@ version = "0.3.2"
 dependencies = [
  "clap",
  "jsonschema",
+ "kumosql",
  "kumosql-analysis",
  "kumosql-api",
  "kumosql-prover",
