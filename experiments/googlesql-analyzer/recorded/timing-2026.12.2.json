@@ -1,0 +1,17 @@
+{
+  "host": "wsl:Ubuntu-24.04",
+  "runs": [
+    {
+      "profile": "bigquery",
+      "what": "batch",
+      "statements": 236,
+      "millis": 10185
+    },
+    {
+      "profile": "maximum",
+      "what": "batch",
+      "statements": 236,
+      "millis": 373
+    }
+  ]
+}

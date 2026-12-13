@@ -1,0 +1,43 @@
+{
+  "analyzer": {
+    "project": "google/googlesql",
+    "release": "2026.12.2",
+    "commit": "2222014a4f44d99f2e2029f7fc315329ba451efd",
+    "asset": "execute_query_linux",
+    "url": "https://github.com/google/googlesql/releases/download/2026.12.2/execute_query_linux",
+    "sha256": "029697282843fb331334a028d1dc3bd309c9c1c251f1742a7a967a42394ffb2e",
+    "bytes": 95948264,
+    "licence": "Apache-2.0"
+  },
+  "common_flags": [
+    "--mode=analyze",
+    "--sql_mode=query",
+    "--catalog=none",
+    "--descriptor_pool=none",
+    "--enabled_ast_rewrites=NONE",
+    "--use_box_glyphs=false",
+    "--fold_literal_cast=true",
+    "--prune_unused_columns=true",
+    "--strict_name_resolution_mode=false"
+  ],
+  "profiles": [
+    {
+      "name": "bigquery",
+      "primary": true,
+      "description": "External product mode with exactly the archived BigQuery feature list (kumosql_googlesql_fixtures::classify::BIGQUERY_FEATURES). An approximation of BigQuery, not a profile Google publishes.",
+      "flags": [
+        "--product_mode=external",
+        "--enabled_language_features=NONE,+ANALYTIC_FUNCTIONS,+NUMERIC_TYPE,+BIGNUMERIC_TYPE,+CIVIL_TIME,+JSON_TYPE,+INTERVAL_TYPE,+RANGE_TYPE,+GEOGRAPHY,+GROUP_BY_ROLLUP,+GROUPING_SETS,+GROUPING_BUILTIN,+GROUP_BY_STRUCT,+GROUP_BY_ALL,+QUALIFY,+PIVOT,+UNPIVOT,+TABLESAMPLE,+WITH_RECURSIVE,+WITH_ON_SUBQUERY,+SAFE_FUNCTION_CALL,+NULL_HANDLING_MODIFIER_IN_AGGREGATE,+NULL_HANDLING_MODIFIER_IN_ANALYTIC,+ORDER_BY_IN_AGGREGATE,+LIMIT_IN_AGGREGATE,+HAVING_IN_AGGREGATE,+NULLS_FIRST_LAST_IN_ORDER_BY,+IS_DISTINCT,+LIKE_ANY_SOME_ALL,+LIKE_ANY_SOME_ALL_ARRAY,+COLLATION_SUPPORT,+ANNOTATION_FRAMEWORK,+ORDER_BY_COLLATE,+FORMAT_IN_CAST,+PARAMETERIZED_TYPES,+CORRESPONDING,+CORRESPONDING_FULL,+BY_NAME,+PIPES,+TABLE_VALUED_FUNCTIONS,+TEMPLATE_FUNCTIONS,+CREATE_TABLE_FUNCTION,+NAMED_ARGUMENTS,+ENCRYPTION,+JSON_VALUE_EXTRACTION_FUNCTIONS,+JSON_LAX_VALUE_EXTRACTION_FUNCTIONS,+JSON_ARRAY_FUNCTIONS,+JSON_CONSTRUCTOR_FUNCTIONS,+JSON_MUTATOR_FUNCTIONS,+JSON_KEYS_FUNCTION,+JSON_QUERY_LAX,+JSON_ARRAY_VALUE_EXTRACTION_FUNCTIONS,+TIME_BUCKET_FUNCTIONS,+SELECT_STAR_EXCEPT_REPLACE,+DATE_TIME_CONSTRUCTORS,+WEEK_WITH_WEEKDAY,+ROUND_WITH_ROUNDING_MODE"
+      ]
+    },
+    {
+      "name": "maximum",
+      "primary": false,
+      "description": "Internal product mode with every feature marked ideally enabled (MAXIMUM). Used only to tell configuration differences from analyzer disagreements.",
+      "flags": [
+        "--product_mode=internal",
+        "--enabled_language_features=MAXIMUM"
+      ]
+    }
+  ]
+}

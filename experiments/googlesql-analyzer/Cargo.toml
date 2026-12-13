@@ -1,0 +1,18 @@
+# Development experiment, not a workspace member: its own [workspace] keeps it out of the root
+# build, tests and releases. Nothing here is published or used by a shipped crate.
+[workspace]
+
+[package]
+name = "googlesql-analyzer-comparison"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Compares KumoSQL's static analysis with a pinned local GoogleSQL analyzer on synthetic SQL."
+
+[dependencies]
+kumosql-sql = { path = "../../crates/kumosql-sql" }
+kumosql-types = { path = "../../crates/kumosql-types" }
+kumosql-pipeline = { path = "../../crates/kumosql-pipeline" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
