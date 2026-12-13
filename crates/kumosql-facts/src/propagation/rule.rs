@@ -21,6 +21,10 @@ pub enum DropReason {
     /// A column the fact needs only feeds an expression the rules do not model (a cast,
     /// arithmetic, a function). Facts about the input value say nothing about the result.
     OpaqueExpression,
+    /// A column the fact needs only feeds a [`ValueTransform`](crate::propagation::ValueTransform)
+    /// that does not carry this kind of fact: a guarantee the fact needs is violated or unknown,
+    /// or the fact compares values (row predicates, scopes, inclusions), and those change.
+    TransformedValue,
     /// The fact is an inclusion into a relation the step filters. Filtering the parent may
     /// destroy the inclusion, and the child does not guarantee the filter.
     ParentFilterMayDestroyInclusion,
@@ -75,6 +79,7 @@ impl DropReason {
         match self {
             DropReason::HiddenColumn => "hidden_column",
             DropReason::OpaqueExpression => "opaque_expression",
+            DropReason::TransformedValue => "transformed_value",
             DropReason::ParentFilterMayDestroyInclusion => "parent_filter_may_destroy_inclusion",
             DropReason::NotPreserved => "not_preserved",
             DropReason::ScopeNotCarried => "scope_not_carried",

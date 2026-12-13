@@ -10,10 +10,22 @@
 //!
 //! * `SELECT` of plain columns (renames, aliases, `*` with `EXCEPT`) over a table, a CTE or a
 //!   derived table, one output row per input row;
+//! * select items that are a function of one column the comparison theorems of
+//!   `kumosql_prover::comparison` describe (`CAST`/`SAFE_CAST` to `INT64`, `NUMERIC`,
+//!   `BIGNUMERIC` or `FLOAT64`, `LOWER`, `ROUND`, `COALESCE(x, 0)`, `DATE`) become
+//!   [`ColumnSource::Transformed`](kumosql_facts::propagation::ColumnSource::Transformed)
+//!   bindings with the proved guarantees. The input domain is the declared type of the base
+//!   column (`Catalog::column_type`); without one every guarantee is unknown. Only exact
+//!   widenings (and same-type casts) reflect identity, so only they carry keys;
 //! * `WHERE`: the conjuncts made of column and literal comparisons, `IS [NOT] NULL`, `IN` lists,
 //!   `BETWEEN`, `IS [NOT] DISTINCT FROM`, `AND`/`OR`/`NOT` (anything else is left out and the
 //!   filter marked incomplete); `HAVING` over grouping keys; `QUALIFY` and `LIMIT` as unknown
 //!   sub-bags; `SELECT DISTINCT`;
+//! * top-level `WHERE` conjuncts `EXISTS (...)`, `NOT EXISTS (...)` and `x IN (SELECT c ...)`
+//!   over one table or CTE, correlated by at least one `inner = outer` column equality, become
+//!   [`JoinKind::Semi`] and [`JoinKind::Anti`] steps after the filter of the other conjuncts.
+//!   `NOT IN`, subqueries under `OR`/`NOT`, ambiguous names, aggregates, `LIMIT`, joins and
+//!   nested subqueries in the subquery stay an unknown sub-bag, with a note saying why;
 //! * plain `GROUP BY` (columns, expressions, ordinals) and global aggregates;
 //! * `UNION ALL` / `UNION DISTINCT` chains;
 //! * joins become [`Step::Join`] over a relation that exposes every input column as
@@ -39,9 +51,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kumosql_facts::propagation::{
     ColumnBinding, FilterStep, GroupKey, GroupStep, JoinKind, JoinStep, OpaqueKind, OpaqueStep,
-    ProjectStep, PropagationPlan, PropagationReport, Propagator, Step, UnionStep,
+    ProjectStep, PropagationPlan, PropagationReport, Propagator, Step, TransferGuarantee,
+    UnionStep, ValueTransform,
 };
 use kumosql_facts::{col, lit, Column, FactGraph, Predicate, Term, Value};
+use kumosql_prover::comparison::{self, Domain, Guarantee};
+use kumosql_prover::schema::base_type;
 use kumosql_sql::ast::{self, *};
 use kumosql_sql::printer::expr_to_sql;
 
@@ -93,13 +108,45 @@ pub fn plan_query(output: &str, query: &Query, catalog: &dyn Catalog) -> QueryPl
             )
         }
         Ok(traced) => {
-            if let Some(problem) = lineage_problem(&traced, &planner.origin, output, &plan.columns)
-            {
+            let problem = lineage_problem(&traced, &planner.origin, output, &plan.columns)
+                .or_else(|| transform_lineage_problem(&traced, &planner.derived, output));
+            if let Some(problem) = problem {
                 plan = opaque_plan(output, query, catalog, &problem, OpaqueKind::UnknownLineage);
             }
         }
     }
     plan
+}
+
+/// Reasons the trace does not support a transformed output column: it must read exactly the
+/// one base column the plan says its function reads.
+fn transform_lineage_problem(
+    traced: &TracedQuery,
+    derived: &HashMap<String, HashMap<String, ColumnRef>>,
+    output: &str,
+) -> Option<String> {
+    for (c, mine) in derived.get(output)? {
+        let Some(theirs) = traced.columns.iter().find(|t| t.name == *c) else {
+            return Some(format!("lineage has no column `{c}`"));
+        };
+        let scalar = !matches!(
+            theirs.transform,
+            Transform::Aggregated | Transform::Windowed | Transform::Unknown | Transform::Union
+        );
+        let same = theirs.sources.len() == 1
+            && theirs.sources.iter().next().is_some_and(|s| {
+                s.table.eq_ignore_ascii_case(&mine.table)
+                    && s.column.eq_ignore_ascii_case(&mine.column)
+                    && s.path.is_empty()
+            });
+        if !(scalar && same) {
+            return Some(format!(
+                "lineage disagrees that output `{c}` is a function of the column `{}` alone",
+                mine.column
+            ));
+        }
+    }
+    None
 }
 
 fn opaque_plan(
@@ -196,6 +243,11 @@ struct Planner<'a> {
     columns_of: HashMap<String, Vec<String>>,
     /// relation -> column -> the base column it is, unchanged, through direct steps.
     origin: HashMap<String, HashMap<String, ColumnRef>>,
+    /// Like `origin`, for join outputs (`alias.column`). Used only to look up declared types:
+    /// it does not take part in the lineage gate.
+    typing: HashMap<String, HashMap<String, ColumnRef>>,
+    /// relation -> transformed output column -> the base column its function reads.
+    derived: HashMap<String, HashMap<String, ColumnRef>>,
     counter: usize,
 }
 
@@ -264,8 +316,28 @@ impl<'a> Planner<'a> {
             notes: Vec::new(),
             columns_of: HashMap::new(),
             origin: HashMap::new(),
+            typing: HashMap::new(),
+            derived: HashMap::new(),
             counter: 0,
         }
+    }
+
+    /// The base column `column` of `relation` is, unchanged, when known.
+    fn base_column(&self, relation: &str, column: &str) -> Option<&ColumnRef> {
+        self.origin
+            .get(relation)
+            .and_then(|m| m.get(column))
+            .or_else(|| self.typing.get(relation).and_then(|m| m.get(column)))
+            .filter(|r| r.path.is_empty())
+    }
+
+    /// The normalized declared type (`INT64`, `NUMERIC`, `STRING`) of a column, when a schema
+    /// declares the base column it is.
+    fn declared_type(&self, relation: &str, column: &str) -> Option<String> {
+        let r = self.base_column(relation, column)?;
+        self.catalog
+            .column_type(&r.table, &r.column)
+            .map(|t| base_type(&t))
     }
 
     fn temp(&mut self, out: &str, tag: &str) -> String {
@@ -327,6 +399,12 @@ impl<'a> Planner<'a> {
     fn copy_origin(&mut self, from: &str, to: &str) {
         if let Some(o) = self.origin.get(from).cloned() {
             self.origin.insert(to.to_owned(), o);
+        }
+        if let Some(o) = self.typing.get(from).cloned() {
+            self.typing.insert(to.to_owned(), o);
+        }
+        if let Some(o) = self.derived.get(from).cloned() {
+            self.derived.insert(to.to_owned(), o);
         }
     }
 
@@ -420,21 +498,62 @@ impl<'a> Planner<'a> {
         let scope = self.plan_from(s, out, ctes, &probe)?;
         let mut current = scope.relation.clone();
 
-        // WHERE
+        // WHERE: top-level EXISTS, NOT EXISTS and IN (subquery) conjuncts become semi and anti
+        // joins after the filter of the other conjuncts.
         if let Some(w) = &s.where_clause {
-            let (predicate, complete) =
-                predicate_of(w, &|e| ident_parts(e).and_then(|p| scope.resolve(&p)));
-            let next = self.temp(out, "where");
-            self.copy_origin(&current, &next);
-            self.copy_columns(&current, &next);
-            let mut f = FilterStep::where_clause(current.clone(), next.clone(), predicate);
-            if !complete {
-                f = f.incomplete();
-                self.notes
-                    .push("WHERE has conditions the rules do not model".to_owned());
+            let mut rest: Vec<&Expr> = Vec::new();
+            let mut subqueries: Vec<(JoinKind, SubqueryShape<'_>)> = Vec::new();
+            for c in conjunct_exprs(w) {
+                match subquery_conjunct(c) {
+                    Conjunct::Plain => {
+                        if contains_subquery(c) {
+                            self.notes.push(
+                                "WHERE has a subquery under OR, NOT or an expression, which is not modeled"
+                                    .to_owned(),
+                            );
+                        }
+                        rest.push(c);
+                    }
+                    Conjunct::Semi(kind, shape) => subqueries.push((kind, shape)),
+                    Conjunct::Unsupported(why) => {
+                        self.notes.push(why.to_owned());
+                        rest.push(c);
+                    }
+                }
             }
-            self.steps.push(Step::Filter(f));
-            current = next;
+            if !rest.is_empty() {
+                let (predicate, complete) = predicate_of_conjuncts(&rest, &|e| {
+                    ident_parts(e).and_then(|p| scope.resolve(&p))
+                });
+                let next = self.temp(out, "where");
+                self.copy_origin(&current, &next);
+                self.copy_columns(&current, &next);
+                let mut f = FilterStep::where_clause(current.clone(), next.clone(), predicate);
+                if !complete {
+                    f = f.incomplete();
+                    self.notes
+                        .push("WHERE has conditions the rules do not model".to_owned());
+                }
+                self.steps.push(Step::Filter(f));
+                current = next;
+            }
+            for (kind, shape) in subqueries {
+                match self.semi_join(kind, &shape, &scope, &current, out, ctes) {
+                    Ok(next) => current = next,
+                    Err(why) => {
+                        // The conjunct still filters rows: keep an unknown sub-bag.
+                        self.notes.push(why);
+                        let next = self.temp(out, "where");
+                        self.copy_origin(&current, &next);
+                        self.copy_columns(&current, &next);
+                        self.steps.push(Step::Filter(FilterStep::subset(
+                            current.clone(),
+                            next.clone(),
+                        )));
+                        current = next;
+                    }
+                }
+            }
         }
         if s.qualify.is_some() {
             let next = self.temp(out, "qualify");
@@ -556,6 +675,7 @@ impl<'a> Planner<'a> {
             let target = stage_out(self, !s.distinct);
             let mut step = ProjectStep::new(current.clone(), target.clone());
             let mut origins = HashMap::new();
+            let mut derived = HashMap::new();
             for it in &items {
                 match &it.kind {
                     ItemKind::Column(src) => {
@@ -565,13 +685,26 @@ impl<'a> Planner<'a> {
                             origins.insert(it.output.clone(), o.clone());
                         }
                     }
-                    ItemKind::Expr => step.columns.push(ColumnBinding::opaque(
-                        it.output.clone(),
-                        "expression",
-                        it.reads.clone(),
-                    )),
+                    ItemKind::Expr => match self.value_transform(&it.expr_ast, &scope, &current) {
+                        Some((src, transform)) => {
+                            if let Some(r) = self.base_column(&current, &src) {
+                                derived.insert(it.output.clone(), r.clone());
+                            }
+                            step.columns.push(ColumnBinding::transformed(
+                                it.output.clone(),
+                                src,
+                                transform,
+                            ));
+                        }
+                        None => step.columns.push(ColumnBinding::opaque(
+                            it.output.clone(),
+                            "expression",
+                            it.reads.clone(),
+                        )),
+                    },
                 }
             }
+            self.derived.insert(target.clone(), derived);
             self.origin.insert(target.clone(), origins);
             self.columns_of.insert(target.clone(), names.clone());
             self.steps.push(Step::Project(step));
@@ -904,6 +1037,30 @@ impl<'a> Planner<'a> {
                 step = step.with_residual(residual.join(" AND "));
             }
             self.steps.push(Step::Join(step));
+            // Base columns of the joined relation, for declared types only.
+            let mut typing: HashMap<String, ColumnRef> = HashMap::new();
+            match &left_is_raw {
+                Some(raw) => {
+                    for c in raw.columns.iter().flatten() {
+                        if let Some(r) = self.base_column(&raw.relation, c) {
+                            typing.insert(format!("{}.{}", raw.qualifier, c), r.clone());
+                        }
+                    }
+                }
+                None => {
+                    for (_, _, n) in &left_names {
+                        if let Some(r) = self.base_column(&left_rel, n) {
+                            typing.insert(n.clone(), r.clone());
+                        }
+                    }
+                }
+            }
+            for c in &right_cols {
+                if let Some(r) = self.base_column(&right.relation, c) {
+                    typing.insert(format!("{}.{}", right.qualifier, c), r.clone());
+                }
+            }
+            self.typing.insert(joined.clone(), typing);
             left_names.extend(right_cols.iter().map(|c| {
                 (
                     right.qualifier.clone(),
@@ -1150,9 +1307,17 @@ fn conjunct_exprs(e: &Expr) -> Vec<&Expr> {
 
 /// The modeled part of a `WHERE`/`HAVING` condition and whether it is all of it.
 fn predicate_of(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> (Predicate, bool) {
+    predicate_of_conjuncts(&conjunct_exprs(e), resolve)
+}
+
+/// [`predicate_of`] for a list of conjuncts.
+fn predicate_of_conjuncts(
+    conjuncts: &[&Expr],
+    resolve: &dyn Fn(&Expr) -> Option<String>,
+) -> (Predicate, bool) {
     let mut parts = Vec::new();
     let mut complete = true;
-    for c in conjunct_exprs(e) {
+    for c in conjuncts.iter().copied() {
         match to_predicate(c, resolve) {
             Some(p) => parts.push(p),
             None => complete = false,
@@ -1277,6 +1442,582 @@ fn to_predicate(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> Option<P
             Some(if *negated { p.negate() } else { p })
         }
         _ => None,
+    }
+}
+
+// ------------------------------------------------------------------------ value transforms
+
+/// Resolves a function's operand to (input column, normalized declared type).
+type OperandOf<'a> = dyn Fn(&Expr) -> Option<(String, Option<String>)> + 'a;
+
+/// The function of one column a select item computes, if it is one the comparison theorems of
+/// `kumosql_prover::comparison` describe:
+///
+/// * `CAST` / `SAFE_CAST` of a column to `INT64`, `NUMERIC`, `BIGNUMERIC` or `FLOAT64` (no
+///   precision parameters, no `FORMAT`);
+/// * `LOWER(column)`, `ROUND(column)`, `COALESCE(column, 0)` and `DATE(column)`.
+///
+/// The input domain comes from the declared type of the base column (`Catalog::column_type`).
+/// Without one every guarantee is unknown. The function is still recorded, so the report says
+/// why a fact stopped. Anything else is `None` (an opaque expression).
+fn transform_of(expr: &Expr, input: &OperandOf<'_>) -> Option<(String, ValueTransform)> {
+    use comparison::Transform as T;
+    use Domain::*;
+    let unresolved = "an unresolved type";
+    match expr.unnested() {
+        Expr::Cast {
+            expr,
+            data_type,
+            safe,
+            format: None,
+            time_zone: None,
+        } => {
+            let to = match data_type {
+                DataType::Int64 => Int64,
+                DataType::Float64 => Float64,
+                DataType::Numeric(None) => Numeric,
+                DataType::BigNumeric(None) => BigNumeric,
+                _ => return None,
+            };
+            let (src, ty) = input(expr)?;
+            let from = ty.as_deref().map_or(Unknown, Domain::from_base_type);
+            let t = if from == to && from != Unknown {
+                T::Rename(from)
+            } else if (from, to) == (Int64, Float64) {
+                T::Int64ToFloat64
+            } else {
+                T::Widen { from, to }
+            };
+            let name = format!(
+                "{}CAST({} AS {})",
+                if *safe { "SAFE_" } else { "" },
+                ty.as_deref().unwrap_or(unresolved),
+                domain_name(to)
+            );
+            Some((src, value_transform(name, t.transfer())))
+        }
+        Expr::Function(f)
+            if f.over.is_none()
+                && !f.distinct
+                && f.null_treatment.is_none()
+                && f.having.is_none()
+                && f.order_by.is_empty()
+                && f.limit.is_none() =>
+        {
+            let args: Vec<&Expr> = f
+                .args
+                .iter()
+                .map(|a| match a {
+                    FunctionArg::Expr(e) => Some(e),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            let name = f.upper_name();
+            let (needs, t) = match (name.as_str(), args.as_slice()) {
+                ("LOWER", [_]) => ("STRING", T::LowerBinaryString),
+                ("ROUND", [_]) => ("NUMERIC", T::RoundNumericToUnits),
+                ("DATE", [_]) => ("TIMESTAMP", T::DateOfUtcTimestamp),
+                ("COALESCE", [_, zero]) if matches!(zero.unnested(), Expr::Literal(Literal::Int(n)) if n == "0") => {
+                    ("INT64", T::CoalesceInt64Zero)
+                }
+                _ => return None,
+            };
+            let (src, ty) = input(args[0])?;
+            let shown = ty.as_deref().unwrap_or(unresolved);
+            let label = if name == "COALESCE" {
+                format!("COALESCE({shown}, 0)")
+            } else {
+                format!("{name}({shown})")
+            };
+            let transfer = if ty.as_deref() == Some(needs) {
+                t.transfer()
+            } else {
+                let reason = Guarantee::Unknown("the input type is not the one the theorem covers");
+                comparison::Transfer {
+                    preserves: reason,
+                    reflects: reason,
+                    null_faithful: reason,
+                }
+            };
+            Some((src, value_transform(label, transfer)))
+        }
+        _ => None,
+    }
+}
+
+fn domain_name(d: Domain) -> &'static str {
+    match d {
+        Domain::Int64 => "INT64",
+        Domain::Numeric => "NUMERIC",
+        Domain::BigNumeric => "BIGNUMERIC",
+        Domain::Float64 => "FLOAT64",
+        _ => "an unsupported type",
+    }
+}
+
+fn value_transform(function: String, t: comparison::Transfer) -> ValueTransform {
+    let g = |g: Guarantee| match g {
+        Guarantee::Established(r) => TransferGuarantee::established(r),
+        Guarantee::Violated(r) => TransferGuarantee::violated(r),
+        Guarantee::Unknown(r) => TransferGuarantee::unknown(r),
+    };
+    ValueTransform {
+        function,
+        preserves: g(t.preserves),
+        reflects: g(t.reflects),
+        null_faithful: g(t.null_faithful),
+    }
+}
+
+impl Planner<'_> {
+    /// See [`transform_of`]. The operand must be a column of `relation` in `scope`.
+    fn value_transform(
+        &self,
+        expr: &Expr,
+        scope: &Scope,
+        relation: &str,
+    ) -> Option<(String, ValueTransform)> {
+        transform_of(expr, &|e| {
+            let c = ident_parts(e).and_then(|p| scope.resolve(&p))?;
+            let ty = self.declared_type(relation, &c);
+            Some((c, ty))
+        })
+    }
+}
+
+// ------------------------------------------------------------------------ subqueries in WHERE
+
+/// A top-level `WHERE` conjunct with a subquery the planner may turn into a semi or anti join.
+enum SubqueryShape<'q> {
+    /// `[NOT] EXISTS (query)`.
+    Exists(&'q ast::Query),
+    /// `probe IN (query)`.
+    In {
+        probe: &'q Expr,
+        query: &'q ast::Query,
+    },
+}
+
+enum Conjunct<'q> {
+    /// No subquery at the top of the conjunct.
+    Plain,
+    Semi(JoinKind, SubqueryShape<'q>),
+    /// A subquery shape that is never a semi or anti join.
+    Unsupported(&'static str),
+}
+
+const NOT_IN: &str = "NOT IN (subquery) is not modeled: it is UNKNOWN when the subquery returns a NULL, so it is not an anti join";
+
+fn subquery_conjunct(c: &Expr) -> Conjunct<'_> {
+    match c.unnested() {
+        Expr::Exists(q) => Conjunct::Semi(JoinKind::Semi, SubqueryShape::Exists(q)),
+        Expr::InSubquery {
+            expr,
+            subquery,
+            negated: false,
+        } => Conjunct::Semi(
+            JoinKind::Semi,
+            SubqueryShape::In {
+                probe: expr,
+                query: subquery,
+            },
+        ),
+        Expr::InSubquery { negated: true, .. } => Conjunct::Unsupported(NOT_IN),
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => match expr.unnested() {
+            Expr::Exists(q) => Conjunct::Semi(JoinKind::Anti, SubqueryShape::Exists(q)),
+            Expr::InSubquery { negated: false, .. } => Conjunct::Unsupported(NOT_IN),
+            _ => Conjunct::Plain,
+        },
+        _ => Conjunct::Plain,
+    }
+}
+
+/// Whether an expression contains a subquery anywhere.
+fn contains_subquery(e: &Expr) -> bool {
+    struct V(bool);
+    impl Visitor for V {
+        fn visit_query(&mut self, _: &ast::Query) {
+            self.0 = true;
+        }
+    }
+    let mut v = V(false);
+    ast::walk_expr(e, &mut v);
+    v.0
+}
+
+/// Whether an expression calls an aggregate or a window function.
+fn aggregates_or_windows(e: &Expr) -> bool {
+    struct V(bool);
+    impl Visitor for V {
+        fn visit_expr(&mut self, e: &Expr) {
+            if let Expr::Function(f) = e {
+                let name = f.upper_name();
+                let name = name.strip_prefix("SAFE.").unwrap_or(&name);
+                if f.over.is_some() || AGGREGATES.contains(&name) {
+                    self.0 = true;
+                }
+            }
+        }
+    }
+    let mut v = V(false);
+    ast::walk_expr(e, &mut v);
+    v.0
+}
+
+/// Every column reference in an expression.
+fn column_references(e: &Expr) -> Vec<Vec<String>> {
+    struct V(Vec<Vec<String>>);
+    impl Visitor for V {
+        fn visit_expr(&mut self, e: &Expr) {
+            if matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                if let Some(p) = ident_parts(e) {
+                    self.0.push(p);
+                }
+            }
+        }
+    }
+    let mut v = V(Vec::new());
+    ast::walk_expr(e, &mut v);
+    v.0
+}
+
+/// What a name inside a correlated subquery refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ref {
+    /// A column of the subquery's table (its name there).
+    Inner(String),
+    /// A column of the outer query's FROM relation (its name there).
+    Outer(String),
+    /// Both could be meant (SQL would pick the inner one): refused.
+    Ambiguous,
+    /// Neither, or not a plain column (a struct field, a lambda parameter).
+    Unknown,
+}
+
+/// Resolves names inside `FROM inner [AS qualifier] WHERE ...` against the inner table first and
+/// the outer scope second, refusing any name both could mean.
+struct Correlation<'s> {
+    qualifier: String,
+    columns: Vec<String>,
+    outer: &'s Scope,
+}
+
+impl Correlation<'_> {
+    fn resolve(&self, parts: &[String]) -> Ref {
+        let inner = |name: &str| -> Vec<String> {
+            self.columns
+                .iter()
+                .filter(|c| c.eq_ignore_ascii_case(name))
+                .cloned()
+                .collect()
+        };
+        match parts {
+            [name] => {
+                let hits = inner(name);
+                let outer = self
+                    .outer
+                    .entries
+                    .iter()
+                    .any(|(_, n, _)| n.eq_ignore_ascii_case(name));
+                match (hits.as_slice(), outer) {
+                    ([one], false) => Ref::Inner(one.clone()),
+                    ([], true) => self.outer.resolve(parts).map_or(Ref::Ambiguous, Ref::Outer),
+                    ([], false) => Ref::Unknown,
+                    _ => Ref::Ambiguous,
+                }
+            }
+            [q, name] => {
+                let q = q.to_ascii_lowercase();
+                let outer = self.outer.entries.iter().any(|(eq, _, _)| *eq == q);
+                match (q == self.qualifier, outer) {
+                    (true, true) => Ref::Ambiguous,
+                    (true, false) => match inner(name).as_slice() {
+                        [one] => Ref::Inner(one.clone()),
+                        _ => Ref::Unknown,
+                    },
+                    (false, true) => self.outer.resolve(parts).map_or(Ref::Unknown, Ref::Outer),
+                    (false, false) => Ref::Unknown,
+                }
+            }
+            _ => Ref::Unknown,
+        }
+    }
+
+    fn of(&self, e: &Expr) -> Ref {
+        match ident_parts(e) {
+            Some(p) => self.resolve(&p),
+            None => Ref::Unknown,
+        }
+    }
+}
+
+impl Planner<'_> {
+    /// Describes a top-level `[NOT] EXISTS` or `IN` subquery conjunct as a semi or anti
+    /// [`JoinStep`] of `current` with the subquery's table, or says why it cannot.
+    ///
+    /// Supported: one table or CTE with known columns, optionally aliased, no joins, `WITH`,
+    /// `LIMIT`, grouping, aggregates, windows or nested subqueries; a `WHERE` whose conjuncts are
+    /// `inner = outer` column equalities (the equi keys, at least one, counting the `IN` probe),
+    /// conditions over inner columns only, conditions over outer columns only, and anything else
+    /// as an unmodeled residual. Every column name must resolve unambiguously.
+    ///
+    /// Sound because in a `WHERE` only TRUE keeps a row: `EXISTS` is TRUE exactly when some
+    /// inner row makes the whole subquery condition TRUE, which is the semi join's match, and
+    /// keeps each outer row once; `NOT EXISTS` is TRUE exactly when there is no such row (the
+    /// anti join). `x IN (SELECT c ...)` is TRUE exactly when some row has `c = x` TRUE; it is
+    /// UNKNOWN or FALSE otherwise, both of which drop the row, as a semi join on `x = c` does.
+    fn semi_join(
+        &mut self,
+        kind: JoinKind,
+        shape: &SubqueryShape<'_>,
+        scope: &Scope,
+        current: &str,
+        out: &str,
+        ctes: &Ctes,
+    ) -> Result<String, String> {
+        let what = match (kind, shape) {
+            (JoinKind::Anti, _) => "NOT EXISTS",
+            (_, SubqueryShape::Exists(_)) => "EXISTS",
+            _ => "IN (subquery)",
+        };
+        let fail =
+            |why: &str| -> Result<String, String> { Err(format!("{what} is not modeled: {why}")) };
+        let q = match shape {
+            SubqueryShape::Exists(q) | SubqueryShape::In { query: q, .. } => *q,
+        };
+        if q.with.is_some() || !q.pipes.is_empty() || q.limit.is_some() {
+            return fail("the subquery has WITH, LIMIT or pipe syntax");
+        }
+        let SetExpr::Select(sel) = &q.body else {
+            return fail("the subquery is not a single SELECT");
+        };
+        if sel.select_as.is_some()
+            || sel.group_by.is_some()
+            || sel.having.is_some()
+            || sel.qualify.is_some()
+            || !sel.window.is_empty()
+        {
+            return fail("the subquery groups or filters after grouping");
+        }
+        if scope.open_qualifier.is_some() {
+            return fail("the outer columns are unknown, so a correlation could be ambiguous");
+        }
+        let Some(left_columns) = self.columns_of.get(current).cloned() else {
+            return fail("the outer columns are unknown");
+        };
+        let ([from], true) = (
+            sel.from.as_slice(),
+            sel.from.first().is_some_and(|f| f.joins.is_empty()),
+        ) else {
+            return fail("the subquery reads more than one table");
+        };
+        let TableFactor::Table {
+            name,
+            alias,
+            system_time: None,
+            sample: None,
+        } = &from.relation
+        else {
+            return fail("the subquery reads a derived table, UNNEST, a table function, a sample or time travel");
+        };
+        let parts = name.parts();
+        let qualifier = alias
+            .as_ref()
+            .map(|a| a.value.clone())
+            .unwrap_or_else(|| parts.last().cloned().unwrap_or_default())
+            .to_ascii_lowercase();
+        let cte = match parts.as_slice() {
+            [single] => ctes.get(&single.to_ascii_lowercase()).cloned(),
+            _ => None,
+        };
+        let (inner, columns) = match cte {
+            Some(rel) => {
+                let cols = self.columns_of.get(&rel).cloned();
+                (rel, cols)
+            }
+            None => {
+                let table = name.table_name();
+                if crate::lineage::is_template_token(&table.name) {
+                    return fail("the subquery reads a masked table reference");
+                }
+                let key = self
+                    .catalog
+                    .resolve(&table)
+                    .unwrap_or_else(|| table.dotted());
+                let cols = self.catalog.columns(&key);
+                (key, cols)
+            }
+        };
+        let Some(columns) = columns else {
+            return fail("the subquery's table has unknown columns");
+        };
+        for item in &sel.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                if aggregates_or_windows(expr) {
+                    return fail("the subquery select list aggregates or uses a window");
+                }
+                if contains_subquery(expr) {
+                    return fail("the subquery has a nested subquery");
+                }
+            }
+        }
+        if sel.where_clause.as_ref().is_some_and(contains_subquery) {
+            return fail("the subquery has a nested subquery");
+        }
+        let names = Correlation {
+            qualifier,
+            columns,
+            outer: scope,
+        };
+        let mut checked: Vec<&Expr> = sel.where_clause.iter().collect();
+
+        // (outer column, inner column)
+        let mut keys: Vec<(String, String)> = Vec::new();
+        if let SubqueryShape::In { probe, .. } = shape {
+            let [SelectItem::Expr { expr: item, .. }] = sel.projection.as_slice() else {
+                return fail("the subquery does not select exactly one expression");
+            };
+            let Some(outer) = ident_parts(probe).and_then(|p| scope.resolve(&p)) else {
+                return fail("the value tested is not a column of the outer query");
+            };
+            let Ref::Inner(inner_col) = names.of(item) else {
+                return fail("the subquery does not select one of its own columns");
+            };
+            keys.push((outer, inner_col));
+            checked.push(item);
+        }
+        for e in &checked {
+            for p in column_references(e) {
+                match names.resolve(&p) {
+                    Ref::Inner(_) | Ref::Outer(_) => {}
+                    Ref::Ambiguous => {
+                        return fail("a column name could mean the subquery's table or the outer query (qualify it)");
+                    }
+                    Ref::Unknown => return fail("a column reference does not resolve"),
+                }
+            }
+        }
+
+        let (mut left_conds, mut right_conds, mut residual) = (Vec::new(), Vec::new(), Vec::new());
+        for c in sel.where_clause.iter().flat_map(conjunct_exprs) {
+            if let Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } = c.unnested()
+            {
+                match (names.of(left), names.of(right)) {
+                    (Ref::Inner(i), Ref::Outer(o)) | (Ref::Outer(o), Ref::Inner(i)) => {
+                        keys.push((o, i));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let side = |inner_side: bool| {
+                to_predicate(c, &|e| match names.of(e) {
+                    Ref::Inner(i) if inner_side => Some(i),
+                    Ref::Outer(o) if !inner_side => Some(o),
+                    _ => None,
+                })
+            };
+            if let Some(p) = side(true) {
+                right_conds.push(p);
+            } else if let Some(p) = side(false) {
+                left_conds.push(p);
+            } else {
+                residual.push(expr_to_sql(c));
+            }
+        }
+
+        // A key whose two declared types do not compare by value identity is no equi key.
+        let mut usable = Vec::new();
+        for (o, i) in keys {
+            let outer_ty = self.declared_type(current, &o);
+            let inner_ty = self
+                .declared_type(&inner, &i)
+                .or_else(|| self.catalog.column_type(&inner, &i).map(|t| base_type(&t)));
+            match key_types_compare_by_identity(outer_ty.as_deref(), inner_ty.as_deref()) {
+                Ok(()) => usable.push((o, i)),
+                Err(why) => {
+                    residual.push(format!("{o} = {i}"));
+                    self.notes.push(format!(
+                        "{what}: the correlation `{o} = {i}` is kept as a residual: {why}"
+                    ));
+                }
+            }
+        }
+        let keys = usable;
+        if keys.is_empty() {
+            return fail("no usable equality between a subquery column and an outer column");
+        }
+
+        let next = self.temp(
+            out,
+            if kind == JoinKind::Anti {
+                "anti"
+            } else {
+                "semi"
+            },
+        );
+        let mut step = JoinStep::new(next.clone(), kind, current, inner);
+        for c in &left_columns {
+            step = step.left_column(c.clone(), c.clone());
+        }
+        for (o, i) in keys {
+            step = step.on(o, i);
+        }
+        for p in left_conds {
+            step = step.with_left_condition(p);
+        }
+        for p in right_conds {
+            step = step.with_right_condition(p);
+        }
+        if !residual.is_empty() {
+            step = step.with_residual(residual.join(" AND "));
+        }
+        self.steps.push(Step::Join(step));
+        self.copy_origin(current, &next);
+        self.copy_columns(current, &next);
+        Ok(next)
+    }
+}
+
+/// Whether `outer = inner` matches only identical values when both declared types are known.
+/// Unknown types are accepted, as for `ON` equalities.
+fn key_types_compare_by_identity(outer: Option<&str>, inner: Option<&str>) -> Result<(), String> {
+    let (Some(o), Some(i)) = (outer, inner) else {
+        return Ok(());
+    };
+    if o == i {
+        return Ok(());
+    }
+    let (po, ki) = (Domain::from_base_type(o), Domain::from_base_type(i));
+    let rank = |d: Domain| match d {
+        Domain::Int64 => Some(0),
+        Domain::Numeric => Some(1),
+        Domain::BigNumeric => Some(2),
+        Domain::Float64 => Some(3),
+        _ => None,
+    };
+    let effective = match (rank(po), rank(ki)) {
+        (Some(a), Some(b)) => {
+            if a >= b {
+                po
+            } else {
+                ki
+            }
+        }
+        _ => Domain::Unknown,
+    };
+    match comparison::compare(ki, po, effective, comparison::Relation::SqlEquality)
+        .reflects_identity
+    {
+        Guarantee::Established(_) => Ok(()),
+        Guarantee::Violated(r) | Guarantee::Unknown(r) => Err(format!("{o} against {i}: {r}")),
     }
 }
 
