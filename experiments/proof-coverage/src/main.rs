@@ -1,9 +1,35 @@
 //! Syntax inventory only. No production code is linked or evaluated.
 mod admission;
 use quote::ToTokens;
-use std::{collections::BTreeSet, fs, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+};
 use syn::visit::{self, Visit};
-use syn::{Attribute, Block, Ident, Item, Pat, Visibility};
+use syn::{parse::ParseStream, Attribute, Block, Expr, Ident, Item, Pat, Token, Visibility};
+
+// syn treats macro bodies as opaque token streams. Parse the specific
+// matches! grammar so guards and nested patterns are visited normally.
+struct Matches {
+    input: Expr,
+    pat: Pat,
+    guard: Option<Expr>,
+}
+
+impl syn::parse::Parse for Matches {
+    fn parse(tokens: ParseStream<'_>) -> syn::Result<Self> {
+        let input = tokens.parse()?;
+        tokens.parse::<Token![,]>()?;
+        let pat = Pat::parse_multi_with_leading_vert(tokens)?;
+        let guard = if tokens.parse::<Option<Token![if]>>()?.is_some() {
+            Some(tokens.parse()?)
+        } else {
+            None
+        };
+        tokens.parse::<Option<Token![,]>>()?;
+        Ok(Self { input, pat, guard })
+    }
+}
 
 fn tests(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
@@ -24,6 +50,8 @@ fn visibility(v: &Visibility) -> &'static str {
 struct Index {
     scope: Vec<String>,
     labels: BTreeSet<String>,
+    lists: BTreeMap<String, BTreeSet<String>>,
+    errors: Vec<String>,
 }
 
 impl Index {
@@ -35,7 +63,11 @@ impl Index {
             .chain([name.to_string()])
             .collect::<Vec<_>>()
             .join("::");
-        let ops = self.labels.iter().cloned().collect::<Vec<_>>().join(",");
+        let ops = if kind == "fn" {
+            self.labels.iter().cloned().collect::<Vec<_>>().join(",")
+        } else {
+            String::new()
+        };
         println!(
             "{}\t{kind}\t{vis}\t{symbol}\t{ops}",
             name.span().start().line
@@ -53,28 +85,44 @@ impl Index {
         self.labels = saved;
     }
 
-    // Record syntactic dispatch candidates, without evaluating guards or
-    // interpreting arbitrary diagnostic strings as SQL operations.
-    fn pattern(&mut self, pat: &Pat) {
-        match pat {
-            Pat::Or(p) => p.cases.iter().for_each(|part| self.pattern(part)),
-            Pat::Tuple(p) => p.elems.iter().for_each(|part| self.pattern(part)),
-            Pat::Paren(p) => self.pattern(&p.pat),
-            Pat::Reference(p) => self.pattern(&p.pat),
-            Pat::Lit(p) => {
-                if let syn::Lit::Str(s) = &p.lit {
-                    let s = s.value();
-                    if !s.is_empty()
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-                    {
-                        self.labels.insert(s);
+    fn literal(&mut self, lit: &syn::Lit) {
+        if let syn::Lit::Str(s) = lit {
+            let s = s.value();
+            if !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-+*/%<>=!|&^~();".contains(&b))
+            {
+                self.labels.insert(s);
+            }
+        }
+    }
+
+    // Only inspect comparison operands and selected token/keyword APIs.
+    // Strings in ordinary function calls are not dispatch labels.
+    fn operand(&mut self, e: &Expr) {
+        match e {
+            Expr::Lit(l) => self.literal(&l.lit),
+            Expr::Path(p) => self.variant(&p.path),
+            Expr::Reference(r) => self.operand(&r.expr),
+            Expr::Paren(p) => self.operand(&p.expr),
+            Expr::Array(a) => a.elems.iter().for_each(|part| self.operand(part)),
+            _ => {}
+        }
+    }
+
+    // Resolve only literal arrays and bare references to file-level const
+    // arrays by spelling. This is a candidate index, without name resolution.
+    fn list(&mut self, e: &Expr) {
+        match e {
+            Expr::Array(_) => self.operand(e),
+            Expr::Reference(r) => self.list(&r.expr),
+            Expr::Path(p) => {
+                if let Some(id) = p.path.get_ident() {
+                    if let Some(labels) = self.lists.get(&id.to_string()) {
+                        self.labels.extend(labels.iter().cloned());
                     }
                 }
             }
-            Pat::Path(p) => self.variant(&p.path),
-            Pat::Struct(p) => self.variant(&p.path),
-            Pat::TupleStruct(p) => self.variant(&p.path),
             _ => {}
         }
     }
@@ -93,6 +141,25 @@ impl Index {
 }
 
 impl<'ast> Visit<'ast> for Index {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        for item in &file.items {
+            if let Item::Const(c) = item {
+                if tests(&c.attrs) {
+                    continue;
+                }
+                let mut values = Index::default();
+                values.list(&c.expr);
+                if !values.labels.is_empty() {
+                    self.lists
+                        .entry(c.ident.to_string())
+                        .or_default()
+                        .extend(values.labels);
+                }
+            }
+        }
+        visit::visit_file(self, file);
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Fn(f) if !tests(&f.attrs) => {
@@ -156,15 +223,88 @@ impl<'ast> Visit<'ast> for Index {
         }
     }
 
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.pattern(&arm.pat);
-        visit::visit_arm(self, arm);
+    fn visit_pat(&mut self, pat: &'ast Pat) {
+        match pat {
+            Pat::Lit(p) => self.literal(&p.lit),
+            Pat::Path(p) => self.variant(&p.path),
+            Pat::Struct(p) => self.variant(&p.path),
+            Pat::TupleStruct(p) => self.variant(&p.path),
+            _ => {}
+        }
+        visit::visit_pat(self, pat);
+    }
+
+    fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        if matches!(expr.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+            self.operand(&expr.left);
+            self.operand(&expr.right);
+        }
+        visit::visit_expr_binary(self, expr);
+    }
+
+    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        match expr.method.to_string().as_str() {
+            "contains" => self.list(&expr.receiver),
+            "eq_ignore_ascii_case"
+            | "is_word"
+            | "is_symbol"
+            | "is_keyword"
+            | "peek_keyword"
+            | "peek_nth_keyword"
+            | "parse_keyword"
+            | "expect_keyword"
+            | "is_punct"
+            | "peek_punct"
+            | "peek_nth_punct"
+            | "consume_punct"
+            | "expect_punct" => {
+                if expr.method == "eq_ignore_ascii_case" {
+                    self.operand(&expr.receiver);
+                }
+                if let Some(arg) = expr.args.last() {
+                    self.operand(arg);
+                }
+            }
+            "parse_keywords" | "expect_keywords" | "peek_any_keyword" => {
+                if let Some(arg) = expr.args.last() {
+                    self.list(arg);
+                }
+            }
+            _ => {}
+        }
+        visit::visit_expr_method_call(self, expr);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches")
+        {
+            return;
+        }
+        match mac.parse_body::<Matches>() {
+            Ok(m) => {
+                self.visit_expr(&m.input);
+                self.visit_pat(&m.pat);
+                if let Some(guard) = &m.guard {
+                    self.visit_expr(guard);
+                }
+            }
+            Err(e) => self.errors.push(format!(
+                "matches! at line {}: {e}",
+                mac.bang_token.span.start().line
+            )),
+        }
     }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--admission") => return admission::run(),
+        Some("--verdict") => return admission::verdict::run(),
+        Some("--float") => return admission::float::run(),
         Some("--filters") => return admission::containment::filter::run(),
         Some("--containment") => return admission::containment::run(),
         Some("--readonly") => return admission::readonly::run(),
@@ -177,7 +317,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ast =
             syn::parse_file(&fs::read_to_string(&path)?).map_err(|e| format!("{path}: {e}"))?;
         println!("file\t{path}");
-        Index::default().visit_file(&ast);
+        let mut index = Index::default();
+        index.visit_file(&ast);
+        if !index.errors.is_empty() {
+            return Err(format!("{path}: {}", index.errors.join(", ")).into());
+        }
     }
     Ok(())
 }

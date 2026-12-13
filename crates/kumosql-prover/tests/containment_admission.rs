@@ -210,6 +210,44 @@ fn an_undischarged_nan_note_keeps_the_containment_conditional() {
 }
 
 #[test]
+fn typed_constructors_are_checked_before_discharging_nan() {
+    let schema = typed();
+    let query = |value: &str| kumosql_sql::parse_query(&format!("SELECT {value} AS k")).unwrap();
+    for (value, safe) in [
+        ("ARRAY<INT64>[1]", true),
+        ("STRUCT<x INT64>(1)", true),
+        ("ARRAY<FLOAT64>[1]", false),
+        ("STRUCT<x FLOAT64>(1)", false),
+        ("ARRAY<STRUCT<x FLOAT64>>[]", false),
+        ("STRUCT<x INT64, y ARRAY<FLOAT64>>(1, [])", false),
+        ("[1.0]", false),
+    ] {
+        assert_eq!(
+            kumosql_prover::admission::query_has_no_float(&query(value), Some(&schema)),
+            safe,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn typed_projection_keeps_nan_external_for_containment() {
+    let schema = typed();
+    let narrow = "SELECT STRUCT<x FLOAT64>(1) AS k FROM t WHERE a > 10";
+    let broad = "SELECT STRUCT<x FLOAT64>(1) AS k FROM t WHERE a > 5";
+    let r = check(narrow, broad, Some(&schema), BAG);
+    assert_eq!(r.status, ContainmentStatus::Contained, "{r:?}");
+    let mut policy = positional(BAG);
+    policy.admission.accept_error_scope = true;
+    let d = r.decision(narrow, broad, Some(&schema), &policy);
+    assert!(
+        has_reason(&d, AdmissionCode::ExternalPremise, NAN_ASSUMPTION),
+        "{d:?}"
+    );
+    assert!(!d.admission.permitted);
+}
+
+#[test]
 fn an_operation_that_can_fail_scopes_the_containment_to_successful_runs() {
     // `CAST(b AS INT64)` fails on a STRING that is not a number. The narrow query can then raise
     // an error where the broad one returns rows: the proof covers only runs where both succeed.

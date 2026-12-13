@@ -809,8 +809,8 @@ pub fn query_cannot_fail(query: &Query) -> bool {
 
 /// Whether `query` can never read or compute a FLOAT64 value: every table it reads is declared
 /// with a complete column list whose types are all known and other than FLOAT64, and no
-/// expression can produce a FLOAT64 (no FLOAT64 literal, parameter, `/`, cast to FLOAT64, or
-/// function outside a short list of type-preserving ones).
+/// expression can produce a FLOAT64 (no FLOAT64 literal, parameter, `/`, cast or constructor
+/// with a possible FLOAT64 component, or function outside the permitted list).
 pub fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool {
     let Some(schema) = schema else {
         return false;
@@ -842,37 +842,51 @@ pub fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool 
             }
         }
         fn visit_expr(&mut self, e: &Expr) {
-            let ok = match e {
-                Expr::Literal(Literal::Float(_)) | Expr::Parameter(_) => false,
-                Expr::BinaryOp { op, .. } => *op != BinaryOperator::Divide,
-                Expr::Cast { data_type, .. } => !may_hold_float(data_type),
-                Expr::Function(f) => matches!(
-                    f.upper_name().as_str(),
-                    "COUNT"
-                        | "COUNTIF"
-                        | "MIN"
-                        | "MAX"
-                        | "SUM"
-                        | "COALESCE"
-                        | "IFNULL"
-                        | "IF"
-                        | "LOGICAL_AND"
-                        | "LOGICAL_OR"
-                        | "UPPER"
-                        | "LOWER"
-                        | "CONCAT"
-                        | "LENGTH"
-                        | "TRIM"
-                        | "SUBSTR"
-                ),
-                _ => true,
-            };
-            self.0 &= ok;
+            self.0 &= expression_excludes_float(e);
         }
     }
     let mut check = Check(true);
     walk_query(query, &mut check);
     check.0
+}
+
+// This node only. The visitor checks the children too. A constructor
+// can introduce a type by coercion even when every child is an integer.
+fn expression_excludes_float(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(Literal::Float(_)) | Expr::Parameter(_) => false,
+        Expr::BinaryOp { op, .. } => *op != BinaryOperator::Divide,
+        Expr::Cast { data_type, .. } => !may_hold_float(data_type),
+        Expr::Literal(Literal::Range { element, .. }) => !may_hold_float(element),
+        Expr::Array {
+            element_type: Some(t),
+            ..
+        } => !may_hold_float(t),
+        Expr::Struct {
+            typed: Some(fields),
+            ..
+        } => !fields.iter().any(|f| may_hold_float(&f.data_type)),
+        Expr::Function(f) => matches!(
+            f.upper_name().as_str(),
+            "COUNT"
+                | "COUNTIF"
+                | "MIN"
+                | "MAX"
+                | "SUM"
+                | "COALESCE"
+                | "IFNULL"
+                | "IF"
+                | "LOGICAL_AND"
+                | "LOGICAL_OR"
+                | "UPPER"
+                | "LOWER"
+                | "CONCAT"
+                | "LENGTH"
+                | "TRIM"
+                | "SUBSTR"
+        ),
+        _ => true,
+    }
 }
 
 /// Whether a value of this type can be or contain a FLOAT64 (unknown names can).
@@ -881,7 +895,19 @@ fn may_hold_float(t: &DataType) -> bool {
         DataType::Float64 | DataType::Other(_) => true,
         DataType::Array(inner) | DataType::Range(inner) => may_hold_float(inner),
         DataType::Struct(fields) => fields.iter().any(|f| may_hold_float(&f.data_type)),
-        _ => false,
+        DataType::Int64
+        | DataType::Numeric(_)
+        | DataType::BigNumeric(_)
+        | DataType::Bool
+        | DataType::String(_)
+        | DataType::Bytes(_)
+        | DataType::Date
+        | DataType::Datetime
+        | DataType::Time
+        | DataType::Timestamp
+        | DataType::Interval
+        | DataType::Json
+        | DataType::Geography => false,
     }
 }
 

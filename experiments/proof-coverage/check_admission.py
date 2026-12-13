@@ -14,8 +14,13 @@ CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
+VERDICT = BEHAVIOR / "RustVerdict.lean"
+FLOAT = BEHAVIOR / "RustFloat.lean"
+SCHEMA = "crates/kumosql-prover/src/schema.rs"
+SMT = "crates/kumosql-prover/src/smt.rs"
+UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
-            READONLY: "--readonly", FILTER: "--filters"}
+            READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -113,6 +118,49 @@ def challenge(lean, compiled):
     print("SQLX controls rejected five translated mutations")
     challenge_readonly(lean, compiled)
     challenge_filters(lean, compiled)
+    challenge_verdict(lean, compiled)
+    challenge_float(lean, compiled)
+
+
+def challenge_float(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, SCHEMA)}
+    verify_mutations(lean, compiled, sources, [
+        (ADMISSION, "!may_hold_float(t)", "true", "typed_event"),
+        (ADMISSION, "!may_hold_float(data_type)", "true", "typed_event"),
+        (ADMISSION, "!may_hold_float(element)", "true", "typed_event"),
+        (ADMISSION, "*op != BinaryOperator::Divide", "true", "immediate_checks"),
+        (ADMISSION, '| "SUBSTR"', '| "SUBSTR" | "AVG"', "reviewed_call"),
+        (ADMISSION, "=> may_hold_float(inner)", "=> false", "detected"),
+        (ADMISSION, "=> fields.iter().any(|f| may_hold_float(&f.data_type))", "=> false", "detected"),
+        (ADMISSION, "!fields.iter().any(|f| may_hold_float(&f.data_type))", "true", "typed_event"),
+        (ADMISSION, "DataType::Other(_) => true", "DataType::Other(_) => false", "detected"),
+        (ADMISSION, "query_has_no_float(l, schema) && query_has_no_float(r, schema)",
+         "query_has_no_float(l, schema) || query_has_no_float(r, schema)", "both_sides"),
+        (SCHEMA, 'base,\n        "INT64"\n            | "NUMERIC"',
+         'base,\n        "INT64" | "FLOAT64"\n            | "NUMERIC"', "reviewed_base"),
+    ], BEHAVIOR / "FloatGuardProof.lean", FLOAT)
+    print("FLOAT64 controls rejected eleven translated mutations")
+
+
+def challenge_verdict(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, UTIL)}
+    facts = "used.extend(a.fact_texts.iter().cloned());"
+    verify_mutations(lean, compiled, sources, [
+        (SMT, "ls.len() != rs.len() || ", "", "aligned_iff"),
+        (SMT, "rs.len() || query_to_sql_compact(&lq)",
+         "rs.len() && query_to_sql_compact(&lq)", "aligned_iff"),
+        (SMT, " || lq != rq {", " && lq != rq {", "aligned_iff"),
+        (SMT, "a.kind != SlotKind::Projection", "true", "projection"),
+        (SMT, facts + "\n                            continue;", "continue;", "filter_step"),
+        (SMT, facts + "\n                    used.extend(proof.premises);",
+         "used.extend(proof.premises);", "projection"),
+        (SMT, "used.extend(proof.premises);", "", "projection"),
+        (SMT, "used.extend(proof.notes);", "", "projection"),
+        (SMT, "all = false;\n                    break;", "continue;", "projection"),
+        (SMT, "if beyond_solver {", "if false {", "disclosed"),
+        (UTIL, "if !out.contains(&item)", "if out.contains(&item)", "labels_mem"),
+    ], BEHAVIOR / "VerdictProof.lean", VERDICT)
+    print("Predicate verdict controls rejected eleven translated mutations")
 
 
 def challenge_filters(lean, compiled):
