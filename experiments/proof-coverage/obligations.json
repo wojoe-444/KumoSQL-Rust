@@ -178,23 +178,32 @@
       "id": "proof.authorize",
       "entry": [
         "prover/admission:decide",
-        "prover/admission:check_premises"
+        "prover/admission:check_premises",
+        "prover/admission:Admission::refuse"
       ],
       "rule": "Approval requires a permitted outcome, shape, determinism and all necessary premise discharges.",
-      "trust": "Lean begins at the classified assessment and policy. Rust decides which evidence enters the assessment.",
+      "trust": "The translated decision starts at classified inputs. Rust supplies the premise list, discharge, facts, missing conditions and observation flags. The source translator and its abstraction of vectors and diagnostics are trusted.",
       "requires": [
         "proof.assess"
       ],
       "model": [
         "ProofAdmission.criteria",
         "ProofAdmission.strict",
-        "ProofAdmission.authorized"
+        "ProofAdmission.authorized",
+        "AdmissionCorrespondence.step_agrees",
+        "AdmissionCorrespondence.loop_agrees",
+        "AdmissionCorrespondence.admission_agrees"
       ],
       "replay": [
         "ordered"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/admission:check_premises",
+        "prover/admission:decide",
+        "prover/admission:Admission::refuse"
+      ]
     },
     {
       "id": "rewrite.gate",
@@ -205,7 +214,7 @@
         "rewrite/rewrite:trusted"
       ],
       "rule": "A changed query carries independent, correctly scoped evidence and no planner veto.",
-      "trust": "Comparison results, statement shells, planner rejection and independence are Rust inputs.",
+      "trust": "The translated trust predicate consumes an existing admission. Its composition with decide requires that admission to be the one supplied. Caller decisions, statement pairing, proof inputs, planner results and independence remain trusted.",
       "requires": [
         "proof.authorize",
         "sqlx.restore"
@@ -213,13 +222,21 @@
       "model": [
         "RewriteGate.changed_query",
         "RewriteEvidence.trusted_iff",
-        "ProofAdmission.every_statement"
+        "ProofAdmission.every_statement",
+        "AdmissionCorrespondence.trust_agrees",
+        "AdmissionCorrespondence.automatic_iff",
+        "AdmissionCorrespondence.changed_iff",
+        "AdmissionPipeline.parsed_authorization",
+        "AdmissionPipeline.sqlx_authorization"
       ],
       "replay": [
         "verification"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "rewrite/rewrite:trusted"
+      ]
     },
     {
       "id": "rewrite.chain",
@@ -775,6 +792,29 @@
       "replay": [
         "search_predicates"
       ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "rewrite.recheck",
+      "entry": [
+        "rewrite/rewrite:verify_sqlx",
+        "rewrite/rewrite:verify_sql",
+        "prover/containment:prove_contained"
+      ],
+      "rule": "Independently check bag equality of every changed query pair on the parsed SQLX route in the supported filter and set-operation fragment.",
+      "trust": "Development-only stronger gate. Production does not run this recheck. The model assumes faithful lowering, source IDs, grouping equality, script pairing, masks and layout classification. No claim covers unsupported syntax or runtime errors.",
+      "requires": [
+        "rewrite.gate",
+        "containment.rules",
+        "sqlx.pair"
+      ],
+      "model": [
+        "AdmissionRecheck.reduce_sound",
+        "AdmissionRecheck.sameBag_sound",
+        "AdmissionRecheck.rechecked_sqlx"
+      ],
+      "replay": [],
       "certificate": [],
       "implementation": []
     }

@@ -13,7 +13,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 VERDICTS = HERE.parent / "verdict-inventory"
 sys.path.insert(0, str(VERDICTS))
+sys.path.insert(0, str(HERE))
 import check_inventory as verdict
+import check_admission
 
 # External test modules. Their source is still fingerprinted, as are inline
 # tests. A change to a module declaration also invalidates its parent's pin.
@@ -24,6 +26,12 @@ TESTS = {
 }
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
+TRANSLATED = {
+    "proof.authorize": ({"prover/admission:check_premises", "prover/admission:decide",
+                         "prover/admission:Admission::refuse"},
+                        {"step_agrees", "loop_agrees", "admission_agrees"}),
+    "rewrite.gate": ({"rewrite/rewrite:trusted"}, {"trust_agrees", "automatic_iff", "changed_iff"}),
+}
 CERTIFICATE_CONTROLS = {
     "cert.plan": {"independent_filter_fixture", "independent_grouped_left_fixture",
                   "rehashing_cannot_authorize_a_near_miss"},
@@ -120,6 +128,7 @@ def model_index(claims, vi):
 
 def evidence(claims):
     verify_graph(claims)
+    require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
             "missing certificate obligations")
     # Evidence links describe scope. The Lean job compiles the modules and runs
@@ -134,11 +143,19 @@ def evidence(claims):
     require(not ((stages & called) - recorded),
             f"unmapped replay stages: {sorted((stages & called) - recorded)}")
     tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
-    sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs"}
+    sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
+               HERE / "src/admission.rs", HERE / "check_admission.py"}
     for c in claims:
         key = c["id"]
-        require(set(c) == {"id", "rule", "entry", "requires", "trust", "model", "replay",
-                           "certificate", "implementation"}, f"{key}: unknown or missing fields")
+        fields = {"id", "rule", "entry", "requires", "trust", "model", "replay",
+                  "certificate", "implementation"}
+        if key in TRANSLATED:
+            fields.add("translated")
+            entries, proofs = TRANSLATED[key]
+            require(set(c.get("translated", [])) == entries <= set(c["entry"]) and
+                    {"AdmissionCorrespondence." + name for name in proofs} <= set(c["model"]),
+                    f"{key}: incomplete translation links")
+        require(set(c) == fields, f"{key}: unknown or missing fields")
         require(c["rule"].strip() and c["trust"].strip() and c["entry"], f"{key}: empty scope")
         for field in ("entry", "model", "replay", "certificate", "requires"):
             require(isinstance(c[field], list) and all(isinstance(s, str) and s for s in c[field])
@@ -231,6 +248,7 @@ def operation_rules(functions, links):
 
 
 def inventory():
+    check_admission.verify()
     data = json.loads(read(HERE / "obligations.json"))
     claims, families = data["obligations"], data["families"]
     evidence_sources = evidence(claims)
@@ -359,7 +377,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "## Next priorities", "",
         "1. Establish premise classification and compose verdict soundness through rewrite authorization and containment.",
         "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
-        "3. Translate the read-only decision from Rust and prove it against the admission model. "
+        "3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. "
         "Independently establish parser and visitor properties.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
         "",
@@ -379,12 +397,15 @@ def progress(totals, claims, stats, rules, registry, families, models):
     lines.extend(["", "## Open obligations and trust boundaries", "",
                   "Model results are universal only within the stated models. Replay is finite. "
                   "Certificate controls refer to independent rechecking of individual claims. "
+                  "Translated entries have a checked Lean projection with a trusted translator. "
+                  "No compiled Rust correspondence is claimed. "
                   "See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.", ""])
     for c in claims:
         lines.extend([f"### {c['id']}", "", c["rule"], "", c["trust"], ""])
-        for key, label in [("model", "Model theorems"), ("replay", "Finite replay"),
+        for key, label in [("translated", "Source projection"), ("model", "Model theorems"),
+                           ("replay", "Finite replay"),
                            ("certificate", "Certificate controls"), ("requires", "Open prerequisites")]:
-            if c[key]:
+            if c.get(key):
                 lines.append(f"- **{label}** " + ", ".join(f"\x60{x}\x60" for x in c[key]))
         if lines[-1]:
             lines.append("")

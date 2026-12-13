@@ -1,4 +1,5 @@
 //! Syntax inventory only. No production code is linked or evaluated.
+mod admission;
 use quote::ToTokens;
 use std::{collections::BTreeSet, fs, io};
 use syn::visit::{self, Visit};
@@ -162,6 +163,9 @@ impl<'ast> Visit<'ast> for Index {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--admission") {
+        return admission::run();
+    }
     for path in io::stdin().lines() {
         let path = path?;
         let ast =
