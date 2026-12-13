@@ -1,0 +1,3913 @@
+{
+  "generator": {
+    "name": "googlesql-signatures-study",
+    "version": 1
+  },
+  "source": {
+    "repository": "https://github.com/google/googlesql",
+    "release": "2026.12.2",
+    "commit": "2222014a4f44d99f2e2029f7fc315329ba451efd",
+    "licence": "Apache-2.0",
+    "inputs": [
+      [
+        "LICENSE",
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        11358
+      ],
+      [
+        "googlesql/public/types/type.cc",
+        "bb1485fdcf6c94c7cdb82def6b1f635163f8f8e09fab90ba012e4f0edf842c0c",
+        31651
+      ],
+      [
+        "googlesql/public/types/simple_type.cc",
+        "6bc97e7a5e8fccd0226554f14ad2f3615232c4b25a77808a61e3ca05182428b3",
+        68652
+      ],
+      [
+        "googlesql/public/cast.cc",
+        "8594edb461d676b5636c5c65c40613b4b7b3963ab4c618489c84dcc01e81f8fe",
+        113261
+      ],
+      [
+        "googlesql/common/builtin_function_internal_1.cc",
+        "b541af34277ac1e302031147bb75adde5eec6d0a811c0ff2d7d17f32bbca2172",
+        80885
+      ],
+      [
+        "googlesql/common/builtin_function_internal_2.cc",
+        "e8ac3d17665e0407712695f25f07603fd67124dde074e66d6605940d2a9ebcc1",
+        104448
+      ],
+      [
+        "googlesql/common/builtin_function_internal_3.cc",
+        "f92b5929af172d00faeedef66667328156f39a24fd845c25480bc0ffcfede429",
+        194698
+      ],
+      [
+        "googlesql/common/builtin_function_array.cc",
+        "fa3513c86ace78a1c8167b57f39607548d93c395f53319c8a55838400a60d556",
+        83459
+      ]
+    ]
+  },
+  "type_kinds": [
+    {
+      "kind": "UNKNOWN",
+      "cost": 0,
+      "specificity": 0,
+      "simple": false
+    },
+    {
+      "kind": "INT32",
+      "cost": 12,
+      "specificity": 12,
+      "simple": true
+    },
+    {
+      "kind": "INT64",
+      "cost": 14,
+      "specificity": 14,
+      "simple": true
+    },
+    {
+      "kind": "UINT32",
+      "cost": 11,
+      "specificity": 11,
+      "simple": true
+    },
+    {
+      "kind": "UINT64",
+      "cost": 13,
+      "specificity": 13,
+      "simple": true
+    },
+    {
+      "kind": "BOOL",
+      "cost": 10,
+      "specificity": 10,
+      "simple": true
+    },
+    {
+      "kind": "FLOAT",
+      "cost": 18,
+      "specificity": 17,
+      "simple": true
+    },
+    {
+      "kind": "DOUBLE",
+      "cost": 17,
+      "specificity": 18,
+      "simple": true
+    },
+    {
+      "kind": "STRING",
+      "cost": 19,
+      "specificity": 19,
+      "simple": true
+    },
+    {
+      "kind": "BYTES",
+      "cost": 38,
+      "specificity": 20,
+      "simple": true
+    },
+    {
+      "kind": "DATE",
+      "cost": 9,
+      "specificity": 7,
+      "simple": true
+    },
+    {
+      "kind": "ENUM",
+      "cost": 1,
+      "specificity": 1,
+      "simple": false
+    },
+    {
+      "kind": "ARRAY",
+      "cost": 23,
+      "specificity": 23,
+      "simple": false
+    },
+    {
+      "kind": "STRUCT",
+      "cost": 22,
+      "specificity": 22,
+      "simple": false
+    },
+    {
+      "kind": "PROTO",
+      "cost": 21,
+      "specificity": 21,
+      "simple": false
+    },
+    {
+      "kind": "TIMESTAMP",
+      "cost": 8,
+      "specificity": 2,
+      "simple": true
+    },
+    {
+      "kind": "TIME",
+      "cost": 2,
+      "specificity": 8,
+      "simple": true
+    },
+    {
+      "kind": "DATETIME",
+      "cost": 3,
+      "specificity": 9,
+      "simple": true
+    },
+    {
+      "kind": "GEOGRAPHY",
+      "cost": 24,
+      "specificity": 24,
+      "simple": true
+    },
+    {
+      "kind": "NUMERIC",
+      "cost": 15,
+      "specificity": 15,
+      "simple": true
+    },
+    {
+      "kind": "BIGNUMERIC",
+      "cost": 16,
+      "specificity": 16,
+      "simple": true
+    },
+    {
+      "kind": "EXTENDED",
+      "cost": 25,
+      "specificity": 25,
+      "simple": false
+    },
+    {
+      "kind": "JSON",
+      "cost": 26,
+      "specificity": 26,
+      "simple": true
+    },
+    {
+      "kind": "INTERVAL",
+      "cost": 27,
+      "specificity": 27,
+      "simple": true
+    },
+    {
+      "kind": "TOKENLIST",
+      "cost": 28,
+      "specificity": 28,
+      "simple": true
+    },
+    {
+      "kind": "RANGE",
+      "cost": 29,
+      "specificity": 29,
+      "simple": false
+    },
+    {
+      "kind": "GRAPH_ELEMENT",
+      "cost": 30,
+      "specificity": 30,
+      "simple": false
+    },
+    {
+      "kind": "GRAPH_PATH",
+      "cost": 33,
+      "specificity": 33,
+      "simple": false
+    },
+    {
+      "kind": "MAP",
+      "cost": 31,
+      "specificity": 31,
+      "simple": false
+    },
+    {
+      "kind": "UUID",
+      "cost": 32,
+      "specificity": 32,
+      "simple": true
+    },
+    {
+      "kind": "MEASURE",
+      "cost": 34,
+      "specificity": 34,
+      "simple": false
+    },
+    {
+      "kind": "ROW",
+      "cost": 36,
+      "specificity": 36,
+      "simple": false
+    },
+    {
+      "kind": "DECLARATIVE",
+      "cost": 37,
+      "specificity": 37,
+      "simple": false
+    },
+    {
+      "kind": "COLUMN_LIST_SPEC",
+      "cost": 38,
+      "specificity": 38,
+      "simple": true
+    },
+    {
+      "kind": "VARIANT",
+      "cost": 39,
+      "specificity": 39,
+      "simple": true
+    }
+  ],
+  "type_support": [
+    {
+      "kind": "INT32",
+      "internal_only": true,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "UINT32",
+      "internal_only": true,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "INT64",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "UINT64",
+      "internal_only": true,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "BOOL",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "FLOAT",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": "FEATURE_DISABLE_FLOAT32"
+    },
+    {
+      "kind": "DOUBLE",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "BYTES",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "STRING",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "DATE",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "TIMESTAMP",
+      "internal_only": false,
+      "requires_feature": null,
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "TIME",
+      "internal_only": false,
+      "requires_feature": "FEATURE_CIVIL_TIME",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "DATETIME",
+      "internal_only": false,
+      "requires_feature": "FEATURE_CIVIL_TIME",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "INTERVAL",
+      "internal_only": false,
+      "requires_feature": "FEATURE_INTERVAL_TYPE",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "GEOGRAPHY",
+      "internal_only": false,
+      "requires_feature": "FEATURE_GEOGRAPHY",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "NUMERIC",
+      "internal_only": false,
+      "requires_feature": "FEATURE_NUMERIC_TYPE",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "BIGNUMERIC",
+      "internal_only": false,
+      "requires_feature": "FEATURE_BIGNUMERIC_TYPE",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "JSON",
+      "internal_only": false,
+      "requires_feature": "FEATURE_JSON_TYPE",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "TOKENLIST",
+      "internal_only": false,
+      "requires_feature": "FEATURE_TOKENIZED_SEARCH",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "UUID",
+      "internal_only": false,
+      "requires_feature": "FEATURE_UUID_TYPE",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "COLUMN_LIST_SPEC",
+      "internal_only": false,
+      "requires_feature": "FEATURE_COLUMN_LIST_SPEC",
+      "disabled_by_feature": null
+    },
+    {
+      "kind": "VARIANT",
+      "internal_only": false,
+      "requires_feature": "FEATURE_VARIANT_TYPE",
+      "disabled_by_feature": null
+    }
+  ],
+  "casts": [
+    {
+      "from": "BOOL",
+      "to": "BOOL",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "BOOL",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "BOOL",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "BOOL",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "BOOL",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "BOOL",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 9
+    },
+    {
+      "from": "BOOL",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 16
+    },
+    {
+      "from": "INT32",
+      "to": "BOOL",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "INT32",
+      "to": "INT32",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "INT32",
+      "to": "INT64",
+      "cast": "IMPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "INT32",
+      "to": "UINT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "INT32",
+      "to": "UINT64",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "INT32",
+      "to": "FLOAT",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 6
+    },
+    {
+      "from": "INT32",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "INT32",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 7
+    },
+    {
+      "from": "INT32",
+      "to": "ENUM",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 11
+    },
+    {
+      "from": "INT32",
+      "to": "NUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "INT32",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "INT32",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 14
+    },
+    {
+      "from": "INT64",
+      "to": "BOOL",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "INT64",
+      "to": "INT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 2
+    },
+    {
+      "from": "INT64",
+      "to": "INT64",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "INT64",
+      "to": "UINT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 3
+    },
+    {
+      "from": "INT64",
+      "to": "UINT64",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "INT64",
+      "to": "FLOAT",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 4
+    },
+    {
+      "from": "INT64",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "INT64",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "INT64",
+      "to": "ENUM",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 13
+    },
+    {
+      "from": "INT64",
+      "to": "NUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "INT64",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "INT64",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 12
+    },
+    {
+      "from": "UINT32",
+      "to": "BOOL",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "UINT32",
+      "to": "INT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "UINT32",
+      "to": "INT64",
+      "cast": "IMPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "UINT32",
+      "to": "UINT32",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "UINT32",
+      "to": "UINT64",
+      "cast": "IMPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "UINT32",
+      "to": "FLOAT",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 7
+    },
+    {
+      "from": "UINT32",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "UINT32",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 8
+    },
+    {
+      "from": "UINT32",
+      "to": "ENUM",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 10
+    },
+    {
+      "from": "UINT32",
+      "to": "NUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "UINT32",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "UINT32",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 15
+    },
+    {
+      "from": "UINT64",
+      "to": "BOOL",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "UINT64",
+      "to": "INT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "UINT64",
+      "to": "INT64",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "UINT64",
+      "to": "UINT32",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 2
+    },
+    {
+      "from": "UINT64",
+      "to": "UINT64",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "UINT64",
+      "to": "FLOAT",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 5
+    },
+    {
+      "from": "UINT64",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "UINT64",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "UINT64",
+      "to": "ENUM",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 12
+    },
+    {
+      "from": "UINT64",
+      "to": "NUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "UINT64",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "UINT64",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 13
+    },
+    {
+      "from": "NUMERIC",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "NUMERIC",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "NUMERIC",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "NUMERIC",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "NUMERIC",
+      "to": "FLOAT",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "NUMERIC",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "NUMERIC",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "NUMERIC",
+      "to": "NUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "NUMERIC",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "NUMERIC",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 11
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "FLOAT",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "NUMERIC",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "BIGNUMERIC",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "BIGNUMERIC",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "FLOAT",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "FLOAT",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "FLOAT",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 7
+    },
+    {
+      "from": "FLOAT",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "FLOAT",
+      "to": "FLOAT",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "FLOAT",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "FLOAT",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "FLOAT",
+      "to": "NUMERIC",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "FLOAT",
+      "to": "BIGNUMERIC",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "FLOAT",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 8
+    },
+    {
+      "from": "DOUBLE",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "DOUBLE",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "DOUBLE",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "DOUBLE",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "DOUBLE",
+      "to": "FLOAT",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "DOUBLE",
+      "to": "DOUBLE",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "DOUBLE",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "DOUBLE",
+      "to": "NUMERIC",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 2
+    },
+    {
+      "from": "DOUBLE",
+      "to": "BIGNUMERIC",
+      "cast": "EXPLICIT_OR_LITERAL",
+      "cost": 1
+    },
+    {
+      "from": "DOUBLE",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 9
+    },
+    {
+      "from": "STRING",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 7
+    },
+    {
+      "from": "STRING",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "STRING",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 8
+    },
+    {
+      "from": "STRING",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "STRING",
+      "to": "FLOAT",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "STRING",
+      "to": "DOUBLE",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "STRING",
+      "to": "STRING",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "STRING",
+      "to": "BYTES",
+      "cast": "EXPLICIT",
+      "cost": 19
+    },
+    {
+      "from": "STRING",
+      "to": "DATE",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 10
+    },
+    {
+      "from": "STRING",
+      "to": "TIMESTAMP",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 11
+    },
+    {
+      "from": "STRING",
+      "to": "TIME",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 17
+    },
+    {
+      "from": "STRING",
+      "to": "DATETIME",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 16
+    },
+    {
+      "from": "STRING",
+      "to": "INTERVAL",
+      "cast": "EXPLICIT",
+      "cost": 8
+    },
+    {
+      "from": "STRING",
+      "to": "ENUM",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 18
+    },
+    {
+      "from": "STRING",
+      "to": "PROTO",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 2
+    },
+    {
+      "from": "STRING",
+      "to": "BOOL",
+      "cast": "EXPLICIT",
+      "cost": 9
+    },
+    {
+      "from": "STRING",
+      "to": "NUMERIC",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "STRING",
+      "to": "BIGNUMERIC",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "STRING",
+      "to": "RANGE",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "STRING",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 7
+    },
+    {
+      "from": "BYTES",
+      "to": "BYTES",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "BYTES",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 19
+    },
+    {
+      "from": "BYTES",
+      "to": "PROTO",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 17
+    },
+    {
+      "from": "BYTES",
+      "to": "TOKENLIST",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "BYTES",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 12
+    },
+    {
+      "from": "DATE",
+      "to": "DATE",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "DATE",
+      "to": "DATETIME",
+      "cast": "IMPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "DATE",
+      "to": "TIMESTAMP",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "DATE",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "DATE",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 17
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "DATE",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "DATETIME",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "TIME",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "TIMESTAMP",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 11
+    },
+    {
+      "from": "TIMESTAMP",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 18
+    },
+    {
+      "from": "TIME",
+      "to": "TIME",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "TIME",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 17
+    },
+    {
+      "from": "TIME",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 24
+    },
+    {
+      "from": "DATETIME",
+      "to": "DATE",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "DATETIME",
+      "to": "DATETIME",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "DATETIME",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 16
+    },
+    {
+      "from": "DATETIME",
+      "to": "TIME",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "DATETIME",
+      "to": "TIMESTAMP",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "DATETIME",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 23
+    },
+    {
+      "from": "INTERVAL",
+      "to": "INTERVAL",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "INTERVAL",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 8
+    },
+    {
+      "from": "INTERVAL",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 1
+    },
+    {
+      "from": "GEOGRAPHY",
+      "to": "GEOGRAPHY",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "GEOGRAPHY",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "JSON",
+      "to": "JSON",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "VARIANT",
+      "to": "VARIANT",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "TOKENLIST",
+      "to": "TOKENLIST",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "TOKENLIST",
+      "to": "BYTES",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "ENUM",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 18
+    },
+    {
+      "from": "ENUM",
+      "to": "INT32",
+      "cast": "EXPLICIT",
+      "cost": 11
+    },
+    {
+      "from": "ENUM",
+      "to": "INT64",
+      "cast": "EXPLICIT",
+      "cost": 13
+    },
+    {
+      "from": "ENUM",
+      "to": "UINT32",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "ENUM",
+      "to": "UINT64",
+      "cast": "EXPLICIT",
+      "cost": 12
+    },
+    {
+      "from": "ENUM",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 25
+    },
+    {
+      "from": "PROTO",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 2
+    },
+    {
+      "from": "PROTO",
+      "to": "BYTES",
+      "cast": "EXPLICIT",
+      "cost": 17
+    },
+    {
+      "from": "PROTO",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 5
+    },
+    {
+      "from": "RANGE",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 10
+    },
+    {
+      "from": "RANGE",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "ENUM",
+      "to": "ENUM",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "PROTO",
+      "to": "PROTO",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "ARRAY",
+      "to": "ARRAY",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "ARRAY",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 3
+    },
+    {
+      "from": "STRUCT",
+      "to": "STRUCT",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "STRUCT",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "RANGE",
+      "to": "RANGE",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "GRAPH_ELEMENT",
+      "to": "GRAPH_ELEMENT",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "GRAPH_ELEMENT",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 4
+    },
+    {
+      "from": "GRAPH_PATH",
+      "to": "GRAPH_PATH",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "GRAPH_PATH",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 7
+    },
+    {
+      "from": "MAP",
+      "to": "MAP",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "UUID",
+      "to": "UUID",
+      "cast": "IMPLICIT",
+      "cost": 0
+    },
+    {
+      "from": "UUID",
+      "to": "STRING",
+      "cast": "EXPLICIT",
+      "cost": 13
+    },
+    {
+      "from": "UUID",
+      "to": "BYTES",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "UUID",
+      "to": "JSON",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "STRING",
+      "to": "UUID",
+      "cast": "EXPLICIT_OR_LITERAL_OR_PARAMETER",
+      "cost": 13
+    },
+    {
+      "from": "BYTES",
+      "to": "UUID",
+      "cast": "EXPLICIT",
+      "cost": 6
+    },
+    {
+      "from": "COLUMN_LIST_SPEC",
+      "to": "COLUMN_LIST_SPEC",
+      "cast": "IMPLICIT",
+      "cost": 0
+    }
+  ],
+  "functions": [
+    {
+      "name": "$add",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ADD_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasFloatingPointArgument",
+            "any_argument_of_kind": [
+              "FLOAT",
+              "DOUBLE"
+            ]
+          }
+        },
+        {
+          "id": "FN_ADD_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_ADD_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_ADD_DATE_INT64",
+          "result": {
+            "fixed": "DATE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_DATE_ARITHMETICS"
+          ]
+        },
+        {
+          "id": "FN_ADD_INT64_DATE",
+          "result": {
+            "fixed": "DATE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_DATE_ARITHMETICS"
+          ]
+        },
+        {
+          "id": "FN_ADD_TIMESTAMP_INTERVAL",
+          "result": {
+            "fixed": "TIMESTAMP"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "TIMESTAMP"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_INTERVAL_TIMESTAMP",
+          "result": {
+            "fixed": "TIMESTAMP"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "TIMESTAMP"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_DATE_INTERVAL",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_CIVIL_TIME"
+          ]
+        },
+        {
+          "id": "FN_ADD_INTERVAL_DATE",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_CIVIL_TIME"
+          ]
+        },
+        {
+          "id": "FN_ADD_DATETIME_INTERVAL",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATETIME"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_INTERVAL_DATETIME",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DATETIME"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ADD_INTERVAL_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "$subtract",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_SUBTRACT_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_UINT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SUBTRACT_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SUBTRACT_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasFloatingPointArgument",
+            "any_argument_of_kind": [
+              "FLOAT",
+              "DOUBLE"
+            ]
+          }
+        },
+        {
+          "id": "FN_SUBTRACT_DATE_INT64",
+          "result": {
+            "fixed": "DATE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_DATE_ARITHMETICS"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_DATE",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_INTERVAL_TYPE"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_TIMESTAMP",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "TIMESTAMP"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "TIMESTAMP"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_INTERVAL_TYPE"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_DATETIME",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATETIME"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DATETIME"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_INTERVAL_TYPE"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_TIME",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "TIME"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "TIME"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_INTERVAL_TYPE"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_TIMESTAMP_INTERVAL",
+          "result": {
+            "fixed": "TIMESTAMP"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "TIMESTAMP"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_DATE_INTERVAL",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "required_features": [
+            "FEATURE_CIVIL_TIME"
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_DATETIME_INTERVAL",
+          "result": {
+            "fixed": "DATETIME"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DATETIME"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUBTRACT_INTERVAL_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "$multiply",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_MULTIPLY_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MULTIPLY_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MULTIPLY_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasFloatingPointArgument",
+            "any_argument_of_kind": [
+              "FLOAT",
+              "DOUBLE"
+            ]
+          }
+        },
+        {
+          "id": "FN_MULTIPLY_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_MULTIPLY_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_MULTIPLY_INTERVAL_INT64",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MULTIPLY_INT64_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MULTIPLY_INTERVAL_DOUBLE",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasFloatingPointArgument",
+            "any_argument_of_kind": [
+              "FLOAT",
+              "DOUBLE"
+            ]
+          }
+        },
+        {
+          "id": "FN_MULTIPLY_DOUBLE_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasFloatingPointArgument",
+            "any_argument_of_kind": [
+              "FLOAT",
+              "DOUBLE"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "$divide",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_DIVIDE_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_DIVIDE_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_DIVIDE_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_DIVIDE_INTERVAL_INT64",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "$unary_minus",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": false,
+      "signatures": [
+        {
+          "id": "FN_UNARY_MINUS_INT32",
+          "result": {
+            "fixed": "INT32"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT32"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_UNARY_MINUS_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_UNARY_MINUS_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_UNARY_MINUS_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_UNARY_MINUS_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_UNARY_MINUS_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_UNARY_MINUS_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasIntervalTypeArgument",
+            "any_argument_of_kind": [
+              "INTERVAL"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "div",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_DIV_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_DIV_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_DIV_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_DIV_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "mod",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_MOD_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MOD_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_MOD_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_MOD_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "pow",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "alias": "power",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_POW_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_POW_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_POW_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sqrt",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_SQRT_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SQRT_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SQRT_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "abs",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ABS_INT32",
+          "result": {
+            "fixed": "INT32"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT32"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_UINT32",
+          "result": {
+            "fixed": "UINT32"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT32"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ABS_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sign",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_SIGN_INT32",
+          "result": {
+            "fixed": "INT32"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT32"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_UINT32",
+          "result": {
+            "fixed": "UINT32"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT32"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SIGN_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SIGN_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "round",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ROUND_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ROUND_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ROUND_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_ROUND_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_ROUND_WITH_DIGITS_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ROUND_WITH_DIGITS_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_ROUND_WITH_DIGITS_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_ROUND_WITH_DIGITS_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ],
+      "dropped": [
+        "FN_ROUND_WITH_ROUNDING_MODE_NUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled",
+        "FN_ROUND_WITH_ROUNDING_MODE_BIGNUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled"
+      ]
+    },
+    {
+      "name": "ieee_divide",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_IEEE_DIVIDE_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_IEEE_DIVIDE_FLOAT",
+          "result": {
+            "fixed": "FLOAT"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "FLOAT"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "safe_divide",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_SAFE_DIVIDE_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SAFE_DIVIDE_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SAFE_DIVIDE_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sum",
+      "mode": "AGGREGATE",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_SUM_INT64",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUM_UINT64",
+          "result": {
+            "fixed": "UINT64"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUM_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_SUM_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SUM_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_SUM_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "avg",
+      "mode": "AGGREGATE",
+      "file": "googlesql/common/builtin_function_internal_2.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_AVG_INT64",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_AVG_UINT64",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "UINT64"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_AVG_DOUBLE",
+          "result": {
+            "fixed": "DOUBLE"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "DOUBLE"
+              },
+              "cardinality": "required"
+            }
+          ]
+        },
+        {
+          "id": "FN_AVG_NUMERIC",
+          "result": {
+            "fixed": "NUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "NUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasNumericTypeArgument",
+            "any_argument_of_kind": [
+              "NUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_AVG_BIGNUMERIC",
+          "result": {
+            "fixed": "BIGNUMERIC"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "BIGNUMERIC"
+              },
+              "cardinality": "required"
+            }
+          ],
+          "constraint": {
+            "check": "CheckHasBigNumericTypeArgument",
+            "any_argument_of_kind": [
+              "BIGNUMERIC"
+            ]
+          }
+        },
+        {
+          "id": "FN_AVG_INTERVAL",
+          "result": {
+            "fixed": "INTERVAL"
+          },
+          "args": [
+            {
+              "type": {
+                "fixed": "INTERVAL"
+              },
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "coalesce",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_COALESCE",
+          "result": "any1",
+          "args": [
+            {
+              "type": "any1",
+              "cardinality": "repeated"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ifnull",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_IFNULL",
+          "result": "any1",
+          "args": [
+            {
+              "type": "any1",
+              "cardinality": "required"
+            },
+            {
+              "type": "any1",
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "if",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_IF",
+          "result": "any1",
+          "args": [
+            {
+              "type": {
+                "fixed": "BOOL"
+              },
+              "cardinality": "required"
+            },
+            {
+              "type": "any1",
+              "cardinality": "required"
+            },
+            {
+              "type": "any1",
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "greatest",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_GREATEST",
+          "result": "any1",
+          "args": [
+            {
+              "type": "any1",
+              "cardinality": "repeated"
+            }
+          ]
+        }
+      ],
+      "code_hooks": [
+        "set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"GREATEST\"))"
+      ]
+    },
+    {
+      "name": "least",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_internal_3.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_LEAST",
+          "result": "any1",
+          "args": [
+            {
+              "type": "any1",
+              "cardinality": "repeated"
+            }
+          ]
+        }
+      ],
+      "code_hooks": [
+        "set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"LEAST\"))"
+      ]
+    },
+    {
+      "name": "$make_array",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_array.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_MAKE_ARRAY",
+          "result": "array_any1",
+          "args": [
+            {
+              "type": "any1",
+              "cardinality": "repeated"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "array_length",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_array.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ARRAY_LENGTH",
+          "result": {
+            "fixed": "INT64"
+          },
+          "args": [
+            {
+              "type": "array_any1",
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "array_reverse",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_array.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ARRAY_REVERSE",
+          "result": "array_any1",
+          "args": [
+            {
+              "type": "array_any1",
+              "cardinality": "required"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "array_concat",
+      "mode": "SCALAR",
+      "file": "googlesql/common/builtin_function_array.cc",
+      "arguments_are_coercible": true,
+      "signatures": [
+        {
+          "id": "FN_ARRAY_CONCAT",
+          "result": "array_any1",
+          "args": [
+            {
+              "type": "array_any1",
+              "cardinality": "required"
+            },
+            {
+              "type": "array_any1",
+              "cardinality": "repeated"
+            }
+          ]
+        }
+      ],
+      "code_hooks": [
+        "set_pre_resolution_argument_constraint(&CheckArrayConcatArguments)"
+      ]
+    }
+  ],
+  "derived": {
+    "supertypes": {
+      "BIGNUMERIC": [
+        "DOUBLE"
+      ],
+      "DATE": [
+        "DATETIME"
+      ],
+      "FLOAT": [
+        "DOUBLE"
+      ],
+      "INT32": [
+        "INT64",
+        "NUMERIC",
+        "BIGNUMERIC",
+        "DOUBLE"
+      ],
+      "INT64": [
+        "NUMERIC",
+        "BIGNUMERIC",
+        "DOUBLE"
+      ],
+      "NUMERIC": [
+        "BIGNUMERIC",
+        "DOUBLE"
+      ],
+      "UINT32": [
+        "UINT64",
+        "INT64",
+        "NUMERIC",
+        "BIGNUMERIC",
+        "DOUBLE"
+      ],
+      "UINT64": [
+        "NUMERIC",
+        "BIGNUMERIC",
+        "DOUBLE"
+      ]
+    }
+  },
+  "not_represented": [
+    "cast.cc: duplicate ADD_TO_MAP(RANGE, JSON) ignored, as InsertIfNotPresent does",
+    "cast.cc: the universal VARIANT casts are added by a loop over every TypeKind; not represented (VARIANT needs FEATURE_VARIANT_TYPE, off in both profiles)",
+    "cast.cc: GetCastProperty gates non-identity VARIANT casts on FEATURE_VARIANT_TYPE in code",
+    "round: registered 2 times under code conditions; occurrence 0 taken (FEATURE_ROUND_WITH_ROUNDING_MODE is enabled in both profiles)",
+    "round: signature dropped, FN_ROUND_WITH_ROUNDING_MODE_NUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled",
+    "round: signature dropped, FN_ROUND_WITH_ROUNDING_MODE_BIGNUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled",
+    "greatest: set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"GREATEST\")) runs C++ code before or after matching; not applied",
+    "least: set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"LEAST\")) runs C++ code before or after matching; not applied",
+    "array_concat: set_pre_resolution_argument_constraint(&CheckArrayConcatArguments) runs C++ code before or after matching; not applied",
+    "coercer.cc: signature matching, cost ranking, templated-type inference and supertype selection are code; the resolver re-implements them by hand"
+  ]
+}

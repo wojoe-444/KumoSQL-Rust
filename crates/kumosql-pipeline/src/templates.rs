@@ -223,112 +223,22 @@ pub fn string_literal(text: &str) -> Option<(String, char)> {
     Some((out, quote))
 }
 
-/// The end (exclusive) of the JS string starting at `start`; a template's `${...}` are skipped.
-pub fn skip_string(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let quote = *bytes.get(start)?;
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'\\' {
-            i += 2;
-            continue;
-        }
-        if quote == b'`' && c == b'$' && bytes.get(i + 1) == Some(&b'{') {
-            i = interpolation_end(text, i)? + 1;
-            continue;
-        }
-        if c == quote {
-            return Some(i + 1);
-        }
-        i += 1;
-    }
-    None
-}
+pub use kumosql_sql::js::{skip_js_braces as group_end, skip_js_string as skip_string};
 
-/// The index of the `}` closing the `${` at `start`.
+/// The byte offset of the closing brace of the SQLX interpolation at `start`.
 pub fn interpolation_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = start + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                i = skip_string(text, i)?;
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                let close = text[i + 2..].find("*/")?;
-                i += close + 4;
-                continue;
-            }
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
+    if !text.get(start..)?.starts_with("${") {
+        return None;
     }
-    None
+    group_end(text, start + 1)?.checked_sub(1)
 }
 
-/// The end (exclusive) of the bracketed group opening at `start` (`(`, `[` or `{`).
-pub fn group_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0i32;
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                i = skip_string(text, i)?;
-                continue;
-            }
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Arguments split on top-level commas, trimmed.
+/// Arguments split on top-level commas, with surrounding trivia removed.
 pub fn split_args(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                i = skip_string(text, i).unwrap_or(bytes.len());
-                continue;
-            }
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(text[start..i].trim().to_string());
-                start = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let last = text[start..].trim();
-    if !last.is_empty() {
-        parts.push(last.to_string());
-    }
-    parts
+    kumosql_sql::js::split_arguments(text)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn strip_ctx(body: &str) -> &str {
@@ -539,21 +449,7 @@ fn top_level_find(text: &str, wanted: u8) -> Option<usize> {
     None
 }
 
-/// `sql` with each `${` inside a `--` or `/* */` comment written `$ {`: Dataform leaves those as text.
-pub fn defuse_comment_templates(sql: &str) -> String {
-    if !sql.contains("${") {
-        return sql.to_string();
-    }
-    let mut out = String::with_capacity(sql.len());
-    let mut cursor = 0;
-    for (start, end) in sql_comment_spans(sql) {
-        out.push_str(&sql[cursor..start]);
-        out.push_str(&sql[start..end].replace("${", "$ {"));
-        cursor = end;
-    }
-    out.push_str(&sql[cursor..]);
-    out
-}
+pub use kumosql_sql::sqlx::defuse_comment_templates;
 
 #[cfg(test)]
 mod tests {
@@ -648,6 +544,35 @@ mod tests {
         );
         assert_eq!(rendered.problems[0].0, "unsupported_ref");
         assert_eq!(rendered.sql, "SELECT 1 FROM ${ref(someVar)}");
+    }
+
+    #[test]
+    fn delimiters_inside_javascript_are_inert() {
+        for expr in [
+            "${/[}]/.test(x)}",
+            "${x // } ${ref('orders')}\n + 1}",
+            "${x /* }] */ / 2}",
+            "${`a ${/[}]/.test(x)} b`}",
+        ] {
+            assert_eq!(interpolation_end(expr, 0), Some(expr.len() - 1), "{expr}");
+            let source = format!("{expr} ${{self()}}");
+            let own = Target::new("p", "core", "daily");
+            let rendered = render(&source, &resolver(), &own, false);
+            assert_eq!(rendered.sql, format!("{expr} `p.core.daily`"));
+            assert!(rendered.refs.is_empty());
+        }
+        assert_eq!(group_end("([)]", 0), None);
+        assert_eq!(group_end("(/* ) */ x)", 0), Some(11));
+        assert_eq!(split_args("f(/[,)]/), /* x,y */ 'z'"), ["f(/[,)]/)", "'z'"]);
+    }
+
+    #[test]
+    fn invalid_delimiter_offsets_are_rejected() {
+        for i in [0, 1, 2, 3, usize::MAX] {
+            assert_eq!(interpolation_end("é}", i), None);
+            assert_eq!(group_end("é}", i), None);
+            assert_eq!(skip_string("é}", i), None);
+        }
     }
 
     #[test]

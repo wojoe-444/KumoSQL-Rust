@@ -1,0 +1,5 @@
+# Byte-for-byte files: tests compare them with freshly generated output and with pinned hashes.
+/generated/** -text
+/report/** -text
+/corpus/** -text
+/LICENSE-googlesql -text

@@ -152,6 +152,49 @@ def literals(tmp):
     print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
 
 
+def sentinels(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
+    # Three ordinals, three choices on either side, three positions and six controls.
+    if len(examples) != 3**4 + 6 or len(set(examples)) != len(examples):
+        sys.exit("Incomplete SQLX sentinel replay")
+    rewrites = re.findall(r"REWRITTEN (example : undo .+)", result.stdout)
+    if len(rewrites) != 12 or len(set(rewrites)) != 12:
+        sys.exit("Incomplete SQLX rewrite replay")
+    src = tmp / "SentinelReplay.lean"
+    src.write_text("import SentinelRestore\nopen Sentinel\n" + "\n".join(examples + rewrites) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
+
+
+def scanner(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
+    scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
+    # Three choices of outer, inner and closing delimiters with four atoms.
+    if len(groups) != 3**3 * 4 or len(set(groups)) != len(groups):
+        sys.exit("Incomplete JavaScript group replay")
+    if len(scans) != 9 * 5 + 6 + 4 + 3 or len(set(scans)) != len(scans):
+        sys.exit("Incomplete SQLX scanner replay")
+    arguments = re.findall(r"ARGUMENT (example : JsArguments.split .+)", result.stdout)
+    if len(arguments) != 18 or len(set(arguments)) != 18:
+        sys.exit("Incomplete JavaScript argument replay")
+    src = tmp / "ScannerReplay.lean"
+    src.write_text("import CommentTemplates\nimport JsArguments\nopen CommentTemplates JsGroup\n"
+                   + "\n".join(groups + scans + arguments) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(groups)} JS groups, {len(arguments)} argument lists and {len(scans)} SQLX scans")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -176,6 +219,8 @@ def check(tmp):
     partitions(tmp)
     targets(tmp)
     literals(tmp)
+    sentinels(tmp)
+    scanner(tmp)
 
 
 if __name__ == "__main__":

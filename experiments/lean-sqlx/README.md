@@ -51,16 +51,17 @@ Transferring the result to Rust requires the following correspondences.
    Literal fragments include anything the scanner treats as inert. The
    model starts after recognition, so quote, comment, brace and JavaScript
    handling, malformed input, decoding and span arithmetic need Rust tests.
-2. As in `mask_sqlx`, allocation starts at zero for each SQL section, skips
-   spellings found in the original section, then advances past each chosen
-   ordinal. Lean enumerates byte slices to specify substring search and
-   uses unbounded naturals. Rust uses string search and machine integers.
-   There is no file-wide uniqueness claim.
+2. Allocation starts at zero for each SQL section and advances past each
+   chosen ordinal. This chunk model reserves complete spellings. Rust also
+   skips names whose interior occurs without the outer underscores.
+   The [flat restoration proofs](../sql-foundations/behavior/README.md#sqlx-placeholders-in-concatenated-text)
+   model that stronger condition and prove exact first-match restoration
+   for plain placeholders. There is no file-wide uniqueness claim.
 3. For `restore_sqlx_interpolations` to implement the modeled lookup, each
    replacement must be recognized at its original chunk boundary, with any
    synthetic keyword or printer quoting removed exactly once. Rust flattens
-   the chunks into text. The proof does not verify regex matching, matches
-   formed by newly adjacent bytes, or the treatment of original backticks.
+   the chunks into text. The chunk proof does not verify regex matching,
+   matches formed by newly adjacent bytes, or the treatment of original backticks.
    The inverse law covers unchanged masked input. A rewrite that drops or
    duplicates a reference changes that input and needs its own safety policy.
 4. `apply_sqlx` must copy each block unchanged and restrict transformations

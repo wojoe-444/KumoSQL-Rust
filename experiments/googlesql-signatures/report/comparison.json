@@ -1,0 +1,5751 @@
+{
+  "table": "https://github.com/google/googlesql 2026.12.2 (2222014a4f44d99f2e2029f7fc315329ba451efd)",
+  "calls": [
+    {
+      "id": "bigquery:agg/basic_types#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/basic_types#2",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/basic_types#3",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/basic_types#4",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/basic_types#5",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/bignumeric_avg#1",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/bignumeric_avg#2",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:agg/group_by_all#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:basic/anonymous_column#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/coalesce_if_mixed#1",
+      "set": "analyzer",
+      "function": "coalesce",
+      "inputs": [
+        "INT64",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/coalesce_if_mixed#2",
+      "set": "analyzer",
+      "function": "if",
+      "inputs": [
+        "BOOL literal",
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "BOOL",
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IF",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/coalesce_if_mixed#3",
+      "set": "analyzer",
+      "function": "ifnull",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IFNULL",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/greatest_mixed#1",
+      "set": "analyzer",
+      "function": "greatest",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_GREATEST",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/greatest_mixed#2",
+      "set": "analyzer",
+      "function": "least",
+      "inputs": [
+        "INT64",
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_LEAST",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#1",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#2",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#3",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "BIGNUMERIC",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#4",
+      "set": "analyzer",
+      "function": "$divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#5",
+      "set": "analyzer",
+      "function": "div",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIV_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#6",
+      "set": "analyzer",
+      "function": "$divide",
+      "inputs": [
+        "NUMERIC",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#7",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/int_times_numeric#8",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "DOUBLE",
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#1",
+      "set": "analyzer",
+      "function": "round",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#2",
+      "set": "analyzer",
+      "function": "abs",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ABS_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#3",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MOD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#4",
+      "set": "analyzer",
+      "function": "pow",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_POW_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; literal, lexical type from its value"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#5",
+      "set": "analyzer",
+      "function": "sqrt",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SQRT_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:coerce/math_functions#6",
+      "set": "analyzer",
+      "function": "safe_divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SAFE_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "bigquery:coerce/mod_int_numeric#1",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MOD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/numeric_plus_float_literal#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unknown",
+      "change": "newly_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:coerce/numeric_plus_float_literal#2",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; float literal"
+    },
+    {
+      "id": "bigquery:coerce/numeric_plus_float_literal#3",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:control/planted_catalog_skew#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:dates/date_minus_date#1",
+      "set": "analyzer",
+      "function": "$subtract",
+      "inputs": [
+        "DATE",
+        "DATE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INTERVAL",
+        "args": [
+          "DATE",
+          "DATE"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUBTRACT_DATE",
+        "args": [
+          {
+            "Simple": "DATE"
+          },
+          {
+            "Simple": "DATE"
+          }
+        ],
+        "result": {
+          "Simple": "INTERVAL"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INTERVAL"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:functions/array_length_and_struct#1",
+      "set": "analyzer",
+      "function": "array_length",
+      "inputs": [
+        "ARRAY<STRING>"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "ARRAY<STRING>"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_LENGTH",
+        "args": [
+          {
+            "Array": {
+              "Simple": "STRING"
+            }
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:functions/array_length_and_struct#2",
+      "set": "analyzer",
+      "function": "$make_array",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "ARRAY<INT64>",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MAKE_ARRAY",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "INT64"
+          }
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<INT64>"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:literal/case_with_null_branch#1",
+      "set": "analyzer",
+      "function": "if",
+      "inputs": [
+        "BOOL",
+        "BIGNUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BOOL",
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IF",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:pipe/extend_select#1",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "bigquery:pipe/where_aggregate#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:signature/avg_date#error",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "DATE"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "bigquery:signature/mod_float#error",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "DOUBLE",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "bigquery:signature/negate_and_date_diff#1",
+      "set": "analyzer",
+      "function": "$unary_minus",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_UNARY_MINUS_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "bigquery:signature/string_plus_int#error",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "STRING",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "bigquery:signature/sum_string#error",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "STRING"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "maximum:agg/basic_types#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/basic_types#2",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/basic_types#3",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/basic_types#4",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/basic_types#5",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/bignumeric_avg#1",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/bignumeric_avg#2",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:agg/group_by_all#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:basic/anonymous_column#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:coerce/coalesce_if_mixed#1",
+      "set": "analyzer",
+      "function": "coalesce",
+      "inputs": [
+        "INT64",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/coalesce_if_mixed#2",
+      "set": "analyzer",
+      "function": "if",
+      "inputs": [
+        "BOOL literal",
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "BOOL",
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IF",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:coerce/coalesce_if_mixed#3",
+      "set": "analyzer",
+      "function": "ifnull",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IFNULL",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:coerce/greatest_mixed#1",
+      "set": "analyzer",
+      "function": "greatest",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_GREATEST",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/greatest_mixed#2",
+      "set": "analyzer",
+      "function": "least",
+      "inputs": [
+        "INT64",
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_LEAST",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#1",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#2",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#3",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "BIGNUMERIC",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#4",
+      "set": "analyzer",
+      "function": "$divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#5",
+      "set": "analyzer",
+      "function": "div",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIV_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#6",
+      "set": "analyzer",
+      "function": "$divide",
+      "inputs": [
+        "NUMERIC",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#7",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/int_times_numeric#8",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "DOUBLE",
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/math_functions#1",
+      "set": "analyzer",
+      "function": "round",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "maximum:coerce/math_functions#2",
+      "set": "analyzer",
+      "function": "abs",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ABS_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:coerce/math_functions#3",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MOD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:coerce/math_functions#4",
+      "set": "analyzer",
+      "function": "pow",
+      "inputs": [
+        "INT64",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_POW_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; literal, lexical type from its value"
+    },
+    {
+      "id": "maximum:coerce/math_functions#5",
+      "set": "analyzer",
+      "function": "sqrt",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SQRT_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:coerce/math_functions#6",
+      "set": "analyzer",
+      "function": "safe_divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SAFE_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input"
+    },
+    {
+      "id": "maximum:coerce/mod_int_numeric#1",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MOD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; typed expression"
+    },
+    {
+      "id": "maximum:coerce/numeric_plus_float_literal#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unknown",
+      "change": "newly_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:coerce/numeric_plus_float_literal#2",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64",
+        "args": [
+          "FLOAT64",
+          "FLOAT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "cast input; float literal"
+    },
+    {
+      "id": "maximum:coerce/numeric_plus_float_literal#3",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:control/planted_catalog_skew#1",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:dates/date_minus_date#1",
+      "set": "analyzer",
+      "function": "$subtract",
+      "inputs": [
+        "DATE",
+        "DATE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INTERVAL",
+        "args": [
+          "DATE",
+          "DATE"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUBTRACT_DATE",
+        "args": [
+          {
+            "Simple": "DATE"
+          },
+          {
+            "Simple": "DATE"
+          }
+        ],
+        "result": {
+          "Simple": "INTERVAL"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INTERVAL"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:functions/array_length_and_struct#1",
+      "set": "analyzer",
+      "function": "array_length",
+      "inputs": [
+        "ARRAY<STRING>"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64",
+        "args": [
+          "ARRAY<STRING>"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_LENGTH",
+        "args": [
+          {
+            "Array": {
+              "Simple": "STRING"
+            }
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:functions/array_length_and_struct#2",
+      "set": "analyzer",
+      "function": "$make_array",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "ARRAY<INT64>",
+        "args": [
+          "INT64",
+          "INT64"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MAKE_ARRAY",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "INT64"
+          }
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<INT64>"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:literal/case_with_null_branch#1",
+      "set": "analyzer",
+      "function": "if",
+      "inputs": [
+        "BOOL",
+        "BIGNUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC",
+        "args": [
+          "BOOL",
+          "BIGNUMERIC",
+          "BIGNUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IF",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:pipe/extend_select#1",
+      "set": "analyzer",
+      "function": "$multiply",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC",
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "literal, lexical type from its value; typed expression"
+    },
+    {
+      "id": "maximum:pipe/where_aggregate#1",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:signature/avg_date#error",
+      "set": "analyzer",
+      "function": "avg",
+      "inputs": [
+        "DATE"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "maximum:signature/mod_float#error",
+      "set": "analyzer",
+      "function": "mod",
+      "inputs": [
+        "DOUBLE",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "maximum:signature/negate_and_date_diff#1",
+      "set": "analyzer",
+      "function": "$unary_minus",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC",
+        "args": [
+          "NUMERIC"
+        ]
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_UNARY_MINUS_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "typed expression"
+    },
+    {
+      "id": "maximum:signature/string_plus_int#error",
+      "set": "analyzer",
+      "function": "$add",
+      "inputs": [
+        "STRING",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "maximum:signature/sum_string#error",
+      "set": "analyzer",
+      "function": "sum",
+      "inputs": [
+        "STRING"
+      ],
+      "truth": {
+        "kind": "rejected"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "types from the error message; literalness not recorded"
+    },
+    {
+      "id": "case_statement_queries/case_statement_8",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL)"
+    },
+    {
+      "id": "case_statement_queries/coalesce_1",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(1)"
+    },
+    {
+      "id": "case_statement_queries/case_statement_9",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "INT64 literal",
+        "NULL"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(1, NULL)"
+    },
+    {
+      "id": "case_statement_queries/case_statement_10",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, 1)"
+    },
+    {
+      "id": "case_statement_queries/case_statement_11",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "INT64 literal",
+        "NULL",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "INT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, 1, NULL, 2)"
+    },
+    {
+      "id": "case_statement_queries/coalesce_null_date",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "DATE"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "DATE"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "DATE"
+          },
+          {
+            "Simple": "DATE"
+          }
+        ],
+        "result": {
+          "Simple": "DATE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "DATE"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, DATE '2014-12-18')"
+    },
+    {
+      "id": "case_statement_queries/coalesce_null_timestamp",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "TIMESTAMP"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "TIMESTAMP"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "TIMESTAMP"
+          },
+          {
+            "Simple": "TIMESTAMP"
+          }
+        ],
+        "result": {
+          "Simple": "TIMESTAMP"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "TIMESTAMP"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, TIMESTAMP '2014-12-18 15:00:43.345-05:00')"
+    },
+    {
+      "id": "case_statement_queries/coalesce_null_string",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "STRING"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "STRING"
+          },
+          {
+            "Simple": "STRING"
+          }
+        ],
+        "result": {
+          "Simple": "STRING"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "STRING"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, \"abc de\")"
+    },
+    {
+      "id": "case_statement_queries/coalesce_null_bytes",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "BYTES"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BYTES"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "BYTES"
+          },
+          {
+            "Simple": "BYTES"
+          }
+        ],
+        "result": {
+          "Simple": "BYTES"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BYTES"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, CAST(\"abc de\" AS BYTES))"
+    },
+    {
+      "id": "case_statement_queries/coalesce_a_b_b_a",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "STRING literal",
+        "STRING literal",
+        "STRING literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "STRING"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "STRING"
+          },
+          {
+            "Simple": "STRING"
+          },
+          {
+            "Simple": "STRING"
+          },
+          {
+            "Simple": "STRING"
+          }
+        ],
+        "result": {
+          "Simple": "STRING"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "STRING"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE('a', 'b', 'b', 'a')"
+    },
+    {
+      "id": "case_statement_queries/coalesce_null_null_false_true",
+      "set": "fixtures",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "NULL",
+        "BOOL literal",
+        "BOOL literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BOOL"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "BOOL"
+          }
+        ],
+        "result": {
+          "Simple": "BOOL"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BOOL"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT COALESCE(NULL, NULL, FALSE, TRUE)"
+    },
+    {
+      "id": "math_functions/math_abs_zero#1",
+      "set": "fixtures",
+      "function": "ieee_divide",
+      "inputs": [
+        "INT64 literal",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "FLOAT64"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IEEE_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT IEEE_DIVIDE(1, -0.0), IEEE_DIVIDE(1, ABS(-0.0));"
+    },
+    {
+      "id": "round/round_numeric_with_no_rounding_mode",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_WITH_DIGITS_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 1);"
+    },
+    {
+      "id": "round/round_numeric_with_round_half_even",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 1, \"ROUND_HALF_EVEN\");"
+    },
+    {
+      "id": "round/round_numeric_with_round_half_even_unaffected",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 5, \"ROUND_HALF_EVEN\");"
+    },
+    {
+      "id": "round/round_numeric_with_round_half_away_from_zero",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 1, \"ROUND_HALF_AWAY_FROM_ZERO\");"
+    },
+    {
+      "id": "round/round_numeric_with_round_half_away_from_zero_unaffected",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 12, \"ROUND_HALF_AWAY_FROM_ZERO\");"
+    },
+    {
+      "id": "round/round_numeric_with_null_rounding_mode",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal",
+        "NULL"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "NUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(NUMERIC \"2.45\", 1, NULL);"
+    },
+    {
+      "id": "round/round_bignumeric_with_no_rounding_mode",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_WITH_DIGITS_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "correct",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "both_correct",
+      "note": "SELECT ROUND(BIGNUMERIC \"1321232.41325\", 4);"
+    },
+    {
+      "id": "round/round_bignumeric_with_round_half_even",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(BIGNUMERIC \"1321232.41325\", 4, \"ROUND_HALF_EVEN\");"
+    },
+    {
+      "id": "round/round_bignumeric_with_round_half_even_unaffected",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(BIGNUMERIC \"1321232.41325\", 9, \"ROUND_HALF_EVEN\");"
+    },
+    {
+      "id": "round/round_bignumeric_with_round_half_away_from_zero",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(BIGNUMERIC \"1321232.41325\", 4, \"ROUND_HALF_AWAY_FROM_ZERO\");"
+    },
+    {
+      "id": "round/round_bignumeric_with_round_half_away_from_zero_unaffected",
+      "set": "fixtures",
+      "function": "round",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "type",
+        "result": "BIGNUMERIC"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "no represented signature matches and round has 2 signature(s) not represented"
+      },
+      "generated_verdict": "unknown",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "correct",
+      "change": "generated_unknown_rust_correct",
+      "note": "SELECT ROUND(BIGNUMERIC \"1321232.41325\", 12, \"ROUND_HALF_AWAY_FROM_ZERO\");"
+    },
+    {
+      "id": "num/int_plus_int",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/int_plus_numeric",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,implicit_coercion"
+    },
+    {
+      "id": "num/numeric_plus_bignumeric",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,implicit_coercion"
+    },
+    {
+      "id": "num/numeric_plus_float64",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,implicit_coercion"
+    },
+    {
+      "id": "num/numeric_plus_float_literal",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "NUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "overloaded_numeric,literal"
+    },
+    {
+      "id": "num/int_plus_float_literal",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "INT64",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,literal"
+    },
+    {
+      "id": "num/bignumeric_times_int_literal",
+      "set": "spec",
+      "function": "$multiply",
+      "inputs": [
+        "BIGNUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          },
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,literal"
+    },
+    {
+      "id": "num/int_div_int",
+      "set": "spec",
+      "function": "$divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/int_literal_div_int_literal",
+      "set": "spec",
+      "function": "$divide",
+      "inputs": [
+        "INT64 literal",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,literal"
+    },
+    {
+      "id": "num/div_int_numeric",
+      "set": "spec",
+      "function": "div",
+      "inputs": [
+        "INT64",
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_DIV_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/mod_float64",
+      "set": "spec",
+      "function": "mod",
+      "inputs": [
+        "DOUBLE",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,invalid_call"
+    },
+    {
+      "id": "num/pow_int_int",
+      "set": "spec",
+      "function": "pow",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_POW_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/sqrt_bignumeric",
+      "set": "spec",
+      "function": "sqrt",
+      "inputs": [
+        "BIGNUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SQRT_BIGNUMERIC",
+        "args": [
+          {
+            "Simple": "BIGNUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "BIGNUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "BIGNUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/round_int",
+      "set": "spec",
+      "function": "round",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/round_int_literal",
+      "set": "spec",
+      "function": "round",
+      "inputs": [
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric,literal"
+    },
+    {
+      "id": "num/avg_int",
+      "set": "spec",
+      "function": "avg",
+      "inputs": [
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_AVG_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/sum_numeric",
+      "set": "spec",
+      "function": "sum",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/ieee_divide_int",
+      "set": "spec",
+      "function": "ieee_divide",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IEEE_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "num/negate_numeric",
+      "set": "spec",
+      "function": "$unary_minus",
+      "inputs": [
+        "NUMERIC"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_UNARY_MINUS_NUMERIC",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_numeric"
+    },
+    {
+      "id": "date/date_minus_date",
+      "set": "spec",
+      "function": "$subtract",
+      "inputs": [
+        "DATE",
+        "DATE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUBTRACT_DATE",
+        "args": [
+          {
+            "Simple": "DATE"
+          },
+          {
+            "Simple": "DATE"
+          }
+        ],
+        "result": {
+          "Simple": "INTERVAL"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INTERVAL"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_temporal"
+    },
+    {
+      "id": "date/date_plus_int",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "DATE",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "DATE"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "overloaded_temporal,feature_flag"
+    },
+    {
+      "id": "date/timestamp_plus_interval",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "TIMESTAMP",
+        "INTERVAL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_TIMESTAMP_INTERVAL",
+        "args": [
+          {
+            "Simple": "TIMESTAMP"
+          },
+          {
+            "Simple": "INTERVAL"
+          }
+        ],
+        "result": {
+          "Simple": "TIMESTAMP"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "TIMESTAMP"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_temporal"
+    },
+    {
+      "id": "date/interval_times_float64",
+      "set": "spec",
+      "function": "$multiply",
+      "inputs": [
+        "INTERVAL",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MULTIPLY_INTERVAL_DOUBLE",
+        "args": [
+          {
+            "Simple": "INTERVAL"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "INTERVAL"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INTERVAL"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "overloaded_temporal"
+    },
+    {
+      "id": "poly/coalesce_int_float64",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "INT64",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype"
+    },
+    {
+      "id": "poly/coalesce_int_numeric_literal_float",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "INT64",
+        "NUMERIC",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Simple": "NUMERIC"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "NUMERIC"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype,literal"
+    },
+    {
+      "id": "poly/coalesce_date_string_literal",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "DATE",
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "DATE"
+          },
+          {
+            "Simple": "DATE"
+          }
+        ],
+        "result": {
+          "Simple": "DATE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "DATE"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype,literal"
+    },
+    {
+      "id": "poly/ifnull_date_datetime",
+      "set": "spec",
+      "function": "ifnull",
+      "inputs": [
+        "DATE",
+        "DATETIME"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IFNULL",
+        "args": [
+          {
+            "Simple": "DATETIME"
+          },
+          {
+            "Simple": "DATETIME"
+          }
+        ],
+        "result": {
+          "Simple": "DATETIME"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "DATETIME"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype"
+    },
+    {
+      "id": "poly/if_int_float_literal",
+      "set": "spec",
+      "function": "if",
+      "inputs": [
+        "BOOL",
+        "INT64",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IF",
+        "args": [
+          {
+            "Simple": "BOOL"
+          },
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype,literal"
+    },
+    {
+      "id": "poly/greatest_int_numeric_float64",
+      "set": "spec",
+      "function": "greatest",
+      "inputs": [
+        "INT64",
+        "NUMERIC",
+        "DOUBLE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_GREATEST",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype"
+    },
+    {
+      "id": "poly/least_literals",
+      "set": "spec",
+      "function": "least",
+      "inputs": [
+        "INT64 literal",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_LEAST",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "polymorphic,supertype,literal"
+    },
+    {
+      "id": "poly/coalesce_string_int",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "STRING",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "polymorphic,invalid_call"
+    },
+    {
+      "id": "poly/coalesce_timestamp_datetime",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "TIMESTAMP",
+        "DATETIME"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "polymorphic,invalid_call"
+    },
+    {
+      "id": "array/make_int_float_literals",
+      "set": "spec",
+      "function": "$make_array",
+      "inputs": [
+        "INT64 literal",
+        "DOUBLE literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MAKE_ARRAY",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "DOUBLE"
+          }
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<FLOAT64>"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array,supertype,literal"
+    },
+    {
+      "id": "array/make_numeric_int_literal",
+      "set": "spec",
+      "function": "$make_array",
+      "inputs": [
+        "NUMERIC",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_MAKE_ARRAY",
+        "args": [
+          {
+            "Simple": "NUMERIC"
+          },
+          {
+            "Simple": "NUMERIC"
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "NUMERIC"
+          }
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<NUMERIC>"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array,supertype,literal"
+    },
+    {
+      "id": "array/length_empty",
+      "set": "spec",
+      "function": "array_length",
+      "inputs": [
+        "[]"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_LENGTH",
+        "args": [
+          {
+            "Array": {
+              "Simple": "INT64"
+            }
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array,untyped_null"
+    },
+    {
+      "id": "array/reverse_strings",
+      "set": "spec",
+      "function": "array_reverse",
+      "inputs": [
+        "ARRAY<STRING>"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_REVERSE",
+        "args": [
+          {
+            "Array": {
+              "Simple": "STRING"
+            }
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "STRING"
+          }
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<STRING>"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array"
+    },
+    {
+      "id": "array/concat_same",
+      "set": "spec",
+      "function": "array_concat",
+      "inputs": [
+        "ARRAY<INT64>",
+        "ARRAY<INT64>"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_CONCAT",
+        "args": [
+          {
+            "Array": {
+              "Simple": "INT64"
+            }
+          },
+          {
+            "Array": {
+              "Simple": "INT64"
+            }
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "INT64"
+          }
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<INT64>"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array"
+    },
+    {
+      "id": "array/concat_int_float64",
+      "set": "spec",
+      "function": "array_concat",
+      "inputs": [
+        "ARRAY<INT64>",
+        "ARRAY<DOUBLE>"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "unsupported",
+        "why": "supertype of different ARRAY types is not modelled"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "array,invalid_call"
+    },
+    {
+      "id": "array/concat_empty_typed",
+      "set": "spec",
+      "function": "array_concat",
+      "inputs": [
+        "[]",
+        "ARRAY<STRING>"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ARRAY_CONCAT",
+        "args": [
+          {
+            "Array": {
+              "Simple": "STRING"
+            }
+          },
+          {
+            "Array": {
+              "Simple": "STRING"
+            }
+          }
+        ],
+        "result": {
+          "Array": {
+            "Simple": "STRING"
+          }
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "ARRAY<STRING>"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "array,untyped_null"
+    },
+    {
+      "id": "null/abs_null",
+      "set": "spec",
+      "function": "abs",
+      "inputs": [
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ABS_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "untyped_null"
+    },
+    {
+      "id": "null/round_null",
+      "set": "spec",
+      "function": "round",
+      "inputs": [
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_FLOAT",
+        "args": [
+          {
+            "Simple": "FLOAT"
+          }
+        ],
+        "result": {
+          "Simple": "FLOAT"
+        }
+      },
+      "generated_verdict": "unscored",
+      "with_override": {
+        "outcome": "resolved",
+        "signature": "FN_ROUND_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "override_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "untyped_null,bigquery_override"
+    },
+    {
+      "id": "null/ieee_divide_nulls",
+      "set": "spec",
+      "function": "ieee_divide",
+      "inputs": [
+        "NULL",
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_IEEE_DIVIDE_DOUBLE",
+        "args": [
+          {
+            "Simple": "DOUBLE"
+          },
+          {
+            "Simple": "DOUBLE"
+          }
+        ],
+        "result": {
+          "Simple": "DOUBLE"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "FLOAT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "untyped_null,bigquery_override"
+    },
+    {
+      "id": "null/add_null_null",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "NULL",
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_ADD_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "untyped_null"
+    },
+    {
+      "id": "null/coalesce_nulls",
+      "set": "spec",
+      "function": "coalesce",
+      "inputs": [
+        "NULL",
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_COALESCE",
+        "args": [
+          {
+            "Simple": "INT64"
+          },
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "untyped_null,polymorphic"
+    },
+    {
+      "id": "null/sum_null",
+      "set": "spec",
+      "function": "sum",
+      "inputs": [
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_SUM_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "untyped_null"
+    },
+    {
+      "id": "null/negate_null",
+      "set": "spec",
+      "function": "$unary_minus",
+      "inputs": [
+        "NULL"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "resolved",
+        "signature": "FN_UNARY_MINUS_INT64",
+        "args": [
+          {
+            "Simple": "INT64"
+          }
+        ],
+        "result": {
+          "Simple": "INT64"
+        }
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "untyped_null"
+    },
+    {
+      "id": "invalid/string_plus_int_literal",
+      "set": "spec",
+      "function": "$add",
+      "inputs": [
+        "STRING",
+        "INT64 literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "invalid_call"
+    },
+    {
+      "id": "invalid/sum_string",
+      "set": "spec",
+      "function": "sum",
+      "inputs": [
+        "STRING"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "invalid_call"
+    },
+    {
+      "id": "invalid/avg_date",
+      "set": "spec",
+      "function": "avg",
+      "inputs": [
+        "DATE"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "rejected",
+        "finding": "operand"
+      },
+      "rust_verdict": "unscored",
+      "change": "agree",
+      "note": "invalid_call"
+    },
+    {
+      "id": "invalid/sqrt_string_literal",
+      "set": "spec",
+      "function": "sqrt",
+      "inputs": [
+        "STRING literal"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "unknown"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "invalid_call,literal"
+    },
+    {
+      "id": "invalid/abs_arity",
+      "set": "spec",
+      "function": "abs",
+      "inputs": [
+        "INT64",
+        "INT64"
+      ],
+      "truth": {
+        "kind": "none"
+      },
+      "generated": {
+        "outcome": "no_match"
+      },
+      "generated_verdict": "unscored",
+      "rust": {
+        "outcome": "type",
+        "result": "INT64"
+      },
+      "rust_verdict": "unscored",
+      "change": "disagree",
+      "note": "invalid_call"
+    }
+  ],
+  "analyzer_skipped": {
+    "SAFE error mode": 4,
+    "argument not reconstructed: literal of type ARRAY not reconstructed": 2,
+    "argument not reconstructed: node GetStructField not reconstructed": 2,
+    "call with field children": 2
+  },
+  "fixture_skipped": {
+    "case reason non_bigquery_type": 7,
+    "complex argument": 50,
+    "complex operator expression": 82
+  },
+  "fixture_files": 222,
+  "rules": [
+    {
+      "rule": "implicit coercion of a value",
+      "compared": 306,
+      "agree": 306,
+      "differ": []
+    },
+    {
+      "rule": "coercion of an untyped literal",
+      "compared": 68,
+      "agree": 67,
+      "differ": [
+        {
+          "rule": "coercion of an untyped literal",
+          "case": "INT64 literal -> FLOAT32",
+          "generated": "true",
+          "rust": "false"
+        }
+      ]
+    },
+    {
+      "rule": "common supertype of two values",
+      "compared": 91,
+      "agree": 91,
+      "differ": []
+    },
+    {
+      "rule": "common supertype of a value and an untyped literal",
+      "compared": 39,
+      "agree": 39,
+      "differ": []
+    }
+  ],
+  "explicit_casts": {
+    "Explicit": 44,
+    "ExplicitOrLiteral": 2,
+    "ExplicitOrLiteralOrParameter": 4,
+    "Implicit": 7,
+    "none": 125
+  },
+  "not_represented": [
+    "cast.cc: duplicate ADD_TO_MAP(RANGE, JSON) ignored, as InsertIfNotPresent does",
+    "cast.cc: the universal VARIANT casts are added by a loop over every TypeKind; not represented (VARIANT needs FEATURE_VARIANT_TYPE, off in both profiles)",
+    "cast.cc: GetCastProperty gates non-identity VARIANT casts on FEATURE_VARIANT_TYPE in code",
+    "round: registered 2 times under code conditions; occurrence 0 taken (FEATURE_ROUND_WITH_ROUNDING_MODE is enabled in both profiles)",
+    "round: signature dropped, FN_ROUND_WITH_ROUNDING_MODE_NUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled",
+    "round: signature dropped, FN_ROUND_WITH_ROUNDING_MODE_BIGNUMERIC: argument type OPAQUE<RoundingModeEnumType> is not modelled",
+    "greatest: set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"GREATEST\")) runs C++ code before or after matching; not applied",
+    "least: set_pre_resolution_argument_constraint(absl::bind_front(&CheckGreatestLeastArguments, \"LEAST\")) runs C++ code before or after matching; not applied",
+    "array_concat: set_pre_resolution_argument_constraint(&CheckArrayConcatArguments) runs C++ code before or after matching; not applied",
+    "coercer.cc: signature matching, cost ranking, templated-type inference and supertype selection are code; the resolver re-implements them by hand"
+  ]
+}
