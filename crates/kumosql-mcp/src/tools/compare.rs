@@ -468,6 +468,8 @@ fn apply_contracts(
             // a dependency is never offered as a droppable fact (a proof that uses one lists it
             // among its own assumptions), so it has no origin entry to keep
             ProverFact::FunctionalDependency { .. } => continue,
+            // likewise a key of some rows only: a proof that uses it lists it with its scope
+            ProverFact::ScopedUniqueKey { .. } => continue,
             ProverFact::RowCondition { table, label, .. } => (
                 table.clone(),
                 "row_condition".to_string(),

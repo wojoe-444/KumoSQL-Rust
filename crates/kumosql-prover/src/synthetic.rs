@@ -479,6 +479,11 @@ pub fn check_result_equivalence_with_runner(
                 )
             }
         };
+        // The generator does not enforce keys that hold only within a scope: a dataset that
+        // breaks one is outside the declared premises, so it can refute nothing.
+        if !scoped_keys_hold(&dataset, facts) {
+            continue;
+        }
         let mut outputs = Vec::new();
         for (side, sql) in [("left", &left), ("right", &right)] {
             let first = runner.run(sql, &dataset);
@@ -550,11 +555,40 @@ pub fn check_result_equivalence_with_runner(
         }
     }
     let n = checked.len();
+    if n == 0 {
+        return ResultEquivalence::new(
+            ResultEquivalenceStatus::Inconclusive,
+            "no synthetic dataset met the declared scoped keys",
+            checked,
+        );
+    }
     ResultEquivalence::new(
         ResultEquivalenceStatus::Equivalent,
         format!("results matched on {n} synthetic datasets; agreement is evidence, not proof"),
         checked,
     )
+}
+
+/// Whether every declared [scoped key](crate::schema::ScopedUniqueKey) holds on `dataset`. A key
+/// whose check cannot run on it counts as broken.
+fn scoped_keys_hold(dataset: &SyntheticDataset, facts: Option<&ProverSchema>) -> bool {
+    let Some(facts) = facts else {
+        return true;
+    };
+    let mut db = None;
+    for name in dataset.tables.keys() {
+        let Some(table) = facts.table(name) else {
+            continue;
+        };
+        for key in &table.scoped_unique_keys {
+            let db = db.get_or_insert_with(|| dataset.to_database());
+            match crate::eval::evaluate_sql(&key.violation_sql(name), db) {
+                Ok(violations) if violations.rows.is_empty() => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// [`check_result_equivalence_with_runner`] with the [`BuiltinRunner`].

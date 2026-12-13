@@ -231,11 +231,34 @@ Under every policy a failed check excludes a fact, a disabled or expired source 
 | --- | --- | --- |
 | non-null | `not_null` | every row is in scope |
 | unique | `unique_keys` | every row is in scope **and** matching is `null_safe` (a schema key treats `NULL`s as equal; SQL `UNIQUE` lets `NULL` keys repeat) |
+| unique, scoped | `scoped_unique_keys` (columns, scope conjuncts, matching) | the scope filter can be written as exact SQL conjuncts. Never a table key; see [Keys unique within a scope](#keys-unique-within-a-scope) |
 | inclusion | `foreign_keys` | child **and** parent are unfiltered; `sql` matching (the schema's key is `MATCH SIMPLE`) or the stronger `null_safe` |
 | functional dependency | `functional_dependencies` | always: the scope filter is written as SQL conjuncts and the determinant matching (`null_safe` or `sql`) is kept, so the prover applies it only where its scope and `NULL` semantics hold (see [functional-dependencies.md](functional-dependencies.md)) |
 | row predicate | `row_conditions` (scope, predicate, `unknown_permitted`) | the prover can read it: columns and literals, comparisons, `IS NULL`, `IN`, `NOT`/`AND`/`OR`. Scope and UNKNOWN handling are kept; see [Row conditions in proofs](row-conditions.md) |
 
-A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child, a filtered parent, a non-null-safe unique key, row predicates the prover cannot read and custom facts are **carried**, not converted. A functional dependency is converted together with its scope; it is carried only if its filter has no exact SQL text (a control character in a string literal).
+A schema `ForeignKey` is set inclusion into the **whole** parent. It does not say the parent columns are unique: the bridge never adds a unique key because an inclusion exists, and the prover removes a join only when the parent's own admitted unique key is there too. A foreign key does not change a `LEFT JOIN` unless the referencing columns are also `NOT NULL`. A filtered child, a filtered parent, an unscoped non-null-safe unique key, a scoped unique key whose filter has no exact SQL text, row predicates the prover cannot read and custom facts are **carried**, not converted. A functional dependency is converted together with its scope; it is carried only if its filter has no exact SQL text (a control character in a string literal).
+
+### Keys unique within a scope
+
+`customer_id` may repeat among inactive customers and still be unique among active ones. Declare that as a unique fact with a filter:
+
+```rust
+let active = Fact::unique("shop.customers")
+    .columns(["customer_id"])
+    .filter(Predicate::eq(col("status"), lit("active")))
+    .build()?;
+```
+
+The bridge writes it as a `ScopedUniqueKey` with the scope `` `status` = 'active' `` and the fact's matching. It is never added to `unique_keys`, so no rule reads it as a key of the whole table (`DISTINCT`, grouping, `INNER JOIN` removal and tie analysis ignore it). One rule reads it: a `LEFT JOIN` to the table can be removed when nothing else reads the joined table, the `ON` pins every key column with `=` and the `ON` also applies **every** scope conjunct to the joined table itself:
+
+```sql
+SELECT o.order_id, o.amount FROM shop.orders o
+LEFT JOIN shop.customers c ON o.customer_id = c.customer_id AND c.status = 'active'
+-- proves equal to
+SELECT o.order_id, o.amount FROM shop.orders o
+```
+
+Each matched customer row is then active, and at most one active row has that id. The conjuncts must match after canonical formatting (letter case of names, the alias, conjunct order); a different value, `IN`, `OR`, a function of the column, an unqualified column or a filter in `WHERE` keeps the join. `=` never matches a `NULL` key, so `sql` matching (active rows with a `NULL` id may repeat) suffices as well as `null_safe`. The proof lists `(customer_id) is unique in shop.customers among the rows where `` `status` = 'active' `` (declared scoped key)`, a declared fact: `AdmissionPolicy::default()` refuses it and `authorized_facts` admits it. `ApplyReport::sources_of(premise)` names the contract fact that wrote it. Counterexample search and the synthetic oracle discard databases that break a declared scoped key, so a refutation never rests on one.
 
 ### Tables
 
@@ -279,6 +302,6 @@ Lifting the project's own facts into the bridge's representation is separate wor
 * A passing observation with `population` omitted or `unknown` never counts, even when authorized. Admission itself treats an unknown population as non-vacuous; this adapter is stricter because a manifest cannot be audited.
 * `ProverBridge::build(graph, evidence, ..)` trusts the evidence table it is given. Fed from `ContractSet::evidence()` it is safe, but only `from_contracts` carries the claim notes.
 * Implication between facts: a scoped fact never substitutes for an unscoped one and a stronger check never covers a weaker claim. A contract is used only when exactly its own fact is admitted.
-* Facts the schema cannot express (scoped inclusions and keys, SQL-matching keys, custom kinds) are carried but not yet used by any prover rule. Row predicates are used: [Row conditions in proofs](row-conditions.md). Functional dependencies are used for grouping, `DISTINCT` and tie determinism; see [functional-dependencies.md](functional-dependencies.md).
+* Facts the schema cannot express (scoped inclusions, unscoped SQL-matching keys, custom kinds) are carried but not yet used by any prover rule. Scoped unique keys are used only to remove a `LEFT JOIN` filtered to exactly their scope. Row predicates are used: [Row conditions in proofs](row-conditions.md). Functional dependencies are used for grouping, `DISTINCT` and tie determinism; see [functional-dependencies.md](functional-dependencies.md).
 * Consistency checking is the bounded one described in [facts.md](facts.md).
 * Attribution judges one fact at a time, on its own evidence. A fact whose admission changed because of another fact (a conflict, a derived premise a caller added through `into_parts`) is reported `Unattributed`, never as relied on. An uncertain attribution is a missing claim in the notes, not a guess.
