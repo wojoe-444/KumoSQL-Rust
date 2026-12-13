@@ -1,0 +1,11 @@
+# Measurement probe for experiments/bq-auth-transport (issue #317). Not published or used by a shipped crate.
+[workspace]
+
+[package]
+name = "probe-reqwest-013-default"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+reqwest = { version = "=0.13.5", features = ["blocking", "json"] }

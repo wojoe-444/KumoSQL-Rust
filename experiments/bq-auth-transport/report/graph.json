@@ -1,0 +1,2542 @@
+{
+  "host": "x86_64-pc-windows-gnu",
+  "generated_with": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "probes": {
+    "bq-offline": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 94,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 92,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 94,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 92,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "bq-reqwest-current": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 149,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 55
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 155,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [
+          "openssl-sys",
+          "openssl",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 149,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 150,
+        "direct": [
+          "kumosql-bq 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql-bq",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "consumer-kumosql-bigquery": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 189,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ],
+        "added_over_bq_offline": 95
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 196,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [
+          "openssl-sys",
+          "openssl",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 189,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 187,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.0",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.1",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      }
+    },
+    "consumer-kumosql-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 145,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ],
+        "added_over_bq_offline": 51
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 143,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 145,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3",
+          "windows-sys 0.48.0, 0.61.2"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 142,
+        "direct": [
+          "kumosql 0.3.0"
+        ],
+        "duplicates": [
+          "getrandom 0.2.17, 0.4.3"
+        ],
+        "highest_rust_version": {
+          "name": "kumosql",
+          "version": "0.3.0",
+          "rust_version": "1.90"
+        },
+        "native": [],
+        "network": [],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Unlicense/MIT"
+        ]
+      }
+    },
+    "gcp-auth-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 105,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [
+          "untrusted 0.7.1, 0.9.0"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 60
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 101,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [
+          "untrusted 0.7.1, 0.9.0"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 105,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [
+          "untrusted 0.7.1, 0.9.0"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 105,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [
+          "untrusted 0.7.1, 0.9.0"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "gcp-auth-ring": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 100,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 54
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 96,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 100,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 100,
+        "direct": [
+          "gcp_auth 0.13.1"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "gcp-bigquery-client-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 170,
+        "direct": [
+          "gcp-bigquery-client 0.28.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.4",
+          "hashbrown 0.15.5, 0.17.2",
+          "prettyplease 0.2.37, 0.3.0",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib"
+        ],
+        "added_over_bq_offline": 120
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 171,
+        "direct": [
+          "gcp-bigquery-client 0.28.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.4",
+          "hashbrown 0.15.5, 0.17.2",
+          "prettyplease 0.2.37, 0.3.0",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 170,
+        "direct": [
+          "gcp-bigquery-client 0.28.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.4",
+          "hashbrown 0.15.5, 0.17.2",
+          "prettyplease 0.2.37, 0.3.0",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 174,
+        "direct": [
+          "gcp-bigquery-client 0.28.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.2.17, 0.4.4",
+          "hashbrown 0.15.5, 0.17.2",
+          "prettyplease 0.2.37, 0.3.0",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "icu_normalizer",
+          "version": "2.4.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.12.28",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib"
+        ]
+      }
+    },
+    "google-bigquery2-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 117,
+        "direct": [
+          "google-bigquery2 7.0.0+20251130"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "serde_with",
+          "version": "3.25.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 69
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 117,
+        "direct": [
+          "google-bigquery2 7.0.0+20251130"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "serde_with",
+          "version": "3.25.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 117,
+        "direct": [
+          "google-bigquery2 7.0.0+20251130"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "serde_with",
+          "version": "3.25.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 121,
+        "direct": [
+          "google-bigquery2 7.0.0+20251130"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "serde_with",
+          "version": "3.25.0",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "google-cloud-auth-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 141,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 96
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 143,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 141,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 145,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "google-cloud-auth-no-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 133,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 88
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 135,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 133,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 137,
+        "direct": [
+          "google-cloud-auth 1.19.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "google-cloud-auth",
+          "version": "1.19.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "google-cloud-bigquery-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 232,
+        "direct": [
+          "google-cloud-bigquery 0.20.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.3.4, 0.4.4",
+          "rand 0.10.5, 0.9.5",
+          "rand_core 0.10.1, 0.9.5",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "google-cloud-bigquery",
+          "version": "0.20.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 172
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 233,
+        "direct": [
+          "google-cloud-bigquery 0.20.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.3.4, 0.4.4",
+          "rand 0.10.5, 0.9.5",
+          "rand_core 0.10.1, 0.9.5",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "google-cloud-bigquery",
+          "version": "0.20.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 232,
+        "direct": [
+          "google-cloud-bigquery 0.20.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.3.4, 0.4.4",
+          "rand 0.10.5, 0.9.5",
+          "rand_core 0.10.1, 0.9.5",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "google-cloud-bigquery",
+          "version": "0.20.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 236,
+        "direct": [
+          "google-cloud-bigquery 0.20.0"
+        ],
+        "duplicates": [
+          "base64 0.22.1, 0.23.1",
+          "getrandom 0.3.4, 0.4.4",
+          "rand 0.10.5, 0.9.5",
+          "rand_core 0.10.1, 0.9.5",
+          "syn 2.0.119, 3.0.10"
+        ],
+        "highest_rust_version": {
+          "name": "google-cloud-bigquery",
+          "version": "0.20.0",
+          "rust_version": "1.91.0"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND MIT",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause OR Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "BSD-3-Clause AND BSD-2-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "reqwest-013-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 112,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [
+          "windows-link 0.101.0, 0.2.1"
+        ],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 70
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 108,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 112,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [
+          "windows-link 0.101.0, 0.2.1"
+        ],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 111,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "reqwest-013-native-tls": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 95,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.2",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 54
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 103,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [
+          "openssl-sys",
+          "openssl",
+          "cc"
+        ],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.2",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 95,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.2",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 101,
+        "direct": [
+          "reqwest 0.13.5"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "encoding_rs",
+          "version": "0.8.44",
+          "rust_version": "1.88"
+        },
+        "native": [],
+        "network": [
+          "reqwest 0.13.5",
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "native-tls 0.2.18",
+          "tokio 1.54.2",
+          "hyper-tls 0.6.0"
+        ],
+        "licenses": [
+          "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "ureq-3-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 38,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "ureq 3.6.0",
+          "rustls 0.23.49"
+        ],
+        "licenses": [
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 30
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 38,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "ureq 3.6.0",
+          "rustls 0.23.49"
+        ],
+        "licenses": [
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 38,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "ureq 3.6.0",
+          "rustls 0.23.49"
+        ],
+        "licenses": [
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 38,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [
+          "aws-lc-sys",
+          "cmake",
+          "cc"
+        ],
+        "network": [
+          "ureq 3.6.0",
+          "rustls 0.23.49"
+        ],
+        "licenses": [
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "CC0-1.0 OR MIT-0 OR Apache-2.0",
+          "CDLA-Permissive-2.0",
+          "ISC",
+          "ISC AND (Apache-2.0 OR ISC)",
+          "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Zlib OR Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "ureq-3-native-tls": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 23,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [],
+        "network": [
+          "ureq 3.6.0",
+          "native-tls 0.2.18"
+        ],
+        "licenses": [
+          "Apache-2.0 OR MIT",
+          "CDLA-Permissive-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 16
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 40,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [
+          "openssl-sys",
+          "openssl",
+          "cc"
+        ],
+        "network": [
+          "ureq 3.6.0",
+          "native-tls 0.2.18"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR MIT",
+          "CDLA-Permissive-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT/Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 23,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [],
+        "network": [
+          "ureq 3.6.0",
+          "native-tls 0.2.18"
+        ],
+        "licenses": [
+          "Apache-2.0 OR MIT",
+          "CDLA-Permissive-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 35,
+        "direct": [
+          "ureq 3.6.0"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "ureq",
+          "version": "3.6.0",
+          "rust_version": "1.85"
+        },
+        "native": [],
+        "network": [
+          "ureq 3.6.0",
+          "native-tls 0.2.18"
+        ],
+        "licenses": [
+          "Apache-2.0 OR MIT",
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+          "CDLA-Permissive-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    },
+    "yup-oauth2-default": {
+      "x86_64-pc-windows-gnu": {
+        "packages": 104,
+        "direct": [
+          "yup-oauth2 12.1.2"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "time",
+          "version": "0.3.55",
+          "rust_version": "1.88.0"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "added_over_bq_offline": 58
+      },
+      "x86_64-unknown-linux-gnu": {
+        "packages": 103,
+        "direct": [
+          "yup-oauth2 12.1.2"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "time",
+          "version": "0.3.55",
+          "rust_version": "1.88.0"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "x86_64-pc-windows-msvc": {
+        "packages": 104,
+        "direct": [
+          "yup-oauth2 12.1.2"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "time",
+          "version": "0.3.55",
+          "rust_version": "1.88.0"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      },
+      "aarch64-apple-darwin": {
+        "packages": 107,
+        "direct": [
+          "yup-oauth2 12.1.2"
+        ],
+        "duplicates": [],
+        "highest_rust_version": {
+          "name": "time",
+          "version": "0.3.55",
+          "rust_version": "1.88.0"
+        },
+        "native": [
+          "ring",
+          "cc"
+        ],
+        "network": [
+          "hyper 1.13.1",
+          "h2 0.4.21",
+          "rustls 0.23.49",
+          "tokio 1.54.2",
+          "hyper-rustls 0.27.10"
+        ],
+        "licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 / MIT",
+          "Apache-2.0 AND ISC",
+          "Apache-2.0 OR ISC OR MIT",
+          "Apache-2.0 OR MIT",
+          "BSD-3-Clause",
+          "ISC",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ]
+      }
+    }
+  }
+}
