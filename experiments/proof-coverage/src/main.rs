@@ -166,6 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--admission") => return admission::run(),
         Some("--containment") => return admission::containment::run(),
+        Some("--sqlx") => return admission::sqlx::run(),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }
