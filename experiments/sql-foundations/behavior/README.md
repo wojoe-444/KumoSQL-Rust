@@ -34,6 +34,32 @@ for evaluation. Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Analytic windows
+
+These proofs start with one ordered partition in
+[`windows.rs`](../../../crates/kumosql-eval/src/windows.rs). They assume
+validated arguments, representable row counts and correctly sorted keys.
+
+* [Numbering](Numbering.lean) proves the bucket boundaries, sizes and
+  allocation formula for NTILE. For any positive bucket count, every row
+  belongs to a bucket, and only the first remainder buckets get an extra
+  row. Capping a bucket count above the maximum machine word preserves
+  all results when the partition size is smaller than that maximum.
+  The peer group lemmas characterize RANK, DENSE_RANK and the exclusive
+  peer end by counting earlier rows or groups.
+* [WindowFrames](WindowFrames.lean) proves position bounds for LEAD and
+  LAG, including offset zero, and relates the navigation scan to indexing
+  after optional NULL removal. It proves that clamped ROWS intervals
+  select exactly the in-partition indices satisfying the signed bounds.
+  For INT64 and scaled NUMERIC keys, saturating an out-of-range endpoint
+  preserves both strict and inclusive comparisons. Since all keys are
+  strictly inside the signed 128-bit limits, the search cuts are unchanged.
+* [WindowReplay](WindowReplay.lean) proves the counts for two ROWS
+  frames and composes the cut results for RANGE counts. The numeric
+  model quantifies over the ordered numeric slice. Classification of
+  NULL, NaN and infinite keys, floating-point arithmetic, collation,
+  partition construction and tie sensitivity remain outside these proofs.
+
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),
 [row-level join identities](../../lean-foundation/),
@@ -62,11 +88,22 @@ fixture needs an explicit expectation and corresponding replay count.
   and 32 integer sums across plain table names, ref, resolve and self.
   The test uses zero as a NULL marker and uses nonzero integers for
   present values. The empty, duplicated and overflow cases are deliberate.
+* The [window replay](../../../crates/kumosql-eval/tests/lean_behavior/windows.rs)
+  runs the same nine offsets on plain SQL and SQLX with a literal ref.
+  Each checks LEAD, LAG, two ROWS counts and NTILE. Two more observations
+  compare ascending and descending NUMERIC RANGE counts with exact
+  arithmetic, including duplicates and endpoints outside signed 128 bits.
+* Four cases from the pinned [GoogleSQL rank sample](../../../crates/kumosql-googlesql-fixtures/fixtures/sample/analytic_rank.test)
+  use the printed preparation tables and expected bags. Rust checks entire
+  rows for `rank_bool`, `rank_int64`, `rank_str_int64` and `rank_bytes`.
+  It encodes ordered peer groups as consecutive integers per partition.
+  Lean independently computes ranks for all six resulting partitions.
+  This covers these four queries only. No external checkout is required.
 
 A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.
 In particular, SQL embedded in Rust strings, JSON or other assets is outside
 the file inventory. General lexer and grammar correctness, full AST and
 printer equivalence, scripts, JavaScript data extraction, types, all scalar
-functions, window execution, lineage, rewrite rules and prover verdicts
+functions, remaining window behavior, lineage, rewrite rules and prover verdicts
 still need separate proofs and implementation correspondence.
