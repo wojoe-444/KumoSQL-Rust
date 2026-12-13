@@ -39,16 +39,27 @@
 //! matches ([`relational::JoinMatchCheck`]) and whether two relations share a key
 //! ([`relational::DisjointKeysCheck`]). They take strictly typed, serde-ready inputs and return
 //! the same kind of zero-row SQL. See `docs/relational-checks.md`.
+//!
+//! # Typed business checks
+//!
+//! Rules that are not single facts have typed inputs and their own modules: [`periods`]
+//! (effective periods per entity do not overlap) and [`reconciliation`] (invoice totals equal
+//! their line items within a tolerance). They return a [`BusinessCheckSql`] with the same
+//! zero-rows-means-holds contract. See `docs/business-checks.md`.
 
 mod dataform;
 mod error;
 mod generate;
 mod options;
+pub mod periods;
+pub mod reconciliation;
 pub mod relational;
+mod typed;
 
 pub use dataform::{dataform_assertion, DataformAssertion};
 pub use error::{CheckError, Unsupported};
 pub use options::{CheckOptions, TableRef};
+pub use typed::{BusinessCheckSql, TypedCheckError};
 
 use generate::{Gen, Mode};
 use kumosql_facts::{Fact, FactId};

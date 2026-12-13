@@ -42,6 +42,11 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_no_translation_credit_for_filter_inference(self):
+        self.by_id["containment.rules"]["translated"].append("prover/containment:stronger_filter")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
     def test_replay_must_run(self):
         self.by_id["proof.authorize"]["replay"].append("compile_module")
         with self.assertRaisesRegex(ValueError, "disconnected replay"):

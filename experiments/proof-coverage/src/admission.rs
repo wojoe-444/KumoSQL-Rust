@@ -6,6 +6,7 @@ use std::{error::Error, fs};
 use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
 mod classifier;
+pub mod containment;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -61,7 +62,11 @@ fn domain(file: &File, name: &str, variants: &str) -> Result<()> {
     let mut shapes = vec![];
     for v in &e.variants {
         check(
-            v.discriminant.is_none() && v.attrs.iter().all(|a| a.path().is_ident("doc")),
+            v.discriminant.is_none()
+                && v.attrs.iter().all(|a| {
+                    a.path().is_ident("doc")
+                        || (name == "ContainmentSemantics" && a.path().is_ident("default"))
+                }),
             name,
         )?;
         let id = &v.ident;
@@ -104,6 +109,26 @@ fn boolean(expr: &Expr) -> Result<String> {
             "assessment . observation . order_change_ignored" => "a.orderIgnored",
             "policy . authorized_facts" => "p.facts",
             "policy . accept_error_scope" => "p.errors",
+            "self == needed" | "proved == needed" => "(decide (proved = needed))",
+            "self == ContainmentSemantics :: Bag" | "proved == ContainmentSemantics :: Bag" => {
+                "(decide (proved = .bag))"
+            }
+            "self == ContainmentSemantics :: Set" | "proved == ContainmentSemantics :: Set" => {
+                "(decide (proved = .set))"
+            }
+            "proved . implies (needed)" => "(covers a.mode policy.mode)",
+            "full_columns" => "fullColumns",
+            "q . with . is_none ()" => "(!q.hasWith)",
+            "q . order_by . is_empty ()" => "(!q.ordered)",
+            "q . limit . is_none ()" => "(!q.limited)",
+            "q . pipes . is_empty ()" => "(!q.piped)",
+            "* quantifier == SetQuantifier :: All" => "allRows",
+            "distinct_ok" => "distinctOk",
+            "semantics == ContainmentSemantics :: Set" => "(decide (s = .set))",
+            "semantics == ContainmentSemantics :: Bag" => "(decide (s = .bag))",
+            "assessment . observation . types" => "a.types",
+            "policy . columns_by_position" => "policy.position",
+            "policy . admission . authorized_facts" => "policy.admission.facts",
             "self . admission . permitted" => "permitted",
             "structure . same_query" => "s.sameQuery",
             "structure . cannot_fail" => "s.cannotFail",
@@ -331,29 +356,7 @@ fn decide(file: &File) -> Result<String> {
         condition(&unknown.pat)?
     );
     for stmt in guards {
-        let Stmt::Expr(Expr::If(g), None) = stmt else {
-            return Err("expected refusal guard".into());
-        };
-        check(g.attrs.is_empty() && g.else_branch.is_none(), "guard")?;
-        let [Stmt::Expr(Expr::MethodCall(push), Some(_))] = g.then_branch.stmts.as_slice() else {
-            return Err("expected guard push".into());
-        };
-        let Some(Expr::Call(reason)) = push.args.first() else {
-            return Err("expected reason".into());
-        };
-        let Some(Expr::Lit(msg)) = reason.args.last() else {
-            return Err("expected literal reason".into());
-        };
-        check(
-            matches!(msg.lit, syn::Lit::Str(_))
-                && msg.attrs.is_empty()
-                && text(&g.then_branch)
-                    == text(
-                        quote!({refusals.push(AdmissionReason::new(AdmissionCode::OutOfScope,#msg,));}),
-                    ),
-            "refusal",
-        )?;
-        out.push_str(&format!("  if {} then false else\n", boolean(&g.cond)?));
+        out.push_str(&format!("  if {} then false else\n", refusal_guard(stmt)?));
     }
     check(
         text(quote!(#call #denied #reasons #extend #permit))
@@ -378,6 +381,32 @@ fn decide(file: &File) -> Result<String> {
         "final admission",
     )?;
     Ok(out)
+}
+
+fn refusal_guard(stmt: &Stmt) -> Result<String> {
+    let Stmt::Expr(Expr::If(g), None) = stmt else {
+        return Err("expected refusal guard".into());
+    };
+    check(g.attrs.is_empty() && g.else_branch.is_none(), "guard")?;
+    let [Stmt::Expr(Expr::MethodCall(push), Some(_))] = g.then_branch.stmts.as_slice() else {
+        return Err("expected guard push".into());
+    };
+    let Some(Expr::Call(reason)) = push.args.first() else {
+        return Err("expected reason".into());
+    };
+    let Some(Expr::Lit(msg)) = reason.args.last() else {
+        return Err("expected literal reason".into());
+    };
+    check(
+        matches!(msg.lit, syn::Lit::Str(_))
+            && msg.attrs.is_empty()
+            && text(&g.then_branch)
+                == text(
+                    quote!({refusals.push(AdmissionReason::new(AdmissionCode::OutOfScope,#msg,));}),
+                ),
+        "refusal",
+    )?;
+    boolean(&g.cond)
 }
 
 fn translate(src: &str, rewrite: &str) -> Result<String> {
