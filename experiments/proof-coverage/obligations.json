@@ -455,7 +455,7 @@
         "prover/eval:star_indices"
       ],
       "rule": "Link inferred column references to typed cells at evaluator offsets. Compose nested derived products, stars, filters and positional unions into typed bag verdicts.",
-      "trust": "Decoded AST with normalized names, contiguous widths, explicit expression names, plain stars, independent unsampled sources, no joins, no aggregates and sufficient budget. Lookup and product are source projections. The other four functions are pinned for drift only. Scope construction and SELECT projection are reference models. Compiled Rust, name derivation and BigQuery agreement remain open.",
+      "trust": "Decoded AST with normalized names, contiguous widths, explicit expression names, plain stars, independent unsampled sources, no joins, no aggregates and sufficient budget. Lookup and product are source projections. The separate layout proof derives offsets and expansion from the other four functions. Scope construction and SELECT projection are reference models. Compiled Rust, name derivation and BigQuery agreement remain open.",
       "requires": [
         "proof.closed_union"
       ],
@@ -496,6 +496,73 @@
       ]
     },
     {
+      "id": "proof.closed_layout",
+      "entry": [
+        "prover/eval:Evaluator < '_ >::from",
+        "prover/eval:Evaluator < '_ >::twj",
+        "prover/eval:Evaluator < '_ >::factor",
+        "prover/eval:Evaluator < '_ >::column_index",
+        "prover/eval:Evaluator < '_ >::column",
+        "prover/eval:width",
+        "prover/eval:star_indices",
+        "prover/eval:column_name",
+        "prover/eval:Evaluator < '_ >::output_names"
+      ],
+      "rule": "Derive contiguous offsets, lookup, plain star expansion and output names from prior source endpoints. Verify the same typed bag verdict for every modeled closed plan.",
+      "trust": "Normalized identifiers and expression labels, decoded literals, plain stars, independent unsampled derived tables without joins or aggregates, representable widths and sufficient resources. Trust the source projection and library primitives. Compiled Rust correspondence and BigQuery semantics remain open.",
+      "requires": [
+        "proof.closed_sources"
+      ],
+      "model": [
+        "ClosedLayoutProof.width_pack",
+        "ClosedLayoutProof.pack_append",
+        "ClosedLayoutProof.attach_pack",
+        "ClosedLayoutProof.attach_extend",
+        "ClosedLayoutProof.stars_pack",
+        "ClosedLayoutProof.name_pack",
+        "ClosedLayoutProof.star_names",
+        "ClosedLayoutProof.star_read",
+        "ClosedLayoutProof.star_values",
+        "ClosedLayoutProof.matching_append",
+        "ClosedLayoutProof.matching_eq",
+        "ClosedLayoutProof.field_pack",
+        "ClosedLayoutProof.matching_pack",
+        "ClosedLayoutProof.index_pack",
+        "ClosedLayoutProof.read_pack",
+        "ClosedLayoutProof.resolved_read",
+        "ClosedLayoutProof.output_names",
+        "ClosedLayoutProof.render_eq",
+        "ClosedLayoutProof.scan_eq",
+        "ClosedLayoutProof.render_frame",
+        "ClosedLayoutProof.evaluate_eq",
+        "ClosedLayoutProof.build_eq",
+        "ClosedLayoutProof.verify_eq",
+        "ClosedLayoutProof.verdict_iff",
+        "ClosedLayoutProof.formatted_verdict",
+        "ClosedLayoutProof.endpoint_bound",
+        "ClosedLayoutProof.built_layout"
+      ],
+      "replay": [
+        "closed_layout"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/eval:Evaluator < '_ >::from",
+        "prover/eval:Evaluator < '_ >::twj",
+        "prover/eval:Evaluator < '_ >::factor",
+        "prover/eval:Evaluator < '_ >::column_index",
+        "prover/eval:Evaluator < '_ >::column",
+        "prover/eval:width",
+        "prover/eval:star_indices",
+        "prover/eval:column_name",
+        "prover/eval:Evaluator < '_ >::output_names"
+      ],
+      "reviewed_dispatch": [
+        "prover/eval:Evaluator < '_ >::output_names"
+      ]
+    },
+    {
       "id": "proof.closed",
       "entry": [
         "prover/closed:prove_closed",
@@ -515,7 +582,8 @@
         "proof.closed_types",
         "proof.closed_union",
         "proof.deadline",
-        "proof.closed_sources"
+        "proof.closed_sources",
+        "proof.closed_layout"
       ],
       "model": [
         "ClosedProof.split_code",

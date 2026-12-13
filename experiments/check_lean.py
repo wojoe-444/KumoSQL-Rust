@@ -369,6 +369,10 @@ def closed_sources(tmp):
     closed_trees(tmp, "source", (24, 14))
 
 
+def closed_layout(tmp):
+    closed_trees(tmp, "layout", (14, 9))
+
+
 def closed_trees(tmp, kind, expected):
     """Reconstruct parsed query trees. No source offsets, inferred types or row maps as inputs."""
     result = subprocess.run(
@@ -377,10 +381,13 @@ def closed_trees(tmp, kind, expected):
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
     term, cell, string, boolean = closed_terms()
-    derived = kind == "source"
+    derived = kind in {"source", "layout"}
     module, namespace, plan, run, check = (
         ("ClosedDerived", "ClosedDerived", "Plan", "execute", "checkPair") if derived else
         ("ClosedUnionProof", "ClosedUnion", "Tree", "run", "verify"))
+    if kind == "layout":
+        module, namespace = "ClosedLayoutProof", "ClosedLayout ClosedDerived"
+        run, check = "evaluate", "verifyLayout"
     lines = [f"import {module}", f"open {namespace}"]
 
     def query(q):
@@ -1372,6 +1379,7 @@ def check(tmp):
     closed_projections(tmp)
     closed_unions(tmp)
     closed_sources(tmp)
+    closed_layout(tmp)
     deadlines(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)

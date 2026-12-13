@@ -525,3 +525,44 @@ fn closed_source_observations() {
         println!("SOURCE_TREE {case}");
     }
 }
+
+fn layout_cases() -> Vec<Json> {
+    let pair = "SELECT 1 AS x, 2 AS x";
+    let star = "SELECT * FROM (SELECT 1 AS x) a, (SELECT 2 AS x) b";
+    let empty = "SELECT 1 AS x, TRUE AS y WHERE FALSE";
+    let triple = "SELECT * FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS z) b";
+    tree_cases([
+        (star, pair, true, true),
+        (star, "SELECT 2 AS x, 1 AS x", true, false),
+        (star, "SELECT 1 AS x, 2 AS y", true, false),
+        (star, "SELECT 1 AS x, 2 AS y", false, true),
+        (triple, "SELECT 1 AS x, 2 AS y, 3 AS z", true, true),
+        (triple, "SELECT *, z AS z FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS z) b", true, false),
+        (empty, "SELECT * FROM (SELECT 1 AS x WHERE FALSE) a, (SELECT TRUE AS y) b", true, true),
+        (empty, "SELECT * FROM (SELECT 1 AS x) a, (SELECT TRUE AS z WHERE FALSE) b", true, false),
+        ("SELECT 2 AS y, 1 AS x, 2 AS y, 1 AS x, 2 AS y",
+         "SELECT b.y AS y, *, * FROM (SELECT 1 AS x) a, (SELECT 2 AS y) b", true, true),
+        ("SELECT 1 AS x, 2 AS y, 3 AS x, 4 AS z, 5 AS x",
+         "SELECT * FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS x, 4 AS z) b, (SELECT 5 AS x) c", true, true),
+        ("SELECT 7 AS n",
+         "SELECT b.x + z AS n FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS x, 4 AS z) b WHERE b.x > a.x", true, true),
+        ("SELECT 1 AS x, 2 AS y, 3 AS z",
+         "SELECT * FROM (SELECT * FROM (SELECT 1 AS x) a, (SELECT 2 AS y) b) c, (SELECT 3 AS z) d", true, true),
+        ("SELECT 2 AS x, NULL AS y UNION ALL SELECT 2 AS x, NULL AS y",
+         "SELECT * FROM (SELECT 2 AS x UNION ALL SELECT 2 AS z) a, (SELECT NULL AS y) b", true, true),
+        ("SELECT 2 AS x", "SELECT q.x AS x FROM (SELECT * FROM (SELECT 1 AS x) a, (SELECT 2 AS x) b) q", true, false),
+    ])
+}
+
+#[test]
+fn closed_layout_route() {
+    assert_eq!(layout_cases().len(), 14);
+}
+
+#[test]
+#[ignore = "emits synthetic observations for experiments/check_lean.py"]
+fn closed_layout_observations() {
+    for case in layout_cases() {
+        println!("LAYOUT_TREE {case}");
+    }
+}

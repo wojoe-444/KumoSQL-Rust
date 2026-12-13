@@ -587,5 +587,10 @@
   "bq/dryrun:cell_text": {
     "Value::Null": "A missing cell or explicit JSON null produces no text. Preserve the row and its column position.",
     "Value::String": "Preserve the decoded string verbatim, including empty strings and JSON-looking text."
+  },
+  "prover/eval:Evaluator < '_ >::output_names": {
+    "SelectItem::Expr": "Take the supplied normalized label. Derivation from implicit names remains open.",
+    "SelectItem::Wildcard": "Recover every label in order from the computed source offsets, including empty products and repeated names.",
+    "SelectItem::QualifiedWildcard": "Excluded by closed admission. Qualified expansion in the general evaluator remains open."
   }
 }

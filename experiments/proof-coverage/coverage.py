@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed_layout": ({"prover/eval:Evaluator < '_ >::" + name for name in (
+                                "from", "twj", "factor", "column_index", "column", "output_names")} |
+                            {"prover/eval:width", "prover/eval:star_indices", "prover/eval:column_name"},
+                            {"ClosedLayoutProof." + name for name in (
+                                "width_pack", "pack_append", "attach_pack", "attach_extend",
+                                "stars_pack", "name_pack", "star_names", "star_read",
+                                "star_values", "matching_append", "matching_eq", "field_pack",
+                                "matching_pack", "index_pack", "read_pack", "resolved_read",
+                                "output_names", "render_eq", "scan_eq", "render_frame",
+                                "evaluate_eq", "build_eq", "verify_eq", "verdict_iff",
+                                "formatted_verdict", "endpoint_bound", "built_layout")}),
     "proof.closed_sources": ({"prover/eval:Evaluator < '_ >::" + name for name in (
                                  "from", "column_index", "column")},
                              {"ClosedSourcesProof." + name for name in (
@@ -354,6 +365,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.closed_layout" in dependencies.get("proof.closed", set()) and
+            "proof.closed_sources" in dependencies.get("proof.closed_layout", set()),
+            "disconnected closed layout proof")
     require("proof.closed_sources" in dependencies.get("proof.closed", set()) and
             "proof.closed_union" in dependencies.get("proof.closed_sources", set()),
             "disconnected closed sources proof")
@@ -427,6 +441,8 @@ def evidence(claims):
                 f"{key}: schema replay misassigned")
         require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
                 "deadline replay misassigned")
+        require(("closed_layout" in c["replay"]) == (key == "proof.closed_layout"),
+                "closed layout replay misassigned")
         require(("closed_sources" in c["replay"]) == (key == "proof.closed_sources"),
                 "closed sources replay misassigned")
         require(("closed_unions" in c["replay"]) == (key == "proof.closed_union"),

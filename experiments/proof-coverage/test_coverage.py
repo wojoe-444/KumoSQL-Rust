@@ -55,6 +55,26 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deadline replay misassigned"):
             ledger.evidence(self.claims)
 
+    def test_closed_layout_requires_sources_and_expansion(self):
+        claim = self.by_id["proof.closed_layout"]
+        for key, item, reason in [
+                ("requires", "proof.closed_sources", "disconnected closed layout proof"),
+                ("translated", "prover/eval:width", "incomplete translation links"),
+                ("translated", "prover/eval:Evaluator < '_ >::output_names", "incomplete translation links"),
+                ("model", "ClosedLayoutProof.built_layout", "incomplete translation links"),
+                ("model", "ClosedLayoutProof.evaluate_eq", "incomplete translation links"),
+                ("model", "ClosedLayoutProof.verdict_iff", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_closed_layout_replay_requires_its_own_link(self):
+        self.by_id["proof.closed_layout"]["replay"].remove("closed_layout")
+        self.by_id["proof.closed_sources"]["replay"].append("closed_layout")
+        with self.assertRaisesRegex(ValueError, "closed layout replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_sources_require_union_and_binding(self):
         claim = self.by_id["proof.closed_sources"]
         for key, item, reason in [
