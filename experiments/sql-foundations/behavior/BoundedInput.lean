@@ -3,12 +3,15 @@ import RustWarehouse
 namespace Bounded
 
 /-- The JSON observations used by the gate. The other case includes
-    null, arrays, booleans and numbers without a u64 representation.
+    numbers without a u64 representation.
     Objects model decoded fields with unique keys. -/
 inductive Json where
   | obj (fields : List (String × Json))
   | str (value : String)
   | uint (value : Nat)
+  | arr (items : List Json)
+  | bool (flag : Bool)
+  | null
   | other
 
 def field (v : Json) (k : String) : Option Json :=

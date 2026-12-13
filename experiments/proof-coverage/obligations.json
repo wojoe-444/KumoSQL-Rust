@@ -1206,7 +1206,7 @@
         "bq/transport:HttpResponse::is_error"
       ],
       "rule": "Only post a bounded query after the local gate and an acceptable dry run of that SQL. Preserve project, region, GoogleSQL mode, cache, label, page size and billed cap.",
-      "trust": "The model reaches the first execution POST. Missing type and estimate are allowed. Trust the translator, lexer assumptions, decoded JSON fields and u64 conversion, strings, URL and JSON encoding, token and transport effects and normal completion of omitted computations. The 42 mocked traces are finite replay. Actual server classification, enforcement, errors, paging, timeouts, row limits and returned data remain open.",
+      "trust": "The model reaches the first execution POST. Missing type and estimate are allowed. Trust the translator, lexer assumptions, decoded JSON fields and u64 conversion, strings, URL and JSON encoding, token and transport effects and normal completion of omitted computations. The 42 mocked traces are finite replay. See readonly.pages for result handling. Actual server classification and enforcement remain open.",
       "requires": [
         "readonly.lex"
       ],
@@ -1248,6 +1248,57 @@
       "reviewed_dispatch": [
         "bq/dryrun:run_bounded_query",
         "bq/dryrun:parse_count"
+      ]
+    },
+    {
+      "id": "readonly.pages",
+      "entry": [
+        "bq/dryrun:run_bounded_query",
+        "bq/dryrun:Field::from_api",
+        "bq/dryrun:cell_text"
+      ],
+      "rule": "A successful bounded result follows authorized POSTs and ordered GETs, includes every returned row through the terminal page, respects the row bound and records the first available billed count.",
+      "trust": "Finite response sequences only. A missing or non-Boolean completion flag ends polling. Timeout checks apply only while polling, and later pages follow nonempty tokens without cycle detection. Trust the translator, decoded JSON, renderer for non-string cells, timing observations, transport, URL escaping and the authorization assumptions. The 24 mock scripts are finite replay. Termination, server completeness, diagnostic payloads and Rust correspondence remain open.",
+      "requires": [
+        "readonly.bounded"
+      ],
+      "model": [
+        "PageProof.cell_null",
+        "PageProof.row_width",
+        "PageProof.row_index",
+        "PageProof.schema_choice",
+        "PageProof.token_iff",
+        "PageProof.complete_iff",
+        "PageProof.push_eq",
+        "PageProof.overflow_stops",
+        "PageProof.fetch_ok",
+        "PageProof.map_ok",
+        "PageProof.bind_ok",
+        "PageProof.poll_iff",
+        "PageProof.collect_cons",
+        "PageProof.collect_one",
+        "PageProof.pages_step",
+        "PageProof.pages_iff",
+        "PageProof.finish_iff",
+        "PageProof.run_iff",
+        "PageProof.returned_rows",
+        "PageProof.chain_prefix",
+        "PageProof.settled_suffix",
+        "PageProof.batch_concat",
+        "PageProof.raw_correspondence"
+      ],
+      "replay": [
+        "query_pages"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "bq/dryrun:run_bounded_query",
+        "bq/dryrun:Field::from_api",
+        "bq/dryrun:cell_text"
+      ],
+      "reviewed_dispatch": [
+        "bq/dryrun:cell_text"
       ]
     },
     {

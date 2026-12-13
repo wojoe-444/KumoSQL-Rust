@@ -1,6 +1,6 @@
 //! Project the source prefix through jobs.query. Match complete supported
 //! helper bodies and every statement up to the execution call. The
-//! result-reading, paging and polling suffix is outside this obligation.
+//! --pages projection additionally checks the entire polling and paging suffix.
 use super::{check, function, text, Result};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -29,7 +29,9 @@ fn slot(
     }
 }
 
-pub fn run() -> Result<()> {
+mod pages;
+
+pub fn run(with_pages: bool) -> Result<()> {
     let file = syn::parse_file(&fs::read_to_string("crates/kumosql-bq/src/dryrun.rs")?)?;
     let transport = syn::parse_file(&fs::read_to_string("crates/kumosql-bq/src/transport.rs")?)?;
     let mut constants = file.items.iter().filter_map(|i| match i {
@@ -411,8 +413,19 @@ pub fn run() -> Result<()> {
     });
     // The last matched statement is the execution POST. Keep the entire
     // prefix, even when the continuation after that call changes.
-    actual.stmts.truncate(expected.stmts.len());
+    let suffix = actual
+        .stmts
+        .split_off(expected.stmts.len().min(actual.stmts.len()));
     check(text(&actual) == text(expected), "bounded run_bounded_query")?;
+    if with_pages {
+        return pages::project(
+            &file,
+            Block {
+                stmts: suffix,
+                ..actual
+            },
+        );
+    }
     println!(
         r#"import BoundedInput
 

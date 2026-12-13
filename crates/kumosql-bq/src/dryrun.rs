@@ -1690,6 +1690,112 @@ mod tests {
         );
     }
 
+    /// Offline script of transport replies. Export only synthetic response
+    /// bodies, result data and GET URLs, never headers or diagnostics.
+    #[test]
+    #[ignore = "used by experiments/check_lean.py"]
+    fn page_replay() {
+        let plan = planned(schema(&[("a", "STRING"), ("b", "INT64")]), "1");
+        let mut id = 0;
+        let mut observe = |limit: usize, expired: bool, frames: Vec<(u16, Value)>| {
+            let mock = MockTransport::new();
+            mock.on(HttpMethod::Post, "/jobs", 200, plan.clone());
+            for (status, body) in &frames {
+                mock.push(*status, body.clone());
+            }
+            let mut opts = options(10, limit);
+            if expired {
+                opts.timeout = Duration::ZERO;
+            }
+            let result =
+                match run_bounded_query("SELECT 1", "bill", None, &mock, "synthetic", &opts) {
+                    Ok(run) => json!(run),
+                    Err(BqError::TooManyRows(n)) => {
+                        assert_eq!(n, limit);
+                        json!("overflow")
+                    }
+                    Err(BqError::Timeout) => json!("timeout"),
+                    Err(_) => json!("failed"),
+                };
+            let requests = mock.requests();
+            assert_eq!(requests[0].method, HttpMethod::Post);
+            assert_eq!(requests[1].method, HttpMethod::Post);
+            let urls: Vec<_> = requests[2..]
+                .iter()
+                .map(|r| {
+                    assert_eq!(r.method, HttpMethod::Get);
+                    &r.url
+                })
+                .collect();
+            let row = (id, limit, expired, &plan, frames, urls, result);
+            println!("PAGES {}", serde_json::to_string(&row).unwrap());
+            id += 1;
+        };
+
+        let wait = json!({"jobComplete": false, "jobReference": {"jobId":"j/1","location":"US"},
+                          "rows":[{}], "totalBytesBilled":"500"});
+        let first = json!({"jobComplete":true, "jobReference":{"jobId":"changed","location":"EU"},
+                           "schema":{"fields":[{"name":"k"}]}, "rows":[{"f":[{"v":"a"}]}],
+                           "cacheHit":true,"pageToken":"a +&/", "totalBytesBilled":"0"});
+        let next = json!({"rows":[{"f":[{"v":"b"},{"v":"extra"}]}],"totalBytesBilled":7});
+        for limit in [1, 2, 3, 10_000] {
+            observe(
+                limit,
+                false,
+                vec![
+                    (200, wait.clone()),
+                    (200, wait.clone()),
+                    (200, first.clone()),
+                    (200, next.clone()),
+                ],
+            );
+        }
+        for payload in [
+            json!({}),
+            json!({"jobComplete":"false","pageToken":""}),
+            json!({"jobComplete":false}),
+            json!({"pageToken":"next"}),
+            json!({"error":null}),
+            json!({"schema":{"fields":[]},"rows":[{}, {"f":[{"v":null},{"v":"x"}]}]}),
+            json!({"schema":{"fields":[{},{"name":"x"}]},"rows":[{"f":[{"v":true},{"v":7}]}]}),
+            json!({"rows":[{"f":[{"v":[1,null]},{"v":"雪"}]}, {"f":null}]}),
+            json!({"rows":[{}, {}, {}], "pageToken":"never"}),
+        ] {
+            observe(2, false, vec![(200, payload)]);
+        }
+        observe(2, true, vec![(200, wait.clone()), (200, next.clone())]);
+        observe(2, false, vec![(200, wait.clone()), (400, json!({}))]);
+        observe(2, false, vec![(200, wait)]);
+        observe(2, false, vec![(500, json!({}))]);
+        observe(2, false, vec![]);
+        observe(
+            2,
+            false,
+            vec![(200, first.clone()), (200, json!({"error":{}}))],
+        );
+        observe(2, false, vec![(200, first)]);
+        let empty = json!({"jobReference":{"jobId":"j"},"pageToken":"next",
+                           "totalBytesBilled":"bad", "rows":[]});
+        let middle = json!({"pageToken":"next", "jobComplete":false,
+                            "rows":[{"f":[{"v":"first"}]}], "totalBytesBilled":"9"});
+        for limit in [1, 2, 3] {
+            observe(
+                limit,
+                true,
+                vec![
+                    (200, empty.clone()),
+                    (200, middle.clone()),
+                    (200, next.clone()),
+                ],
+            );
+        }
+        observe(
+            1,
+            false,
+            vec![(200, empty), (200, middle.clone()), (200, middle)],
+        );
+    }
+
     #[test]
     fn bounded_query_polls_and_pages() {
         let mock = query_mock("1");

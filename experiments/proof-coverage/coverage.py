@@ -122,6 +122,13 @@ TRANSLATED = {
             "local_iff", "plan_eq", "execute_eq", "starts_iff", "trace_shape", "posts_iff",
             "execution_iff", "over_cap_refused", "missing_fields", "page_saturation",
             "wrong_type_refused", "execution_suffix")}),
+    "readonly.pages": ({"bq/dryrun:" + name for name in (
+        "run_bounded_query", "Field::from_api", "cell_text")},
+        {"PageProof." + name for name in (
+            "cell_null", "row_width", "row_index", "schema_choice", "token_iff", "complete_iff",
+            "push_eq", "overflow_stops", "fetch_ok", "map_ok", "bind_ok", "poll_iff",
+            "collect_cons", "collect_one", "pages_step", "pages_iff", "finish_iff", "run_iff",
+            "returned_rows", "chain_prefix", "settled_suffix", "batch_concat", "raw_correspondence")}),
     "readonly.lex": ({"bq/sql_validation:" + name for name in (
         "validate_readonly_query", "lex", "scan_string", "scan_until",
         "validate_readonly_query_with_max", "single_query", "is_word", "is_symbol")},
@@ -283,6 +290,8 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("readonly.bounded" in dependencies.get("readonly.pages", set()),
+            "disconnected execution authorization")
     reviewed = set()
     require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
@@ -336,6 +345,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("query_pages" in c["replay"]) == (key == "readonly.pages"),
+                "page replay misassigned")
         require(("bounded_posts" in c["replay"]) == (key == "readonly.bounded"),
                 "bounded replay misassigned")
         require(("warehouse_text" in c["replay"]) == (key == "readonly.lex"),
@@ -568,8 +579,8 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Verify mask construction, scope traversal, map iteration, computed targets "
         "and restoration beyond the static assessment path.",
         "3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 "
-        "byte scanning, URL and JSON correspondence and the [bounded query](TRANSLATION.md#bounded-query-posts) "
-        "continuation through polling, paging and row limits.",
+        "byte scanning, URL and JSON correspondence, cell rendering and the termination "
+        "assumptions for [query results](TRANSLATION.md#bounded-query-results).",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
         "",
         "## Remaining work by family", "",
