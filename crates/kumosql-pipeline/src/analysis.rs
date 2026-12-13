@@ -181,6 +181,14 @@ impl Catalog for SchemaCatalog<'_> {
     }
 }
 
+/// The query a model text resolves to, read as a model's own query is (final statement, temporary
+/// tables spliced in), without the project's procedures and table functions. `None` when the
+/// text gives no traceable query.
+pub(crate) fn query_of_text(text: &str) -> Option<Query> {
+    let sa = analyse_script_with(text, &IndexMap::new(), &IndexMap::new());
+    prepare(&sa).map(|p| p.query)
+}
+
 fn prepare(analysis: &ScriptAnalysis) -> Option<Prepared> {
     let statement = analysis.final_statement()?;
     let query = analysis.final_query_with_temps()?;
