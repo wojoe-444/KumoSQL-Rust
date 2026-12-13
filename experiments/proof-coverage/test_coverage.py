@@ -154,6 +154,19 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_success_needs_volatility_review(self):
+        self.by_id["proof.input"]["requires"].remove("proof.volatility")
+        with self.assertRaisesRegex(ValueError, "disconnected volatility gate"):
+            ledger.evidence(self.claims)
+
+    def test_volatility_requires_both_calls_and_blocker_decision(self):
+        claim = self.by_id["proof.volatility"]
+        for proof in ("per_row_iff", "hard_iff", "clear_iff", "checked_calls"):
+            claim["model"].remove("VolatilityProof." + proof)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append("VolatilityProof." + proof)
+
     def test_dynamic_identity_needs_registry(self):
         self.by_id["proof.identity"]["requires"].remove("proof.registry")
         with self.assertRaisesRegex(ValueError, "disconnected dynamic identity proof"):

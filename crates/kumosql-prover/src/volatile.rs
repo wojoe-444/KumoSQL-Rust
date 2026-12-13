@@ -24,7 +24,7 @@ pub enum Volatility {
     Routine,
 }
 
-const PER_ROW: &[&str] = &["RAND", "GENERATE_UUID", "NEWID", "UUID"];
+const PER_ROW: &[&str] = &["RAND", "GENERATE_UUID", "NEWID", "UUID", "KEYS.NEW_KEYSET"];
 const STABLE: &[&str] = &[
     "CURRENT_DATE",
     "CURRENT_DATETIME",
@@ -310,7 +310,6 @@ const DETERMINISTIC_BUILTINS: &[&str] = &[
     "PERCENTILE_DISC",
     "EDIT_DISTANCE",
     "ERROR",
-    "KEYS.NEW_KEYSET",
 ];
 
 /// Strip a `SAFE.` prefix: `SAFE.DIVIDE` behaves like `DIVIDE` apart from errors.

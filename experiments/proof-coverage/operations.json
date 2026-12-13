@@ -1,4 +1,36 @@
 {
+  "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr": {
+    "Expr::Function": "Use the normalized dotted name of every visited function.",
+    "WindowType::Named": "Route a named window to tie analysis even when the frame is hidden.",
+    "WindowType::Spec": "Inspect the frame and ordering of an explicit specification.",
+    "FrameUnits::Rows": "An ordered ROWS frame requires a window check before other volatility classification.",
+    "Volatility::PerRow": "Every fresh draw reaching classification must block even under shared tie breaking.",
+    "Volatility::Approximate": "Every approximation reaching classification must block independent of tie policy.",
+    "Volatility::StablePerQuery": "A shared result across queries requires an explicit time or session assumption.",
+    "Volatility::Routine": "Require evidence of deterministic execution for unknown routines.",
+    "Volatility::OrderDependent": "Require a deciding ordering or account for a possible tie.",
+    "Volatility::Deterministic": "Justify repeated evaluation with the same inputs and execution context.",
+    "ANY_VALUE": "Check positional ties before relying on ANY_VALUE with an OVER clause.",
+    "FIRST_VALUE": "Check positional ties before relying on FIRST_VALUE with an OVER clause.",
+    "LAG": "Check positional ties before relying on LAG with an OVER clause.",
+    "LAST_VALUE": "Check positional ties before relying on LAST_VALUE with an OVER clause.",
+    "LEAD": "Check positional ties before relying on LEAD with an OVER clause.",
+    "NTH_VALUE": "Check positional ties before relying on NTH_VALUE with an OVER clause.",
+    "NTILE": "Check positional ties before relying on NTILE with an OVER clause.",
+    "ROW_NUMBER": "Check positional ties before relying on ROW_NUMBER with an OVER clause."
+  },
+  "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor": {
+    "TableFactor::Table": "Block a sample on a base table.",
+    "TableFactor::Derived": "Block a sample on a derived table."
+  },
+  "prover/volatile:<Scanner < '_ > as Visitor>::visit_query": {
+    "PipeOperator::TableSample": "Block sampling in any visited pipe."
+  },
+  "prover/smt:nondeterminism_with_keys": {
+    "crate::tie_determinism::TieKind::Array": "Expansion of a constructed array requires a supported ordering analysis and resolution of array ties.",
+    "crate::tie_determinism::TieKind::Limit": "A nested LIMIT requires a supported report and resolution of LIMIT ties.",
+    "crate::tie_determinism::TieKind::Window": "For positional or ordered ROWS windows require supported analysis and resolution of window ties."
+  },
   "prover/equivalence:prove_parsed": {
     "SmtStatus::Proven": "Carry a successful method and all assumptions through the public result mapping. Dynamic identity must not consult a fallback.",
     "SmtStatus::ProvenConditionally": "Return unknown and move outstanding assumptions to conditional evidence.",

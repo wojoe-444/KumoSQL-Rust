@@ -27,6 +27,13 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.volatility": ({"prover/volatile:" + name for name in (
+                             "base_name", "classify", "scan_query", "hard_blocking", "tie_dependent")} |
+                         {"prover/volatile:<Scanner < '_ > as Visitor>::visit_" + name for name in (
+                             "expr", "table_factor", "query")} | {"prover/smt:nondeterminism_with_keys"},
+                         {"VolatilityProof." + name for name in (
+                             "per_row_iff", "prefix_disjoint", "approximate_prefix", "call_iff",
+                             "hard_iff", "clear_iff", "nonwindow", "no_fresh_key", "checked", "checked_calls")}),
     "proof.identity": ({"prover/smt:" + name for name in (
                            "SmtEquivalenceResult::unknown", "dynamic_identity", "check_inputs", "checked_forms")} |
                        {"prover/equivalence:" + name for name in (
@@ -238,6 +245,8 @@ def model_index(claims, vi):
 def evidence(claims):
     verify_graph(claims)
     dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require("proof.volatility" in dependencies.get("proof.input", set()) and
+            "proof.ties" in dependencies.get("proof.volatility", set()), "disconnected volatility gate")
     require({"proof.input", "proof.registry", "sqlx.pair", "sqlx.restore"} <=
             dependencies.get("proof.identity", set()), "disconnected dynamic identity proof")
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
@@ -265,7 +274,8 @@ def evidence(claims):
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
-               ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs"}
+               ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs",
+               ROOT / "crates/kumosql-prover/tests/volatile_identity.rs"}
     for c in claims:
         key = c["id"]
         fields = {"id", "rule", "entry", "requires", "trust", "model", "replay",

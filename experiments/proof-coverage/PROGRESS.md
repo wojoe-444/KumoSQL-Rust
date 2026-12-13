@@ -5,12 +5,12 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 9,595 function sites in 385 source files, including 3,672 with explicit public visibility. It also records 2,189 enum variants, 192 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 10 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 11 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 176 Lean source files, 109 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,595 functions, 339 have individual links and 9,256 have only a family obligation. Of 17,500 dispatch labels, 278 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 179 Lean source files, 111 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,595 functions, 347 have individual links and 9,248 have only a family obligation. Of 17,500 dispatch labels, 302 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 209 | 188 | 731 |
+| prover | 39 | 919 | 258 | 2872 | 233 | 196 | 723 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -91,13 +91,24 @@ Every accepted original and simplified query is deterministic in the disclosed s
 
 Structural-only, output-key reliance, tie safety, volatility, known labels and no timeout come from Rust.
 
+- **Open prerequisites** `proof.ties`, `proof.volatility`
+
+### proof.volatility
+
+Recompute blocker presence from calls, samples, array and LIMIT use, window metadata and tie reports. A checked dynamic success excludes ordinary fresh draws and approximations on both sides regardless of the tie option.
+
+The checker assumes complete callbacks, uppercase names, accurate window and order metadata, array use, LIMIT counts, stable unkeyed reports and correct tie results. Window callbacks can bypass ordinary classification. Stable and routine assumptions, actual SQL semantics and compiled execution remain open.
+
+- **Open operation rules** `prover/volatile:<Scanner < '_ > as Visitor>::visit_expr`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_query`, `prover/smt:nondeterminism_with_keys`
+- **Source projection** `prover/volatile:base_name`, `prover/volatile:classify`, `prover/volatile:scan_query`, `prover/volatile:hard_blocking`, `prover/volatile:tie_dependent`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_expr`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_query`, `prover/smt:nondeterminism_with_keys`
+- **Model theorems** `VolatilityProof.per_row_iff`, `VolatilityProof.prefix_disjoint`, `VolatilityProof.approximate_prefix`, `VolatilityProof.call_iff`, `VolatilityProof.hard_iff`, `VolatilityProof.clear_iff`, `VolatilityProof.nonwindow`, `VolatilityProof.no_fresh_key`, `VolatilityProof.checked`, `VolatilityProof.checked_calls`
 - **Open prerequisites** `proof.ties`
 
 ### proof.identity
 
 On the dynamic branch of prove_equivalent, success requires the same source, blocks, names and parsed query, successful input checks, no reported blockers and compatible known outputs. Preserve the compilation premise and refuse automatic rewriting when it survives restoration.
 
-Only the direct dynamic query branch is projected. Observation equality assumes a shared compilation function and deterministic runs. Prepared inputs, AST equality, validation and tie analysis, output metadata, primitive operations and actual contexts remain open. A development checker compares reported labels and requires stable restoration. Public API tests are finite controls.
+Only the direct dynamic query branch is projected. Observation equality assumes a shared compilation function and deterministic runs. Prepared inputs, AST equality, validation and tie analysis, output metadata, primitive operations and actual contexts remain open. Development checkers compare reported labels, require stable restoration and can recheck blocker presence from traces. Public API tests are finite controls.
 
 - **Open operation rules** `prover/equivalence:prove_parsed`
 - **Source projection** `prover/smt:SmtEquivalenceResult::unknown`, `prover/smt:dynamic_identity`, `prover/smt:check_inputs`, `prover/smt:checked_forms`, `prover/equivalence:EquivalenceResult::unknown`, `prover/equivalence:EquivalenceResult::unsupported`, `prover/equivalence:prove_equivalent`, `prover/equivalence:prove_parsed`, `prover/sqlx:restore_assumptions`, `prover/sqlx:restore_equivalence`, `prover/admission:assess`, `prover/admission:premises`

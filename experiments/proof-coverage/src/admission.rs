@@ -13,6 +13,7 @@ pub mod readonly;
 pub mod registry;
 pub mod sqlx;
 pub mod verdict;
+pub mod volatility;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

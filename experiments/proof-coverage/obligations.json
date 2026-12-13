@@ -39,12 +39,67 @@
       "rule": "Every accepted original and simplified query is deterministic in the disclosed scope and has compatible outputs.",
       "trust": "Structural-only, output-key reliance, tie safety, volatility, known labels and no timeout come from Rust.",
       "requires": [
-        "proof.ties"
+        "proof.ties",
+        "proof.volatility"
       ],
       "model": [],
       "replay": [],
       "certificate": [],
       "implementation": []
+    },
+    {
+      "id": "proof.volatility",
+      "entry": [
+        "prover/volatile:base_name",
+        "prover/volatile:classify",
+        "prover/volatile:scan_query",
+        "prover/volatile:hard_blocking",
+        "prover/volatile:tie_dependent",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
+        "prover/smt:nondeterminism_with_keys",
+        "prover/volatile:count_inner_limits",
+        "prover/volatile:order_decides",
+        "prover/tie_determinism:check_query_ties_with_keys"
+      ],
+      "rule": "Recompute blocker presence from calls, samples, array and LIMIT use, window metadata and tie reports. A checked dynamic success excludes ordinary fresh draws and approximations on both sides regardless of the tie option.",
+      "trust": "The checker assumes complete callbacks, uppercase names, accurate window and order metadata, array use, LIMIT counts, stable unkeyed reports and correct tie results. Window callbacks can bypass ordinary classification. Stable and routine assumptions, actual SQL semantics and compiled execution remain open.",
+      "requires": [
+        "proof.ties"
+      ],
+      "model": [
+        "VolatilityProof.per_row_iff",
+        "VolatilityProof.prefix_disjoint",
+        "VolatilityProof.approximate_prefix",
+        "VolatilityProof.call_iff",
+        "VolatilityProof.hard_iff",
+        "VolatilityProof.clear_iff",
+        "VolatilityProof.nonwindow",
+        "VolatilityProof.no_fresh_key",
+        "VolatilityProof.checked",
+        "VolatilityProof.checked_calls"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/volatile:base_name",
+        "prover/volatile:classify",
+        "prover/volatile:scan_query",
+        "prover/volatile:hard_blocking",
+        "prover/volatile:tie_dependent",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
+        "prover/smt:nondeterminism_with_keys"
+      ],
+      "reviewed_dispatch": [
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
+        "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
+        "prover/smt:nondeterminism_with_keys"
+      ]
     },
     {
       "id": "proof.identity",
@@ -66,7 +121,7 @@
         "prover/admission:decide"
       ],
       "rule": "On the dynamic branch of prove_equivalent, success requires the same source, blocks, names and parsed query, successful input checks, no reported blockers and compatible known outputs. Preserve the compilation premise and refuse automatic rewriting when it survives restoration.",
-      "trust": "Only the direct dynamic query branch is projected. Observation equality assumes a shared compilation function and deterministic runs. Prepared inputs, AST equality, validation and tie analysis, output metadata, primitive operations and actual contexts remain open. A development checker compares reported labels and requires stable restoration. Public API tests are finite controls.",
+      "trust": "Only the direct dynamic query branch is projected. Observation equality assumes a shared compilation function and deterministic runs. Prepared inputs, AST equality, validation and tie analysis, output metadata, primitive operations and actual contexts remain open. Development checkers compare reported labels, require stable restoration and can recheck blocker presence from traces. Public API tests are finite controls.",
       "requires": [
         "proof.input",
         "proof.registry",
