@@ -32,6 +32,7 @@ Every command below is in the 0.3.5 CLI. The first table lists the commands of t
 
 | Command | What it reports |
 | --- | --- |
+| `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
 | `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |

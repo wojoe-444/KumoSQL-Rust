@@ -69,7 +69,7 @@ fn tools_list_describes_read_only_tools_with_common_arguments() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     );
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 28);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -468,6 +468,18 @@ fn drafts_keep_sqlx_blocks_and_offer_only_verified_edits() {
             false,
         );
         assert_eq!(rewritten["rewritten_sql"], expected, "{rewritten}");
+        let draft = format!("{prefix}SELECT a.id FROM {table} a JOIN b ON b.id = a.id");
+        let fixed = draft_call(
+            &server,
+            "fix_query",
+            json!({"sql":draft,"rules":["AM05"]}),
+            false,
+        );
+        assert_eq!(
+            fixed["fixed_sql"],
+            draft.replace("JOIN", "INNER JOIN"),
+            "{fixed}"
+        );
         let messy = format!("{prefix}select   id,  x from {table} where id>2");
         let formatted = draft_call(&server, "format_query", json!({"sql":messy}), false);
         assert_eq!(formatted["verdict"], "formatted", "{formatted}");

@@ -52,6 +52,7 @@ pub fn all() -> Vec<Tool> {
         list::tool(),
         clean::tool(),
         clean::rewrite_tool(),
+        clean::fix_tool(),
         clean::format_tool(),
         to_sqlx::tool(),
         project_checks::tool(),

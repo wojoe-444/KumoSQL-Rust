@@ -245,6 +245,28 @@ fn request_json(py: Python<'_>, request: String) -> String {
 }
 
 #[pyfunction]
+#[pyo3(signature = (sql, rules, unique_keys, schema=None, schema_text=None))]
+fn fix_sql(
+    py: Python<'_>,
+    sql: String,
+    rules: Vec<String>,
+    unique_keys: std::collections::BTreeMap<String, Vec<Vec<String>>>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Fix {
+            sql,
+            rules,
+            schema,
+            unique_keys,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
     run(py, Request::Format { sql }, None)
 }
@@ -421,6 +443,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
     m.add_function(wrap_pyfunction!(request_json, m)?)?;
     m.add("MAX_REQUEST_BYTES", kumosql_protocol::MAX_REQUEST_BYTES)?;
+    m.add_function(wrap_pyfunction!(fix_sql, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;

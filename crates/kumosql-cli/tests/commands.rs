@@ -141,6 +141,16 @@ const TIED: &str = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM ite
 
 #[test]
 fn standalone_sql_and_sqlx() {
+    let fixed = kumosql(&[
+        "fix",
+        "SELECT a.x FROM a JOIN b ON b.id = a.id",
+        "--rule",
+        "AM05,ST09",
+    ]);
+    ok(&fixed);
+    let doc = checked(&fixed, "fix");
+    assert_eq!(doc["sql"], "SELECT a.x FROM a INNER JOIN b ON a.id = b.id");
+    assert_eq!(doc["applied"], serde_json::json!(["ST09", "AM05"]));
     let formatted = with_stdin(&["format", "--pretty", "--offline"], MODEL.as_bytes());
     ok(&formatted);
     let doc = checked(&formatted, "format");

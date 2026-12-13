@@ -32,6 +32,15 @@ enum Operation {
         right: String,
     },
     #[cfg(feature = "native")]
+    Fix {
+        sql: String,
+        #[serde(default)]
+        rules: Vec<String>,
+        #[serde(default)]
+        unique_keys: std::collections::BTreeMap<String, Vec<Vec<String>>>,
+        schema_text: Option<String>,
+    },
+    #[cfg(feature = "native")]
     Rewrite {
         sql: String,
     },
@@ -63,6 +72,7 @@ pub fn capabilities() -> &'static [&'static str] {
             "lineage",
             "prove",
             "rewrite",
+            "fix",
         ]
     }
     #[cfg(not(feature = "native"))]
@@ -160,7 +170,8 @@ fn execute(op: Operation) -> Value {
 
 #[cfg(feature = "native")]
 fn native(op: Operation) -> Value {
-    use kumosql_api::{run, Request};
+    use kumosql_api::{run_with_schema_text, Request};
+    let mut schema = None;
     let req = match op {
         Operation::Check { sql } => Request::Check { sql },
         Operation::Lineage { sql } => Request::Lineage { sql },
@@ -169,10 +180,24 @@ fn native(op: Operation) -> Value {
             right,
             same_tie_breaking: false,
         },
+        Operation::Fix {
+            sql,
+            rules,
+            unique_keys,
+            schema_text,
+        } => {
+            schema = schema_text;
+            Request::Fix {
+                sql,
+                rules,
+                unique_keys,
+                schema: None,
+            }
+        }
         Operation::Rewrite { sql } => Request::Rewrite { sql, rules: vec![] },
         _ => return error("unsupported"),
     };
-    let out = run(&req, false);
+    let out = run_with_schema_text(&req, false, schema.as_deref());
     if out.exit_code != 0 {
         return error(if out.exit_code == kumosql_api::EXIT_INPUT {
             "invalid_sql"

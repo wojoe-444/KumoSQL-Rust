@@ -38,6 +38,8 @@ pub mod cleanup;
 pub mod engine;
 pub mod evidence_summary;
 pub mod filter_pushdown;
+pub mod fix;
+pub use fix::{fix_sql, FixError, FixOutput, UniqueKeys, FIX_RULES};
 pub mod format;
 pub mod inline_ctes;
 pub mod lift;

@@ -40,6 +40,7 @@ import kumosql
 
 sql = 'config { type: "view" } SELECT id FROM ${ref("items")} WHERE id > 2'
 print(kumosql.format_sql(sql)["sql"])
+print(kumosql.fix_sql(sql, ["ST09", "AM05"])["sql"])
 print(kumosql.rewrite(sql)["sql"])
 print(kumosql.check(sql)["findings"])
 print(kumosql.lineage(sql)["columns"])

@@ -36,7 +36,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "profile_table: profile inline data with format locally without a project, or plan a BigQuery profile (dry run with project, run only with run=true). ",
     "list_tables: what is in the project, with filters (tables nothing reads, reading two or more models, deepest, by folder or tag). ",
     "clean_query: tidy a query with the verified rewrites and get a small diff (each change proven; nothing is written). ",
-    "rewrite_query: apply selected verified rules to a draft. format_query: change SQL layout and preserve SQLX blocks. ",
+    "rewrite_query: apply selected verified rules to a draft. fix_query: apply SQLFluff codes. format_query: change SQL layout and preserve SQLX blocks. ",
     "convert_to_sqlx: turn a SQL workbook or job script into Dataform SQLX files, returned in the answer (nothing is written). ",
     "project_checks: what is wrong with the repository itself, without the warehouse (declared and built, disabled but read, declared twice, filters that cannot prune, re-aggregated ratios, one column name defined differently in several models). ",
     "join_profile: cardinality, match rates and null keys. Paired left_rows and right_rows run in memory. BigQuery needs project for a dry run and run=true for execution. ",
@@ -251,6 +251,7 @@ impl Server {
                 "check_query"
                     | "compare_queries"
                     | "rewrite_query"
+                    | "fix_query"
                     | "format_query"
                     | "convert_to_sqlx"
             ) || (tool.name == "clean_query"

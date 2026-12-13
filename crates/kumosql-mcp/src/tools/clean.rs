@@ -71,6 +71,63 @@ pub fn rewrite_tool() -> Tool {
     }
 }
 
+pub fn fix_tool() -> Tool {
+    Tool {
+        name: "fix_query",
+        title: "Fix SQLFluff diagnostics",
+        description: "Edit inline SQL or SQLX using SQLFluff codes and available project schemas. Returns fixed_sql when it fits and a paged diff. Review edits before applying. No files are written.",
+        properties: vec![
+            ("sql", string("SQL or Dataform SQLX.")),
+            ("rules", strings("Select RF02, ST09, AM04, AM06, ST03, ST11, AM05, ST05. Defaults to all.")),
+            ("unique_keys", string("Optional JSON mapping tables to lists of guaranteed unique column sets.")),
+            ("time_limit", integer("Seconds allowed for editing.")),
+        ],
+        required: &["sql"],
+        open_world: false,
+        run: fix_query,
+        assets: None,
+    }
+}
+
+fn fix_query(project: &Project, args: &Args) -> Result<Answer, ToolError> {
+    let text = args
+        .str("sql")
+        .ok_or_else(|| ToolError::new("supply SQL to fix"))?;
+    if text.len() > MAX_TEXT {
+        return Err(ToolError::new("the query is too long"));
+    }
+    let rules = args.strings("rules").unwrap_or_default();
+    let keys = args
+        .str("unique_keys")
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| ToolError::new("invalid unique keys"))?
+        .unwrap_or_default();
+    let catalog = project.column_types().catalog.clone();
+    let input = text.to_string();
+    let result = run_capped(time_limit(args, DEFAULT_SECONDS)?, move || {
+        let codes = rules.iter().map(String::as_str).collect::<Vec<_>>();
+        kumosql_rewrite::fix_sql(&input, &codes, &catalog, &keys)
+    })
+    .map_err(|_| ToolError::new("could not finish fixing the query"))?
+    .map_err(|e| ToolError::new(e.to_string()))?;
+    let mut answer = Answer::new(if result.changed {
+        "Review the proposed SQLFluff fixes."
+    } else {
+        "No edits applied."
+    });
+    answer.field("applied", serde_json::json!(result.applied));
+    output(
+        &mut answer,
+        args,
+        text,
+        &result.sql,
+        "draft.sql",
+        Some("fixed_sql"),
+    );
+    Ok(answer)
+}
+
 pub fn format_tool() -> Tool {
     Tool {
         name: "format_query",

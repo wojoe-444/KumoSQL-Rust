@@ -69,6 +69,7 @@ for result in paths["results"]:
 
 | Function | Same as |
 | --- | --- |
+| [`fix_sql(sql, rules=(), *, schema=None, schema_text=None, unique_keys=None)`](sqlfluff-fixes.md) | `kumosql fix SQL [--rule CODE] [--schema FILE] [--unique-keys JSON]` |
 | `format_sql(sql)` | `kumosql format SQL` |
 | `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |

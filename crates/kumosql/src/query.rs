@@ -466,6 +466,15 @@ impl Query {
         })
     }
 
+    /// Apply selected SQLFluff codes to this query using its schema. Empty selects all.
+    pub fn fix(
+        &self,
+        rules: &[&str],
+        unique_keys: &kumosql_rewrite::UniqueKeys,
+    ) -> Result<kumosql_rewrite::FixOutput, kumosql_rewrite::FixError> {
+        kumosql_rewrite::fix_sql(&self.text, rules, &self.context.catalog, unique_keys)
+    }
+
     /// Conservative type inference against the schema context: output column types, certain
     /// findings, and named unknowns where the inputs do not fix a type.
     pub fn types(&self) -> &TypeInferenceResult {

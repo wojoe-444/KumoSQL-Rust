@@ -36,6 +36,7 @@ __all__ = [
     "containment_json",
     "containment_values",
     "facts",
+    "fix_sql",
     "format_sql",
     "json_schema",
     "lineage",
@@ -335,6 +336,27 @@ def containment_values(
     args = _schema_args(schema, schema_text)
     text = _json_text(data, _native.MAX_CONTAINMENT_BYTES, "bad_input")
     return _document(_native.containment_values(text, *args))
+
+
+def fix_sql(
+    sql: str,
+    rules: Sequence[str] = (),
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    unique_keys: dict[str, list[list[str]]] | None = None,
+) -> dict[str, Any]:
+    """Fix SQLFluff codes in SQL or SQLX. Return sql, changed and applied codes.
+
+    Empty rules selects RF02, ST09, AM04, AM06, ST03, ST11, AM05 and ST05.
+    Supply complete ordered schemas and only guaranteed unique keys, e.g.
+    unique_keys={"customers": [["id"]]}. Unresolved edits are skipped.
+    """
+    if isinstance(rules, str):
+        raise TypeError("pass SQLFluff codes as a sequence of strings")
+    return _document(
+        _native.fix_sql(sql, list(rules), unique_keys or {}, *_schema_args(schema, schema_text))
+    )
 
 
 def format_sql(sql: str) -> dict[str, Any]:

@@ -80,6 +80,33 @@ pub struct FormatOutput {
     pub changed: bool,
 }
 
+/// Fix SQLFluff diagnostics using the ordered fields from a local schema.
+pub fn fix_sql(
+    sql: &str,
+    rules: &[String],
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+    unique_keys: &kumosql_rewrite::UniqueKeys,
+) -> Result<Envelope<kumosql_rewrite::FixOutput>, CliError> {
+    let mut catalog = kumosql_types::TypeCatalog::new();
+    if let Some(schema) = schema {
+        for (table, fields) in &schema.tables {
+            catalog.add_table(
+                table,
+                fields.iter().map(|f| (f.name.clone(), None)).collect(),
+            );
+        }
+    }
+    let rules = rules.iter().map(String::as_str).collect::<Vec<_>>();
+    let result =
+        kumosql_rewrite::fix_sql(sql, &rules, &catalog, unique_keys).map_err(|err| match err {
+            kumosql_rewrite::FixError::UnknownRule => {
+                CliError::new(ErrorKind::BadArguments, "unknown SQLFluff rule")
+            }
+            kumosql_rewrite::FixError::InvalidQuery => invalid_query(),
+        })?;
+    Ok(Envelope::new(Command::Fix, result))
+}
+
 /// Format a query, retaining SQLX sections and restoring each interpolation exactly once.
 pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
     let mut out = String::new();
