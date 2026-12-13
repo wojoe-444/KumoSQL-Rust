@@ -35,6 +35,37 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### SQL literals and SQLX quote state
+
+* [LiteralCodec](LiteralCodec.lean) models the escapes emitted by the
+  [printer](../../../crates/kumosql-sql/src/printer.rs). The scanner
+  recovers the original sequence and leaves the following input untouched
+  once the opening delimiter has been consumed. A fixed-width hex field
+  requires a digit at every position, so a sign fails the digit check.
+  See the [GoogleSQL escape syntax](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical#escape_sequences_for_string_and_bytes_literals).
+* [Quoted](Quoted.lean) proves the raw string guard permits verbatim
+  printing without an early close. Falling back to escaped single quotes
+  preserves the value. [LiteralReader](LiteralReader.lean) recognizes the
+  prefix and opening delimiter of a standalone spelling and proves the
+  entire read returns the original value with no leftover input. Even
+  across different quoting choices, identical output implies equal values.
+* [QuotedSqlx](QuotedSqlx.lean) models the quote state of the SQLX
+  scanner. Printing preserves the number of adjacent dollar and opening
+  brace pairs. When this count is zero, scanning from inside the opening
+  delimiter reaches the closing delimiter and leaves a unique remainder.
+  Counting pairs alone cannot determine how nested JavaScript is parsed.
+* [LiteralSpans](LiteralSpans.lean) proves that extracting a substring at
+  its UTF-8 byte offsets returns it exactly. In particular, the invalid
+  escape span used by the [lexer](../../../crates/kumosql-sql/src/token.rs)
+  recovers the backslash and the next character for any surrounding text.
+
+The codec represents text by Unicode scalar numbers and bytes by numbers
+below 256. Raw requests apply only to the four string quoting styles.
+Bytes always print with a lowercase `b` and single quotes. The models
+assume scalar decoding and use the canonical printer forms. They do
+not classify all accepted input spellings, malformed tokens, or adjacent
+tokens that can change the choice of opening delimiter.
+
 ### SQLX targets and table lookup
 
 [Resolution](Resolution.lean) models the steps between a parsed standalone
@@ -223,6 +254,15 @@ fixture needs an explicit expectation and corresponding replay count.
   alias precedence, empty path components, exact matches, shorter and
   longer names, and ambiguous suffixes. A missing table produces an
   analysis error. Invalid calls and ambiguous matches are unsupported.
+* The [literal replay](../../../crates/kumosql-sql/tests/lean_literals.rs)
+  compares 255 printer outputs, decoded values and SQLX opener counts
+  with Lean. Cases include all ASCII and byte values in batches, raw
+  requests, protected delimiters, trailing backslashes and simple
+  interpolations. Rust checks
+  token boundaries, recovered values, mask restoration and recognition of
+  an active interpolation after a comment. It also tests unchanged output
+  and round trips for all 1,111,936 non-ASCII Unicode scalar values in
+  batches across ordinary strings, raw strings and quoted identifiers.
 
 A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.

@@ -133,6 +133,25 @@ def targets(tmp):
     print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
 
 
+def literals(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"LITERAL (example : \(spelling .+)", result.stdout)
+    # ASCII in 8 chunks, bytes in 16 chunks, 22 mixed strings including
+    # raw requests in four styles, and one bytes interpolation case.
+    if len(examples) != 8 * 5 + 16 + 22 * 9 + 1:
+        sys.exit("Incomplete literal replay")
+    if re.findall(r"SCALARS (\d+)", result.stdout) != [str(0x110000 - 0x800 - 128)]:
+        sys.exit("Incomplete non-ASCII scalar check")
+    src = tmp / "LiteralReplay.lean"
+    src.write_text("import LiteralReader\nopen Quoted\n" + "\n".join(examples) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -156,6 +175,7 @@ def check(tmp):
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
+    literals(tmp)
 
 
 if __name__ == "__main__":
