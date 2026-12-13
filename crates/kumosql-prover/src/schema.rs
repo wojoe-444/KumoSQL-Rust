@@ -243,6 +243,12 @@ pub fn base_type(name: &str) -> String {
     }
 }
 
+/// Record the type of each join operand independently. Admission can then
+/// check the two inputs without enumerating every pair of catalog columns.
+pub(crate) fn column_type_premise(column: &str, ty: &str) -> String {
+    format!("{column} holds {ty} values (declared type)")
+}
+
 /// Case-preserving dotted table key without backticks.
 pub fn normalize_table_key(name: &str) -> String {
     kumosql_sql::TableName::parse(name).dotted()

@@ -511,9 +511,13 @@ impl Registry {
                 }
                 for (c, t) in &table.types {
                     let t = base_type(t);
-                    if matches!(t.as_str(), "INT64" | "NUMERIC" | "BIGNUMERIC") {
+                    use crate::comparison::Domain;
+                    if !matches!(
+                        Domain::from_base_type(&t),
+                        Domain::Unknown | Domain::Float64
+                    ) {
                         texts.insert(
-                            format!("{key}.{c} holds {t} values (declared type)"),
+                            crate::schema::column_type_premise(&format!("{key}.{c}"), &t),
                             PremiseKind::DeclaredType,
                         );
                     }
