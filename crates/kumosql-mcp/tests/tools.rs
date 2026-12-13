@@ -41,6 +41,7 @@ fn tools_are_listed_in_order() {
             "clean_query",
             "rewrite_query",
             "format_query",
+            "convert_to_sqlx",
             "project_checks",
             "join_profile",
             "rows_filtered",

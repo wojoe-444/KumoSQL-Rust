@@ -46,6 +46,7 @@ __all__ = [
     "resolve_fields_text",
     "rewrite",
     "serve",
+    "to_sqlx",
     "serve_text",
     "transforms",
 ]
@@ -420,6 +421,21 @@ def query_containment(
     Opt into ``same_tie_breaking`` only if ties break identically on both sides.
     """
     return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
+
+
+def to_sqlx(path: StrPath | None = None, *, sql: str | None = None) -> dict[str, Any]:
+    """Convert SQL (a workbook, a job's script, DDL and DML) to Dataform SQLX files
+    (``kumosql to-sqlx``).
+
+    Give exactly one of ``path``, a SQL file read as UTF-8, and ``sql``, SQL text. Returns a
+    ``kumosql/to-sqlx/v1`` document: ``files`` (each ``{"path": "definitions/....sqlx",
+    "contents": ...}``) and ``warnings``. Nothing is written to disk.
+    """
+    if (path is None) == (sql is None):
+        raise TypeError("give exactly one of path and sql")
+    if sql is not None and not isinstance(sql, str):
+        raise TypeError("sql must be a string")
+    return _document(_native.to_sqlx(path, sql))
 
 
 def json_schema(command: str) -> dict[str, Any]:

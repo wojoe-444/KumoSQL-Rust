@@ -26,12 +26,15 @@ let reply = server.handle_line(
 | `clean_query` | `{"sql":"SELECT id FROM orders WHERE 1 = 1"}` |
 | `rewrite_query` | `{"sql":"SELECT id FROM orders WHERE 1 = 1","rules":["remove_trivial_predicates"]}` |
 | `format_query` | `{"sql":"select id,x from orders where id>1"}` |
+| `convert_to_sqlx` | `{"sql":"CREATE OR REPLACE TABLE analytics.t AS SELECT 1 AS n"}` |
 
 Checks and comparisons cover the query body only. SQLX blocks, including pre- and post-operations, are excluded. Without a project, literal `ref` and `resolve` calls use the supplied table or dataset and table names. Set `self_table` for `${self()}`. Unknown columns and keys limit the available checks. No JavaScript runs. Supply compiled SQL for dynamic expressions.
 
 For `compare_queries`, `same_tie_breaking` defaults to `false`. Setting it to `true` assumes both queries break ordering ties the same way. The answer lists this under `assumptions`. It does not establish a unique ordering.
 
 Cleanup and rewriting offer changes only after verification. Omit `rules` to use the cleanup defaults. Formatting checks the layout on SQL with literal references masked, then restores those references. These tools preserve SQLX blocks and never write files. Short results appear in `cleaned_sql`, `rewritten_sql` or `formatted_sql`. Use `offset` to page through a longer diff and `max_bytes` to increase the response limit.
+
+`convert_to_sqlx` converts a workbook, a scheduled job's script or ordered DDL and DML into Dataform SQLX with `kumosql_pipeline::to_sqlx::convert`, the same conversion as `kumosql to-sqlx`. It runs locally, executes no SQL and writes no files. Each proposed file appears in `files` with its project-relative `path`, its size in `bytes` and its `contents`, and `warnings` lists what the conversion could not carry over exactly. Review the warnings before writing the files yourself. A file is never shortened: use `offset` or `max_bytes` to get files left off a page. A file too large for any answer comes with its size and no `contents`. When the conversion fails, the answer has `verdict: "cannot_convert"`, the reason under `unknown`, and no files.
 
 ## Add a project
 
