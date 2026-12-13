@@ -1,0 +1,1102 @@
+{
+  "provenance": {
+    "revision": "1b2ac906328935425eecda78de1d4f31ff2c1203",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T01:46:02.532Z"
+  },
+  "target": "host only (cargo tree default)",
+  "configs": [
+    {
+      "id": "consumer-default",
+      "what": "kumosql with default features (what `cargo add kumosql` builds)",
+      "command": "cargo tree --locked --offline -e normal,build -p kumosql",
+      "first_party": [
+        "kumosql",
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 129,
+      "third_party_direct": 30,
+      "proc_macros": 8,
+      "duplicate_names": 2,
+      "duplicate_extra_versions": 2,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": []
+    },
+    {
+      "id": "consumer-mcp",
+      "what": "kumosql --features mcp",
+      "command": "cargo tree --locked --offline -e normal,build -p kumosql --features mcp",
+      "first_party": [
+        "kumosql",
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 129,
+      "third_party_direct": 30,
+      "proc_macros": 8,
+      "duplicate_names": 2,
+      "duplicate_extra_versions": 2,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": []
+    },
+    {
+      "id": "consumer-bigquery",
+      "what": "kumosql --features bigquery (HTTPS transport)",
+      "command": "cargo tree --locked --offline -e normal,build -p kumosql --features bigquery",
+      "first_party": [
+        "kumosql",
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 173,
+      "third_party_direct": 31,
+      "proc_macros": 8,
+      "duplicate_names": 3,
+      "duplicate_extra_versions": 3,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        },
+        {
+          "name": "base64",
+          "versions": [
+            "0.22.1",
+            "0.23.1"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "reqwest@0.12.28",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": []
+    },
+    {
+      "id": "consumer-all",
+      "what": "kumosql --all-features",
+      "command": "cargo tree --locked --offline -e normal,build -p kumosql --all-features",
+      "first_party": [
+        "kumosql",
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 173,
+      "third_party_direct": 31,
+      "proc_macros": 8,
+      "duplicate_names": 3,
+      "duplicate_extra_versions": 3,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        },
+        {
+          "name": "base64",
+          "versions": [
+            "0.22.1",
+            "0.23.1"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "reqwest@0.12.28",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": []
+    },
+    {
+      "id": "cli",
+      "what": "kumosql-cli binary (default features)",
+      "command": "cargo tree --locked --offline -e normal,build -p kumosql-cli",
+      "first_party": [
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-cli",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 144,
+      "third_party_direct": 31,
+      "proc_macros": 9,
+      "duplicate_names": 2,
+      "duplicate_extra_versions": 2,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "clap@4.6.10",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": [
+        "clap@4.6.10",
+        "serde@1.0.230",
+        "serde_json@1.0.154"
+      ]
+    },
+    {
+      "id": "workspace-dev",
+      "what": "every workspace member, all features, dev-dependencies included (CI test build)",
+      "command": "cargo tree --locked --offline -e normal,build,dev --workspace --all-features",
+      "first_party": [
+        "kumosql",
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-cli",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-googlesql-fixtures",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 217,
+      "third_party_direct": 33,
+      "proc_macros": 11,
+      "duplicate_names": 4,
+      "duplicate_extra_versions": 4,
+      "duplicates": [
+        {
+          "name": "syn",
+          "versions": [
+            "2.0.119",
+            "3.0.10"
+          ]
+        },
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        },
+        {
+          "name": "base64",
+          "versions": [
+            "0.22.1",
+            "0.23.1"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "clap@4.6.10",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "jsonschema@0.64.1",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "reqwest@0.12.28",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "clap@4.6.10",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "jsonschema@0.64.1",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "reqwest@0.12.28",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ]
+    },
+    {
+      "id": "python-bindings",
+      "what": "bindings/python (own workspace and lock file)",
+      "command": "cargo tree --locked --offline -e normal,build --manifest-path bindings/python/Cargo.toml",
+      "first_party": [
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-cli",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-python",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "third_party_total": 151,
+      "third_party_direct": 32,
+      "proc_macros": 10,
+      "duplicate_names": 2,
+      "duplicate_extra_versions": 2,
+      "duplicates": [
+        {
+          "name": "windows-sys",
+          "versions": [
+            "0.48.0",
+            "0.61.2"
+          ]
+        },
+        {
+          "name": "getrandom",
+          "versions": [
+            "0.2.17",
+            "0.4.3"
+          ]
+        }
+      ],
+      "direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "clap@4.6.10",
+        "crc32fast@1.5.6",
+        "csv@1.4.0",
+        "dirs@5.0.1",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "pyo3@0.30.1",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "roxmltree@0.21.2",
+        "rsa@0.9.10",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3",
+        "walkdir@2.5.1",
+        "zip@2.6.1"
+      ],
+      "root_direct": [
+        "pyo3@0.30.1"
+      ]
+    }
+  ],
+  "per_crate": [
+    {
+      "crate": "kumosql",
+      "first_party_deps": [
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 0,
+      "first_party_closure_third_party_direct": 30,
+      "third_party_total": 129,
+      "third_party_total_with_dev": 129,
+      "own_direct": []
+    },
+    {
+      "crate": "kumosql-analysis",
+      "first_party_deps": [
+        "kumosql-bq",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 12,
+      "first_party_closure_third_party_direct": 27,
+      "third_party_total": 127,
+      "third_party_total_with_dev": 127,
+      "own_direct": [
+        "chrono@0.4.45",
+        "csv@1.4.0",
+        "flate2@1.1.11",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-assets",
+      "first_party_deps": [
+        "kumosql-analysis",
+        "kumosql-bq",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 16,
+      "first_party_closure_third_party_direct": 30,
+      "third_party_total": 129,
+      "third_party_total_with_dev": 129,
+      "own_direct": [
+        "chrono@0.4.45",
+        "crc32fast@1.5.6",
+        "encoding_rs@0.8.44",
+        "flate2@1.1.11",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "roxmltree@0.21.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "thiserror@2.0.21",
+        "zip@2.6.1"
+      ]
+    },
+    {
+      "crate": "kumosql-bq",
+      "first_party_deps": [
+        "kumosql-core"
+      ],
+      "own_third_party_direct": 12,
+      "first_party_closure_third_party_direct": 13,
+      "third_party_total": 147,
+      "third_party_total_with_dev": 149,
+      "own_direct": [
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "reqwest@0.12.28",
+        "rsa@0.9.10",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "uuid@1.29.3"
+      ]
+    },
+    {
+      "crate": "kumosql-checks",
+      "first_party_deps": [
+        "kumosql-facts"
+      ],
+      "own_third_party_direct": 3,
+      "first_party_closure_third_party_direct": 5,
+      "third_party_total": 23,
+      "third_party_total_with_dev": 62,
+      "own_direct": [
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-cli",
+      "first_party_deps": [
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-checks",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-mcp",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 3,
+      "first_party_closure_third_party_direct": 31,
+      "third_party_total": 144,
+      "third_party_total_with_dev": 173,
+      "own_direct": [
+        "clap@4.6.10",
+        "serde@1.0.230",
+        "serde_json@1.0.154"
+      ]
+    },
+    {
+      "crate": "kumosql-contracts",
+      "first_party_deps": [
+        "kumosql-core",
+        "kumosql-facts",
+        "kumosql-prover",
+        "kumosql-sql"
+      ],
+      "own_third_party_direct": 3,
+      "first_party_closure_third_party_direct": 14,
+      "third_party_total": 62,
+      "third_party_total_with_dev": 62,
+      "own_direct": [
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-core",
+      "first_party_deps": [],
+      "own_third_party_direct": 6,
+      "first_party_closure_third_party_direct": 6,
+      "third_party_total": 29,
+      "third_party_total_with_dev": 35,
+      "own_direct": [
+        "dirs@5.0.1",
+        "hex@0.4.3",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-duckdb",
+      "first_party_deps": [
+        "kumosql-core",
+        "kumosql-sql"
+      ],
+      "own_third_party_direct": 2,
+      "first_party_closure_third_party_direct": 12,
+      "third_party_total": 52,
+      "third_party_total_with_dev": 52,
+      "own_direct": [
+        "serde_json@1.0.154",
+        "tempfile@3.27.0"
+      ]
+    },
+    {
+      "crate": "kumosql-eval",
+      "first_party_deps": [
+        "kumosql-core",
+        "kumosql-sql"
+      ],
+      "own_third_party_direct": 14,
+      "first_party_closure_third_party_direct": 18,
+      "third_party_total": 58,
+      "third_party_total_with_dev": 64,
+      "own_direct": [
+        "base64@0.22.1",
+        "chrono-tz@0.10.4",
+        "chrono@0.4.45",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "num-bigint@0.4.8",
+        "num-integer@0.1.47",
+        "num-traits@0.2.19",
+        "regex@1.13.2",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-facts",
+      "first_party_deps": [],
+      "own_third_party_direct": 5,
+      "first_party_closure_third_party_direct": 5,
+      "third_party_total": 23,
+      "third_party_total_with_dev": 23,
+      "own_direct": [
+        "hex@0.4.3",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-googlesql-fixtures",
+      "first_party_deps": [],
+      "own_third_party_direct": 3,
+      "first_party_closure_third_party_direct": 3,
+      "third_party_total": 20,
+      "third_party_total_with_dev": 26,
+      "own_direct": [
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9"
+      ]
+    },
+    {
+      "crate": "kumosql-mcp",
+      "first_party_deps": [
+        "kumosql-analysis",
+        "kumosql-assets",
+        "kumosql-bq",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-refactor",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 8,
+      "first_party_closure_third_party_direct": 31,
+      "third_party_total": 173,
+      "third_party_total_with_dev": 173,
+      "own_direct": [
+        "chrono@0.4.45",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "similar@2.7.0"
+      ]
+    },
+    {
+      "crate": "kumosql-pipeline",
+      "first_party_deps": [
+        "kumosql-bq",
+        "kumosql-core",
+        "kumosql-facts",
+        "kumosql-prover",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 14,
+      "first_party_closure_third_party_direct": 21,
+      "third_party_total": 116,
+      "third_party_total_with_dev": 116,
+      "own_direct": [
+        "chrono@0.4.45",
+        "csv@1.4.0",
+        "glob@0.3.4",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "thiserror@2.0.21",
+        "url@2.5.9",
+        "walkdir@2.5.1"
+      ]
+    },
+    {
+      "crate": "kumosql-prover",
+      "first_party_deps": [
+        "kumosql-core",
+        "kumosql-sql"
+      ],
+      "own_third_party_direct": 10,
+      "first_party_closure_third_party_direct": 14,
+      "third_party_total": 62,
+      "third_party_total_with_dev": 70,
+      "own_direct": [
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "rand@0.8.8",
+        "regex@1.13.2",
+        "rust_decimal@1.43.0",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "tempfile@3.27.0",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-refactor",
+      "first_party_deps": [
+        "kumosql-analysis",
+        "kumosql-bq",
+        "kumosql-contracts",
+        "kumosql-core",
+        "kumosql-duckdb",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-rewrite",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 10,
+      "first_party_closure_third_party_direct": 27,
+      "third_party_total": 127,
+      "third_party_total_with_dev": 127,
+      "own_direct": [
+        "chrono@0.4.45",
+        "csv@1.4.0",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "uuid@1.29.3"
+      ]
+    },
+    {
+      "crate": "kumosql-rewrite",
+      "first_party_deps": [
+        "kumosql-bq",
+        "kumosql-core",
+        "kumosql-eval",
+        "kumosql-facts",
+        "kumosql-pipeline",
+        "kumosql-prover",
+        "kumosql-sql",
+        "kumosql-types"
+      ],
+      "own_third_party_direct": 4,
+      "first_party_closure_third_party_direct": 26,
+      "third_party_total": 122,
+      "third_party_total_with_dev": 122,
+      "own_direct": [
+        "chrono@0.4.45",
+        "indexmap@2.14.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154"
+      ]
+    },
+    {
+      "crate": "kumosql-sql",
+      "first_party_deps": [
+        "kumosql-core"
+      ],
+      "own_third_party_direct": 10,
+      "first_party_closure_third_party_direct": 11,
+      "third_party_total": 46,
+      "third_party_total_with_dev": 46,
+      "own_direct": [
+        "encoding_rs@0.8.44",
+        "hex@0.4.3",
+        "indexmap@2.14.2",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "sha2@0.10.9",
+        "similar@2.7.0",
+        "thiserror@2.0.21"
+      ]
+    },
+    {
+      "crate": "kumosql-types",
+      "first_party_deps": [
+        "kumosql-bq",
+        "kumosql-core",
+        "kumosql-sql"
+      ],
+      "own_third_party_direct": 8,
+      "first_party_closure_third_party_direct": 17,
+      "third_party_total": 105,
+      "third_party_total_with_dev": 110,
+      "own_direct": [
+        "chrono@0.4.45",
+        "csv@1.4.0",
+        "indexmap@2.14.2",
+        "regex@1.13.2",
+        "serde@1.0.230",
+        "serde_json@1.0.154",
+        "serde_yaml@0.9.34+deprecated",
+        "thiserror@2.0.21"
+      ]
+    }
+  ]
+}

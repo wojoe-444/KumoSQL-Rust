@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Result, SqlError};
 use crate::js::{
     lenient_array_ranges, lenient_object_ranges, parse_lenient, parse_literal, skip_js_braces,
-    JsScanner, JsValue,
+    split_arguments as arguments, JsScanner, JsValue,
 };
 use crate::token::{tokenize, Span, TokenKind};
 
@@ -763,32 +763,6 @@ fn whole_call(body: &str) -> Option<(RefFunction, &str)> {
         .trim()
         .is_empty()
         .then_some((kind, &body[scanner.pos..end - 1]))
-}
-
-/// Split at top-level commas, keeping nested calls and template literals intact.
-fn arguments(text: &str) -> Vec<&str> {
-    let mut scanner = JsScanner::new(text, 0);
-    let mut args = Vec::new();
-    let mut start = None;
-    let mut end = 0;
-    let mut depth = 0usize;
-    while let Some(token) = scanner.next() {
-        if token == "," && depth == 0 {
-            args.push(&text[start.take().unwrap_or(end)..end]);
-            continue;
-        }
-        start.get_or_insert(scanner.pos - token.len());
-        end = scanner.pos;
-        match token {
-            "{" | "[" | "(" => depth += 1,
-            "}" | "]" | ")" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    if let Some(start) = start {
-        args.push(&text[start..end]);
-    }
-    args
 }
 
 /// Find calls in executable JS, including the expressions inside template literals.

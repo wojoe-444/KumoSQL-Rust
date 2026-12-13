@@ -250,9 +250,53 @@ impl JsScanner<'_> {
     }
 }
 
-/// The end (exclusive) of the balanced group opening at `start`.
-pub(crate) fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
+/// End byte offset (exclusive) of the balanced group opening at `start`.
+/// Accepts braces, brackets and parentheses. Returns `None` for other
+/// starting bytes, mismatched closers and unterminated groups.
+pub fn skip_js_braces(text: &str, start: usize) -> Option<usize> {
+    if !matches!(text.as_bytes().get(start), Some(b'{' | b'[' | b'(')) {
+        return None;
+    }
     JsScanner::new(text, start).group_end()
+}
+
+/// End byte offset (exclusive) of a quoted JS string or template at `start`.
+pub fn skip_js_string(text: &str, start: usize) -> Option<usize> {
+    if !matches!(text.as_bytes().get(start), Some(b'\'' | b'"' | b'`')) {
+        return None;
+    }
+    JsScanner::new(text, start).string_end(start)
+}
+
+/// Split at top-level commas, keeping nested calls and template literals intact.
+/// Leading and trailing trivia is omitted. This is a lexical split, without
+/// evaluating JavaScript. A lexical error leaves the input unsplit.
+pub fn split_arguments(text: &str) -> Vec<&str> {
+    let mut scanner = JsScanner::new(text, 0);
+    let mut args = Vec::new();
+    let mut start = None;
+    let mut end = 0;
+    let mut depth = 0usize;
+    while let Some(token) = scanner.next() {
+        if token == "," && depth == 0 {
+            args.push(&text[start.take().unwrap_or(end)..end]);
+            continue;
+        }
+        start.get_or_insert(scanner.pos - token.len());
+        end = scanner.pos;
+        match token {
+            "{" | "[" | "(" => depth += 1,
+            "}" | "]" | ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if scanner.pos != text.len() {
+        return vec![text.trim()];
+    }
+    if let Some(start) = start {
+        args.push(&text[start..end]);
+    }
+    args
 }
 
 /// `text` without `//` and `/* */` comments (string contents are left alone).

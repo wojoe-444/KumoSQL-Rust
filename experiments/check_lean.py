@@ -79,6 +79,7 @@ def observations(tmp):
     src.write_text(imports + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean verified {len(examples)} observations from Rust")
+    return files
 
 
 def predicates(tmp):
@@ -133,6 +134,26 @@ def targets(tmp):
     print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
 
 
+def operators(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
+    # Binary powers, each binary pair parsed and built in both associations,
+    # prefix/binary and prefix pairs, predicates, grouping and rejected inputs.
+    expected = 18 + 3 * 18**2 + 2 * 18 * 4 + 4**2 + 2 * 12 + 8 + 10
+    if len(examples) != expected or len(set(examples)) != expected:
+        sys.exit("Incomplete operator replay")
+    for i in range(0, len(examples), 200):
+        src = tmp / f"OperatorReplay{i}.lean"
+        src.write_text("import OperatorTokens\nopen Climb SqlOps\n"
+                       + "\n".join(examples[i:i + 200]) + "\n", encoding="utf-8")
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} operator precedence, parsing and printing examples")
+
+
 def literals(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
@@ -172,6 +193,75 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def scripts(tmp, files):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
+         "scripts::lean::replay_scripts", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cuts = re.findall(r"CUT (example : inspect .+)", result.stdout)
+    # All strings of at most three classified tokens, then four nested cases.
+    if len(cuts) != sum(7**n for n in range(4)) + 4 or len(set(cuts)) != len(cuts):
+        sys.exit("Incomplete script delimiter replay")
+    src = tmp / "CutReplay.lean"
+    src.write_text(
+        "import ScriptCut\nopen ScriptCut\n"
+        "def inspect (xs : List Token) :=\n"
+        "  ((scan .header zero xs, through .header xs),\n"
+        "   (scan .untilEnd zero xs, through .untilEnd xs), simple false xs, simple true xs)\n"
+        + "\n".join(cuts) + "\n", encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    values = re.findall(r"VALUE (example : ScriptString.value .+)", result.stdout)
+    # Four styles, four prefixes, fifteen bodies, with and without a closer.
+    if len(values) != 4 * 4 * 15 * 2 or len(set(values)) != len(values):
+        sys.exit("Incomplete script string replay")
+    src = tmp / "ScriptStringReplay.lean"
+    src.write_text("import ScriptString\n" + "\n".join(values) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    synthetic, tracked, masked = [
+        re.findall(rf"\b{tag} (example : ScriptWalk.split .+)", result.stdout)
+        for tag in ("TREE", "FILETREE", "MASKTREE")
+    ]
+    # Eight node kinds in five contexts, twelve edge cases, the same tracked
+    # files as the fixture replay and every non-block section of valid SQLX.
+    if len(synthetic) != 8 * 5 + 12 or len(tracked) != files:
+        sys.exit("Incomplete script traversal replay")
+    if not masked or re.findall(r"SCRIPT_SECTIONS (\d+)", result.stdout) != [str(len(masked))]:
+        sys.exit("Incomplete masked SQLX script replay")
+    src = tmp / "ScriptReplay.lean"
+    src.write_text("import ScriptWalk\n" + "\n".join(synthetic + tracked + masked) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cuts)} script boundaries, {len(values)} script string values, "
+          f"{len(synthetic)} synthetic scripts, "
+          f"{len(tracked)} files and {len(masked)} masked SQLX sections")
+
+
+def scanner(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
+    scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
+    # Three choices of outer, inner and closing delimiters with four atoms.
+    if len(groups) != 3**3 * 4 or len(set(groups)) != len(groups):
+        sys.exit("Incomplete JavaScript group replay")
+    if len(scans) != 9 * 5 + 6 + 4 + 3 or len(set(scans)) != len(scans):
+        sys.exit("Incomplete SQLX scanner replay")
+    arguments = re.findall(r"ARGUMENT (example : JsArguments.split .+)", result.stdout)
+    if len(arguments) != 18 or len(set(arguments)) != 18:
+        sys.exit("Incomplete JavaScript argument replay")
+    src = tmp / "ScannerReplay.lean"
+    src.write_text("import CommentTemplates\nimport JsArguments\nopen CommentTemplates JsGroup\n"
+                   + "\n".join(groups + scans + arguments) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(groups)} JS groups, {len(arguments)} argument lists and {len(scans)} SQLX scans")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -191,12 +281,15 @@ def check(tmp):
     other.mkdir()
     build(special, other, [other, tmp])
     print(f"Checked {len(sources)} source files and generated Darwin.lean")
-    observations(tmp)
+    files = observations(tmp)
+    scripts(tmp, files)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
+    operators(tmp)
     literals(tmp)
     sentinels(tmp)
+    scanner(tmp)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,230 @@
+{
+  "format": "kumosql-upstream-review-1",
+  "upstream": "sqlglot",
+  "repository": "https://github.com/tobymao/sqlglot",
+  "license": "MIT",
+  "reviewed_on": "2026-12-12",
+  "range": {
+    "from_ref": "v30.35.0",
+    "from_commit": "324cdefc4abf291f997c8b241f40c0f5444896a5",
+    "to_ref": "v30.40.0",
+    "to_commit": "dae69ec17e687d62b2c811152435e2beca01769e",
+    "first_parent": false,
+    "commits": 171
+  },
+  "selection": {
+    "command": "git log --format='%h %s' 324cdefc4abf291f997c8b241f40c0f5444896a5..dae69ec17e687d62b2c811152435e2beca01769e | grep -iE 'fix.*(bigquery|optimizer|lineage|qualif|scope|unnest|alias|annotate|type)'",
+    "screened": 52,
+    "shortlist_rule": "Read every screened subject and the pull request of each plausible one. Keep a BigQuery-dialect fix, or a dialect-neutral optimizer, scope, qualification or lineage fix, whose defect a BigQuery query of the same shape could hit: a wrong result, an unsafe rewrite, a wrong acceptance or refusal, a wrong resolved reference, column dependency or inferred type. Drop fixes to another dialect's parser, generator or type rules (integer literal widths, Doris, ClickHouse, T-SQL, Snowflake, Oracle, Postgres, Trino and DuckDB offsets), transpilation from BigQuery to another dialect unless the defect is grouping that a BigQuery printer could also lose, and SQLGlot API changes."
+  },
+  "candidates": [
+    {
+      "id": "sqlglot-9349",
+      "title": "fix(optimizer): preserve comparison strictness when merging equal bounds",
+      "commit": "729afd969ae43a94fda0e56275cdf3506b7d1fe6",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9349",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9363",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/sqlglot-9349-equal-bound-strictness.json",
+      "reason": "An unsafe simplification of two comparisons on one bound, with a three-row witness. No existing pair merges a strict and an inclusive comparison of the same bound; sqlglot.rs keeps the sound AND and OR forms as proved controls."
+    },
+    {
+      "id": "sqlglot-9403",
+      "title": "fix(optimizer): preserve date and interval arithmetic order",
+      "commit": "85dcfab5b2af3b101d55f09c72bd7ede3f6895b9",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9403",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9421",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/sqlglot-9403-month-interval-order.json",
+      "reason": "Regrouping month additions changes the date at a month end. The existing calendar cases cover boundaries and truncation, not the associativity of MONTH arithmetic. The DATETIME operator form is not a v1 witness type and is kept in sqlglot.rs for printing and evaluation."
+    },
+    {
+      "id": "sqlglot-9542",
+      "title": "fix(optimizer)!: preserve nullability across outer joins",
+      "commit": "dcbcd067c8ff0e67add94e9e594ea2d63a043ba0",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9542",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9545",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/sqlglot-9542-outer-join-not-null-tautology.json",
+      "reason": "A tautology over a NOT NULL column is dropped although the outer join makes the column NULL. The contract makes contracts mode the tempting one. sqlglot.rs keeps the inner-join control and the inferred nullability."
+    },
+    {
+      "id": "sqlglot-9518",
+      "title": "fix(optimizer): preserve window projections referenced by correlated subqueries",
+      "commit": "a6bbacbd54983319953b83e26c0280fda76db8d5",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9518",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9523",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/sqlglot-9518-window-into-correlated-subquery.json",
+      "reason": "Merging a derived table moves its window into a correlated subquery. The window cases in the corpus change frames, filters and ties, not the rows a window sees through a subquery."
+    },
+    {
+      "id": "sqlglot-9314",
+      "title": "fix(optimizer): don't treat window functions as aggregates when unnesting scalar subqueries",
+      "commit": "d1db7a9e8b76b0bf6146087cbea5b460cbcaad83",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9314",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9339",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "In BigQuery the rewritten query is refused before it runs: wrapping the hoisted value in MAX() makes the select aggregated, and the other projections are neither grouped nor aggregated. The upstream one-row result needs a dialect that allows bare columns. kumosql-eval refuses the rewritten side as BigQuery does, and sqlglot.rs checks that and that the fixed rewrite (no MAX) returns the same rows."
+    },
+    {
+      "id": "sqlglot-9355",
+      "title": "fix(optimizer): preserve volatile projection values across rewrites",
+      "commit": "c6b4b85e8c470f071d5bf556511a2fcdafd3b172",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9355",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9364",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "unsupported",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "Copying RAND() into a pushed-down filter makes the filter draw a second value. The difference is a property of random values (every returned r is below 0.5 on the left only), which a v1 witness with fixed bags cannot record; the v1 format scores RAND() pairs as unknown. sqlglot.rs checks that the prover never proves the pair and that kumosql-eval keeps the property on the left."
+    },
+    {
+      "id": "sqlglot-9566",
+      "title": "fix(bigquery, sqlite): push down subquery alias column names",
+      "commit": "91bce77b0412d3d00f92420d291a983c416815dc",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9566",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9569",
+      "classification": "dialect_difference",
+      "decision": "excluded",
+      "exclusion": "no_bigquery_equivalent",
+      "probe": {
+        "left_sql": "SELECT a FROM (SELECT 1 AS x, 2 AS y) AS c(a, b)",
+        "right_sql": "SELECT a FROM (SELECT 1 AS a, 2 AS b) AS c"
+      },
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "BigQuery has no column list on a table alias. The upstream defect was in translating one from another dialect. KumoSQL's GoogleSQL parser refuses the probe, which this test checks; sqlglot.rs checks the pushed-down spelling across the public APIs."
+    },
+    {
+      "id": "sqlglot-9501",
+      "title": "fix(bigquery): give a FROM-less SELECT a single-row source",
+      "commit": "647920df8d0d0529a05e8b0d308c89bca743a9f7",
+      "issue": null,
+      "fix": "https://github.com/tobymao/sqlglot/pull/9501",
+      "classification": "dialect_difference",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "SQLGlot PR #9501 reports that BigQuery refuses a SELECT without FROM that filters, groups, sorts, deduplicates or aggregates; other dialects accept it. The observation is an acceptance, not two valid queries. sqlglot.rs records that KumoSQL accepts all five shapes (a follow-up below), that the prover does not prove one equal to its valid spelling, and that the single-row source form returns no rows."
+    },
+    {
+      "id": "sqlglot-9483",
+      "title": "fix(bigquery): keep DIV operands grouped when transpiling",
+      "commit": "8acc3190d5f1e6c23d36ecb44a88124bdd6320cf",
+      "issue": null,
+      "fix": "https://github.com/tobymao/sqlglot/pull/9483",
+      "classification": "dialect_difference",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "The lost grouping was in other dialects' integer-division operators; SQLGlot's BigQuery printer was already right. sqlglot.rs checks that KumoSQL's printer and formatter keep DIV(7 - 1, 2) and 12 * DIV(5, 2), that the text reparses, and that kumosql-eval returns 3 and 24."
+    },
+    {
+      "id": "sqlglot-9502",
+      "title": "fix(lineage): resolve columns inside parenthesized queries",
+      "commit": "c8f86a3919fd5edbb6e5fc4879e63633c5cfa232",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9502",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9504",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "A lineage defect: the column of a parenthesized query was traced to a scalar subquery in its ORDER BY. sqlglot.rs traces the four upstream shapes with KumoSQL's public tracer and pipeline, and keeps the ORDER BY subquery as a table read and a condition, never a value source."
+    },
+    {
+      "id": "sqlglot-9450",
+      "title": "fix(optimizer): scope subqueries in UNNEST expressions",
+      "commit": "b08c2e47d7684f320d3eaa3c154e9e1c49d88ae2",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9450",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9462",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "A scope defect: the subquery in x IN UNNEST((SELECT ...)) was not visited, so its columns stayed unresolved. sqlglot.rs checks parsing, printing, types and lineage of the BigQuery shape and a correlated variant. Unlike #342 (an array path in FROM), the array here is a subquery in an expression."
+    },
+    {
+      "id": "sqlglot-9426",
+      "title": "fix(optimizer): keep columns with same name as merge columns",
+      "commit": "3cec252a93b74af7e962fd8799a452973c6b50af",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9426",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9435",
+      "classification": "kumosql_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "A star-expansion defect: after a USING join, * dropped a later table's column named like the merged key. KumoSQL has the same defect in lineage: type inference lists all eight columns, but the lineage tracer drops the later table's order_id while it keeps its repeated amount. sqlglot.rs records both (a follow-up below)."
+    },
+    {
+      "id": "sqlglot-9348",
+      "title": "fix(bigquery): preserve JSON types through field and subscript access",
+      "commit": "c7a2910ad2ea508455c249da88f4c6037299f0e3",
+      "issue": null,
+      "fix": "https://github.com/tobymao/sqlglot/pull/9348",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "An inferred-type defect: field and subscript access on JSON was untyped. sqlglot.rs checks that KumoSQL types both as JSON and that a field of a STRUCT that lacks it is a finding."
+    },
+    {
+      "id": "sqlglot-9423",
+      "title": "fix(bigquery): infer decimal division types for fractional literals",
+      "commit": "505f20561d4894648f0105eef1e9d4a850c75bb4",
+      "issue": null,
+      "fix": "https://github.com/tobymao/sqlglot/pull/9423",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "An inferred-type defect: NUMERIC divided by a fractional literal was typed FLOAT64. GoogleSQL coerces a floating-point literal to NUMERIC, and the upstream author reports NUMERIC from BigQuery. KumoSQL leaves the type unknown, which is incomplete but not wrong; sqlglot.rs records that and checks it never answers FLOAT64 (a follow-up below)."
+    },
+    {
+      "id": "sqlglot-9480",
+      "title": "fix(optimizer): preserve time when folding date intervals",
+      "commit": "71afc41366bbd5796b0bc0efe32f8bbfaf73604f",
+      "issue": "https://github.com/tobymao/sqlglot/issues/9480",
+      "fix": "https://github.com/tobymao/sqlglot/pull/9485",
+      "classification": "dialect_difference",
+      "decision": "excluded",
+      "exclusion": "not_a_pair",
+      "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
+      "reason": "The fold kept the DATE type of DATE + INTERVAL 12 HOUR in DuckDB; SQLGlot's BigQuery output already cast to DATETIME. In BigQuery the sum is a DATETIME at noon. sqlglot.rs checks the inferred type and the evaluated value."
+    }
+  ],
+  "follow_ups": [
+    {
+      "candidate": "sqlglot-9501",
+      "proposal": "Verify the BigQuery restrictions reported by SQLGlot PR #9501 on SELECT without FROM. KumoSQL accepts all five probes. Diagnose confirmed invalid forms before evaluation or automatic admission.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/359"
+    },
+    {
+      "candidate": "sqlglot-9314",
+      "proposal": "kumosql-eval refuses a projection that is neither grouped nor aggregated next to an aggregate (here MAX() beside a window function), as BigQuery does, but type inference and the static checks report nothing. Report it there too.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/358"
+    },
+    {
+      "candidate": "sqlglot-9426",
+      "proposal": "Expanding SELECT * after a USING join, the lineage tracer drops a later table's column named like the merged key (the upstream defect), while it keeps other repeated names. Keep one output record per position, or report the repeated name, so the dropped column is not silently missing.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/357"
+    },
+    {
+      "candidate": "sqlglot-9423",
+      "proposal": "Type NUMERIC (and BIGNUMERIC) arithmetic with a floating-point literal by literal coercion, as GoogleSQL documents, instead of leaving it unknown. Confirm against the pinned GoogleSQL analyzer before changing the answer.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/353"
+    },
+    {
+      "candidate": "sqlglot-9403",
+      "proposal": "The prover answers unknown for the MONTH pair and also for the DAY control, which is equivalent. Refute month-end regroupings with a counterexample date and prove day-only regroupings.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/360"
+    }
+  ],
+  "summary": {"shortlisted": 15, "accepted": 4, "excluded": 11}
+}

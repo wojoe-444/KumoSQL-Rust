@@ -1,0 +1,431 @@
+{
+  "provenance": {
+    "revision": "1b2ac906328935425eecda78de1d4f31ff2c1203",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T01:47:14.213Z"
+  },
+  "settings": {
+    "jobs": 2,
+    "reps": 3,
+    "clean_reps": 1,
+    "reserve_gib": 8,
+    "env": {
+      "CARGO_TARGET_DIR": "<target-dir>",
+      "CARGO_BUILD_JOBS": "2",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "CARGO_TERM_COLOR": "never",
+      "CARGO_TERM_PROGRESS_WHEN": "never"
+    },
+    "profile": "dev/test, debuginfo 0, incremental on (cargo default)"
+  },
+  "free_gib_at_start": 20.73,
+  "steps": {
+    "clean-default": {
+      "runs": [
+        {
+          "label": "clean-default-1",
+          "command": "cargo build --locked --offline -p kumosql --timings",
+          "seconds": 303.39,
+          "exit": 0,
+          "min_free_gib": 13.98,
+          "log": "<log-dir>\\01-clean-default-1.log",
+          "timings": {
+            "units": 189,
+            "sum_unit_seconds": 599,
+            "per_crate": {
+              "(third-party)": {
+                "units": 173,
+                "unit_seconds": 279.7,
+                "slowest": [
+                  [
+                    "(third-party)",
+                    32.7
+                  ],
+                  [
+                    "(third-party)",
+                    25.7
+                  ],
+                  [
+                    "(third-party)",
+                    12.1
+                  ]
+                ]
+              },
+              "kumosql-analysis": {
+                "units": 1,
+                "unit_seconds": 64.3,
+                "slowest": [
+                  [
+                    "kumosql-analysis",
+                    64.3
+                  ]
+                ]
+              },
+              "kumosql-refactor": {
+                "units": 1,
+                "unit_seconds": 61.2,
+                "slowest": [
+                  [
+                    "kumosql-refactor",
+                    61.2
+                  ]
+                ]
+              },
+              "kumosql-pipeline": {
+                "units": 1,
+                "unit_seconds": 34.7,
+                "slowest": [
+                  [
+                    "kumosql-pipeline",
+                    34.7
+                  ]
+                ]
+              },
+              "kumosql-prover": {
+                "units": 1,
+                "unit_seconds": 25,
+                "slowest": [
+                  [
+                    "kumosql-prover",
+                    25
+                  ]
+                ]
+              },
+              "kumosql-assets": {
+                "units": 1,
+                "unit_seconds": 22.4,
+                "slowest": [
+                  [
+                    "kumosql-assets",
+                    22.4
+                  ]
+                ]
+              },
+              "kumosql-contracts": {
+                "units": 1,
+                "unit_seconds": 19.5,
+                "slowest": [
+                  [
+                    "kumosql-contracts",
+                    19.5
+                  ]
+                ]
+              },
+              "kumosql-sql": {
+                "units": 1,
+                "unit_seconds": 17.2,
+                "slowest": [
+                  [
+                    "kumosql-sql",
+                    17.2
+                  ]
+                ]
+              },
+              "kumosql-bq": {
+                "units": 1,
+                "unit_seconds": 17,
+                "slowest": [
+                  [
+                    "kumosql-bq",
+                    17
+                  ]
+                ]
+              },
+              "kumosql-facts": {
+                "units": 1,
+                "unit_seconds": 15.7,
+                "slowest": [
+                  [
+                    "kumosql-facts",
+                    15.7
+                  ]
+                ]
+              },
+              "kumosql-eval": {
+                "units": 1,
+                "unit_seconds": 13.9,
+                "slowest": [
+                  [
+                    "kumosql-eval",
+                    13.9
+                  ]
+                ]
+              },
+              "kumosql-rewrite": {
+                "units": 1,
+                "unit_seconds": 11,
+                "slowest": [
+                  [
+                    "kumosql-rewrite",
+                    11
+                  ]
+                ]
+              },
+              "kumosql-types": {
+                "units": 1,
+                "unit_seconds": 10.5,
+                "slowest": [
+                  [
+                    "kumosql-types",
+                    10.5
+                  ]
+                ]
+              },
+              "kumosql-duckdb": {
+                "units": 1,
+                "unit_seconds": 2.8,
+                "slowest": [
+                  [
+                    "kumosql-duckdb",
+                    2.8
+                  ]
+                ]
+              },
+              "kumosql-checks": {
+                "units": 1,
+                "unit_seconds": 2.7,
+                "slowest": [
+                  [
+                    "kumosql-checks",
+                    2.7
+                  ]
+                ]
+              },
+              "kumosql-core": {
+                "units": 1,
+                "unit_seconds": 1.3,
+                "slowest": [
+                  [
+                    "kumosql-core",
+                    1.3
+                  ]
+                ]
+              },
+              "kumosql": {
+                "units": 1,
+                "unit_seconds": 0.5,
+                "slowest": [
+                  [
+                    "kumosql",
+                    0.5
+                  ]
+                ]
+              }
+            }
+          },
+          "target_gib": 1.56
+        }
+      ],
+      "seconds": {
+        "n": 1,
+        "min": 303.39,
+        "median": 303.39,
+        "max": 303.39,
+        "mean": 303.39,
+        "sd": 0,
+        "cv": 0
+      }
+    },
+    "feature-mcp": {
+      "runs": [
+        {
+          "label": "feature-mcp",
+          "command": "cargo build --locked --offline -p kumosql --features mcp --timings",
+          "seconds": 19.58,
+          "exit": 0,
+          "min_free_gib": 13.48,
+          "log": "<log-dir>\\02-feature-mcp.log",
+          "timings": {
+            "units": 2,
+            "sum_unit_seconds": 10,
+            "per_crate": {
+              "kumosql-mcp": {
+                "units": 1,
+                "unit_seconds": 10,
+                "slowest": [
+                  [
+                    "kumosql-mcp",
+                    10
+                  ]
+                ]
+              },
+              "kumosql": {
+                "units": 1,
+                "unit_seconds": 0.2,
+                "slowest": [
+                  [
+                    "kumosql",
+                    0.2
+                  ]
+                ]
+              }
+            }
+          },
+          "target_gib": 1.64
+        }
+      ],
+      "note": "after the default build, without cleaning"
+    },
+    "feature-bigquery": {
+      "runs": [
+        {
+          "label": "feature-bigquery",
+          "command": "cargo build --locked --offline -p kumosql --features bigquery --timings",
+          "seconds": 599.1,
+          "exit": 0,
+          "min_free_gib": 13.41,
+          "log": "<log-dir>\\03-feature-bigquery.log",
+          "timings": {
+            "units": 76,
+            "sum_unit_seconds": 1151,
+            "per_crate": {
+              "kumosql-prover": {
+                "units": 1,
+                "unit_seconds": 224.7,
+                "slowest": [
+                  [
+                    "kumosql-prover",
+                    224.7
+                  ]
+                ]
+              },
+              "kumosql-types": {
+                "units": 1,
+                "unit_seconds": 185,
+                "slowest": [
+                  [
+                    "kumosql-types",
+                    185
+                  ]
+                ]
+              },
+              "kumosql-pipeline": {
+                "units": 1,
+                "unit_seconds": 173.7,
+                "slowest": [
+                  [
+                    "kumosql-pipeline",
+                    173.7
+                  ]
+                ]
+              },
+              "(third-party)": {
+                "units": 65,
+                "unit_seconds": 144.2,
+                "slowest": [
+                  [
+                    "(third-party)",
+                    17
+                  ],
+                  [
+                    "(third-party)",
+                    16.1
+                  ],
+                  [
+                    "(third-party)",
+                    12.3
+                  ]
+                ]
+              },
+              "kumosql-analysis": {
+                "units": 1,
+                "unit_seconds": 96.1,
+                "slowest": [
+                  [
+                    "kumosql-analysis",
+                    96.1
+                  ]
+                ]
+              },
+              "kumosql-rewrite": {
+                "units": 1,
+                "unit_seconds": 82.2,
+                "slowest": [
+                  [
+                    "kumosql-rewrite",
+                    82.2
+                  ]
+                ]
+              },
+              "kumosql-refactor": {
+                "units": 1,
+                "unit_seconds": 68.3,
+                "slowest": [
+                  [
+                    "kumosql-refactor",
+                    68.3
+                  ]
+                ]
+              },
+              "kumosql-assets": {
+                "units": 1,
+                "unit_seconds": 67.1,
+                "slowest": [
+                  [
+                    "kumosql-assets",
+                    67.1
+                  ]
+                ]
+              },
+              "kumosql-bq": {
+                "units": 1,
+                "unit_seconds": 40.7,
+                "slowest": [
+                  [
+                    "kumosql-bq",
+                    40.7
+                  ]
+                ]
+              },
+              "kumosql-duckdb": {
+                "units": 1,
+                "unit_seconds": 39.6,
+                "slowest": [
+                  [
+                    "kumosql-duckdb",
+                    39.6
+                  ]
+                ]
+              },
+              "kumosql": {
+                "units": 1,
+                "unit_seconds": 19.7,
+                "slowest": [
+                  [
+                    "kumosql",
+                    19.7
+                  ]
+                ]
+              },
+              "kumosql-contracts": {
+                "units": 1,
+                "unit_seconds": 9.4,
+                "slowest": [
+                  [
+                    "kumosql-contracts",
+                    9.4
+                  ]
+                ]
+              }
+            }
+          },
+          "target_gib": 2.72
+        }
+      ],
+      "note": "after the default build, without cleaning"
+    }
+  },
+  "free_gib_at_end": 19.09,
+  "target_gib_at_end": 2.72
+}

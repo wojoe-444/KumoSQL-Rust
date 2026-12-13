@@ -27,6 +27,10 @@ use crate::ast::*;
 use crate::parser::parse_statements;
 use crate::printer::to_sql_compact;
 
+#[cfg(test)]
+#[path = "scripts/lean.rs"]
+mod lean;
+
 /// Deepest chain of `CALL`s followed.
 pub const MAX_PROCEDURE_DEPTH: usize = 8;
 /// Deepest nesting of `EXECUTE IMMEDIATE` followed.
@@ -71,7 +75,8 @@ impl Tok {
     }
 }
 
-fn string_end(text: &str, start: usize) -> usize {
+/// Exclusive token end and the delimiter width only if the literal closed.
+fn scan_string(text: &str, start: usize) -> (usize, Option<usize>) {
     let bytes = text.as_bytes();
     let quote = bytes[start];
     let triple = bytes.get(start + 1) == Some(&quote) && bytes.get(start + 2) == Some(&quote);
@@ -83,14 +88,14 @@ fn string_end(text: &str, start: usize) -> usize {
         } else if bytes[i] == quote
             && (!triple || (bytes.get(i + 1) == Some(&quote) && bytes.get(i + 2) == Some(&quote)))
         {
-            return i + closer_len;
+            return (i + closer_len, Some(closer_len));
         } else if !triple && bytes[i] == b'\n' {
-            return i; // an unterminated one-line string stops at the line end
+            return (i, None); // an unterminated one-line string stops at the line end
         } else {
             i += 1;
         }
     }
-    bytes.len()
+    (bytes.len(), None)
 }
 
 fn char_boundary(text: &str, mut index: usize) -> usize {
@@ -124,7 +129,7 @@ pub fn lex(text: &str) -> Vec<Tok> {
         } else if text[i..].starts_with("/*") {
             i = text[i + 2..].find("*/").map_or(n, |j| i + 2 + j + 2);
         } else if c == b'\'' || c == b'"' {
-            let end = string_end(text, i);
+            let (end, _) = scan_string(text, i);
             push(&mut tokens, TokKind::String, i, end);
             i = end;
         } else if c == b'`' {
@@ -150,7 +155,7 @@ pub fn lex(text: &str) -> Vec<Tok> {
                 && j < n
                 && (bytes[j] == b'\'' || bytes[j] == b'"')
             {
-                let end = string_end(text, j);
+                let (end, _) = scan_string(text, j);
                 push(&mut tokens, TokKind::String, i, end);
                 i = end;
             } else {
@@ -175,20 +180,20 @@ pub fn lex(text: &str) -> Vec<Tok> {
     tokens
 }
 
-/// The value of a string literal token, or `None` for bytes or an escape it does not decode.
+/// The value of one complete string token. Returns `None` for bytes, missing
+/// delimiters, trailing text or an escape it does not decode.
 pub fn string_value(token: &str) -> Option<String> {
     let prefix_len = token.find(['\'', '"'])?;
     let prefix = token[..prefix_len].to_ascii_lowercase();
     if prefix.contains('b') {
         return None;
     }
-    let body = &token[prefix_len..];
-    let triple = body.starts_with("'''") || body.starts_with("\"\"\"");
-    let q = if triple { 3 } else { 1 };
-    if body.len() < 2 * q {
+    let (end, width) = scan_string(token, prefix_len);
+    let q = width?;
+    if end != token.len() {
         return None;
     }
-    let inner = &body[q..body.len() - q];
+    let inner = token.get(prefix_len + q..end - q)?;
     if prefix.contains('r') || !inner.contains('\\') {
         return Some(inner.to_string());
     }
@@ -322,6 +327,16 @@ impl<'a> Splitter<'a> {
         (start, self.i)
     }
 
+    /// Consume a header separator if present. For an unfinished header,
+    /// leave the cursor at EOF so last_end can still read the last token.
+    fn scan_through(&mut self, stop: &[&str]) -> (usize, usize) {
+        let header = self.scan_until(stop);
+        if self.i < self.n() {
+            self.i += 1;
+        }
+        header
+    }
+
     fn text_of(&self, a: usize, b: usize) -> String {
         if a >= b || a >= self.n() {
             return String::new();
@@ -418,8 +433,7 @@ impl<'a> Splitter<'a> {
         if self.word(0) == "EXCEPTION" {
             self.i += 1;
             if self.word(0) == "WHEN" {
-                self.scan_until(&["THEN"]);
-                self.i += 1;
+                self.scan_through(&["THEN"]);
             }
             node.branches.push(self.block(&["END"]));
         }
@@ -437,19 +451,19 @@ impl<'a> Splitter<'a> {
 
     fn if_block(&mut self, begin: usize) -> ScriptNode {
         self.i += 1;
-        let (a, b) = self.scan_until(&["THEN"]);
+        let (a, b) = self.scan_through(&["THEN"]);
         let mut node = ScriptNode::new(NodeKind::If, begin);
         node.header = self.text_of(a, b);
         node.conditions.push(node.header.clone());
-        self.i += 1; // THEN
         node.branches.push(self.block(&["ELSEIF", "ELSE", "END"]));
         while ["ELSEIF", "ELSE"].contains(&self.word(0).as_str()) {
             if self.word(0) == "ELSEIF" {
                 self.i += 1;
-                let (a, b) = self.scan_until(&["THEN"]);
+                let (a, b) = self.scan_through(&["THEN"]);
                 node.conditions.push(self.text_of(a, b));
+            } else {
+                self.i += 1; // ELSE
             }
-            self.i += 1;
             node.branches.push(self.block(&["ELSEIF", "ELSE", "END"]));
         }
         self.end_statement();
@@ -461,10 +475,9 @@ impl<'a> Splitter<'a> {
         self.i += 1;
         let mut node = ScriptNode::new(kind, begin);
         if !header_stop.is_empty() {
-            let (a, b) = self.scan_until(header_stop);
+            let (a, b) = self.scan_through(header_stop);
             node.header = self.text_of(a, b);
             node.conditions.push(node.header.clone());
-            self.i += 1;
         }
         node.branches.push(self.block(&["END"]));
         self.end_statement();
@@ -490,7 +503,7 @@ impl<'a> Splitter<'a> {
     fn for_block(&mut self, begin: usize) -> ScriptNode {
         let variable = self.toks[self.i + 1].text.clone();
         self.i += 3; // FOR var IN
-        let (a, b) = self.scan_until(&["DO"]);
+        let (a, b) = self.scan_through(&["DO"]);
         let mut query = self.text_of(a, b).trim().to_string();
         if query.starts_with('(') && query.ends_with(')') {
             query = query[1..query.len() - 1].to_string();
@@ -498,7 +511,6 @@ impl<'a> Splitter<'a> {
         let mut node = ScriptNode::new(NodeKind::For, begin);
         node.name = variable;
         node.query = query;
-        self.i += 1;
         node.branches.push(self.block(&["END"]));
         self.end_statement();
         node.end = self.last_end(begin);
@@ -516,10 +528,11 @@ impl<'a> Splitter<'a> {
         while ["WHEN", "ELSE"].contains(&self.word(0).as_str()) {
             if self.word(0) == "WHEN" {
                 self.i += 1;
-                let (a, b) = self.scan_until(&["THEN"]);
+                let (a, b) = self.scan_through(&["THEN"]);
                 node.conditions.push(self.text_of(a, b));
+            } else {
+                self.i += 1; // ELSE
             }
-            self.i += 1;
             node.branches.push(self.block(&["WHEN", "ELSE", "END"]));
         }
         self.end_statement();
@@ -614,7 +627,7 @@ impl<'a> Splitter<'a> {
             self.i += 1;
         }
         if stop == start {
-            if self.i == start {
+            if self.i == start && self.i < self.n() {
                 self.i += 1; // a stray END or keyword at the top level: step over it
             }
             return None;
