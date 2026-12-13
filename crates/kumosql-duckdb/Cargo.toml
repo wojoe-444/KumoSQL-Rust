@@ -11,3 +11,8 @@ description = "One contained, read-only DuckDB backend for KumoSQL-Rust: GoogleS
 kumosql-sql.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+# Development-only GoogleSQL compliance fixtures (publish = false) for the translation check in
+# tests/googlesql_expected_results. Never a normal dependency.
+kumosql-googlesql-fixtures = { path = "../kumosql-googlesql-fixtures" }

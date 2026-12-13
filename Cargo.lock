@@ -1191,6 +1191,7 @@ dependencies = [
 name = "kumosql-duckdb"
 version = "0.3.0"
 dependencies = [
+ "kumosql-googlesql-fixtures",
  "kumosql-sql",
  "serde_json",
  "tempfile",
