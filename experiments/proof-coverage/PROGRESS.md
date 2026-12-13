@@ -9,14 +9,14 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 188 Lean source files, 116 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,622 functions, 364 have individual links and 9,258 have only a family obligation. Of 17,552 dispatch labels, 312 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 191 Lean source files, 118 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,622 functions, 366 have individual links and 9,256 have only a family obligation. Of 17,552 dispatch labels, 314 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Verify premise completeness and structural discharges from successful proof producers. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
 2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. Verify mask construction, scope traversal, map iteration, computed targets and restoration beyond the static assessment path.
-3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 byte scanning, URL and JSON correspondence and the [bounded query](TRANSLATION.md#bounded-query-posts) continuation through polling, paging and row limits.
+3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 byte scanning, URL and JSON correspondence, cell rendering and the termination assumptions for [query results](TRANSLATION.md#bounded-query-results).
 4. Expand evaluator and parser review by operation, including failure behavior.
 
 ## Remaining work by family
@@ -29,7 +29,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | api | 8 | 115 | 50 | 151 | 0 | 1 | 114 |
 | arrow | 1 | 9 | 4 | 17 | 0 | 0 | 9 |
 | assets | 20 | 551 | 229 | 436 | 0 | 0 | 551 |
-| bq | 13 | 323 | 192 | 259 | 23 | 16 | 307 |
+| bq | 13 | 323 | 192 | 259 | 25 | 18 | 305 |
 | c | 1 | 6 | 6 | 0 | 0 | 0 | 6 |
 | checks | 10 | 144 | 70 | 103 | 0 | 32 | 112 |
 | cli | 5 | 24 | 3 | 81 | 0 | 0 | 24 |
@@ -402,13 +402,25 @@ Lean derives a unique full-text partition including comments and escaped delimit
 
 Only post a bounded query after the local gate and an acceptable dry run of that SQL. Preserve project, region, GoogleSQL mode, cache, label, page size and billed cap.
 
-The model reaches the first execution POST. Missing type and estimate are allowed. Trust the translator, lexer assumptions, decoded JSON fields and u64 conversion, strings, URL and JSON encoding, token and transport effects and normal completion of omitted computations. The 42 mocked traces are finite replay. Actual server classification, enforcement, errors, paging, timeouts, row limits and returned data remain open.
+The model reaches the first execution POST. Missing type and estimate are allowed. Trust the translator, lexer assumptions, decoded JSON fields and u64 conversion, strings, URL and JSON encoding, token and transport effects and normal completion of omitted computations. The 42 mocked traces are finite replay. See readonly.pages for result handling. Actual server classification and enforcement remain open.
 
 - **Open operation rules** `bq/dryrun:run_bounded_query`, `bq/dryrun:parse_count`
 - **Source projection** `bq/dryrun:run_bounded_query`, `bq/dryrun:valid_label`, `bq/dryrun:project_base`, `bq/dryrun:bearer`, `bq/dryrun:dry_run`, `bq/dryrun:DryRunResult::from_response`, `bq/dryrun:parse_count`, `bq/transport:HttpResponse::is_error`
 - **Model theorems** `BoundedProof.count_eq`, `BoundedProof.success_iff`, `BoundedProof.nested_field`, `BoundedProof.estimate_iff`, `BoundedProof.kind_iff`, `BoundedProof.permit_iff`, `BoundedProof.local_iff`, `BoundedProof.plan_eq`, `BoundedProof.execute_eq`, `BoundedProof.starts_iff`, `BoundedProof.trace_shape`, `BoundedProof.posts_iff`, `BoundedProof.execution_iff`, `BoundedProof.over_cap_refused`, `BoundedProof.missing_fields`, `BoundedProof.page_saturation`, `BoundedProof.wrong_type_refused`, `BoundedProof.execution_suffix`
 - **Finite replay** `bounded_posts`
 - **Open prerequisites** `readonly.lex`
+
+### readonly.pages
+
+A successful bounded result follows authorized POSTs and ordered GETs, includes every returned row through the terminal page, respects the row bound and records the first available billed count.
+
+Finite response sequences only. A missing or non-Boolean completion flag ends polling. Timeout checks apply only while polling, and later pages follow nonempty tokens without cycle detection. Trust the translator, decoded JSON, renderer for non-string cells, timing observations, transport, URL escaping and the authorization assumptions. The 24 mock scripts are finite replay. Termination, server completeness, diagnostic payloads and Rust correspondence remain open.
+
+- **Open operation rules** `bq/dryrun:cell_text`
+- **Source projection** `bq/dryrun:run_bounded_query`, `bq/dryrun:Field::from_api`, `bq/dryrun:cell_text`
+- **Model theorems** `PageProof.cell_null`, `PageProof.row_width`, `PageProof.row_index`, `PageProof.schema_choice`, `PageProof.token_iff`, `PageProof.complete_iff`, `PageProof.push_eq`, `PageProof.overflow_stops`, `PageProof.fetch_ok`, `PageProof.map_ok`, `PageProof.bind_ok`, `PageProof.poll_iff`, `PageProof.collect_cons`, `PageProof.collect_one`, `PageProof.pages_step`, `PageProof.pages_iff`, `PageProof.finish_iff`, `PageProof.run_iff`, `PageProof.returned_rows`, `PageProof.chain_prefix`, `PageProof.settled_suffix`, `PageProof.batch_concat`, `PageProof.raw_correspondence`
+- **Finite replay** `query_pages`
+- **Open prerequisites** `readonly.bounded`
 
 ### parser.operator
 

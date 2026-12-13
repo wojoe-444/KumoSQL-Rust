@@ -12,6 +12,7 @@ BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
+PAGES = BEHAVIOR / "RustPages.lean"
 BOUNDED = BEHAVIOR / "RustBounded.lean"
 WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
@@ -35,7 +36,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
-            WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded"}
+            WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -134,6 +135,7 @@ def challenge(lean, compiled):
     challenge_readonly(lean, compiled)
     challenge_warehouse(lean, compiled)
     challenge_bounded(lean, compiled)
+    challenge_pages(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -394,6 +396,31 @@ def challenge_bounded(lean, compiled):
     verify_mutations(lean, compiled, sources, bypass, BEHAVIOR / "BoundedProof.lean", BOUNDED,
                      "unsupported Rust in bounded run_bounded_query")
     print(f"Bounded query controls rejected {len(mutations)} translated mutations and a bypass")
+
+
+def challenge_pages(lean, compiled):
+    dry = "crates/kumosql-bq/src/dryrun.rs"
+    transport = "crates/kumosql-bq/src/transport.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (dry, transport)}
+    mutations = [
+        (dry, "Value::Null => None,", "Value::Null => Some(String::new()),", "cell_null"),
+        (dry, "(0..columns.len())", "(0..columns.len() + 1)", "row_width"),
+        (dry, "plan.schema.iter().map(|field| field.name.clone()).collect()",
+         "plan.schema.iter().skip(1).map(|field| field.name.clone()).collect()", "schema_choice"),
+        (dry, "|token| !token.is_empty()", "|token| token.is_empty()", "token_iff"),
+        (dry, ".unwrap_or(true)", ".unwrap_or(false)", "complete_iff"),
+        (dry, "rows.push(values);", "rows.insert(0, values);", "push_eq"),
+        (dry, "rows.len() > options.max_rows", "rows.len() >= options.max_rows", "push_eq"),
+        (dry, "started.elapsed() >= options.timeout", "started.elapsed() > options.timeout",
+         "poll_iff"),
+        (dry, 'POLL_TIMEOUT_MS: &str = "30000"', 'POLL_TIMEOUT_MS: &str = "1"', "poll_iff"),
+        (dry, 'bytes_billed.or_else(|| parse_count(payload.get("totalBytesBilled")))',
+         'parse_count(payload.get("totalBytesBilled")).or(bytes_billed)', "pages_step"),
+        (dry, '.get("cacheHit")\n        .and_then(Value::as_bool)\n        .unwrap_or(false)',
+         '.get("cacheHit").and_then(Value::as_bool).unwrap_or(true)', "finish_iff"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "PageProof.lean", PAGES)
+    print(f"Result loop controls rejected {len(mutations)} translated mutations")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,

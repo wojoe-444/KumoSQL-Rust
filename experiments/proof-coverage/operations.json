@@ -426,5 +426,9 @@
   "bq/dryrun:parse_count": {
     "Value::Number": "Use only a JSON number representable as an unsigned 64-bit integer. A rejected top-level count permits query-level fallback.",
     "Value::String": "Trim and parse an unsigned decimal count. Zero is a valid estimate and suppresses fallback."
+  },
+  "bq/dryrun:cell_text": {
+    "Value::Null": "A missing cell or explicit JSON null produces no text. Preserve the row and its column position.",
+    "Value::String": "Preserve the decoded string verbatim, including empty strings and JSON-looking text."
   }
 }

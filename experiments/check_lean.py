@@ -110,15 +110,8 @@ def warehouse_string(points):
         sys.exit("Invalid warehouse scalar")
     return "String.mk [" + ",".join(f"Char.ofNat {n}" for n in points) + "]"
 
-def bounded_posts(tmp):
-    """Check production POST order and bodies with synthetic transport replies."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
-         "dryrun::tests::bounded_post_replay", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
 
+def warehouse_terms():
     def string(s):
         if not isinstance(s, str):
             sys.exit("Expected a warehouse string")
@@ -141,11 +134,31 @@ def bounded_posts(tmp):
         if isinstance(v, dict):
             pairs = ",".join(f"({string(k)}, {value(w)})" for k, w in v.items())
             return f".obj [{pairs}]"
+        if v is None:
+            return ".null"
+        if type(v) is bool:
+            return ".bool " + boolean(v)
+        if isinstance(v, list):
+            return ".arr [" + ",".join(map(value, v)) + "]"
         if isinstance(v, str):
             return f".str {string(v)}"
         if type(v) is int and 0 <= v < 2**64:
             return f".uint {v}"
         return ".other"
+
+    return string, option, boolean, number, value
+
+
+def bounded_posts(tmp):
+    """Check production POST order and bodies with synthetic transport replies."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+         "dryrun::tests::bounded_post_replay", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+
+    string, option, boolean, number, value = warehouse_terms()
 
     def post(url, body):
         # Only this fixed synthetic project may have received a request.
@@ -199,6 +212,79 @@ def bounded_posts(tmp):
     compile_module(src, tmp, [tmp])
     print(f"Lean checked bounded requests ({sizes[0]} stopped locally, "
           f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
+
+
+def query_pages(tmp):
+    """Replay QueryRun fields, GET parameters, timeouts and row-limit failures."""
+    from urllib.parse import parse_qsl, unquote
+
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+         "dryrun::tests::page_replay", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, option, boolean, number, value = warehouse_terms()
+
+    def get(url):
+        root = "https://bigquery.googleapis.com/bigquery/v2/projects/bill/queries/"
+        path, _, query = url.partition("?")
+        if not path.startswith(root) or "/" in path[len(root):]:
+            sys.exit("Unexpected query result path")
+        args = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+        params = dict(args)
+        if len(params) != len(args):
+            sys.exit("Duplicate GET parameter")
+        location = option(params.pop("location", None))
+        job = f'⟨"bill", some {string(unquote(path[len(root):]))}, {location}⟩'
+        if set(params) == {"timeoutMs"}:
+            request = f'.poll {string(params["timeoutMs"])}'
+        elif set(params) == {"pageToken", "maxResults"}:
+            request = f'.page {string(params["pageToken"])} {string(params["maxResults"])}'
+        else:
+            sys.exit("Unexpected GET parameters")
+        return f"({job}, {request})"
+
+    def count(n):
+        return "none" if n is None else "some " + number(n)
+
+    def outcome(run):
+        if isinstance(run, str) and run in {"failed", "timeout", "overflow"}:
+            return "." + run
+        job = f'⟨"bill", {option(run["job_id"])}, {option(run["location"])}⟩'
+        cols = ",".join(map(string, run["columns"]))
+        rows = ",".join("[" + ",".join(map(option, row)) + "]" for row in run["rows"])
+        data = f'⟨[{rows}], {count(run["bytes_billed"])}⟩'
+        return (f'.ok ⟨{job}, [{cols}], {data}, {count(run["estimated_bytes"])}, '
+                f'{boolean(run["cache_hit"])}⟩')
+
+    # Only these non-string/non-null cells occur in the fixtures.
+    lines = ["import RustPages", "open Pages Bounded",
+             "def fixtureRender : Render",
+             "  | .uint n => toString n", "  | .bool b => toString b",
+             '  | .arr [.uint 1,.null] => "[1,null]"', '  | _ => "unsupported"']
+    sizes = {"failed": 0, "timeout": 0, "overflow": 0, "ok": 0}
+    for line in result.stdout.splitlines():
+        if "PAGES " not in line:
+            continue
+        i, limit, expired, plan, frames, urls, run = json.loads(line.partition("PAGES ")[2])
+        if type(i) is not int or i != sum(sizes.values()) or type(expired) is not bool:
+            sys.exit("Invalid result trace")
+        sizes[run if isinstance(run, str) else "ok"] += 1
+        lines.append(f'def input{i} : Input := ⟨"SELECT 1", "bill", none, 10, {number(limit)}, '
+                     '"test_run", true⟩')
+        lines.append(f"def env{i} : Env := ⟨true, some ⟨200, {value(plan)}⟩, true⟩")
+        replies = ",".join(f"⟨⟨{number(status)}, {value(body)}⟩, 0⟩" for status, body in frames)
+        requests = ",".join(map(get, urls))
+        lines.append(f"def frames{i} : List Frame := [{replies}]")
+        lines.append(f"#guard Pages.run fixtureRender input{i} env{i} {0 if expired else 1} "
+                     f"frames{i} == ⟨[{requests}], {outcome(run)}⟩")
+    if sizes != {"failed": 9, "timeout": 1, "overflow": 4, "ok": 10}:
+        sys.exit("Incomplete result replay")
+    src = tmp / "PageReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked query results and GET traces {sizes}")
 
 
 def warehouse_text(tmp):
@@ -963,6 +1049,7 @@ def check(tmp):
     physical_reads(tmp)
     warehouse_text(tmp)
     bounded_posts(tmp)
+    query_pages(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

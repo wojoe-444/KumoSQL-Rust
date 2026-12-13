@@ -27,6 +27,30 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_page_result_requires_authorization(self):
+        self.by_id["readonly.pages"]["requires"].remove("readonly.bounded")
+        with self.assertRaisesRegex(ValueError, "disconnected execution authorization"):
+            ledger.evidence(self.claims)
+
+    def test_page_result_requires_row_order_limit_and_polling(self):
+        claim = self.by_id["readonly.pages"]
+        for key, item in [("translated", "bq/dryrun:cell_text"),
+                          ("translated", "bq/dryrun:Field::from_api"),
+                          ("model", "PageProof.overflow_stops"),
+                          ("model", "PageProof.run_iff"),
+                          ("model", "PageProof.poll_iff"),
+                          ("model", "PageProof.raw_correspondence")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_page_replay_requires_its_own_link(self):
+        self.by_id["readonly.pages"]["replay"].remove("query_pages")
+        self.by_id["readonly.bounded"]["replay"].append("query_pages")
+        with self.assertRaisesRegex(ValueError, "page replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_bounded_query_requires_response_decoding_and_request_guards(self):
         claim = self.by_id["readonly.bounded"]
         for key, item in [("translated", "bq/dryrun:DryRunResult::from_response"),
