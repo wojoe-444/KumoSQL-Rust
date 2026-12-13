@@ -2,6 +2,8 @@
 
 KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can trace where a column comes from, assess what a change would affect, prove two queries equivalent, and verify SQL rewrites. It also provides a local SQL evaluator, profiling and reconciliation, and tools for inspecting Tableau workbooks and Jupyter notebooks.
 
+[Embed KumoSQL in an application](docs/embedding-guide.md) ? [Language server](docs/language-server.md) ? [Arrow exchange](bindings/arrow/README.md)
+
 ## Use in a Rust project
 
 Add the library from crates.io with Rust 1.90 or newer.

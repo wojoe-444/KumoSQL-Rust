@@ -27,6 +27,10 @@ for case, data in zip(cases, payloads):
         assert doc["code"] == case["expect"]
     expected.append(doc)
 
+golden = json.loads(corpus.with_name("portable-v1.json").read_text(encoding="utf-8"))
+shared = [{"input": c["input"], "output": doc} for c, doc in zip(cases, expected)
+          if c["input"]["operation"]["op"] in {"analyze", "format"}]
+assert shared == golden
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     actual = list(pool.map(lambda payload: request(lib, payload), payloads * 4))
 assert actual == expected * 4

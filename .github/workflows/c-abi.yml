@@ -45,5 +45,17 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/target/debug"
           cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ownership.c -fsanitize=address -Ltarget/debug -lkumosql_c -o target/ownership
           ASAN_OPTIONS=detect_leaks=1 ./target/ownership
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude examples/request.c -Ltarget/debug -lkumosql_c -o target/request
-          python3 -B tests/hosts.py "$PWD/target/debug/libkumosql_c.so" "$PWD/target/request"
+      - name: Build an external consumer from the C SDK archive
+        run: |
+          sdk="$(mktemp -d)"
+          mkdir -p "$sdk/include" "$sdk/lib"
+          cp include/kumosql.h "$sdk/include/"
+          cp target/debug/libkumosql_c.so "$sdk/lib/"
+          tar -C "$sdk" -czf target/kumosql-c.tar.gz include lib
+          client="$(mktemp -d)"
+          tar -C "$client" -xzf target/kumosql-c.tar.gz
+          cp examples/request.c "$client/"
+          hosts="$PWD/tests/hosts.py"
+          cd "$client"
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude request.c -Llib -lkumosql_c -o request
+          LD_LIBRARY_PATH="$PWD/lib" python3 -B "$hosts" "$PWD/lib/libkumosql_c.so" "$PWD/request"
