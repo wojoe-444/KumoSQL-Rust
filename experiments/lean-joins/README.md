@@ -190,6 +190,55 @@ proofs of SQL parsing, lowering, Rust execution or certificate acceptance.
   to the same nullable integer expression; a replay checker must still
   establish column identity, literal range, projection and comparison mode.
 
+## Active-only customer uniqueness (#406)
+
+`ActiveCustomer.lean` models the #401 example:
+
+```sql
+SELECT o.* FROM orders AS o
+LEFT JOIN customers AS c ON o.customer_id = c.customer_id AND c.is_active
+```
+
+with `unique(customers, [customer_id], where is_active, matching sql)`. A
+customer has a nullable key and a nullable `is_active`; `ON` and the contract
+scope both admit only TRUE. `toParent` maps a customer to a `Join.lean` parent
+whose `active` is that truth value.
+
+| Theorem | Statement |
+| --- | --- |
+| `on_eq_prefilter` | The `ON` conjunct gives `JoinTrial.leftJoin` against `activeParents` |
+| `atMostOne` | Scoped SQL uniqueness gives at most one `ON` match per order, NULL included |
+| `preserve` | Under that premise, `SELECT o.*` returns the orders unchanged, via `removeLeft` |
+| `scopedUnique_iff` | The premise is exactly preservation for every bag of orders |
+| `nullSafe_sql`, `global_scoped` | Null-safe or unscoped uniqueness implies it, not conversely |
+
+`activeBound` needs every parent key to be unique, inactive rows included.
+`preserve` constrains only active customers. Its fixture repeats customer 1
+as inactive and with NULL `is_active`, repeats customer 2 as NULL `is_active`,
+and has two active customers with NULL keys. Global and null-safe uniqueness
+fail, but projection still holds; `decide` evaluates the same join. Three
+counterexamples keep this scoped contract or make the duplicate explicit:
+
+- dropping `AND c.is_active` turns five orders into twelve rows
+  (`unfiltered_counterexample`);
+- reading NULL `is_active` as active (`IS NOT FALSE`) duplicates order 2
+  (`unknown_counterexample`);
+- two active rows with one key fan out (`duplicate_active_counterexample`).
+
+`check_lean.py` compiles the module and then replays four mutations from stdin:
+an unfiltered `ON`, NULL as active, a contract scope wider than `ON` and an
+unscoped contract. Lean must reject each one. Each was rejected inside a
+proof or example, not at parsing. Three warm Windows x64 checks of the module
+against a prebuilt `Join.olean` took 1.53 to 1.57 s. Its `#print axioms`
+reports list only `propext`, `Classical.choice` and `Quot.sound`.
+
+**Theorem coverage is not runtime admission.** These results hold for the
+model: nullable natural keys, a nullable Boolean flag and one equality
+conjunct. They do not show that a warehouse satisfies the contract, that Rust
+recognizes the query shape, filter or contract, or that admission permits the
+rewrite. #401 tracks Rust consumption under admission. Its walkthrough test
+currently carries a scoped unique contract without converting it into a key.
+
 ## Union partitions (#409)
 
 `UnionPartition.lean` stands alone. Rows are lists of nullable naturals by

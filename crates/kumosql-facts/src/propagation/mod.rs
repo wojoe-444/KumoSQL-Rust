@@ -68,6 +68,7 @@ pub use rule::{
 pub use single::{FilterRule, GroupRule, JoinPlaceholderRule, OpaqueRule, ProjectRule};
 pub use step::{
     ColumnBinding, ColumnSource, FilterStep, GroupKey, GroupStep, JoinKind, JoinSide, JoinStep,
-    OpaqueKind, OpaqueStep, ProjectStep, Step, UnionBranch, UnionStep,
+    OpaqueKind, OpaqueStep, ProjectStep, Step, TransferGuarantee, UnionBranch, UnionStep,
+    ValueTransform,
 };
 pub use union::{union_all_equivalence, UnionAllEquivalence, UnionRule};

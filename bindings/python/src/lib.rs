@@ -13,7 +13,7 @@ mod malloy_text;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use kumosql_api::{CliError, Command, ErrorKind, Output, Request};
+use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
 mod local;
@@ -240,6 +240,11 @@ fn containment_values(
 }
 
 #[pyfunction]
+fn request_json(py: Python<'_>, request: String) -> String {
+    py.detach(move || kumosql_protocol::dispatch(request.as_bytes()).to_string())
+}
+
+#[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
     run(py, Request::Format { sql }, None)
 }
@@ -332,6 +337,27 @@ fn query_containment(
     )
 }
 
+/// `kumosql to-sqlx`: `(exit_status, json_text)`. Give exactly one of `path` (a SQL file) and
+/// `sql` (SQL text); both or neither is a `bad_arguments` error document. Nothing is written to
+/// disk: the SQLX files are in the document.
+#[pyfunction]
+#[pyo3(signature = (path=None, sql=None))]
+fn to_sqlx(py: Python<'_>, path: Option<PathBuf>, sql: Option<String>) -> (i32, String) {
+    let input = match (path, sql) {
+        (Some(path), None) => SqlInput::File(path),
+        (None, Some(sql)) => SqlInput::Text(sql),
+        _ => {
+            let error = CliError::new(
+                ErrorKind::BadArguments,
+                "give exactly one of a SQL file path and SQL text",
+            );
+            let output = Output::error(&error, false);
+            return (output.exit_code, output.stdout);
+        }
+    };
+    run(py, Request::ToSqlx { input }, None)
+}
+
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a
 /// `bad_arguments` error document.
 #[pyfunction]
@@ -377,9 +403,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
+    m.add_function(wrap_pyfunction!(to_sqlx, m)?)?;
     m.add("MAX_CONTAINMENT_BYTES", kumosql_api::MAX_CONTAINMENT_BYTES)?;
     m.add_function(wrap_pyfunction!(containment_json, m)?)?;
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
+    m.add_function(wrap_pyfunction!(request_json, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;

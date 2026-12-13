@@ -44,8 +44,10 @@ __all__ = [
     "read_malloy_text",
     "resolve_fields",
     "resolve_fields_text",
+    "request_json",
     "rewrite",
     "serve",
+    "to_sqlx",
     "serve_text",
     "transforms",
 ]
@@ -422,6 +424,21 @@ def query_containment(
     return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
 
 
+def to_sqlx(path: StrPath | None = None, *, sql: str | None = None) -> dict[str, Any]:
+    """Convert SQL (a workbook, a job's script, DDL and DML) to Dataform SQLX files
+    (``kumosql to-sqlx``).
+
+    Give exactly one of ``path``, a SQL file read as UTF-8, and ``sql``, SQL text. Returns a
+    ``kumosql/to-sqlx/v1`` document: ``files`` (each ``{"path": "definitions/....sqlx",
+    "contents": ...}``) and ``warnings``. Nothing is written to disk.
+    """
+    if (path is None) == (sql is None):
+        raise TypeError("give exactly one of path and sql")
+    if sql is not None and not isinstance(sql, str):
+        raise TypeError("sql must be a string")
+    return _document(_native.to_sqlx(path, sql))
+
+
 def json_schema(command: str) -> dict[str, Any]:
     """The JSON Schema (draft 2020-12) of a command's document (``kumosql schema``).
 
@@ -469,3 +486,8 @@ def mcp_call(
     return _document(
         _native.mcp_call(project_dir, tool, payload, *_schema_args(schema, schema_text))
     )
+
+
+def request_json(request: str) -> dict[str, Any]:
+    """Return a versioned inline response, including protocol errors as data."""
+    return json.loads(_native.request_json(request))

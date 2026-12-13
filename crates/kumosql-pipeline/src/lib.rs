@@ -20,6 +20,8 @@
 //! * [`boundary`], [`docs_keys`], [`malloy`], [`column_docs`]: what lives outside the repository:
 //!   outside producers and consumers, keys stated in Markdown or Malloy, declared column facts and
 //!   a lint of drafts against them.
+//! * [`policy_tags`]: the BigQuery policy tags a project declares on columns and nested fields,
+//!   and how two readings differ.
 //! * [`lineage_logic`]: how each column is computed and at what grain (the `expression`,
 //!   `aggregation_keys`, `partition_keys` and `steps` of every lineage record and trace hop).
 //! * [`job_sql`] and [`view_definitions`]: scheduled-job SQL loaded beside a project, and views
@@ -67,6 +69,7 @@ pub mod malloy;
 pub mod malloy_check;
 pub mod malloy_model;
 pub mod pipeline;
+pub mod policy_tags;
 pub mod project_checks;
 pub mod ratios;
 pub mod schema_change;
@@ -75,6 +78,7 @@ pub mod sqlutil;
 pub mod sqlx_config;
 pub mod table_profile;
 pub mod templates;
+pub mod to_sqlx;
 pub mod transforms;
 pub mod types;
 pub mod view_definitions;

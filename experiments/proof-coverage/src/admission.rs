@@ -7,6 +7,7 @@ use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
 mod classifier;
 pub mod containment;
+pub mod readonly;
 pub mod sqlx;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -124,6 +125,12 @@ fn boolean(expr: &Expr) -> Result<String> {
             "q . limit . is_none ()" => "(!q.limited)",
             "q . pipes . is_empty ()" => "(!q.piped)",
             "* quantifier == SetQuantifier :: All" => "allRows",
+            "aggregated" => "aggregated",
+            "windows" => "windowed",
+            "left . grouped" => "(groups l)",
+            "right . grouped" => "(groups r)",
+            "left . windowed" => "(windows l)",
+            "right . windowed" => "(windows r)",
             "distinct_ok" => "distinctOk",
             "semantics == ContainmentSemantics :: Set" => "(decide (s = .set))",
             "semantics == ContainmentSemantics :: Bag" => "(decide (s = .bag))",

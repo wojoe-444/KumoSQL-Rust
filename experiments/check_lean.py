@@ -612,6 +612,39 @@ def scanner(tmp):
     print(f"Lean checked {len(groups)} JS groups, {len(arguments)} argument lists and {len(scans)} SQLX scans")
 
 
+def active_customer_challenge(lean, tmp):
+    """Weakening the #406 model must break its proofs or its examples.
+
+    Like check_admission.challenge, this is a control on a Lean model, not a
+    replay of Rust and not production proof coverage.
+    """
+    path = HERE / "lean-joins/ActiveCustomer.lean"
+    source = path.read_text(encoding="utf-8")
+    mutants = {
+        # Drop `AND c.is_active` from ON, keeping the scoped contract.
+        "unfiltered ON": ("sqlEq order c.id && activeTrue c", "sqlEq order c.id"),
+        # Let a NULL is_active pass, in both ON and the contract scope.
+        "NULL as active": ("c.isActive == some true", "c.isActive != some false"),
+        # Scope the contract more widely than the ON filter.
+        "mismatched scope": ("customers.filter activeTrue", "customers.filter fun c => c.isActive != some false"),
+        # Check uniqueness among all rows, not only active rows.
+        "unscoped contract": ("def scope (customers : List Customer) := customers.filter activeTrue",
+                              "def scope (customers : List Customer) := customers"),
+    }
+    env = dict(os.environ, LEAN_PATH=str(tmp))
+    env.pop("LEAN_SRC_PATH", None)
+    for name, (old, new) in mutants.items():
+        if source.count(old) != 1:
+            sys.exit(f"Mutation {name!r} does not apply to {path.name}")
+        result = subprocess.run(
+            [lean, "-j1", "-DwarningAsError=true", "--stdin"], input=source.replace(old, new),
+            cwd=path.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
+        )
+        if result.returncode != 1 or "error" not in result.stdout + result.stderr:
+            sys.exit(f"Lean accepted the {name} mutation of {path.name}")
+    print(f"Lean rejected {len(mutants)} weakened active customer models")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -631,6 +664,7 @@ def check(tmp):
     special = [p for p in sources if p.parent.name == "prometheus" or p.stem == "PrometheusBridge"]
     build([p for p in sources if p not in special] + [tmp / "Darwin.lean"], tmp, [tmp])
     check_admission.challenge(LEAN, tmp)
+    active_customer_challenge(LEAN, tmp)
     # Prometheus and JoinTrial both define a module named Replay.
     other = tmp / "prometheus"
     other.mkdir()

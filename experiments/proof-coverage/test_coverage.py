@@ -22,8 +22,18 @@ class Controls(unittest.TestCase):
         self.assertIn("query_optimizer/merge_filter", rules)
 
     def test_model_definition_is_not_theorem(self):
-        self.by_id["readonly.ast"]["model"] = ["Front.allow"]
+        self.by_id["readonly.ast"]["model"].append("Front.allow")
         with self.assertRaisesRegex(ValueError, "missing model"):
+            ledger.evidence(self.claims)
+
+    def test_no_translation_credit_for_tokenization(self):
+        self.by_id["readonly.lex"]["translated"].append("bq/sql_validation:lex")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_ast_graph_evidence_required(self):
+        self.by_id["readonly.ast"]["model"].remove("ReadonlyAst.no_nested_statement")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
     def test_replay_is_not_correspondence(self):
@@ -43,7 +53,12 @@ class Controls(unittest.TestCase):
             ledger.evidence(self.claims)
 
     def test_no_translation_credit_for_filter_inference(self):
-        self.by_id["containment.rules"]["translated"].append("prover/containment:stronger_filter")
+        self.by_id["containment.filter"]["translated"].append("prover/logic:implies")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_equivalent_slot_fact_disclosure_required(self):
+        self.by_id["containment.filter"]["model"].remove("FilterProof.fact_required")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 

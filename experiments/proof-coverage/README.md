@@ -27,6 +27,7 @@ jq '.models | to_entries[] | select(.value == []) | .key' inventory.json
 For reviewed functions in [operations.json](operations.json), the scanner requires an exact match between the indexed dispatch labels and the open rules. A null operation rule in the export marks a remaining review item. Guards and wildcard branches need separate inspection even for functions with mapped labels.
 
 - Each site has a module, item kind, scoped symbol and occurrence number. The file and line locate it in this revision. Reordering duplicate symbols can change their occurrence numbers. Each dispatch label has an open obligation scoped to its site. Each site inherits its family rule in [obligations.json](obligations.json).
+- Use a scoped name when a method and a free function share a spelling. For example, `kumosql/query:Query::optimize` names the method and `kumosql/query:self::optimize` names the module-level helper. Ambiguous short names fail the inventory check.
 - A focused obligation adds a semantic rule, production anchors, open prerequisites and a statement of what is trusted. Edges describe proof dependencies for the relevant cases. They do not imply every path calls every prerequisite. Follow `verdict_routes` into [the verdict ledger](../verdict-inventory/README.md) for concrete branch conditions and inherited obligations.
 - [rules.json](rules.json) maps every numbered row of the historical [prover audit](../../docs/prover-rule-audit.md) to current review targets. The exported source row preserves the original wording. Findings, examples, assumptions, gaps and proposals are historical context. Their presence does not certify their current status. Separate registry rows identify built-in and optimizer transformations in order.
 - `models` reverses the direct theorem links by Lean source file. An empty list may indicate supporting definitions, a missing mapping, or a result with no production use. Generated replay files live outside the source index.
@@ -44,6 +45,8 @@ For reviewed functions in [operations.json](operations.json), the scanner requir
 These are separate kinds of evidence. The inventory checks source links, dependency closure and drift. The Lean job compiles the modules and runs the observations separately. Reviewers must still check that a cited theorem states the intended property, that its assumptions are appropriate and that a replay exercises the claimed route. A fresh lock cannot establish any of those facts.
 
 ## Change protocol
+
+The [Ubuntu workspace test](../../.github/workflows/ci.yml) checks the inventory before Cargo tests. The [Lean workflow](../../.github/workflows/lean.yml) also checks it and runs mutation controls, proofs and replays. After integrating another production branch, check the combined tree again. Two individually consistent branches can have different source pins or report totals.
 
 1. Inspect the reported files, changed entry points and behavior, including failure paths. When prover routes change, update the verdict ledger first. Review the relevant rules, assumptions and prerequisite edges. Add or revise focused obligations and negative controls when the scope changes.
 2. Run `python3 -ISB experiments/proof-coverage/coverage.py --refresh`. Review the diff of `inventory.lock` and `PROGRESS.md`. Commit them with the change. Normal CI never refreshes them.

@@ -110,6 +110,12 @@ pub trait Catalog {
     fn resolve(&self, table: &TableName) -> Option<String>;
     /// The columns of a table key, in order, when they are known.
     fn columns(&self, key: &str) -> Option<Vec<String>>;
+    /// The declared type of a column of a table key, as written (`INT64`, `NUMERIC(10, 2)`), when
+    /// a schema declares it. The default knows no types.
+    fn column_type(&self, key: &str, column: &str) -> Option<String> {
+        let _ = (key, column);
+        None
+    }
 }
 
 /// A table a query reads.

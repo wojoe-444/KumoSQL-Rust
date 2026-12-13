@@ -1,4 +1,4 @@
-# Source translation for rewrite authorization, containment and SQLX
+# Source translation for rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -42,6 +42,24 @@ The [set-operation extractor](src/admission/containment/steps.rs) covers the suf
 
 The [replay runner](../check_lean.py) passes the same query terms and witness rows to both checkers for 116 inclusions and 64 refutations across SQL and SQLX. These are finite checks. The implementation still needs evidence for SQLX binding, query lowering, grouping equality, shape judgments, registry construction and proof metadata. Earlier equality and stronger-filter shortcuts and the DISTINCT root transformation are outside the translated set steps. The additional checker runs only during development.
 
+### Stronger filters and DISTINCT
+
+The [filter extractor](src/admission/containment/filter.rs) generates [RustFilter](../sql-foundations/behavior/RustFilter.lean) from the containment code and aggregate registry. It checks the surrounding Rust statements and projects the stage tests, per-slot decisions, fact contributions and DISTINCT placement. The following three regressions motivated the production fixes.
+
+| Input | Former result | Checked behavior |
+| --- | --- | --- |
+| Values 8 and 12, WHERE thresholds 10 and 5, HAVING COUNT(*) = 1 | Contained even though only the narrower query returned a row | The aggregate in HAVING blocks WHERE narrowing even without a separate HAVING slot. |
+| SUM(a) OVER () in a star replacement | Treated as row-local | Window detection includes replacements and qualified wildcard expressions on both sides. |
+| A LEFT JOIN condition equivalent only under a NOT NULL declaration, plus a stricter WHERE | The successful result omitted the declaration. | Admission requires authority for the declared fact even though it came from an equivalent slot. |
+
+[FilterStages](../sql-foundations/behavior/FilterStages.lean) compares the stage tests with all normalized calls supplied for the projection, replacements, qualifiers, HAVING and QUALIFY. It also proves that placing DISTINCT after a LIMIT or pipe preserves membership for any suffix transformation. Equality of transformed bags then suffices for original set inclusion. This result assumes the equality evidence is sound.
+
+[FilterProof](../sql-foundations/behavior/FilterProof.lean) proves disclosure for any contributing slot in an arbitrary successful alignment and composes it with containment admission. The projection tracks the slot contribution before deduplication. Other assumptions are supplied separately and deduplication must preserve membership.
+
+[FilterRecheck](../sql-foundations/behavior/FilterRecheck.lean) independently checks implied and equivalent nullable integer thresholds. It composes the guards with the existing grouping, window and projection model. For common input rows, common deterministic phases and aligned projection keys, success implies inclusion of the projected results for both multiplicity conventions. The check rejects an incorrect successful implication, an implicit COUNT group and a window on the broad side only.
+
+The threshold check runs only in Lean. Parsing, normalized names, shallow call traversal, completeness of the aggregate list, canonicalization, volatility, slot alignment, predicate decisions beyond the checked fragment, schema truth and report construction remain open. The Rust regression tests exercise the public API on finite cases.
+
 ## SQLX binding and premise restoration
 
 The [SQLX extractor](src/admission/sqlx.rs) reads [Input](../../crates/kumosql-prover/src/sqlx.rs) after both constructors succeed. [SqlxBinding](../sql-foundations/behavior/SqlxBinding.lean) checks the [generated functions](../sql-foundations/behavior/RustSqlx.lean) over arbitrary prepared pairs, ordered name maps and table values.
@@ -57,6 +75,24 @@ Two additional checks run **only in Lean**.
 
 The checks use supplied registry rows, decompositions and catalog data. They do not derive complete registries or parse original SQLX. Rust still determines active spans, sentinel construction, scope, physical reads, dynamic expressions, schema contents and external table identity. The projection assumes canonical map iteration, nonempty keys, compatible string replacement and ordinary clone and lookup semantics. The modeled collision example is synthetic. Reachability from a real schema is open.
 
+## Read-only validation
+
+The [extractor](src/admission/readonly.rs) produces [RustReadonly](../sql-foundations/behavior/RustReadonly.lean) for two separate local decisions. Both start with the supplied character count, limit and blankness. Both reject a failed parse or tokenization. Their inputs and guarantees differ.
+
+### Strict AST path
+
+[ReadonlyAst](../sql-foundations/behavior/ReadonlyAst.lean) connects [the SQL validator](../../crates/kumosql-sql/src/validation.rs) to the front-end contract. It replaces the whole-statement Boolean with an explicit root, recursive query shape and visitor trace. The shape check holds for every modeled combination of SELECT, FROM, parentheses, set branches and CTEs. The two detectors run the same predicate over the same walk. An accepted input has one query and every reported statement event is a query.
+
+The [field extractor](src/admission/readonly/graph.rs) starts at the payload of `Statement::Query`. It follows fields of reachable structs and every enum variant, including tuples and elements of `Vec`, `Box` and `Option`. It treats `Statement` as a terminal so a newly reachable edge appears in the projection. Lean proves that no field path of any length reaches this terminal. The argument is independent of visitor coverage. It assumes that Rust resolves the extracted names and containers as modeled. Unrecognized reachable field types stop extraction.
+
+This does not establish how SQL text maps to the AST, whether the visitor trace is complete, which functions a query can invoke or whether every execution is free of effects.
+
+### BigQuery token path
+
+[ReadonlyLex](../sql-foundations/behavior/ReadonlyLex.lean) checks [the token gate](../../crates/kumosql-bq/src/sql_validation.rs) over arbitrary token streams. The statement must start with SELECT or WITH after zero or more opening parentheses. Only semicolons can follow the first delimiter. At every position an unquoted word outside a dotted path must avoid the five forbidden spellings and the two FOR locking clauses. The theorem checks the extracted list against a separate policy and expresses adjacency through arbitrary decompositions of the statement.
+
+Token kinds and boundaries, comment and quote handling, ASCII case conversion and the server's SQL semantics remain assumptions. This gate alone cannot establish syntax or balance parentheses. The later dry-run statement type, cost controls and transport are outside this projection.
+
 ## Reproduce
 
 ```sh
@@ -69,6 +105,8 @@ The first command regenerates all projections in memory and compares them with t
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
 - Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
+- Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
+- Seven filter mutations move DISTINCT, omit wildcard replacements or HAVING, remove COUNT, allow HAVING before a window, hide a declaration or require windows on both sides before blocking a change.
 
 Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 

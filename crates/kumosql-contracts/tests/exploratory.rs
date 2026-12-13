@@ -196,9 +196,9 @@ fn inspection_survives_and_notes_say_why_nothing_was_applied() {
 
 #[test]
 fn carried_facts_are_not_authorized() {
+    // a scoped non-null fact: the schema cannot state it, so it is carried
     let scoped = || {
-        Fact::unique("orders")
-            .columns(["id"])
+        Fact::not_null("orders", "id")
             .filter(Predicate::eq(col("status"), lit("open")))
             .build()
             .unwrap()
