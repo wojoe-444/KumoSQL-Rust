@@ -147,6 +147,26 @@ to 2 changes the average of the B indicator from 1/3 to 2/5. This is not
 necessity for a single observed payload. The result uses exact arithmetic,
 not engine rounding, overflow behavior or verified extraction of counts.
 
+## As-of joins over non-overlapping periods (#408)
+
+`AsOf.lean` models the period-overlap check of `kumosql_checks::periods` and the
+as-of join diagnosed by `kumosql_checks::asof`. Bounds are nullable integers; the
+check reads a `NULL` start or end as open, and a join reads it either as open or
+as never matching. `overlap_of_within` shows that two periods containing one
+probe time overlap whenever at least one join edge is exclusive, without
+assuming the periods are well formed. With key equality any symmetric and
+transitive relation (SQL `=`), `atMostOne` bounds each probe row's matches by
+one when no two rows of one entity overlap, and `leftRows_preserved` gives one
+LEFT row per probe row. `exactlyOne_of_covered` needs a separate coverage
+premise. Decided examples show what non-overlap does not give: a probe in a
+gap, before the first start, at an exclusive end, with a `NULL` time, or on an
+open-ended row read as never matching matches nothing, and a closed
+`[start, end]` join matches the shared boundary of adjacent periods twice.
+
+The model states what a passing check means; it does not prove that the
+generated SQL computes it (the Rust tests compare it with a reference model on
+the evaluator) or that the Rust diagnosis implements the admission rule.
+
 ## Combined research replay (#169, #171, #182)
 
 From this directory, set `$lean` as in Local replay. Compile in dependency
@@ -157,7 +177,7 @@ modules to a fresh temporary directory; remove the printed directory after use.
 $modules = @(
   'Join','Count','BagUnion','FilterPush','GroupUnique','NullTruth','Fanout',
   'SemiJoin','KeyTransfer','GuardedFilter','PremiseClassifier','Replay',
-  'NullableAnti','OuterGuard','ClassMean'
+  'NullableAnti','OuterGuard','ClassMean','AsOf'
 )
 $previous = $env:LEAN_PATH
 try {

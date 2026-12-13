@@ -71,7 +71,7 @@ Every input type is serde-ready and strict: unknown fields are rejected at every
 }
 ```
 
-`"max": null` or an absent `max` means no upper bound. The fixtures in `crates/kumosql-checks/tests/fixtures/relational` pair JSON inputs with the exact scripts they generate.
+`"max": null` or an absent `max` means no upper bound. The CLI and Python take these inputs, with an `id`, in a [business checks request](business-checks.md#one-request-from-the-cli-python-or-a-rust-host). The fixtures in `crates/kumosql-checks/tests/fixtures/relational` pair JSON inputs with the exact scripts they generate.
 
 ## What KumoSQL returns
 

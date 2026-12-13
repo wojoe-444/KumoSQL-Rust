@@ -44,6 +44,7 @@ GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
 REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
 VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
 FD = PROOFS / "fd.json"
+BUSINESS = REPO / "docs" / "examples" / "business-checks-request.json"
 
 
 # ---------------------------------------------------------------------------- the binary
@@ -140,6 +141,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ),
     ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
     ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
+    (
+        "business-checks",
+        lambda: kumosql.business_checks(BUSINESS),
+        ["business-checks", BUSINESS, "--offline"],
+    ),
     (
         "prove-fd",
         lambda: kumosql.prove(GROUPED, REPRESENTATIVE, contracts=FD, schema=PROOFS / "schema.json"),
@@ -647,6 +653,7 @@ def test_json_schema_returns_dicts() -> None:
         "mcp-call",
         "facts",
         "checks",
+        "business-checks",
         "error",
     )
     for command in kumosql.COMMANDS:
@@ -744,6 +751,72 @@ def test_containment_values_bad_input(bad: Any) -> None:
         kumosql.containment_values(["private_marker", bad], [])
     assert exc.value.kind == "bad_input"
     assert "private_marker" not in str(exc.value)
+
+
+def test_business_checks_from_a_mapping_equal_the_binary(kumosql_bin: Path) -> None:
+    request = json.loads(BUSINESS.read_text(encoding="utf-8"))
+    assert request["request"] == kumosql.BUSINESS_CHECKS_REQUEST
+    out = subprocess.run(
+        [str(kumosql_bin), "business-checks", "-"],
+        input=json.dumps(request).encode(),
+        capture_output=True,
+        check=True,
+    )
+    document = kumosql.business_checks(request)
+    assert_same_document(document, out.stdout)
+    assert document["executed"] is False
+    assert [c["kind"] for c in document["checks"]] == [
+        "join_match",
+        "disjoint_keys",
+        "period_overlap",
+        "invoice_reconciliation",
+    ]
+    assert all(c["script"].endswith(c["sql"] + ";\n") for c in document["checks"])
+
+
+def _business_request(**changes: Any) -> dict[str, Any]:
+    request = json.loads(BUSINESS.read_text(encoding="utf-8"))
+    request["checks"] = [dict(request["checks"][3], **changes)]
+    return request
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        _business_request(tolerance=0.01),
+        _business_request(tolerance="-1 private_marker"),
+        _business_request(private_marker=True),
+        _business_request(check="private_marker"),
+        _business_request(headers=["private_marker", ["invoice_id"], "total_amount"]),
+        _business_request(id="private_marker\n"),
+        {"request": "kumosql/business-checks-request/v2", "checks": ["private_marker"]},
+        {"request": kumosql.BUSINESS_CHECKS_REQUEST, "checks": [], "x": "private_marker"},
+    ],
+    ids=["number", "tolerance", "field", "kind", "positional", "id", "version", "root"],
+)
+def test_business_checks_refuse_without_repeating_input(
+    kumosql_bin: Path, request_: dict[str, Any]
+) -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.business_checks(request_)
+    assert exc.value.kind == "bad_input"
+    assert "private_marker" not in str(exc.value)
+    out = subprocess.run(
+        [str(kumosql_bin), "business-checks", "-"],
+        input=json.dumps(request_).encode(),
+        capture_output=True,
+    )
+    assert out.returncode == 2
+    assert json.loads(out.stdout)["error"] == {"kind": exc.value.kind, "message": exc.value.message}
+
+
+def test_business_checks_inputs() -> None:
+    with pytest.raises(TypeError):
+        kumosql.business_checks(42)  # type: ignore[arg-type]
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.business_checks({"request": kumosql.BUSINESS_CHECKS_REQUEST, "checks": [object()]})
+    assert exc.value.kind == "bad_input"
+    assert kumosql.business_checks(str(BUSINESS)) == kumosql.business_checks(BUSINESS)
 
 
 # ---------------------------------------------------------------------------- versions

@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/business-checks.schema.json",
+  "title": "kumosql business-checks request",
+  "description": "The input of `kumosql business-checks`. KumoSQL renders one zero-row BigQuery query per check and runs none of them. Unknown fields, duplicate keys and positional arrays in place of objects are rejected.",
+  "type": "object",
+  "required": ["request", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "request": {"const": "kumosql/business-checks-request/v1"},
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["id", "check"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"},
+          "check": {"enum": ["join_match", "disjoint_keys", "period_overlap", "invoice_reconciliation"]}
+        },
+        "oneOf": [
+          {"$ref": "#/$defs/join_match"},
+          {"$ref": "#/$defs/disjoint_keys"},
+          {"$ref": "#/$defs/period_overlap"},
+          {"$ref": "#/$defs/invoice_reconciliation"}
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string"},
+    "name": {"type": "string", "minLength": 1},
+    "columns": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+    "matching": {"enum": ["sql", "null_safe"]},
+    "join_match": {
+      "type": "object",
+      "required": ["id", "check", "child", "parent", "matching"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "check": {"const": "join_match"},
+        "child": {"$ref": "#/$defs/key_side"},
+        "parent": {"$ref": "#/$defs/key_side"},
+        "matching": {"$ref": "#/$defs/matching"},
+        "bounds": {
+          "description": "Allowed number of parent matches per child row; exactly one when omitted.",
+          "type": "object",
+          "required": ["min"],
+          "additionalProperties": false,
+          "properties": {
+            "min": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "max": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295}
+          }
+        }
+      }
+    },
+    "disjoint_keys": {
+      "type": "object",
+      "required": ["id", "check", "left", "right", "matching"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "check": {"const": "disjoint_keys"},
+        "left": {"$ref": "#/$defs/key_side"},
+        "right": {"$ref": "#/$defs/key_side"},
+        "matching": {"$ref": "#/$defs/matching"}
+      }
+    },
+    "period_overlap": {
+      "type": "object",
+      "required": ["id", "check", "table", "entity", "start", "end", "null_start", "null_end"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "check": {"const": "period_overlap"},
+        "table": {"$ref": "#/$defs/name"},
+        "entity": {"$ref": "#/$defs/columns"},
+        "start": {"$ref": "#/$defs/name"},
+        "end": {"$ref": "#/$defs/name"},
+        "null_start": {"enum": ["invalid", "unbounded"]},
+        "null_end": {"enum": ["invalid", "unbounded"]}
+      }
+    },
+    "invoice_reconciliation": {
+      "type": "object",
+      "required": ["id", "check", "headers", "lines", "tolerance"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "check": {"const": "invoice_reconciliation"},
+        "headers": {"$ref": "#/$defs/amount_source"},
+        "lines": {"$ref": "#/$defs/amount_source"},
+        "tolerance": {
+          "description": "A non-negative decimal string that fits NUMERIC exactly.",
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        }
+      }
+    },
+    "amount_source": {
+      "type": "object",
+      "required": ["table", "key", "amount"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"$ref": "#/$defs/name"},
+        "key": {"$ref": "#/$defs/columns"},
+        "amount": {"$ref": "#/$defs/name"}
+      }
+    },
+    "key_side": {
+      "type": "object",
+      "required": ["relation", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "relation": {"$ref": "#/$defs/name"},
+        "filter": {"$ref": "#/$defs/predicate"},
+        "columns": {"$ref": "#/$defs/columns"}
+      }
+    },
+    "predicate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": {"op": {"enum": ["true", "false"]}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "cmp", "left", "right"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "compare"},
+            "cmp": {"enum": ["eq", "ne", "lt", "le", "gt", "ge", "not_distinct", "distinct"]},
+            "left": {"$ref": "#/$defs/term"},
+            "right": {"$ref": "#/$defs/term"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "term"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "is_null"}, "term": {"$ref": "#/$defs/term"}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "term", "values"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "in"},
+            "term": {"$ref": "#/$defs/term"},
+            "values": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/value"}}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "operand"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "not"}, "operand": {"$ref": "#/$defs/predicate"}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "operands"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["and", "or"]},
+            "operands": {"type": "array", "items": {"$ref": "#/$defs/predicate"}}
+          }
+        }
+      ]
+    },
+    "term": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["term", "name"],
+          "additionalProperties": false,
+          "properties": {"term": {"const": "column"}, "name": {"$ref": "#/$defs/name"}}
+        },
+        {
+          "type": "object",
+          "required": ["term", "value"],
+          "additionalProperties": false,
+          "properties": {"term": {"const": "value"}, "value": {"$ref": "#/$defs/value"}}
+        }
+      ]
+    },
+    "value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {"type": {"const": "null"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "additionalProperties": false,
+          "properties": {"type": {"const": "bool"}, "value": {"type": "boolean"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"const": "int"},
+            "value": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "additionalProperties": false,
+          "properties": {"type": {"const": "str"}, "value": {"type": "string"}}
+        }
+      ]
+    }
+  }
+}

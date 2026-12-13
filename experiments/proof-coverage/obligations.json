@@ -1320,6 +1320,30 @@
       "replay": [],
       "certificate": [],
       "implementation": []
+    },
+    {
+      "id": "checks.asof",
+      "entry": [
+        "checks/asof:diagnose",
+        "checks/asof:validate",
+        "checks/asof:admissible",
+        "checks/asof:entity_set",
+        "checks/asof:checked_by"
+      ],
+      "rule": "At most one match per probe row is concluded only for an as-of join with an exclusive edge that equates exactly the checked entity columns, from a passing run of the same period-overlap rule on the data the join reads and with no applicable failure. Coverage is never concluded.",
+      "trust": "The caller's run record, BigQuery comparison and key equality semantics, and agreement between the Rust admission rule and the model are trusted. The model assumes the period query passes exactly when no two well-formed rows of one entity overlap, which checks.periods leaves open.",
+      "requires": [
+        "checks.periods"
+      ],
+      "model": [
+        "joins/AsOf.atMostOne",
+        "joins/AsOf.leftRows_preserved",
+        "joins/AsOf.exactlyOne_of_covered",
+        "joins/AsOf.closedDoubleMatch"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
     }
   ],
   "verdict_routes": {
