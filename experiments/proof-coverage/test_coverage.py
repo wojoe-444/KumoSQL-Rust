@@ -1,0 +1,118 @@
+"""Exercise source drift and invalid evidence without writing to tracked files."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coverage as ledger
+
+
+class Controls(unittest.TestCase):
+    def setUp(self):
+        data = json.loads(ledger.read(ledger.HERE / "obligations.json"))
+        self.claims = data["obligations"]
+        self.by_id = {c["id"]: c for c in self.claims}
+
+    def test_positive(self):
+        ledger.evidence(self.claims)
+        rules = ledger.rewrite_registry()
+        self.assertIn("engine/FormatSqlRule", rules)
+        self.assertIn("query_optimizer/merge_filter", rules)
+
+    def test_model_definition_is_not_theorem(self):
+        self.by_id["readonly.ast"]["model"] = ["Front.allow"]
+        with self.assertRaisesRegex(ValueError, "missing model"):
+            ledger.evidence(self.claims)
+
+    def test_replay_is_not_correspondence(self):
+        claim = self.by_id["rewrite.gate"]
+        claim["implementation"] = claim["replay"]
+        with self.assertRaisesRegex(ValueError, "implementation binding"):
+            ledger.evidence(self.claims)
+
+    def test_replay_must_run(self):
+        self.by_id["proof.authorize"]["replay"].append("compile_module")
+        with self.assertRaisesRegex(ValueError, "disconnected replay"):
+            ledger.evidence(self.claims)
+
+    def test_unmapped_replay(self):
+        self.by_id["parser.literal"]["replay"].clear()
+        with self.assertRaisesRegex(ValueError, "unmapped replay"):
+            ledger.evidence(self.claims)
+
+    def test_certificate_test_cannot_be_reassigned(self):
+        self.by_id["proof.input"]["certificate"] = self.by_id["cert.plan"]["certificate"]
+        with self.assertRaisesRegex(ValueError, "certificate controls changed"):
+            ledger.evidence(self.claims)
+
+    def test_unknown_dependency(self):
+        self.by_id["proof.input"]["requires"].append("unproved")
+        with self.assertRaisesRegex(ValueError, "unresolved prerequisite"):
+            ledger.evidence(self.claims)
+
+    def test_circular_authorization(self):
+        self.by_id["proof.assess"]["requires"].append("rewrite.gate")
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            ledger.evidence(self.claims)
+
+    def test_rule_omission(self):
+        links = json.loads(ledger.read(ledger.HERE / "rules.json"))
+        del links["R-GATE-01"]
+        with self.assertRaisesRegex(ValueError, "mappings changed"):
+            ledger.audited_rules([], links, self.by_id)
+
+    def test_new_operation_in_reviewed_match(self):
+        item = dict(operations=["Accept", "Bypass"], obligations=["decision"])
+        with self.assertRaisesRegex(ValueError, "operation set changed"):
+            ledger.operation_rules({"gate": [item]}, {"gate": {"Accept": "require evidence"}})
+
+    def test_body_change_without_new_function_or_dispatch(self):
+        for file, old, new in [
+            ("crates/kumosql-rewrite/src/rewrite.rs", "self.admission.permitted", "true"),
+            ("crates/kumosql-sql/src/validation.rs", "writes.found ||", "writes.found &&"),
+        ]:
+            with self.subTest(file=file), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "modified.rs"
+                text = ledger.read(ledger.ROOT / file)
+                self.assertIn(old, text)
+                path.write_bytes(text.replace(old, new, 1).encode())
+                records = ledger.index([str(path)])[str(path)]
+                actual = ledger.pin(ledger.read(path), records)
+                expected = next(line for line in ledger.read(ledger.LOCK).splitlines()
+                                if line.endswith("  " + file))
+                # The syntactic records and counts still match.
+                self.assertEqual(actual.split()[1:], expected.split()[1:3])
+                with self.assertRaisesRegex(ValueError, "coverage drift"):
+                    ledger.compare(expected, actual + "  " + file)
+
+    def test_site_and_operation_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dispatch.rs"
+            path.write_bytes(b'''
+                #[cfg(test)] mod tests { fn hidden() {} }
+                pub enum Call { Query, Write }
+                impl Call {
+                    fn run(self, name: &str) {
+                        match (self, name) {
+                            (Call::Query, "ABS" | "COUNT") => (),
+                            _ => (),
+                        }
+                    }
+                }
+                generate!();
+            ''')
+            items = ledger.index([str(path)])[str(path)]
+            self.assertEqual([x["kind"] for x in items], ["variant", "variant", "fn", "macro"])
+            self.assertEqual(items[2]["operations"], ["ABS", "COUNT", "Call::Query"])
+            self.assertEqual(items[2]["symbol"], "Call::run")
+
+    def test_new_and_deleted_file(self):
+        for a, b in [("", "pin  new.rs\n"), ("pin  old.rs\n", "")]:
+            with self.assertRaisesRegex(ValueError, "coverage drift"):
+                ledger.compare(a, b)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

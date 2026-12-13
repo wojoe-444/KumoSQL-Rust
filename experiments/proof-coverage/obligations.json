@@ -1,0 +1,793 @@
+{
+  "families": {
+    "prover": "A successful verdict follows from the stated semantics and every premise survives assessment. Check AST lowering, normalization, solver encoding, schema and tie evidence.",
+    "rewrite": "Only an authorized change preserves the promised observations. Check every rule, its preconditions, source binding and evidence composition.",
+    "sql": "Text, tokens, statements and printed or restored SQL preserve scope, structure, offsets and read-only restrictions. Check syntax classification and complete AST traversal.",
+    "eval": "For typed inputs return the correct bag, order, types, NULLs or failure. Check coercion, volatility, expression evaluation and physical operators.",
+    "types": "Type and nullability judgments follow from scoped bindings. Check overload selection, implicit coercions and unknown types.",
+    "facts": "Each propagated fact is valid on the output relation. Check source trust, join multiplicities, scope and NULL semantics.",
+    "contracts": "Only authorized, correctly scoped claims reach a prover schema. Check selection, attribution and discharge.",
+    "analysis": "Analysis results follow from input schemas and SQL semantics. Check lineage, key classification, cost assumptions and equivalent-plan claims.",
+    "bq": "Only approved read-only operations reach the configured project. Check request validation, serialization, cost controls and response interpretation.",
+    "pipeline": "SQLX compilation metadata and project graph preserve dependencies and action identity. Check config, templates, scopes, lineage and workflow semantics.",
+    "refactor": "Each recommended or applied change is supported by the correct evidence. Check model identity, benefit assumptions, project admission and rewritten SQL.",
+    "checks": "Generated assertion queries detect exactly the declared violation. Check quoting, NULL policy, predicates and row scope.",
+    "duckdb": "Translated queries preserve the stated dialect fragment. Check type mapping, unsupported syntax and SQLX rewriting.",
+    "cli": "Command inputs and outputs preserve the library request and verdict, including refusal and limitations. Check argument decoding and serialization.",
+    "python": "Python calls and errors preserve library behavior. Check Python conversion, dispatch and exception mapping.",
+    "mcp": "Tool inputs authorize only the selected local or warehouse operation. Check policy, validation and evidence serialization.",
+    "assets": "References in imported assets retain source identity. Check extraction, SQL boundaries and rename locations.",
+    "core": "Shared identity and path operations preserve lookup and diagnostic boundaries. Check canonicalization and redaction.",
+    "kumosql": "Public reexports route to the inventoried implementations. Check feature-dependent API exposure.",
+    "googlesql-fixtures": "Fixture extraction and classification preserve input and expected behavior. Check selection, unsupported cases and oracle mapping.",
+    "regression-bench": "Benchmark execution records the actual observation. Check case selection, comparison policy and failure categorization."
+  },
+  "obligations": [
+    {
+      "id": "proof.input",
+      "entry": [
+        "prover/input_checks:check",
+        "prover/smt:checked_forms",
+        "prover/smt:nondeterminism_with_keys",
+        "prover/smt:prove_queries_with_keys"
+      ],
+      "rule": "Every accepted original and simplified query is deterministic in the disclosed scope and has compatible outputs.",
+      "trust": "Structural-only, output-key reliance, tie safety, volatility, known labels and no timeout come from Rust.",
+      "requires": [
+        "proof.ties"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.identity",
+      "entry": [
+        "prover/smt:dynamic_identity",
+        "prover/sqlx:pair"
+      ],
+      "rule": "Reflexivity applies only under identical source, equal ASTs and deterministic compilation.",
+      "trust": "The compile context, AST equality and effective routine bindings are trusted.",
+      "requires": [
+        "proof.input",
+        "sqlx.pair"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.closed",
+      "entry": [
+        "prover/closed:prove_closed",
+        "prover/eval:same_bag"
+      ],
+      "rule": "Closed evaluation yields the same typed result bag under the documented order policy.",
+      "trust": "Closedness, type inference and the bounded evaluator must agree with SQL.",
+      "requires": [
+        "proof.input"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.canonical",
+      "entry": [
+        "prover/canonical:canonicalize_query",
+        "prover/smt:static_proof_with"
+      ],
+      "rule": "Every canonicalization step preserves observations before comparing structures.",
+      "trust": "AST identity, declared constraints, column resolution and the normalization trace are trusted.",
+      "requires": [
+        "proof.input",
+        "proof.exact",
+        "proof.facts",
+        "proof.resolve"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.exact",
+      "entry": [
+        "prover/exact:normalize",
+        "prover/exact:class_of"
+      ],
+      "rule": "The exact polynomial fragment preserves value and NULL support.",
+      "trust": "The Rust numeric domain, atom mapping and runtime error scope must justify the model.",
+      "requires": [],
+      "model": [
+        "ExactArithmetic.sound",
+        "ExactArithmetic.projection"
+      ],
+      "replay": [
+        "arithmetic"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.predicates",
+      "entry": [
+        "prover/logic:filter_equivalent",
+        "prover/smt:align_with_rows",
+        "prover/row_conditions:prove_pair"
+      ],
+      "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
+      "trust": "Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.",
+      "requires": [
+        "proof.canonical"
+      ],
+      "model": [
+        "BoolCertificate.unsatisfiable",
+        "OrderedFormula.checked"
+      ],
+      "replay": [
+        "predicates",
+        "ordered"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.facts",
+      "entry": [
+        "facts/admission:admit",
+        "contracts/bridge:to_schema",
+        "prover/sqlx:schema"
+      ],
+      "rule": "Only admissible facts on the same physical relation and output scope are used.",
+      "trust": "Caller declarations, propagation, selection policy and schema rebinding remain external.",
+      "requires": [
+        "sqlx.pair"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.assess",
+      "entry": [
+        "prover/admission:assess",
+        "prover/admission:premise",
+        "prover/admission:classify"
+      ],
+      "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
+      "trust": "Rust interprets labels and decides same-query, infallibility, determinism and absence of floating-point inputs.",
+      "requires": [
+        "proof.identity",
+        "proof.closed",
+        "proof.predicates",
+        "proof.statements",
+        "proof.search",
+        "proof.backend"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.authorize",
+      "entry": [
+        "prover/admission:decide",
+        "prover/admission:check_premises"
+      ],
+      "rule": "Approval requires a permitted outcome, shape, determinism and all necessary premise discharges.",
+      "trust": "Lean begins at the classified assessment and policy. Rust decides which evidence enters the assessment.",
+      "requires": [
+        "proof.assess"
+      ],
+      "model": [
+        "ProofAdmission.criteria",
+        "ProofAdmission.strict",
+        "ProofAdmission.authorized"
+      ],
+      "replay": [
+        "ordered"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "rewrite.gate",
+      "entry": [
+        "rewrite/rewrite:verify_sql",
+        "rewrite/rewrite:verify_sqlx",
+        "rewrite/rewrite:verify_inner",
+        "rewrite/rewrite:trusted"
+      ],
+      "rule": "A changed query carries independent, correctly scoped evidence and no planner veto.",
+      "trust": "Comparison results, statement shells, planner rejection and independence are Rust inputs.",
+      "requires": [
+        "proof.authorize",
+        "sqlx.restore"
+      ],
+      "model": [
+        "RewriteGate.changed_query",
+        "RewriteEvidence.trusted_iff",
+        "ProofAdmission.every_statement"
+      ],
+      "replay": [
+        "verification"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "rewrite.chain",
+      "entry": [
+        "rewrite/rewrite:combine_steps",
+        "rewrite/rewrite:apply_rules_in",
+        "rewrite/query_optimizer:prove_admitted"
+      ],
+      "rule": "The whole authorized change follows from connected sound steps or a direct end-to-end proof.",
+      "trust": "Each local trusted verdict must imply the intended transitive semantic relation. The direct proof flag is supplied.",
+      "requires": [
+        "rewrite.gate",
+        "rewrite.rules"
+      ],
+      "model": [
+        "RewriteChain.trusted_sound",
+        "RewriteChain.no_gap"
+      ],
+      "replay": [
+        "verification"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "containment.rules",
+      "entry": [
+        "prover/containment:check_containment_with_ties",
+        "prover/containment:prove_contained",
+        "prover/containment:stronger_filter"
+      ],
+      "rule": "Contained means pointwise inclusion under the chosen bag or set semantics.",
+      "trust": "Rust selects branches, verifies stage guards and supplies equality and filter implications. Witness search checks examples only.",
+      "requires": [
+        "proof.identity",
+        "proof.predicates"
+      ],
+      "model": [
+        "ContainmentRules.sound",
+        "ContainmentFilter.pipeline",
+        "ContainmentCounts.refuted"
+      ],
+      "replay": [
+        "containment"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "containment.use",
+      "entry": [
+        "prover/containment:assess_containment",
+        "prover/containment:decide_containment"
+      ],
+      "rule": "The direction, multiplicity and assumptions of a containment claim justify its intended use.",
+      "trust": "Direction, observation kind, external facts and premise classifications are supplied by Rust.",
+      "requires": [
+        "containment.rules",
+        "proof.authorize"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.sections",
+      "entry": [
+        "sql/sqlx:split_sqlx_sections",
+        "sql/sqlx:mask_sqlx",
+        "sql/sqlx:mask_recording"
+      ],
+      "rule": "Splitting and masking preserve source spans and only isolate active interpolations.",
+      "trust": "Rust supplies context, token and relation kinds and the correspondence between byte offsets and sections.",
+      "requires": [],
+      "model": [
+        "SqlxScan.lossless",
+        "Front.covers_width"
+      ],
+      "replay": [
+        "scanner",
+        "observations"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.pair",
+      "entry": [
+        "prover/sqlx:new",
+        "prover/sqlx:physical_reads",
+        "prover/sqlx:concrete"
+      ],
+      "rule": "Bindings are injective, collision-free and uncaptured in both input queries.",
+      "trust": "Physical reads, scope, sentinel construction and external relation identity remain Rust judgments.",
+      "requires": [
+        "sqlx.sections"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.eval",
+      "entry": [
+        "eval/sqlx:parse_statement",
+        "eval/sqlx:table_path"
+      ],
+      "rule": "Every accepted interpolation consumes the intended literal target exactly once per occurrence.",
+      "trust": "Trivial sections, table-factor positions, CTE scope and the caller catalog must justify the model inputs.",
+      "requires": [
+        "sqlx.sections"
+      ],
+      "model": [
+        "Binding.pair_exact",
+        "Binding.no_capture",
+        "Resolution.exact_read"
+      ],
+      "replay": [
+        "targets"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.restore",
+      "entry": [
+        "sql/sqlx:restore_interpolations",
+        "sql/sqlx:restore_sqlx_after_rewrite",
+        "rewrite/sqlx:restore"
+      ],
+      "rule": "Restore each interpolation exactly in the permitted context or refuse the change.",
+      "trust": "Lean assumes allocated keys, classified literal tables and valid matches. Rust computes replacement eligibility and spans.",
+      "requires": [
+        "sqlx.sections"
+      ],
+      "model": [
+        "SentinelRestore.round_trip",
+        "SentinelRestore.reject",
+        "Front.restoration_safety"
+      ],
+      "replay": [
+        "sentinels"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.metadata",
+      "entry": [
+        "prover/sqlx:restore_equivalence",
+        "prover/sqlx:restore_smt",
+        "types/sqlx:prepare",
+        "sql/parser/sqlx_input:restore_tokens"
+      ],
+      "rule": "Restoration of diagnostics, premises and tokens preserves source identity and quoting.",
+      "trust": "Separate substitution paths may conflate literal and generated text. The central restoration proof does not cover them.",
+      "requires": [
+        "sqlx.pair"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "readonly.ast",
+      "entry": [
+        "sql/validation:validate_readonly_query_with_max",
+        "sql/validation:is_query_shaped",
+        "sql/validation:visit_statement",
+        "sql/parser:parse_statements_strict"
+      ],
+      "rule": "Acceptance implies one budgeted read-only query and excludes writes throughout the AST.",
+      "trust": "Rust supplies the parsed statement list, tree shape, traversal completeness and write flags.",
+      "requires": [],
+      "model": [
+        "Front.permit_iff"
+      ],
+      "replay": [
+        "observations"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "readonly.lex",
+      "entry": [
+        "bq/sql_validation:validate_readonly_query_with_max",
+        "bq/sql_validation:single_query",
+        "bq/sql_validation:lex"
+      ],
+      "rule": "The warehouse token gate excludes extra statements, writes and locking clauses.",
+      "trust": "Lexical classification, dot context, forbidden words and dialect completeness remain open independently of the AST gate.",
+      "requires": [],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "parser.operator",
+      "entry": [
+        "sql/parser:Parser < 'a >::parse_expr",
+        "sql/printer:query_to_sql_compact"
+      ],
+      "rule": "Printing and reparsing preserve the expression tree and grouping.",
+      "trust": "The proved operator grammar assumes token boundaries and model operands. Full parser dispatch and printer reconstruction remain open.",
+      "requires": [],
+      "model": [
+        "OperatorRoundTrip.round_trip"
+      ],
+      "replay": [
+        "operators"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "parser.script",
+      "entry": [
+        "sql/scripts:split_script",
+        "sql/scripts:script_tree",
+        "prover/equivalence:script_routine_calls_match"
+      ],
+      "rule": "Script boundaries, order and local routine identity survive extraction.",
+      "trust": "Rust supplies statement classification, token ownership and call spelling. Sequential state changes remain unverified.",
+      "requires": [],
+      "model": [
+        "ScriptWalk.order",
+        "ScriptCut.progress"
+      ],
+      "replay": [
+        "scripts"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.query",
+      "entry": [
+        "eval/lib:evaluate",
+        "eval/lib:evaluate_statement",
+        "eval/lib:evaluate_query"
+      ],
+      "rule": "Plans implement typed query behavior including duplicate counts, NULLs, ordering and errors.",
+      "trust": "Rust supplies grouping keys, sorted inputs, typing, bindings and correlation. The bag lemmas cover isolated operations.",
+      "requires": [
+        "sqlx.eval"
+      ],
+      "model": [
+        "Bags.count_combine",
+        "Bags.page_projection"
+      ],
+      "replay": [
+        "observations"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.conditional",
+      "entry": [
+        "eval/expr:case",
+        "eval/functions/mod:compile_call"
+      ],
+      "rule": "Conditional expressions force only selected branches and preserve error classes under SAFE.",
+      "trust": "Rust supplies operand results, evaluation order at the call site and failure tagging.",
+      "requires": [],
+      "model": [
+        "ConditionalEval.first_match",
+        "SafeBoundary.wrapper_correct"
+      ],
+      "replay": [
+        "conditionals",
+        "safe_boundaries"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.array",
+      "entry": [
+        "eval/functions/array:call",
+        "eval/expr:subscript"
+      ],
+      "rule": "Array indexing, ranges and membership preserve NULL and boundary behavior.",
+      "trust": "Rust supplies coerced positions, grouping keys and comparisons.",
+      "requires": [],
+      "model": [
+        "ArrayRange.success",
+        "ArrayAccess.checked_lookup",
+        "ArrayPredicates.hit_iff"
+      ],
+      "replay": [
+        "arrays"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.text",
+      "entry": [
+        "eval/functions/string:call",
+        "eval/functions/string:instr"
+      ],
+      "rule": "String operations preserve scalar or octet positions, canonical conversions and error classes.",
+      "trust": "Library implementations, argument coercion and unsupported operations outside the named models remain open.",
+      "requires": [],
+      "model": [
+        "TextSearch.agreement",
+        "TextSize.pad_success_iff",
+        "Base64SQL.canonical",
+        "Utf8SQL.exact_cast"
+      ],
+      "replay": [
+        "text_operations",
+        "codecs"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "cert.plan",
+      "entry": [
+        "prover/plan/certificate:record",
+        "prover/plan/certificate:replay"
+      ],
+      "rule": "A valid replay establishes typed bag equality only for the supported filter and unused join shapes.",
+      "trust": "The Rust checker recomputes the claim independently of search but shares lowering with the recorder. Lean checks a restricted representation, with SQL and catalog translation still trusted.",
+      "requires": [],
+      "model": [
+        "joins/Replay.check_sound"
+      ],
+      "replay": [],
+      "certificate": [
+        "independent_filter_fixture",
+        "independent_grouped_left_fixture",
+        "rehashing_cannot_authorize_a_near_miss"
+      ],
+      "implementation": []
+    },
+    {
+      "id": "cert.group",
+      "entry": [
+        "prover/plan/certificate/group_distinct:record",
+        "prover/plan/certificate/group_distinct:replay"
+      ],
+      "rule": "Rechecking group and DISTINCT certificates preserves the supported layout and value domain.",
+      "trust": "Rust independently rechecks the supplied certificate against SQL and schema. Lowering and the checker itself remain unverified.",
+      "requires": [],
+      "model": [],
+      "replay": [],
+      "certificate": [
+        "group_distinct_rechecks_every_field_in_both_directions"
+      ],
+      "implementation": []
+    },
+    {
+      "id": "proof.resolve",
+      "entry": [
+        "prover/canonical:resolve_factor",
+        "prover/canonical:lookup",
+        "prover/schema:resolve_key"
+      ],
+      "rule": "Name resolution, column expansion and alias substitution preserve ownership and scope.",
+      "trust": "Catalog completeness, suffix uniqueness, qualification and CTE shadowing are Rust judgments.",
+      "requires": [
+        "sqlx.pair"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.ties",
+      "entry": [
+        "prover/tie_determinism:check_query_ties_with_keys",
+        "prover/volatile:order_decides"
+      ],
+      "rule": "Every admitted order-sensitive site is deterministic or has an explicit tie premise.",
+      "trust": "Partition coverage, output keys, functional dependencies and stable calls are classified by Rust.",
+      "requires": [
+        "proof.facts"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.statements",
+      "entry": [
+        "prover/equivalence:prove_statements",
+        "prover/equivalence:statement_pair",
+        "prover/equivalence:header"
+      ],
+      "rule": "Equal statement shells and equivalent queries compose in the same evolving script environment.",
+      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements.",
+      "requires": [
+        "parser.script",
+        "proof.predicates",
+        "proof.closed",
+        "proof.identity"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.search",
+      "entry": [
+        "prover/search:find_counterexample",
+        "prover/smt:conditional_proof",
+        "prover/equivalence:consult_oracle"
+      ],
+      "rule": "Counterexamples satisfy the declared constraints. A conditional success requires a sound proof under all reported conditions.",
+      "trust": "Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence.",
+      "requires": [
+        "proof.predicates",
+        "eval.query"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.difference",
+      "entry": [
+        "prover/difference_surface:find_difference_surface",
+        "prover/difference_surface:verifies"
+      ],
+      "rule": "Reported difference regions have the claimed relationship to the original two queries.",
+      "trust": "Reconstruction, range classification and verification scope are supplied by Rust.",
+      "requires": [
+        "proof.predicates"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.lift",
+      "entry": [
+        "prover/lift_subqueries:lift_subqueries",
+        "prover/lift_subqueries:verified"
+      ],
+      "rule": "Lifting a subquery preserves bindings, multiplicity and correlation under the reported conditions.",
+      "trust": "Freshness, correlation classification and the re-canonicalization test are trusted.",
+      "requires": [
+        "proof.canonical"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.backend",
+      "entry": [
+        "prover/sqlsolver:prove_equivalent_sqlsolver",
+        "prover/sqlsolver:prove_equivalent_with_backend",
+        "prover/z3:prove_equivalent_z3"
+      ],
+      "rule": "Every successful external or fallback route preserves the requested equivalence mode and premises.",
+      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted.",
+      "requires": [
+        "proof.input",
+        "proof.resolve"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "proof.consumer",
+      "entry": [
+        "refactor/pipeline_equivalence:prover_schema",
+        "mcp/tools/compare:prove_pair",
+        "analysis/model_reuse:prove"
+      ],
+      "rule": "Schema construction, retries and consumers preserve scope and surface every assumption behind a success.",
+      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust.",
+      "requires": [
+        "proof.authorize"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "rewrite.rules",
+      "entry": [
+        "rewrite/engine:builtin",
+        "rewrite/query_optimizer:rules",
+        "rewrite/query_optimizer:apply_to_fixpoint"
+      ],
+      "rule": "Each registered transformation preserves its stated observations under its guards, including refusal and restoration.",
+      "trust": "Registry membership, match guards, mutation, SQL emission and step attribution come from Rust. Custom registrations require separate review. Ternary partitioning supplies a test oracle only.",
+      "requires": [
+        "rewrite.gate"
+      ],
+      "model": [
+        "Ternary.partition",
+        "Ternary.drop_iff"
+      ],
+      "replay": [
+        "partitions"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "parser.literal",
+      "entry": [
+        "sql/printer:quote_string",
+        "sql/printer:escape_bytes",
+        "sql/token:string_body",
+        "sql/token:decode_bytes_value"
+      ],
+      "rule": "Printing and lexing supported string and byte literals preserve value, escaping and token boundaries.",
+      "trust": "Rust chooses delimiter, prefix and recovery path. The model covers selected spellings and decoding cases.",
+      "requires": [],
+      "model": [
+        "LiteralReader.round_trip",
+        "LiteralCodec.scan_encode"
+      ],
+      "replay": [
+        "literals"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.membership",
+      "entry": [
+        "eval/expr:in_list"
+      ],
+      "rule": "Membership and range tests preserve three-valued equality, NULL propagation and failure order.",
+      "trust": "Value domains, coercion, comparison and the choice of evaluation path are supplied by Rust.",
+      "requires": [],
+      "model": [
+        "SearchPredicates.keep_in",
+        "SearchPredicates.bounds"
+      ],
+      "replay": [
+        "search_predicates"
+      ],
+      "certificate": [],
+      "implementation": []
+    }
+  ],
+  "verdict_routes": {
+    "VP-01": "proof.identity",
+    "VP-02": "proof.closed",
+    "VP-03": "proof.canonical",
+    "VP-04": "proof.predicates",
+    "VP-05": "proof.statements",
+    "VP-06": "proof.statements",
+    "VP-07": "proof.statements",
+    "VP-08": "proof.backend",
+    "VP-09": "proof.backend"
+  }
+}

@@ -1,0 +1,423 @@
+"""Development-only SQL/SQLX coverage ledger. See README.md for the review protocol."""
+import argparse
+import ast
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+VERDICTS = HERE.parent / "verdict-inventory"
+sys.path.insert(0, str(VERDICTS))
+import check_inventory as verdict
+
+# External test modules. Their source is still fingerprinted, as are inline
+# tests. A change to a module declaration also invalidates its parent's pin.
+TESTS = {
+    "prover/plan/tests", "prover/plan/tests/reshape", "prover/search/lean",
+    "prover/logic/lean", "prover/logic/lean/ordered", "prover/exact/lean",
+    "sql/scripts/lean", "eval/functions/lean", "eval/sqlx/lean", "rewrite/rewrite/lean",
+}
+LOCK = HERE / "inventory.lock"
+REPORT = HERE / "PROGRESS.md"
+CERTIFICATE_CONTROLS = {
+    "cert.plan": {"independent_filter_fixture", "independent_grouped_left_fixture",
+                  "rehashing_cannot_authorize_a_near_miss"},
+    "cert.group": {"group_distinct_rechecks_every_field_in_both_directions"},
+}
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def relative(path):
+    return path.relative_to(ROOT).as_posix()
+
+
+def source_files(root):
+    files = {}
+    for parent in ("crates", "bindings"):
+        for path in sorted((root / parent).glob("*/src/**/*.rs")):
+            name = path.relative_to(root).as_posix()
+            crate = name.split("/")[1].removeprefix("kumosql-")
+            module = crate + "/" + name.split("/src/", 1)[1][:-3]
+            require(module not in files.values(), f"colliding module {module}")
+            files[name] = module
+    require(set(TESTS) <= set(files.values()), "review test-module exclusions")
+    return files
+
+
+def index(files):
+    proc = subprocess.run(
+        ["cargo", "run", "--quiet", "--locked", "--manifest-path", str(HERE / "Cargo.toml")],
+        input="".join(f"{f}\n" for f in sorted(files)), cwd=ROOT, check=True,
+        stdout=subprocess.PIPE, encoding="utf-8",
+    )
+    rows = {}
+    for line in proc.stdout.splitlines():
+        if line.startswith("file\t"):
+            file = line.split("\t")[1]
+            require(file in files and file not in rows, f"unexpected file {file}")
+            rows[file] = []
+            continue
+        lineno, kind, visibility, symbol, tags = line.split("\t")
+        rows[file].append(dict(line=int(lineno), kind=kind, visibility=visibility,
+                               symbol=symbol, operations=tags.split(",") if tags else []))
+    require(rows.keys() == set(files), "missing source from Rust scan")
+    return rows
+
+
+def verify_graph(claims):
+    by_id = {c["id"]: c for c in claims}
+    require(len(by_id) == len(claims), "duplicate obligation")
+    done = set()
+
+    def visit(key, stack):
+        require(key in by_id, f"unresolved prerequisite {key}")
+        require(key not in stack, f"cycle at {key}")
+        if key not in done:
+            for dep in by_id[key]["requires"]:
+                visit(dep, stack | {key})
+            done.add(key)
+
+    for key in by_id:
+        visit(key, set())
+
+
+def model_path(module):
+    require(re.fullmatch(r"(joins/)?\w+", module), f"invalid module {module}")
+    base = "lean-joins" if module.startswith("joins/") else "sql-foundations/behavior"
+    return HERE.parent / base / (module.split("/")[-1] + ".lean")
+
+
+def model_index(claims, vi):
+    modules = {relative(path): [] for path in sorted(HERE.parent.rglob("*.lean"))}
+    for c in claims:
+        for ref in c["model"]:
+            module, theorem = ref.split(".")
+            modules[relative(model_path(module))].append(dict(theorem=theorem, obligation=c["id"]))
+    for route in vi["paths"]:
+        for ob in route["obligations"]:
+            for ref in ob["lean"].get("refs", []):
+                path = (ROOT / vi["lean"]["directory"] / ref["file"]).resolve()
+                modules[relative(path)].append(dict(theorem=ref["name"], obligation=ob["id"]))
+    return modules
+
+
+def evidence(claims):
+    verify_graph(claims)
+    require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
+            "missing certificate obligations")
+    # Evidence links describe scope. The Lean job compiles the modules and runs
+    # the replay. Neither a valid name nor a passing sample discharges a route.
+    runner = ast.parse(read(HERE.parent / "check_lean.py"))
+    stages = {n.name for n in runner.body if isinstance(n, ast.FunctionDef)}
+    check = next(n for n in runner.body if isinstance(n, ast.FunctionDef) and n.name == "check")
+    called = {n.func.id for n in ast.walk(check) if isinstance(n, ast.Call)
+              and isinstance(n.func, ast.Name) and n.args and isinstance(n.args[0], ast.Name)
+              and n.args[0].id == "tmp"}
+    recorded = {stage for c in claims for stage in c["replay"]}
+    require(not ((stages & called) - recorded),
+            f"unmapped replay stages: {sorted((stages & called) - recorded)}")
+    tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
+    sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs"}
+    for c in claims:
+        key = c["id"]
+        require(set(c) == {"id", "rule", "entry", "requires", "trust", "model", "replay",
+                           "certificate", "implementation"}, f"{key}: unknown or missing fields")
+        require(c["rule"].strip() and c["trust"].strip() and c["entry"], f"{key}: empty scope")
+        for field in ("entry", "model", "replay", "certificate", "requires"):
+            require(isinstance(c[field], list) and all(isinstance(s, str) and s for s in c[field])
+                    and len(set(c[field])) == len(c[field]), f"{key}: invalid {field}")
+        require(c["implementation"] == [], f"{key}: no verified implementation binding registered")
+        for ref in c["model"]:
+            module, theorem = ref.split(".")
+            path = model_path(module)
+            require(re.search(rf"^(?:theorem|lemma)\s+{re.escape(theorem)}(?=\s|:)", read(path), re.M),
+                    f"{key}: missing model result {ref}")
+        for stage in c["replay"]:
+            require(stage in stages & called, f"{key}: disconnected replay {stage}")
+        require(set(c["certificate"]) == CERTIFICATE_CONTROLS.get(key, set()),
+                f"{key}: certificate controls changed")
+        for test in c["certificate"]:
+            require(re.search(rf"^#\[test\]\s+fn {re.escape(test)}\(", tests, re.M),
+                    f"{key}: missing certificate control {test}")
+    return sources
+
+
+def audited_rules(paths, links, claims):
+    refs = defaultdict(set)
+    routes = defaultdict(set)
+    for p in paths:
+        for rule in p.get("audit_refs", []):
+            routes[rule].add(p["id"])
+        for ob in p["obligations"]:
+            for rule in ob.get("audit_refs", []):
+                refs[rule].add(ob["id"])
+    rules = {}
+    for row in read(ROOT / "docs/prover-rule-audit.md").splitlines():
+        if not re.match(r"^\| [A-Z]+-", row):
+            continue
+        fields = [x.strip() for x in row.split("|")]
+        key = fields[1].split()[0]
+        require(key not in rules, f"duplicate rule {key}")
+        rules[key] = dict(category="rule" if key.startswith("R-") else "historical",
+                          description=fields[3] if key.startswith(("F-", "C-", "I-")) else fields[2],
+                          verdict_obligations=sorted(refs[key]), verdict_routes=sorted(routes[key]),
+                          source_row=row, implementation=[], status="open")
+    require(rules and rules.keys() == links.keys(),
+            f"semantic rule mappings changed: {sorted(rules.keys() ^ links.keys())}")
+    require((refs.keys() | routes.keys()) <= rules.keys(), "unknown rule in verdict ledger")
+    for key, link in links.items():
+        require(set(link) == {"entry", "obligation"} and link["entry"] and
+                link["obligation"] in claims, f"{key}: invalid semantic rule mapping")
+        rules[key].update(link)
+    return rules
+
+
+def rewrite_registry():
+    """Recover two ordered lists hidden inside vec! rather than ignoring macro bodies."""
+    directory = ROOT / "crates/kumosql-rewrite/src"
+    registry = {}
+    for file, marker, pattern in [
+        ("engine", "pub fn builtin()", r"Arc::new\(crate::(\w+)::(\w+Rule)(?:::default\(\))?\),"),
+        ("query_optimizer", "pub fn rules()", r'\("(\w+)", (rule_\w+)(?: as OptimizerRule)?\),'),
+    ]:
+        source = read(directory / (file + ".rs"))
+        body = source.split(marker, 1)[1].split("vec![", 1)[1].split("]", 1)[0]
+        for line in body.strip().splitlines():
+            match = re.fullmatch(pattern, line.strip())
+            require(match, f"review rewrite registry in {file}")
+            name, symbol = match.groups()
+            if file == "engine":
+                method = "apply" if symbol in ("LiftSubqueriesRule", "FormatSqlRule") else "rewrite_statement"
+                entry = f"rewrite/{name}:<{symbol} as RewriteRule>::{method}"
+                name = symbol
+            else:
+                entry = "rewrite/query_optimizer:" + symbol
+            key = file + "/" + name
+            require(key not in registry, f"duplicate rewrite rule {key}")
+            registry[key] = dict(entry=entry, obligation="rewrite.rules", status="open")
+    return registry
+
+
+def pin(source, records):
+    # Include complete text, even for behavior outside syn's item traversal.
+    return f"{digest(source)} {digest(json.dumps(records, sort_keys=True))} {len(records):5d}"
+
+
+def operation_rules(functions, links):
+    for name, claims in links.items():
+        require(len(functions.get(name, [])) == 1, f"ambiguous or missing operation site {name}")
+        item = functions[name][0]
+        require(item.get("obligations") and claims and all(s.strip() for s in claims.values()),
+                f"unscoped operation {name}")
+        require(set(item["operations"]) == claims.keys(), f"operation set changed at {name}")
+        item["operation_rules"] = claims
+
+
+def inventory():
+    data = json.loads(read(HERE / "obligations.json"))
+    claims, families = data["obligations"], data["families"]
+    evidence_sources = evidence(claims)
+    ids = {c["id"] for c in claims}
+    vi = verdict.load(VERDICTS / "inventory.json")
+    problems, stats = verdict.check(ROOT, vi)
+    require(not problems, "\n".join(problems))
+    models = model_index(claims, vi)
+    routes = data["verdict_routes"]
+    require(routes.keys() == {p["id"] for p in vi["paths"]} and set(routes.values()) <= ids,
+            "incomplete verdict route mapping")
+    files = source_files(ROOT)
+    rows = index(files)
+    functions = defaultdict(list)
+    pins = {}
+    totals = defaultdict(Counter)
+    for file, items in rows.items():
+        module = files[file]
+        pins[file] = pin(read(ROOT / file), items)
+        if module in TESTS:
+            continue
+        family = module.split("/")[0]
+        require(family in families, f"new production family {family}")
+        require(families[family].strip(), f"missing family obligation {family}")
+        counts = totals[family]
+        counts["files"] += 1
+        for item in items:
+            counts[item["kind"]] += 1
+            if item["kind"] == "fn":
+                name = item["symbol"].split("::")[-1]
+                functions[f"{module}:{name}"].append(item)
+                if item["symbol"] != name:
+                    functions[f"{module}:{item['symbol']}"].append(item)
+                counts["pub"] += int(item["visibility"] == "pub")
+                counts["dispatch"] += len(item["operations"])
+    require(totals.keys() == families.keys(), "family list changed")
+
+    def attach(name, key, kind="obligations"):
+        require(len(functions[name]) == 1, f"{key}: missing or ambiguous entry {name}")
+        attached = functions[name][0].setdefault(kind, [])
+        if key not in attached:
+            attached.append(key)
+
+    for claim in claims:
+        for name in claim["entry"]:
+            attach(name, claim["id"])
+    for route in vi["route_functions"]:
+        if route["item"].startswith("fn "):
+            name = "prover/" + route["file"][:-3] + ":" + route["item"][3:]
+            for pid in route["paths"]:
+                attach(name, pid, "verdict_routes")
+                attach(name, routes[pid])
+    rules = audited_rules(vi["paths"], json.loads(read(HERE / "rules.json")), ids)
+    for key, rule in rules.items():
+        for name in rule["entry"]:
+            attach(name, key, "rules")
+            attach(name, rule["obligation"])
+    registry = rewrite_registry()
+    for key, rule in registry.items():
+        attach(rule["entry"], key, "rewrites")
+        attach(rule["entry"], rule["obligation"])
+    operation_rules(functions, json.loads(read(HERE / "operations.json")))
+    for source in models:
+        pins[source] = digest(read(ROOT / source))
+    for path in (*evidence_sources, ROOT / "docs/prover-rule-audit.md", VERDICTS / "inventory.json",
+                 HERE / "obligations.json", HERE / "rules.json", HERE / "operations.json", ROOT / "Cargo.toml",
+                 ROOT / "Cargo.lock", *ROOT.glob("crates/*/Cargo.toml"),
+                 *ROOT.glob("bindings/*/Cargo.toml"), *ROOT.glob("bindings/*/Cargo.lock")):
+        pins[relative(path)] = digest(read(path))
+    # Full module pins cover test-only files too. Do not give them entry credit.
+    for file in list(rows):
+        if files[file] in TESTS:
+            del rows[file]
+            continue
+        occurrence = Counter()
+        for item in rows[file]:
+            item["family"] = files[file].split("/")[0]
+            key = f"{files[file]}:{item['kind']}:{item['symbol']}"
+            occurrence[key] += 1
+            item["id"] = key + "#" + str(occurrence[key])
+            item["status"] = "open"
+            ops = item.pop("operation_rules", {})
+            totals[item["family"]]["mapped"] += len(ops)
+            item["operations"] = [dict(label=tag, status="open", rule=ops.get(tag))
+                                  for tag in item["operations"]]
+            if item.get("obligations"):
+                totals[item["family"]]["focused"] += 1
+    lock = "".join(f"{pins[f]}  {f}\n" for f in sorted(pins))
+    report = progress(totals, claims, stats, rules, registry, families, models)
+    return lock, report, dict(families=families, sites=rows, obligations=claims, rules=rules, models=models,
+                              verdicts=vi, verdict_routes=routes, rewrites=registry,
+                              excluded_modules=sorted(TESTS))
+
+
+def progress(totals, claims, stats, rules, registry, families, models):
+    overall = sum(totals.values(), Counter())
+    semantic = [r for r in rules.values() if r["category"] == "rule"]
+    lines = [
+        "# SQL and SQLX proof progress", "",
+        "Generated by [coverage.py](coverage.py). All implementation obligations remain open.",
+        "Counts below describe syntax sites and evidence, never verified fractions of production behavior.",
+        "",
+        f"The scan found {overall['fn']:,} function sites in {overall['files']} source files, "
+        f"including {overall['pub']:,} with explicit public visibility. It also records "
+        f"{overall['variant']:,} enum variants, {overall['use']} public use declarations and "
+        f"{overall['macro']} opaque item macros. Visibility does not imply reachability.",
+        "",
+        f"The [verdict ledger](../verdict-inventory/inventory.json) tracks {stats['paths']} routes, "
+        f"{stats['own_obligations']} direct obligations and {stats['public_success_producers']} "
+        f"success producers. {stats['lean_own_obligation_level'].get('partial', 0)} obligations "
+        "have partial model references. None has an implementation proof.",
+        f"The [rule audit](../../docs/prover-rule-audit.md) contributes {len(semantic)} semantic rules "
+        f"and {len(rules) - len(semantic)} historical review items. "
+        "Each has a Rust entry and an open obligation. "
+        f"{sum(bool(r['verdict_obligations']) for r in semantic)} rules also link directly to a verdict obligation.",
+        f"The rewrite registries contribute {len(registry)} transformations with open obligations.",
+        "",
+        f"Of {len(models)} Lean source files, {sum(not refs for refs in models.values())} have no "
+        "direct theorem link in either ledger. Some are supporting modules. Inspect the exported "
+        "models index before adding a new proof.",
+        f"Of {overall['fn']:,} functions, {overall['focused']} have individual links and "
+        f"{overall['fn'] - overall['focused']:,} have only a family obligation. "
+        f"Of {overall['dispatch']:,} dispatch labels, {overall['mapped']} have "
+        "[specific open rules](operations.json). The rest still need operation-level review.",
+        "",
+        "## Next priorities", "",
+        "1. Establish premise classification and compose verdict soundness through rewrite authorization and containment.",
+        "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
+        "3. Translate the read-only decision from Rust and prove it against the admission model. "
+        "Independently establish parser and visitor properties.",
+        "4. Expand evaluator and parser review by operation, including failure behavior.",
+        "",
+        "## Remaining work by family", "",
+        "Each site inherits its family obligation. Focused sites also link to more specific review items. "
+        "Every other function needs individual semantic review. Dispatch counts include syntactic candidates.",
+        "",
+        "| Family | Files | Functions | Public | Dispatch | Focused | Awaiting individual review |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for family, t in sorted(totals.items()):
+        lines.append(f"| {family} | {t['files']} | {t['fn']} | {t['pub']} | {t['dispatch']} "
+                     f"| {t['focused']} | {t['fn'] - t['focused']} |")
+    lines.extend(["", "## Obligations inherited by every site and dispatch label", ""])
+    for family in sorted(families):
+        lines.append(f"- **{family}** {families[family]}")
+    lines.extend(["", "## Open obligations and trust boundaries", "",
+                  "Model results are universal only within the stated models. Replay is finite. "
+                  "Certificate controls refer to independent rechecking of individual claims. "
+                  "See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.", ""])
+    for c in claims:
+        lines.extend([f"### {c['id']}", "", c["rule"], "", c["trust"], ""])
+        for key, label in [("model", "Model theorems"), ("replay", "Finite replay"),
+                           ("certificate", "Certificate controls"), ("requires", "Open prerequisites")]:
+            if c[key]:
+                lines.append(f"- **{label}** " + ", ".join(f"\x60{x}\x60" for x in c[key]))
+        if lines[-1]:
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def compare(expected, actual):
+    old = {s.rsplit("  ", 1)[1]: s for s in expected.splitlines()}
+    new = {s.rsplit("  ", 1)[1]: s for s in actual.splitlines()}
+    changed = [f for f in sorted(old.keys() | new.keys()) if old.get(f) != new.get(f)]
+    require(expected == actual, "Review coverage drift in " + ", ".join(changed))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--refresh", action="store_true", help="update reviewed pins and progress")
+    parser.add_argument("--export", type=Path, help="write the expanded JSON inventory")
+    args = parser.parse_args()
+    lock, report, data = inventory()
+    if args.refresh:
+        LOCK.write_bytes(lock.encode())
+        REPORT.write_bytes(report.encode())
+    else:
+        compare(read(LOCK), lock)
+        require(read(REPORT) == report, "stale proof progress report")
+    if args.export:
+        with args.export.open("x", encoding="utf-8") as out:
+            json.dump(data, out, indent=2)
+    print(report.splitlines()[5])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as err:
+        sys.exit(str(err))

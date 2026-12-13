@@ -36,6 +36,8 @@ def needed_files(inventory: dict) -> set[str]:
     lean = REPO / inventory["lean"]["directory"]
     files |= {p.relative_to(REPO).as_posix() for p in lean.glob("*.lean")}
 
+    files |= {p.relative_to(REPO).as_posix() for p in (REPO / "experiments/sql-foundations/behavior").glob("*.lean")}
+
     def anchors(obj):
         if isinstance(obj, dict):
             if "file" in obj and "contains" in obj:
@@ -115,18 +117,30 @@ class Controls(unittest.TestCase):
         problems, stats = self.copy.check()
         self.assertEqual(problems, [])
         sources = self.copy.path(SRC)
-        expected = sum(path.is_file() and path != sources / "plan/tests.rs"
+        excluded = ["exact/lean.rs", "logic/lean.rs", "plan/tests.rs", "search/lean.rs"]
+        expected = sum(path.is_file() and path.relative_to(sources).as_posix() not in excluded
                        for path in sources.rglob("*.rs"))
         self.assertGreaterEqual(expected, 32)
         self.assertEqual(stats["source_files_scanned"], expected)
-        self.assertEqual(stats["test_only_files"], ["plan/tests.rs"])
-        self.assertEqual(stats["token_occurrences"], 49)
+        self.assertEqual(stats["test_only_files"], excluded)
+        self.assertEqual(stats["token_occurrences"], 62)
         self.assertEqual(stats["excluded_spellings"], {"XS-DECISION-HOLDS": 6})
         self.assertEqual(stats["public_success_producers"], 7)
         self.assertEqual(stats["paths"], 9)
         self.assertEqual(stats["lean_path_level"], {"absent": 7, "partial": 2})
-        self.assertEqual(stats["route_functions"], 31)
-        self.assertEqual(stats["helpers"], {"pinned": 4, "unpinned": 7})
+        self.assertEqual(stats["route_functions"], 52)
+        self.assertEqual(stats["helpers"], {"pinned": 11})
+
+    def test_prose_is_not_implementation_verification(self) -> None:
+        ob = next(o for p in self.copy.inventory["paths"] for o in p["obligations"]
+                  if o["id"] == "VP-03.O7")
+        ob["lean"].update(level="exact", binding="All samples passed")
+        self.assertDetected("no implementation correspondence checker registered")
+
+    def test_replacing_a_lemma_with_a_definition_fails(self) -> None:
+        self.copy.replace("experiments/sql-foundations/behavior/OrderedFormula.lean",
+                          "theorem checked ", "def checked ")
+        self.assertDetected("OrderedFormula.lean:checked not found")
 
     def test_test_modules_strings_and_comments_are_ignored(self) -> None:
         self.copy.replace(
@@ -146,8 +160,8 @@ class Controls(unittest.TestCase):
         """Reviewer's M10: whitespace across lines is collapsed before hashing."""
         self.copy.replace(
             SRC + "smt.rs",
-            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
-            "    let proof =\n        static_proof(pl, pr, opts.schema, opts);\n",
+            "    let proof = static_proof(pl, pr, opts.schema, &proof_opts);\n",
+            "    let proof =\n        static_proof(pl, pr, opts.schema, &proof_opts);\n",
         )
         self.assertEqual(self.problems(), [])
 
@@ -262,8 +276,8 @@ class Controls(unittest.TestCase):
             "pub fn always() -> Decision {\n    Decision::Holds\n}\n\n" + BEFORE_FILTER,
         )
         problems = self.problems()
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("EXCLUDED SPELLING XS-DECISION-HOLDS: expected 6 occurrence(s), found 7", problems[0])
+        self.assertTrue(any("EXCLUDED SPELLING XS-DECISION-HOLDS: expected 6 occurrence(s), found 7" in p for p in problems))
+        self.assertDetected("ROUTE CHANGED RF-LOGIC-FILE")
 
     def test_static_proof_success_with_a_new_reason_is_detected(self) -> None:
         self.copy.replace(
@@ -286,17 +300,17 @@ class Controls(unittest.TestCase):
 
     def test_source_anchor_drift_is_detected(self) -> None:
         self.copy.replace(
-            SRC + "equivalence.rs",
-            "\"a masked Dataform expression compiles to the same SQL on both sides\"",
+            SRC + "smt.rs",
+            "\"a masked Dataform expression compiles to the same deterministic SQL on both sides\"",
             "\"masked expressions match\"",
         )
         self.assertDetected("VP-01: anchor not found")
 
     def test_trust_base_anchor_drift_is_detected(self) -> None:
         self.copy.replace(
-            SRC + "equivalence.rs",
-            "dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sqlx_sections,",
-            "dynamic_sentinels, mask_sqlx_by_content, masked_template_problem, split_sections,",
+            SRC + "sqlx.rs",
+            "let key = content_sentinel(&item.original);",
+            "let key = item.token.clone();",
         )
         self.assertDetected("TB-SQLX-MASK: anchor not found")
 
@@ -343,9 +357,9 @@ class Controls(unittest.TestCase):
         """Like #127's FD rewrite: the proof input changes, no success line does."""
         self.copy.replace(
             SRC + "smt.rs",
-            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
+            "    let proof = static_proof(pl, pr, opts.schema, &proof_opts);\n",
             "    let (pl, pr) = if opts.exact_arithmetic { (r, l) } else { (pl, pr) };\n"
-            "    let proof = static_proof(pl, pr, opts.schema, opts);\n",
+            "    let proof = static_proof(pl, pr, opts.schema, &proof_opts);\n",
         )
         problems = self.problems()
         self.assertEqual(len(problems), 1, problems)
@@ -356,8 +370,8 @@ class Controls(unittest.TestCase):
         """Reviewer's M1: prove_equivalent_smt[_extended] would compare the left query with itself."""
         self.copy.replace(
             SRC + "smt.rs",
-            "Ok((l, r)) => return prove_queries(&l, &r, opts),",
-            "Ok((l, _r)) => return prove_queries(&l, &l, opts),",
+            "prove_queries_with_keys(&l, &r, opts, &left.output_keys());",
+            "prove_queries_with_keys(&l, &l, opts, &left.output_keys());",
         )
         self.assertOnlyRouteChanged("RF-PROVE-WITH-PARSER")
 
@@ -382,8 +396,8 @@ class Controls(unittest.TestCase):
 
     def test_literal_change_in_a_route_function_is_detected(self) -> None:
         """Literal contents are part of the digest; only comments and whitespace are not."""
-        self.copy.replace(SRC + "equivalence.rs", '"the queries are identical"', '"the queries match"')
-        self.assertOnlyRouteChanged("RF-PROVE-PARSED")  # the dynamic (masked) branch of prove_parsed
+        self.copy.replace(SRC + "smt.rs", '"the queries are identical"', '"the queries match"')
+        self.assertOnlyRouteChanged("RF-DYNAMIC")
 
     def test_disabled_volatile_gate_is_detected(self) -> None:
         """Reviewer's M6: the whole of volatile.rs is pinned."""
@@ -401,7 +415,8 @@ class Controls(unittest.TestCase):
         m = re.search(r"\npub\(crate\) fn output_columns\([^{]*\{\n", t)
         self.assertIsNotNone(m)
         p.write_text(t[:m.end()] + "    return None;\n" + t[m.end():], encoding="utf-8")
-        self.assertOnlyRouteChanged("RF-OUTPUT-COLUMNS")
+        self.assertDetected("ROUTE CHANGED RF-OUTPUT-COLUMNS")
+        self.assertDetected("ROUTE CHANGED RF-CANONICAL-RULES-FILE")
 
     def test_widened_closed_whitelist_is_detected(self) -> None:
         """Reviewer's M13: the whole of closed.rs is pinned."""
@@ -415,7 +430,7 @@ class Controls(unittest.TestCase):
     def test_success_through_a_variable_in_a_route_function_is_caught_by_its_digest(self) -> None:
         """No token sees a value carried by a variable; the pinned route function's digest does.
 
-        The same edit in an unpinned helper would go unnoticed (see the blind-spot control).
+        This check complements the per-file rule helper pins.
         """
         self.copy.replace(
             SRC + "equivalence.rs",
@@ -565,17 +580,23 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ci.InventoryError):
             self.copy.check()
 
-    # ---------------------------------------------------------------- documented blind spot
+    def test_canonical_rule_change(self) -> None:
+        marker = "    fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {"
+        self.copy.replace(SRC + "canonical.rs", marker, marker + " if s.distinct { return; }")
+        self.assertOnlyRouteChanged("RF-CANONICAL-RULES-FILE")
 
-    def test_known_blind_spot_canonical_rule_change(self) -> None:
-        """A semantic change inside an unpinned rule helper is NOT detected. This pins the limit."""
-        self.copy.replace(
-            SRC + "canonical.rs",
-            "    fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {\n",
-            "    fn left_to_inner_by_foreign_key(&mut self, s: &mut Select) {\n"
-            "        if s.distinct { return; }\n",
-        )
-        self.assertEqual(self.problems(), [])
+    def test_dynamic_identity_requires_original_text(self) -> None:
+        self.copy.replace(SRC + "sqlx.rs", "&& left != right {", "&& false {")
+        self.assertDetected("ROUTE CHANGED RF-SQLX")
+
+    def test_fallback_respects_output_key(self) -> None:
+        self.copy.replace(SRC + "smt.rs", "&& !relies_on_output", "&& true", count=2)
+        self.assertOnlyRouteChanged("RF-WITH-KEYS")
+
+    def test_script_routine_case(self) -> None:
+        self.copy.replace(SRC + "equivalence.rs", "names.push(f.name.dotted());",
+                          "names.push(f.upper_name());")
+        self.assertOnlyRouteChanged("RF-ROUTINES")
 
 
 if __name__ == "__main__":
