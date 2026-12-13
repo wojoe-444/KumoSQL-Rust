@@ -17,6 +17,7 @@ Every fact is about the **bag** of rows of one or more relations, restricted by 
 | Non-null | `Fact::not_null(rel, col)` | no in-scope row has `NULL` in `col` |
 | Inclusion | `Fact::inclusion(child, [..]).references(parent, [..])` | each in-scope child tuple occurs among the in-scope parent tuples |
 | Functional dependency | `Fact::functional_dependency(rel, [det], [dep])` | in-scope rows that agree on `det` agree on `dep` |
+| Disjoint keys | `Fact::disjoint_keys(left, [..]).from_keys_of(right, [..])` | no in-scope left key tuple agrees with an in-scope right key tuple |
 | Custom | `Fact::custom("vendor/kind")` | defined by the owner of the kind |
 
 ### Semantics that matter
@@ -26,6 +27,7 @@ Every fact is about the **bag** of rows of one or more relations, restricted by 
 - **Predicate truth.** Predicates evaluate under Kleene three-valued logic (`Truth`). `UnknownHandling::Violates` (default) requires `TRUE`; `Permitted` only forbids `FALSE`, which is how a Dataform `rowConditions` assertion and a SQL `CHECK` behave. A passing `Permitted` check does not prove non-nullness. `IN` follows SQL: a `NULL` on either side yields `UNKNOWN` unless a value matches. Errors (missing column, comparing different types) are errors, never `UNKNOWN`.
 - **Multiplicity.** Duplicates are legal unless a unique fact forbids them. A functional dependency holds on identical duplicate rows and does not imply uniqueness. Inclusion is **set** inclusion by default; `.bag()` requires each tuple to occur in the child no more often than in the parent. Mutual inclusion does not imply uniqueness.
 - **Both sides of an inclusion carry a scope.** Filtering the child keeps an inclusion true; filtering the parent may break it.
+- **Disjoint keys are a set property and symmetric.** Duplicates inside one side are allowed, and a fact and its mirror image have one identity. Filtering either side keeps it true. Under `Sql` matching a `NULL`-containing key is never shared, so `NULL` keys may occur on both sides; `NullSafe` forbids that too. It defaults to `Sql`, like the [disjoint-keys check](relational-checks.md) that establishes it (`DisjointKeysCheck::fact`).
 
 `Fact::check(&Instance)` is the executable specification of the above: it replays a fact on small in-memory rows and returns violations as relation, row indexes and reason. It never reports row values.
 
@@ -149,14 +151,28 @@ Each rule records `derive(conclusion, rule, premises)` in the `FactGraph`. Use `
 
 | Step | Carried | Dropped or weakened |
 |---|---|---|
-| Project | facts whose columns all survive unchanged (renames, aliases); through a `Transformed` column, keys and determinants when it reflects identity (and is null-faithful for SQL matching), non-null when it is null-faithful, dependents when it preserves identity | any fact reading a hidden column or an opaque expression; row predicates, scopes and inclusions through a transformed column (`transformed_value`) |
-| Filter (`WHERE`, `QUALIFY`, `LIMIT`, `DISTINCT`) | keys, FDs, non-null; row predicates strengthened by the condition; null-rejecting conditions add non-null; `col = literal` adds a constant-column FD; inclusion with the filtered relation as the **child** | inclusion with the filtered relation as the **parent**, unless the filter is exact, reads only parent key columns and each conjunct already holds on the child side |
+| Project | facts whose columns all survive unchanged (renames, aliases), including either side of a disjoint-keys fact; through a `Transformed` column, keys and determinants when it reflects identity (and is null-faithful for SQL matching), non-null when it is null-faithful, dependents when it preserves identity | any fact reading a hidden column or an opaque expression; row predicates, scopes, inclusions and disjoint keys through a transformed column (`transformed_value`) |
+| Filter (`WHERE`, `QUALIFY`, `LIMIT`, `DISTINCT`) | keys, FDs, non-null, disjoint keys (either side); row predicates strengthened by the condition; null-rejecting conditions add non-null; `col = literal` adds a constant-column FD; inclusion with the filtered relation as the **child** | inclusion with the filtered relation as the **parent**, unless the filter is exact, reads only parent key columns and each conjunct already holds on the child side |
 | Group (`GROUP BY`, global aggregate) | key uniqueness (null-safe); non-null and FDs among keys; bag inclusion weakens to set | anything reading an aggregate or a hidden key |
-| Union (`ALL`, `DISTINCT`) | non-null (all branches); disjunction of row conditions; uniqueness only with unique branches **and** provable pairwise disjointness on the key; inclusion as child (all branches, set) or parent (one branch); `DISTINCT` adds all-column uniqueness | FDs, scoped and custom facts; bag inclusion into `UNION DISTINCT` |
+| Union (`ALL`, `DISTINCT`) | non-null (all branches); disjunction of row conditions; uniqueness only with unique branches **and** provable pairwise disjointness on the key (contradictory row conditions or a disjoint-keys fact, see below); inclusion as child (all branches, set) or parent (one branch); `DISTINCT` adds all-column uniqueness | FDs, scoped and custom facts; bag inclusion into `UNION DISTINCT`; disjoint-keys facts that do not separate two branches on columns the union keeps |
 | Join (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, semi, anti) | each input's facts renamed; on a null-extended side, row predicates and non-null are **guarded** (`key IS NULL OR P`), uniqueness is null-extended; inclusions as child (bag becomes set under fanout) or as parent when every row is kept; a key of one side stays a key only when the other side is unique on the equated columns (`JoinRule`) | facts mentioning a hidden column; with a fanout the left key (`join_fanout`); an unmodeled residual disables coverage (`join_may_drop_rows`, `join_null_extension`, `join_input_absent`) |
 | Opaque (incremental models, `INTERSECT`/`EXCEPT`, `ROLLUP`, `UNNEST`, pivots, table functions, recursive CTEs, unresolved lineage) | nothing | everything |
 
 The driver orders steps by the relations they read, skips cycles and relations with several producers (`SkippedStep`), and still runs steps downstream of them. Soundness is tested against the reference evaluator on random executed plans (`tests/propagation_soundness.rs`, including tests that show the harness catches an unsound rule) and against the #55 fixture corpus (`kumosql-pipeline/tests/fact_propagation_fixtures.rs`).
+
+### Unions and partitions
+
+A union is unique on a key exactly when every branch is unique on it **and** every pair of branches is separated on it. Neither premise implies the other: disjoint branches can repeat a key inside one branch, and unique branches can share a key. `union/unique_disjoint` derives the key only with both, and records every premise: one unique fact per branch, and per pair of branches either the contradictory row conditions or the disjoint-keys fact that separates them (plus non-null facts when it upgrades the matching). `lost_without` on any of them loses the key.
+
+A disjoint-keys fact separates two branches when:
+
+- both sides are branches of the union (a fact about one branch, or a branch and another relation, is dropped with `not_carried_by_step`), and both are unscoped (`scope_not_carried`);
+- every key column is selected by the union (`hidden_column`: disjointness on `(id, region)` says nothing once `region` is dropped), and lands in **the same output column** on both sides (`branches_not_disjoint`: the union compares rows by position, not by source name);
+- those output columns lie inside the candidate key. A disjoint-keys fact on a partition column also extends each branch key: shards unique on `id` and disjoint on `region` make `(id, region)` a key of the union.
+
+`NULL` semantics follow the weakest premise. A SQL disjoint-keys fact lets `NULL` keys occur on both sides, and a SQL key lets one branch repeat a `NULL` key, so the result is a SQL key. Either becomes null-safe when the branch has non-null facts for its key columns, which are then premises too. Contradictory `TRUE`-required row conditions separate null-safely.
+
+`propagation::union_all_equivalence(step, facts)` answers whether `UNION ALL` of the branches already equals `UNION DISTINCT`: `Proven` with a null-safe key of the `UNION ALL` output and its exact premises, or `Withheld` with what is missing and why each unused fact fell short. A null-safe key means no two rows are identical, so `DISTINCT` removes nothing. It does not rewrite SQL; a caller still needs admitted premises (see below) before dropping a `DISTINCT`. The Lean model is [`UnionPartition.lean`](../experiments/lean-joins/README.md#union-partitions-409).
 
 ### Admission with a trusted plan
 
@@ -236,5 +252,6 @@ The join rule then decides what flows. A semi join keeps each left row once, how
 - Uniqueness with an empty key (at most one row) and inclusion with `MATCH FULL` semantics.
 - Cross-relation predicates and aggregate facts such as conservation or cardinality bounds.
 - Admission is exact-fact: a check covers a fact only when it checked that fact's own id. A stronger or differently scoped check never substitutes.
+- Join steps do not carry disjoint-keys facts yet (`unknown_fact_kind`), and contract manifests cannot declare them. Build them with `Fact::disjoint_keys` or `DisjointKeysCheck::fact`.
 - Implication between facts (for example, that a scoped fact follows from an unscoped one) and any proof search. These belong to the propagation and prover layers.
 - SQL generation: `Display` output is for diagnostics, not SQL. Use [`kumosql-checks`](violation-sql.md) to turn a fact into a zero-row check or a Dataform assertion.

@@ -35,8 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kumosql_facts::{
-    Column, EvalError, Fact, FactError, InclusionFact, InclusionMultiplicity, Instance, Matching,
-    Predicate, Relation, Row, Scope, Truth, Value,
+    Column, DisjointKeysFact, EvalError, Fact, FactError, InclusionFact, InclusionMultiplicity,
+    Instance, Matching, Predicate, Relation, Row, Scope, Truth, Value,
 };
 use serde::{Deserialize, Serialize};
 
@@ -446,6 +446,48 @@ fn mentioned(sides: &[&KeySide], extra: &[Column]) -> BTreeSet<String> {
     out
 }
 
+/// The disjoint-keys violation query, shared by [`DisjointKeysCheck`] and a
+/// [`Fact::DisjointKeys`] passed to [`crate::violation_sql`]: each returned row is one shared
+/// key, as the distinct left key columns, then `left_rows` and `right_rows`.
+pub(crate) fn disjoint_query(
+    g: &Gen,
+    (left, left_columns): (&Scope, &[Column]),
+    (right, right_columns): (&Scope, &[Column]),
+    matching: Matching,
+    taken: &BTreeSet<String>,
+) -> Result<(String, Vec<String>), CheckError> {
+    let l = fresh("_l", taken);
+    let r = fresh("_r", taken);
+    let left_counts = g.tuple_counts(left, left_columns, matching, taken)?;
+    let right_counts = g.tuple_counts(right, right_columns, matching, taken)?;
+
+    let mut seen = BTreeSet::new();
+    let mut select = Vec::new();
+    let mut columns = Vec::new();
+    for (i, col) in left_columns.iter().enumerate() {
+        if seen.insert(col) {
+            select.push(format!("{l}._k{i} AS {}", g.ident(col.as_str())));
+            columns.push(col.as_str().to_owned());
+        }
+    }
+    let left_rows = output_name("left_rows", &mut columns);
+    select.push(format!("{l}._n AS {}", g.ident(&left_rows)));
+    let right_rows = output_name("right_rows", &mut columns);
+    select.push(format!("{r}._n AS {}", g.ident(&right_rows)));
+
+    let on: Vec<String> = (0..left_columns.len())
+        .map(|i| g.match_condition(matching, &format!("{l}._k{i}"), &format!("{r}._k{i}")))
+        .collect();
+    let sql = format!(
+        "SELECT\n{}\nFROM (\n{}\n) AS {l}\nJOIN (\n{}\n) AS {r}\n{INDENT}ON {}",
+        indent(&select.join(",\n"), 1),
+        indent(&left_counts, 1),
+        indent(&right_counts, 1),
+        on.join(&format!("\n{INDENT}{INDENT}AND ")),
+    );
+    Ok((sql, columns))
+}
+
 fn names(columns: &[&Column]) -> Vec<String> {
     columns.iter().map(|c| c.as_str().to_owned()).collect()
 }
@@ -757,51 +799,54 @@ impl DisjointKeysCheck {
         self.validate()?;
         let g = Gen::new(options, Mode::Sql);
         let taken = mentioned(&[&self.left, &self.right], &[]);
-        let l = fresh("_l", &taken);
-        let r = fresh("_r", &taken);
-        let left = g.tuple_counts(
-            &self.left.scope(),
-            &self.left.columns,
+        let (sql, columns) = disjoint_query(
+            &g,
+            (&self.left.scope(), &self.left.columns),
+            (&self.right.scope(), &self.right.columns),
             self.matching,
             &taken,
         )?;
-        let right = g.tuple_counts(
-            &self.right.scope(),
-            &self.right.columns,
-            self.matching,
-            &taken,
-        )?;
-
-        let mut seen = BTreeSet::new();
-        let mut select = Vec::new();
-        let mut columns = Vec::new();
-        for (i, col) in self.left.columns.iter().enumerate() {
-            if seen.insert(col) {
-                select.push(format!("{l}._k{i} AS {}", g.ident(col.as_str())));
-                columns.push(col.as_str().to_owned());
-            }
-        }
-        let left_rows = output_name("left_rows", &mut columns);
-        select.push(format!("{l}._n AS {}", g.ident(&left_rows)));
-        let right_rows = output_name("right_rows", &mut columns);
-        select.push(format!("{r}._n AS {}", g.ident(&right_rows)));
-
-        let on: Vec<String> = (0..self.left.columns.len())
-            .map(|i| g.match_condition(self.matching, &format!("{l}._k{i}"), &format!("{r}._k{i}")))
-            .collect();
-        let sql = format!(
-            "SELECT\n{}\nFROM (\n{}\n) AS {l}\nJOIN (\n{}\n) AS {r}\n{INDENT}ON {}",
-            indent(&select.join(",\n"), 1),
-            indent(&left, 1),
-            indent(&right, 1),
-            on.join(&format!("\n{INDENT}{INDENT}AND ")),
-        );
         Ok(RelationalSql {
             kind: "disjoint_keys".to_owned(),
             description: self.description(),
             sql,
             columns,
         })
+    }
+
+    /// The fact this check establishes: when its query returns zero rows on a snapshot, the
+    /// [`DisjointKeysFact`] holds there. Evidence from running the check belongs to this fact's
+    /// id, which `kumosql_facts` propagation can then use to separate `UNION` branches.
+    ///
+    /// # Errors
+    /// Any [`DisjointKeysCheck::validate`] error.
+    pub fn fact(&self) -> Result<Fact, RelationalError> {
+        self.validate()?;
+        Ok(Fact::DisjointKeys(DisjointKeysFact {
+            left: self.left.scope(),
+            left_columns: self.left.columns.clone(),
+            right: self.right.scope(),
+            right_columns: self.right.columns.clone(),
+            matching: self.matching,
+        })
+        .normalized())
+    }
+
+    /// The check of a [`DisjointKeysFact`], side for side.
+    pub fn from_fact(fact: &DisjointKeysFact) -> Self {
+        Self {
+            left: KeySide {
+                relation: fact.left.relation.clone(),
+                filter: fact.left.filter.clone(),
+                columns: fact.left_columns.clone(),
+            },
+            right: KeySide {
+                relation: fact.right.relation.clone(),
+                filter: fact.right.filter.clone(),
+                columns: fact.right_columns.clone(),
+            },
+            matching: fact.matching,
+        }
     }
 
     /// The reference semantics: every key present in scope on both sides, ordered by the first

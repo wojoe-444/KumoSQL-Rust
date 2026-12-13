@@ -1453,7 +1453,10 @@
         "checks/relational:RelationalSql::standalone",
         "checks/relational:DisjointKeysCheck::validate",
         "checks/relational:DisjointKeysCheck::violation_sql",
-        "checks/relational:DisjointKeysCheck::evaluate"
+        "checks/relational:DisjointKeysCheck::evaluate",
+        "checks/relational:disjoint_query",
+        "checks/relational:DisjointKeysCheck::fact",
+        "checks/relational:DisjointKeysCheck::from_fact"
       ],
       "rule": "Report exactly the shared in-scope key tuples with the correct multiplicities on both sides.",
       "trust": "Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.",
@@ -1510,6 +1513,28 @@
         "sqlx.sections"
       ],
       "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "facts.union",
+      "entry": [
+        "facts/propagation/union:Union < 'a >::uniques",
+        "facts/propagation/union:Union < 'a >::pair_facts",
+        "facts/propagation/union:Union < 'a >::pairwise_disjoint",
+        "facts/propagation/union:union_all_equivalence"
+      ],
+      "rule": "A union key needs a key of every branch inside it and separation of every branch pair on it, by contradictory row conditions or a disjoint-keys fact selected into the same output columns on both sides. Null-safe conclusions need null-safe premises or non-null key columns.",
+      "trust": "Step construction, column bindings and the facts' truth on the data come from the caller. The Lean model is not generated from or checked against the Rust rule, which is tested on small instances and random executed plans.",
+      "requires": [],
+      "model": [
+        "joins/UnionPartition.unique_append",
+        "joins/UnionPartition.disjoint_select",
+        "joins/UnionPartition.disjoint_nullSafe_of_sql",
+        "joins/UnionPartition.unionAll_eq_distinct",
+        "joins/UnionPartition.partitioned_union"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []

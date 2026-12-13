@@ -22,7 +22,7 @@ use crate::fact::{
 use crate::ident::{Column, FactId, Relation};
 use crate::predicate::Predicate;
 use crate::propagation::remap::{conjunction, conjuncts, Carry, ColumnMap, RowEffect};
-use crate::propagation::rule::{DropReason, InputFact, Outcome, PropagationRule};
+use crate::propagation::rule::{DropReason, DroppedFact, InputFact, Outcome, PropagationRule};
 use crate::propagation::step::{Step, UnionStep};
 
 /// Most branches whose pairwise disjointness is checked. Past this, uniqueness is not claimed.
@@ -89,6 +89,23 @@ fn validate(u: &UnionStep) -> Option<String> {
         return Some("output column names repeat".to_owned());
     }
     None
+}
+
+/// A disjoint-keys fact between branches `i < j`, in union column names.
+struct PairFact {
+    id: FactId,
+    /// Per key position, the union columns into which **both** sides' columns are selected.
+    positions: Vec<BTreeSet<Column>>,
+    /// The fact's key columns on branch `i`, then on branch `j`.
+    columns: [Vec<Column>; 2],
+    matching: Matching,
+}
+
+/// The premises for one part of a uniqueness argument: under SQL matching, and (when the
+/// premises available allow it) under null-safe matching.
+struct Support {
+    sql: Vec<FactId>,
+    null_safe: Option<Vec<FactId>>,
 }
 
 struct Union<'a> {
@@ -324,7 +341,7 @@ impl<'a> Union<'a> {
 
     fn uniques(&mut self, out: &mut Outcome) {
         let n = self.step.branches.len();
-        // Per branch: (id, branch columns, matching)
+        // Per branch: (id, unique fact) of its unscoped unique facts whose columns are selected.
         let mut per: Vec<Vec<(FactId, &UniqueFact)>> = vec![Vec::new(); n];
         for f in self.inputs {
             let Fact::Unique(u) = &f.fact else { continue };
@@ -346,6 +363,8 @@ impl<'a> Union<'a> {
                 self.why(&f.id, miss.reason, miss.detail);
             }
         }
+        let not_null = self.branch_not_null();
+        let pair_facts = self.pair_facts();
 
         // Candidate keys: the image of any branch's unique fact.
         let mut candidates: BTreeSet<Vec<Column>> = BTreeSet::new();
@@ -363,19 +382,41 @@ impl<'a> Union<'a> {
         }
         let conditions = self.disjointness_parts();
         // A partitioned key: a branch key plus a column the branches are told apart by
-        // (`unique(shard, id)` when each shard is unique on `id` and filters `shard`).
-        let discriminators: BTreeSet<Column> = conditions
+        // (`unique(shard, id)` when each shard is unique on `id` and filters `shard`, or when a
+        // disjoint-keys fact separates the shards on `shard`).
+        let mut discriminators: BTreeSet<Column> = conditions
             .iter()
             .flatten()
             .flat_map(|(p, _)| p.columns())
             .collect();
+        let mut separating: BTreeSet<Vec<Column>> = BTreeSet::new();
+        for facts in pair_facts.values() {
+            for p in facts {
+                let columns: Vec<Column> = p
+                    .positions
+                    .iter()
+                    .filter_map(|o| o.iter().next().cloned())
+                    .collect();
+                if columns.len() == 1 {
+                    discriminators.extend(columns);
+                } else {
+                    separating.insert(columns);
+                }
+            }
+        }
         let base: Vec<Vec<Column>> = candidates.iter().cloned().collect();
         for key in base {
-            for d in discriminators.iter().take(MAX_DISCRIMINATORS) {
-                if !key.contains(d) {
+            let extensions = discriminators
+                .iter()
+                .take(MAX_DISCRIMINATORS)
+                .map(|d| vec![d.clone()])
+                .chain(separating.iter().take(MAX_DISCRIMINATORS).cloned());
+            for extra in extensions {
+                if !extra.iter().all(|d| key.contains(d)) {
                     let mut extended = key.clone();
-                    extended.push(d.clone());
+                    extended.extend(extra);
                     extended.sort();
+                    extended.dedup();
                     candidates.insert(extended);
                 }
             }
@@ -383,50 +424,74 @@ impl<'a> Union<'a> {
         let mut emitted: BTreeSet<Vec<Column>> = BTreeSet::new();
         for key in candidates.into_iter().take(MAX_KEY_CANDIDATES) {
             let key_set: BTreeSet<&Column> = key.iter().collect();
-            // For every branch, a unique fact whose columns (some alias each) lie inside the key:
-            // a superset of a key is a key.
-            let mut chosen: Vec<&(FactId, &UniqueFact)> = Vec::new();
+            let inside = |k: usize, u: &UniqueFact| {
+                u.columns.iter().all(|c| {
+                    self.maps[k]
+                        .aliases(c)
+                        .is_ok_and(|a| a.iter().any(|x| key_set.contains(x)))
+                })
+            };
+            // For every branch, a unique fact whose columns (some alias each) lie inside the
+            // key: a superset of a key is a key.
+            let mut branches: Vec<Support> = Vec::new();
             for (k, facts) in per.iter().enumerate() {
-                let pick = facts.iter().find(|(_, u)| {
-                    u.columns.iter().all(|c| {
-                        self.maps[k]
-                            .aliases(c)
-                            .map(|a| a.iter().any(|x| key_set.contains(x)))
-                            .unwrap_or(false)
-                    })
-                });
-                match pick {
-                    Some(p) => chosen.push(p),
-                    None => break,
-                }
-            }
-            if chosen.len() != n {
-                for (k, facts) in per.iter().enumerate() {
-                    for (id, u) in facts {
-                        if u.columns.iter().all(|c| {
-                            self.maps[k]
-                                .aliases(c)
-                                .is_ok_and(|a| a.iter().any(|x| key_set.contains(x)))
-                        }) {
-                            self.why(
-                                id,
-                                DropReason::BranchMissing,
-                                "another branch has no unique key inside this key",
-                            );
+                let fits: Vec<&(FactId, &UniqueFact)> =
+                    facts.iter().filter(|(_, u)| inside(k, u)).collect();
+                let Some((first, _)) = fits.first() else {
+                    break;
+                };
+                // Null-safe uniqueness: a null-safe fact, or a SQL one whose columns are never
+                // `NULL` in this branch (then the two readings agree).
+                let null_safe = fits.iter().find_map(|(id, u)| match u.matching {
+                    Matching::NullSafe => Some(vec![id.clone()]),
+                    Matching::Sql => {
+                        let mut ids = vec![id.clone()];
+                        for c in &u.columns {
+                            ids.push(not_null[k].get(c)?.clone());
                         }
+                        Some(ids)
                     }
+                });
+                branches.push(Support {
+                    sql: vec![first.clone()],
+                    null_safe,
+                });
+            }
+            if branches.len() != n {
+                let incomplete: Vec<FactId> = per
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(k, facts)| {
+                        facts
+                            .iter()
+                            .filter(move |(_, u)| inside(k, u))
+                            .map(|(id, _)| id.clone())
+                    })
+                    .collect();
+                for id in &incomplete {
+                    self.why(
+                        id,
+                        DropReason::BranchMissing,
+                        "another branch has no unique key inside this key",
+                    );
                 }
                 continue;
             }
-            let matching = if chosen.iter().all(|(_, u)| u.matching == Matching::NullSafe) {
-                Matching::NullSafe
-            } else {
-                Matching::Sql
-            };
-            let mut premises: Vec<FactId> = chosen.iter().map(|(id, _)| id.clone()).collect();
-            match self.pairwise_disjoint(&key_set, &conditions) {
-                Ok(used) => {
-                    premises.extend(used);
+            match self.pairwise_disjoint(&key_set, &conditions, &pair_facts, &not_null) {
+                Ok(pairs) => {
+                    let parts: Vec<&Support> = branches.iter().chain(pairs.iter()).collect();
+                    let null_safe: Option<Vec<FactId>> = parts
+                        .iter()
+                        .map(|s| s.null_safe.clone())
+                        .collect::<Option<Vec<Vec<FactId>>>>()
+                        .map(|v| v.concat());
+                    let (matching, premises) = match null_safe {
+                        Some(ids) => (Matching::NullSafe, ids),
+                        None => (
+                            Matching::Sql,
+                            parts.iter().flat_map(|s| s.sql.iter().cloned()).collect(),
+                        ),
+                    };
                     if emitted.insert(key.clone()) {
                         out.derive(
                             Fact::Unique(UniqueFact {
@@ -440,8 +505,10 @@ impl<'a> Union<'a> {
                     }
                 }
                 Err(detail) => {
-                    for (id, _) in &chosen {
-                        self.why(id, DropReason::BranchesNotDisjoint, detail.clone());
+                    for b in &branches {
+                        for id in &b.sql {
+                            self.why(id, DropReason::BranchesNotDisjoint, detail.clone());
+                        }
                     }
                 }
             }
@@ -458,6 +525,125 @@ impl<'a> Union<'a> {
                 }
             }
         }
+        for facts in pair_facts.values() {
+            for p in facts {
+                if !out.is_consumed(&p.id) {
+                    self.why(
+                        &p.id,
+                        DropReason::BranchMissing,
+                        "disjointness alone proves nothing about the union: no key unique in \
+                         every branch contains these columns",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Per branch, its unscoped non-null facts by branch column.
+    fn branch_not_null(&self) -> Vec<BTreeMap<Column, FactId>> {
+        let mut out: Vec<BTreeMap<Column, FactId>> =
+            vec![BTreeMap::new(); self.step.branches.len()];
+        for f in self.inputs {
+            let Fact::NotNull(nn) = &f.fact else { continue };
+            let Some(&k) = self.branch_of.get(&nn.scope.relation) else {
+                continue;
+            };
+            if is_unscoped(&nn.scope) {
+                out[k]
+                    .entry(nn.column.clone())
+                    .or_insert_with(|| f.id.clone());
+            }
+        }
+        out
+    }
+
+    /// Disjoint-keys facts between two different branches, keyed by the branch pair `(i, j)`
+    /// with `i < j` and mapped to union columns. Each key position must be selected into one
+    /// and the same union column on both sides: the union compares rows by output column, so
+    /// disjointness of columns that land in different output columns says nothing.
+    fn pair_facts(&mut self) -> BTreeMap<(usize, usize), Vec<PairFact>> {
+        let mut out: BTreeMap<(usize, usize), Vec<PairFact>> = BTreeMap::new();
+        for f in self.inputs {
+            let Fact::DisjointKeys(d) = &f.fact else {
+                continue;
+            };
+            let (Some(&a), Some(&b)) = (
+                self.branch_of.get(&d.left.relation),
+                self.branch_of.get(&d.right.relation),
+            ) else {
+                self.why(
+                    &f.id,
+                    DropReason::NotCarriedByStep,
+                    "a disjoint-keys fact separates two branches of the union only when both \
+                     sides are branches",
+                );
+                continue;
+            };
+            if a == b {
+                self.why(
+                    &f.id,
+                    DropReason::NotCarriedByStep,
+                    "both sides are the same branch: disjointness inside a branch does not \
+                     separate branches",
+                );
+                continue;
+            }
+            if !is_unscoped(&d.left) || !is_unscoped(&d.right) {
+                self.why(
+                    &f.id,
+                    DropReason::ScopeNotCarried,
+                    "a scoped disjoint-keys fact leaves rows outside its scope unseparated",
+                );
+                continue;
+            }
+            let mut positions = Vec::new();
+            let mut problem = None;
+            for (lc, rc) in d.left_columns.iter().zip(&d.right_columns) {
+                match (self.maps[a].aliases(lc), self.maps[b].aliases(rc)) {
+                    (Ok(la), Ok(ra)) => {
+                        let both: BTreeSet<Column> =
+                            la.into_iter().filter(|c| ra.contains(c)).collect();
+                        if both.is_empty() {
+                            problem = Some((
+                                DropReason::BranchesNotDisjoint,
+                                "a key position is selected into different union columns in the \
+                                 two branches"
+                                    .to_owned(),
+                            ));
+                            break;
+                        }
+                        positions.push(both);
+                    }
+                    (Err(miss), _) | (_, Err(miss)) => {
+                        problem = Some((
+                            miss.reason,
+                            format!(
+                                "a disjoint key column is dropped by the union, and disjointness \
+                                 on the remaining columns does not follow: {}",
+                                miss.detail
+                            ),
+                        ));
+                        break;
+                    }
+                }
+            }
+            if let Some((reason, detail)) = problem {
+                self.why(&f.id, reason, detail);
+                continue;
+            }
+            let (left_columns, right_columns) = if a < b {
+                (&d.left_columns, &d.right_columns)
+            } else {
+                (&d.right_columns, &d.left_columns)
+            };
+            out.entry((a.min(b), a.max(b))).or_default().push(PairFact {
+                id: f.id.clone(),
+                positions,
+                columns: [left_columns.clone(), right_columns.clone()],
+                matching: d.matching,
+            });
+        }
+        out
     }
 
     /// Per branch, the conjuncts of its unscoped, `TRUE`-required row predicates mapped to
@@ -483,15 +669,22 @@ impl<'a> Union<'a> {
         per
     }
 
-    /// Every pair of branches has contradictory conditions **on the key columns alone**.
+    /// Every pair of branches is separated **on the key columns alone**, by contradictory row
+    /// conditions or by a disjoint-keys fact. One [`Support`] per pair.
     ///
     /// Restricting to the key is essential: two branches that differ in a non-key column
     /// (`kind = 'a'` against `kind = 'b'` with key `id`) can still hold the same key value.
+    ///
+    /// Contradictory `TRUE`-required conditions separate null-safely: a row's key values decide
+    /// each condition, `NULL`s included. A disjoint-keys fact separates under its own matching;
+    /// a SQL one also separates null-safely when every key column is non-null on both sides.
     fn pairwise_disjoint(
         &self,
         key: &BTreeSet<&Column>,
         parts: &[Vec<(Predicate, FactId)>],
-    ) -> Result<Vec<FactId>, String> {
+        pair_facts: &BTreeMap<(usize, usize), Vec<PairFact>>,
+        not_null: &[BTreeMap<Column, FactId>],
+    ) -> Result<Vec<Support>, String> {
         let n = parts.len();
         if n > MAX_DISJOINTNESS_BRANCHES {
             return Err(format!(
@@ -505,7 +698,7 @@ impl<'a> Union<'a> {
                 .collect()
         };
         let restricted: Vec<Vec<(Predicate, FactId)>> = parts.iter().map(on_key).collect();
-        let mut used = BTreeSet::new();
+        let mut out = Vec::new();
         for i in 0..n {
             for j in (i + 1)..n {
                 let all: Vec<Predicate> = restricted[i]
@@ -513,20 +706,60 @@ impl<'a> Union<'a> {
                     .chain(restricted[j].iter())
                     .map(|(p, _)| p.clone())
                     .collect();
-                let disjoint = !all.is_empty()
-                    && satisfiability(&Predicate::And { operands: all }).is_impossible();
-                if !disjoint {
+                if !all.is_empty()
+                    && satisfiability(&Predicate::And { operands: all }).is_impossible()
+                {
+                    let used: BTreeSet<FactId> = restricted[i]
+                        .iter()
+                        .chain(restricted[j].iter())
+                        .map(|(_, id)| id.clone())
+                        .collect();
+                    let used: Vec<FactId> = used.into_iter().collect();
+                    out.push(Support {
+                        sql: used.clone(),
+                        null_safe: Some(used),
+                    });
+                    continue;
+                }
+                let fits: Vec<&PairFact> = pair_facts
+                    .get(&(i, j))
+                    .map(|v| {
+                        v.iter()
+                            .filter(|p| {
+                                p.positions
+                                    .iter()
+                                    .all(|o| o.iter().any(|c| key.contains(c)))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let Some(first) = fits.first() else {
                     return Err(format!(
                         "branches `{}` and `{}` are not provably disjoint on the key columns: no \
-                         pair of their row conditions on those columns contradicts",
+                         pair of their row conditions on those columns contradicts, and no \
+                         disjoint-keys fact on those columns separates them",
                         self.step.branches[i].relation, self.step.branches[j].relation
                     ));
-                }
-                used.extend(restricted[i].iter().map(|(_, id)| id.clone()));
-                used.extend(restricted[j].iter().map(|(_, id)| id.clone()));
+                };
+                let null_safe = fits.iter().find_map(|p| match p.matching {
+                    Matching::NullSafe => Some(vec![p.id.clone()]),
+                    Matching::Sql => {
+                        let mut ids = vec![p.id.clone()];
+                        for (side, k) in [(0, i), (1, j)] {
+                            for c in &p.columns[side] {
+                                ids.push(not_null[k].get(c)?.clone());
+                            }
+                        }
+                        Some(ids)
+                    }
+                });
+                out.push(Support {
+                    sql: vec![first.id.clone()],
+                    null_safe,
+                });
             }
         }
-        Ok(used.into_iter().collect())
+        Ok(out)
     }
 
     fn inclusions(&mut self, out: &mut Outcome) {
@@ -667,8 +900,102 @@ impl<'a> Union<'a> {
                     DropReason::UnknownFactKind,
                     "custom facts have no propagation semantics",
                 ),
-                Fact::RowPredicate(_) | Fact::Unique(_) | Fact::NotNull(_) | Fact::Inclusion(_) => {
-                }
+                Fact::RowPredicate(_)
+                | Fact::Unique(_)
+                | Fact::NotNull(_)
+                | Fact::Inclusion(_)
+                | Fact::DisjointKeys(_) => {}
+            }
+        }
+    }
+}
+
+/// Whether a union's `UNION ALL` result already has no duplicate rows, so `UNION ALL` and
+/// `UNION DISTINCT` return the same bag. See [`union_all_equivalence`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnionAllEquivalence {
+    /// No two rows of `UNION ALL` agree null-safely on `key`, a subset of the output columns,
+    /// so no two rows are identical and `DISTINCT` removes nothing.
+    Proven {
+        /// The output columns of the null-safe key.
+        key: Vec<Column>,
+        /// The exact input facts used: a null-safe key of every branch (or a SQL key with
+        /// non-null columns), and the separation of every pair of branches on that key.
+        premises: Vec<FactId>,
+    },
+    /// Not shown from the facts given. Duplicates may exist; keep `DISTINCT`.
+    Withheld {
+        /// What is missing, in words (structure only, never data).
+        detail: String,
+        /// Why each input fact the union did not use fell short.
+        reasons: Vec<DroppedFact>,
+    },
+}
+
+/// Decides from `facts` (about the branch relations) whether `UNION ALL` of `step`'s branches
+/// equals `UNION DISTINCT` of them, ignoring `step.distinct`.
+///
+/// Two separate premises are needed, and neither implies the other:
+///
+/// * **within-branch uniqueness**: every branch is unique on the key under null-safe matching
+///   (the reading of `DISTINCT`), or under SQL matching with every key column non-null;
+/// * **cross-branch separation** on the same projected key: every pair of branches is told
+///   apart on key columns, by contradictory `TRUE`-required row conditions or by a
+///   [`DisjointKeysFact`](crate::DisjointKeysFact) whose columns land in the same union columns
+///   on both sides. A SQL-matching disjoint-keys fact counts only with non-null key columns:
+///   rows with `NULL` keys can occur on both sides and `DISTINCT` would merge them.
+///
+/// Pure: nothing is recorded. Facts mentioning the union's own output are ignored.
+pub fn union_all_equivalence(step: &UnionStep, facts: &[InputFact]) -> UnionAllEquivalence {
+    let mut all = step.clone();
+    all.distinct = false;
+    let inputs: Vec<InputFact> = facts
+        .iter()
+        .filter(|f| {
+            let relations = f.fact.relations();
+            relations
+                .iter()
+                .any(|r| all.branches.iter().any(|b| b.relation == **r))
+                && !relations.iter().any(|r| **r == all.output)
+        })
+        .cloned()
+        .collect();
+    let mut out = Outcome::new();
+    UnionRule.propagate(&Step::Union(all.clone()), &inputs, &mut out);
+    let best = out
+        .derived()
+        .iter()
+        .filter_map(|d| match &d.fact {
+            Fact::Unique(u)
+                if u.scope == Scope::all(all.output.clone())
+                    && u.matching == Matching::NullSafe =>
+            {
+                Some((u.columns.clone(), d.premises.clone()))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| (a.1.len(), &a.0).cmp(&(b.1.len(), &b.0)));
+    match best {
+        Some((key, premises)) => UnionAllEquivalence::Proven { key, premises },
+        None => {
+            let sql_only = out.derived().iter().any(|d| {
+                d.rule == "union/unique_disjoint"
+                    && matches!(&d.fact, Fact::Unique(u) if u.matching == Matching::Sql)
+            });
+            let detail = if sql_only {
+                "a key is unique in every branch and separated across branches only under SQL \
+                 matching: rows whose key has a NULL can still repeat, so DISTINCT can merge \
+                 them; a null-safe premise or non-null key columns are needed"
+            } else {
+                "no key is both unique within every branch and separated across every pair of \
+                 branches"
+            };
+            let mut reasons: Vec<DroppedFact> = out.dropped().to_vec();
+            reasons.sort_by(|a, b| a.fact.cmp(&b.fact));
+            reasons.dedup_by(|a, b| a.fact == b.fact);
+            UnionAllEquivalence::Withheld {
+                detail: detail.to_owned(),
+                reasons,
             }
         }
     }
