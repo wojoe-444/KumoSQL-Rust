@@ -30,6 +30,7 @@
 | [GoogleSQL evaluator conformance](googlesql-conformance.md) | Replay typed results and inspect the native evaluator baseline |
 | [Ternary logic partitioning](ternary-partition-testing.md) | Generate, shrink and replay seeded evaluator and rewrite tests |
 | [Testing and benchmarks](testing.md) | Run the Rust workspace checks and prover canary |
+| [Maintenance cost audit](maintenance-cost-audit.md) | Review dependency costs, build and test times, churn and evaluator disagreements |
 | [Challenging successful proofs](proof-challenge.md) | Try to falsify proofs offline with an independent evaluator and checked premises |
 | [Upstream regression intake](upstream-regression-intake.md) | Review another engine's fixes over a pinned range and replay accepted regressions offline |
 
