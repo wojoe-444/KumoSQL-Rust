@@ -1,5 +1,7 @@
 # GoogleSQL type benchmark
 
+Follow-ups cover [typed NULL arrays in the fixture reader](https://github.com/wojoe-444/KumoSQL-Rust/issues/343) and [generated PIVOT names](https://github.com/wojoe-444/KumoSQL-Rust/issues/344).
+
 Does KumoSQL's public type inference (`kumosql::types::infer_query`, from `kumosql-types`) give each output column of a BigQuery query the type GoogleSQL gives it? The labels come from Google's compliance tests. Each test prints its query's result as a typed value, so the header names every output column and its type. Nothing runs the query. Inference receives only the SQL and the fixture's own schemas.
 
 This is a fresh Rust baseline. The [historical Python benchmark](upstream/docs/evals/googlesql-types.md) and its SQLGlot row measured other implementations, other versions and a different case set. Do not compare those numbers with the ones below or merge them.
@@ -109,7 +111,7 @@ SQLGlot queries: 3,044 correct, 205 incorrect, 468 unknown, 148 unsupported and 
 How SQLGlot's answers are read:
 
 - `qualify` then `annotate_types` run in the BigQuery dialect over the catalog. Columns that are not fully known are `UNKNOWN`.
-- Table keys are lower case, because GoogleSQL table names are case-insensitive and `qualify` lower-cases unquoted names. A file with two tables that differ only in case is refused.
+- Table keys in this fixture catalog are lower case to match how `qualify` normalizes unquoted names in the pinned run. A file with two tables that differ only in case is refused. This convention does not establish case sensitivity for a caller's BigQuery dataset.
 - A `ParseError`, `TokenError` or `OptimizeError` is unsupported. Any other exception is failed.
 - An unexpanded `*` is an unknown width.
 - Type texts are read with `GType::parse`. The 12 columns that SQLGlot typed as `ARRAY<NULL>`, a bare `STRUCT`, or a STRUCT with a `NULL` field are scored unknown and listed under `unmapped_type_texts`.
@@ -179,7 +181,7 @@ Run the same command with `KUMOSQL_TYPES_BENCH_OUT=<dir>`, read the guard's repo
 ## Held-out discipline
 
 1. Develop against the development split only. `full_heldout` prints counts and never case names. `replay` refuses a held-out case ID by its file stem, before reading anything, unless `KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test` is set.
-2. The 2026-12-12 measurement above is the Rust baseline's unseen estimate. The held-out files are public, and the Python work examined them, but the Python checker was frozen before its one look.
+2. The 2026-12-12 measurement is the first aggregate Rust result on this split. The files are public, the earlier Python work examined them and some SQL overlaps the development split. Interpret the result with those limitations.
 3. Opening any held-out case, or changing inference after a held-out failure, makes the split *tuned on test* for KumoSQL-Rust. Record the date and what was seen in this section, and say so wherever the held-out score is quoted.
 4. Report the held-out score with and without the shared-SQL cases and the files split apart, as the table does.
 

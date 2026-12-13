@@ -45,8 +45,8 @@ def main() -> int:
 
     schemas = {}
     for stem, tables in inputs["schemas"].items():
-        # GoogleSQL table names are case-insensitive, and qualify() lower-cases unquoted table
-        # names in the BigQuery dialect, so the catalog is keyed in lower case. Two tables of one
+        # Match qualify()'s normalization of unquoted fixture table names in this run.
+        # This convention is specific to this synthetic catalog. Two tables of one
         # file that differ only in case would collide: refuse rather than drop one silently.
         mapping = {}
         for table, columns in tables.items():
