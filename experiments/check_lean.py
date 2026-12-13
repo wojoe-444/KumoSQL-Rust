@@ -194,6 +194,37 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def containment(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "search::lean::replay_containment", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"\bCOMPARE (example : differs .+)", result.stdout)
+    if len(examples) != 7**2 * 2 * 3:
+        sys.exit("Incomplete row comparison replay")
+    for tag in ("SUBSQL", "SUBX"):
+        for claim, expected in (("Included", 58), ("Separated", 32)):
+            rows = re.findall(rf"\b{tag} (example : {claim} .+)", result.stdout)
+            if len(rows) != expected:
+                sys.exit(f"Incomplete containment replay for {tag} {claim}")
+            examples.extend(rows)
+    for claim in ("Stronger", "allowed"):
+        rows = re.findall(rf"\bSTAGE (example : {claim} .+)", result.stdout)
+        if len(rows) != 8:
+            sys.exit(f"Incomplete stage replay for {claim}")
+        examples.extend(rows)
+    src = tmp / "ContainmentExamples.lean"
+    src.write_text(
+        "import ContainmentReplay\nimport ContainmentStages\nopen Containment\n"
+        + "\n".join(examples) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} result comparisons and containment decisions")
+
+
 def arithmetic(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
@@ -343,6 +374,7 @@ def check(tmp):
     scripts(tmp, files)
     verification(tmp)
     arithmetic(tmp)
+    containment(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)

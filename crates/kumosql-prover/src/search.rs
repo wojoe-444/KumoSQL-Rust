@@ -19,6 +19,9 @@ use crate::fd::{DeterminantMatching, FunctionalDependency};
 use crate::schema::{ForeignKey, ProverSchema};
 use crate::value::{days_from_civil, parse_date, Value};
 
+#[cfg(test)]
+mod lean;
+
 /// A column type the generator can fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColType {
