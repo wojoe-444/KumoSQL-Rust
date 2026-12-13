@@ -71,3 +71,36 @@ A computed tag or `columns` block is marked unresolved with a reason. The expres
 `diff_pipelines` reports added, removed or changed declarations in `TableDiff::policy_tags_changed`, even when the SQL is unchanged. Tag order does not count as a change.
 
 Policy tags are declarations only. KumoSQL does not check whether BigQuery enforces them and does not copy them to derived columns through lineage.
+
+## Incremental tables
+
+An incremental table runs two ways. The full refresh runs `Model::sql` with `pre_operations` and `post_operations`. Every later run executes the incremental form, which the loaders record in `Model::incremental_execution` with the same meaning for SQLX projects and compiled graphs:
+
+| Field | From SQLX | From a compiled graph |
+| --- | --- | --- |
+| `query` | the body rendered with `incremental()` true | `incrementalQuery` |
+| `pre_operations`, `post_operations` | the operations rendered with `incremental()` true | `incrementalPreOps`, `incrementalPostOps` |
+| `merge_key` | the top-level `uniqueKey` | `uniqueKey` |
+| `update_partition_filter` | `bigquery.updatePartitionFilter` | `bigquery.updatePartitionFilter` |
+
+The merge key never comes from `assertions`. A setting that is present but not readable (a computed `uniqueKey`, a missing `incrementalQuery`, an unmodelled strategy) is listed in `unread` instead of being read as absent. `Model::execution_paths` returns the full refresh and, for an incremental table, the incremental run.
+
+```rust
+use kumosql::analysis::incremental::{incremental_model_from_pipeline, scan_pipeline, SearchOptions};
+use kumosql::pipeline::Pipeline;
+
+fn scan(pipeline: &Pipeline) {
+    for row in scan_pipeline(pipeline, &SearchOptions::default()) {
+        let model = &pipeline.models[&row.model];
+        // The same model check_incremental would see when called directly.
+        let _direct = incremental_model_from_pipeline(model);
+        println!("{}: {:?}", row.model, row.verdicts["append_only"].outcome);
+    }
+}
+```
+
+The consumers read both runs:
+
+- `analysis::incremental::scan_pipeline` checks the compiled or SQLX merge as it runs, via `incremental_model_from_pipeline`. A model whose run cannot be read gets an `unsupported` verdict under every contract (rule `execution`) rather than a verdict about a substitute model.
+- `refactor::change_report::build_change_report` lists the changed parts by name in `definition_changed` (`disabled`, `incremental_query`, `incremental_pre_operations`, `incremental_post_operations`, `merge_key`, `update_partition_filter`, `incremental_settings`). See [change reports](cost-and-change-reports.md#change-reports).
+- `pipeline::project_checks` checks partition filters on each run with that run's own operations and script variables. A finding on an incremental table ends with the run (`on incremental runs`, `on full-refresh runs`). An identical finding on both runs is listed once (`on full-refresh and incremental runs`). A run whose query cannot be read, on a model that reads a partitioned table, is a `partition_check_incomplete` finding, so a missing filter is not hidden behind a zero count. Disabled models are not checked.

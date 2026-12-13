@@ -52,6 +52,7 @@ fn the_new_checks_are_listed_in_order() {
             "defined_twice",
             "partition_filter_required",
             "partition_not_pruned",
+            "partition_check_incomplete",
             "ratio_reaggregated",
             "definition_conflicts",
         ]

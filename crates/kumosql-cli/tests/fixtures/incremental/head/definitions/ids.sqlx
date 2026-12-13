@@ -1,0 +1,3 @@
+config { type: "incremental", schema: "sales", uniqueKey: ["id"] }
+SELECT id FROM ${ref("events")}
+${when(incremental(), `WHERE id > 1000`)}

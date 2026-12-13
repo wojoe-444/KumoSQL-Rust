@@ -5,6 +5,12 @@
 //! * `verification`: the rewrite verifier's evidence label, on the raw file text where it exists;
 //!   a model whose text is unchanged but whose resolved output contract moved (a source schema
 //!   changed under a `SELECT *`) is `unproven`, never `unchanged`;
+//! * `definition_changed`: the execution-relevant parts besides the full-refresh query that
+//!   changed, by name ([`definition_changes`]): `disabled`, the operations, and for an incremental
+//!   table its incremental query and operations, merge key and update partition filter. The
+//!   comparison reads the loaded models, so it works the same for SQLX projects, compiled graphs
+//!   and in-memory files. When any part changed, a proof about the query text is never reported
+//!   as verification: the label is `unproven` and the reason names the parts, never their SQL;
 //! * `cost`: caller-supplied figures only (`unavailable` when none are given);
 //! * `consumers`: transitive readers from the query graph, `complete: false` whenever the graph has
 //!   gaps;
@@ -17,7 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
-use kumosql_pipeline::{build_query_graph, Confidence, GraphOptions, Model, Pipeline};
+use kumosql_pipeline::{
+    build_query_graph, AssertionClaimKind, Confidence, ExecutionPathKind, GraphOptions, Model,
+    Pipeline,
+};
 use kumosql_rewrite::verify_rewrite;
 use serde_json::{json, Map, Value};
 
@@ -61,11 +70,24 @@ fn raw_text(root: Option<&Path>, model: &Model) -> String {
     model.sql.clone()
 }
 
-/// Parts of a model other than its query whose change can alter what it materializes.
+/// Parts of a model other than its full-refresh query whose change can alter what it materializes
+/// or whether it runs, by name (never the SQL itself):
+///
+/// * `kind`, `disabled` (a literal `disabled`, or one that is computed);
+/// * `pre_operations`, `post_operations` (full refresh);
+/// * for an incremental table, its incremental run ([`kumosql_pipeline::IncrementalExecution`]):
+///   `incremental_query`, `incremental_pre_operations`, `incremental_post_operations`,
+///   `merge_key`, `update_partition_filter` and `incremental_settings` (settings the loader could
+///   not read);
+/// * `dependencies`, `constraints` (`nonNull` and asserted unique keys).
 pub fn definition_changes(old: &Model, new: &Model) -> Vec<&'static str> {
     let mut changed = Vec::new();
     if old.kind != new.kind {
         changed.push("kind");
+    }
+    let disabled = |m: &Model| (m.disabled, m.assertion_scope.model_disabled);
+    if disabled(old) != disabled(new) {
+        changed.push("disabled");
     }
     let trimmed = |items: &[String]| {
         items
@@ -79,6 +101,38 @@ pub fn definition_changes(old: &Model, new: &Model) -> Vec<&'static str> {
     if trimmed(&old.post_operations) != trimmed(&new.post_operations) {
         changed.push("post_operations");
     }
+    fn incremental_path(m: &Model) -> Option<kumosql_pipeline::ExecutionPath<'_>> {
+        m.execution_paths()
+            .into_iter()
+            .find(|p| p.kind == ExecutionPathKind::Incremental)
+    }
+    if let (Some(a), Some(b)) = (incremental_path(old), incremental_path(new)) {
+        if a.query.trim() != b.query.trim() {
+            changed.push("incremental_query");
+        }
+        if trimmed(a.pre_operations) != trimmed(b.pre_operations) {
+            changed.push("incremental_pre_operations");
+        }
+        if trimmed(a.post_operations) != trimmed(b.post_operations) {
+            changed.push("incremental_post_operations");
+        }
+    }
+    let run = |m: &Model| m.incremental_execution.clone().unwrap_or_default();
+    let (a, b) = (run(old), run(new));
+    if a.merge_key != b.merge_key {
+        changed.push("merge_key");
+    }
+    let filter = |r: &kumosql_pipeline::IncrementalExecution| {
+        r.update_partition_filter
+            .as_deref()
+            .map(|f| f.trim().to_string())
+    };
+    if filter(&a) != filter(&b) {
+        changed.push("update_partition_filter");
+    }
+    if a.unread != b.unread {
+        changed.push("incremental_settings");
+    }
     let deps = |m: &Model| {
         m.dependencies
             .iter()
@@ -88,10 +142,25 @@ pub fn definition_changes(old: &Model, new: &Model) -> Vec<&'static str> {
     if deps(old) != deps(new) {
         changed.push("dependencies");
     }
+    // The merge key is in `unique_keys` too; a change of it alone is `merge_key`, not a constraint.
     let constraints = |m: &Model| {
+        let merge = m.incremental_execution.as_ref().map(|r| &r.merge_key);
+        let asserted = |k: &Vec<String>| {
+            m.assertion_unique_keys.contains(k)
+                || m.assertion_scope.claims.iter().any(|c| {
+                    matches!(
+                        c.kind,
+                        AssertionClaimKind::UniqueKey | AssertionClaimKind::UniqueKeys
+                    ) && &c.columns == k
+                })
+        };
         (
             m.non_null.iter().cloned().collect::<BTreeSet<_>>(),
-            m.unique_keys.iter().cloned().collect::<BTreeSet<_>>(),
+            m.unique_keys
+                .iter()
+                .filter(|k| Some(*k) != merge || asserted(k))
+                .cloned()
+                .collect::<BTreeSet<_>>(),
         )
     };
     if constraints(old) != constraints(new) {
@@ -298,7 +367,23 @@ fn delta_reason(delta: &Map<String, Value>) -> String {
     parts.join("; ")
 }
 
-fn unchanged_text_reason(delta: &Map<String, Value>, definition: &[&str]) -> String {
+/// The changed parts by name, `disabled` with its direction. Never the SQL of a part.
+fn describe_definition(definition: &[&str], new: &Model) -> String {
+    definition
+        .iter()
+        .map(|part| match *part {
+            "disabled" if new.disabled => "disabled (Dataform no longer runs it)".to_string(),
+            "disabled" if !new.assertion_scope.model_disabled.is_enabled() => {
+                "disabled (now computed, so whether Dataform runs it is not known)".to_string()
+            }
+            "disabled" => "disabled (Dataform runs it again)".to_string(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unchanged_text_reason(delta: &Map<String, Value>, definition: &[&str], new: &Model) -> String {
     let mut parts = Vec::new();
     if !delta.is_empty() {
         parts.push(format!(
@@ -309,7 +394,7 @@ fn unchanged_text_reason(delta: &Map<String, Value>, definition: &[&str]) -> Str
     if !definition.is_empty() {
         parts.push(format!(
             "{} changed; the effect is not verified",
-            definition.join(", ")
+            describe_definition(definition, new)
         ));
     }
     format!("model text is unchanged but {}", parts.join("; "))
@@ -351,6 +436,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut kind = "modified";
         let mut delta = Map::new();
         let mut texts: Option<(String, String)> = None;
+        let mut definition: Vec<&str> = Vec::new();
         let verification: Value;
         let readers: Value;
         match (old, new) {
@@ -358,23 +444,35 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 let before = raw_text(options.base_root, old);
                 let after = raw_text(options.head_root, new);
                 delta = contract_delta(&contract(base, key), &contract(head, key));
-                let definition = definition_changes(old, new);
+                definition = definition_changes(old, new);
                 if before == after && delta.is_empty() && definition.is_empty() {
                     continue;
                 }
                 let mut v = if before == after {
-                    json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition), "checks": []})
+                    json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition, new), "checks": []})
                 } else if old.is_query() && new.is_query() {
                     let result = verify_rewrite(&before, &after, None);
                     let mut v = json!({
                         "label": result.status.as_str(), "reason": result.reason,
                         "checks": result.checks.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
                     });
-                    if !definition.is_empty() && result.status.as_str() == "proven" {
+                    // the verifier compares the query text only: it says nothing about a changed
+                    // execution setting (incremental run, operations, merge, disabled)
+                    if !definition.is_empty()
+                        && matches!(
+                            result.status.as_str(),
+                            "proven" | "planner_checked" | "unchanged"
+                        )
+                    {
                         v["label"] = json!("unproven");
                         v["reason"] = json!(format!(
-                            "query rewrite proven, but {} changed; the effect is not verified",
-                            definition.join(", ")
+                            "query rewrite {}, but {} changed; the effect is not verified",
+                            match result.status.as_str() {
+                                "planner_checked" => "planner-checked",
+                                "unchanged" => "unchanged",
+                                _ => "proven",
+                            },
+                            describe_definition(&definition, new)
                         ));
                     }
                     v
@@ -431,6 +529,10 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         });
         if !delta.is_empty() {
             change["contract"] = Value::Object(delta);
+        }
+        if !definition.is_empty() {
+            // which execution-relevant parts changed, by name ([`definition_changes`])
+            change["definition_changed"] = json!(definition);
         }
         if options.explain_differences
             && kind == "modified"

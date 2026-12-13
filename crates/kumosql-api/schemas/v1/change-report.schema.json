@@ -50,7 +50,8 @@
             "reads_added": { "$ref": "#/$defs/strings" },
             "reads_removed": { "$ref": "#/$defs/strings" }
           }
-        }
+        },
+        "definition_changed": { "$ref": "#/$defs/strings" }
       }
     },
     "check": {
