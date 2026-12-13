@@ -1,0 +1,52 @@
+{
+  "format_version": 1,
+  "id": "duckdb-27811-row-number-offset-filter",
+  "family": "window",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT order_id FROM (SELECT order_id, ROW_NUMBER() OVER (ORDER BY order_id) + 10 AS rn FROM shop.orders) WHERE rn <= 1",
+  "right_sql": "SELECT order_id FROM (SELECT order_id, ROW_NUMBER() OVER (ORDER BY order_id) AS rn FROM shop.orders) WHERE rn <= 1",
+  "schema": {"shop.orders": {"order_id": "INT64", "amount": "INT64"}},
+  "contracts": [
+    {"kind": "unique_key", "table": "shop.orders", "columns": ["order_id"]},
+    {"kind": "not_null", "table": "shop.orders", "columns": ["order_id"]}
+  ],
+  "witness": {
+    "tables": {"shop.orders": [{"order_id": 1, "amount": 10}]},
+    "left_bag": [],
+    "right_bag": [[1]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "a filter on an expression over ROW_NUMBER() is not a top-n filter"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery window semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover); the prover's bounded evaluator declines window functions",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "duckdb",
+    "repository": "https://github.com/duckdb/duckdb",
+    "license": "MIT",
+    "status": "independent",
+    "attribution": "Behaviour reported in duckdb/duckdb#27811 and fixed by duckdb/duckdb#28217 (DuckDB, MIT). Only the idea is used.",
+    "issue": "https://github.com/duckdb/duckdb/issues/27811",
+    "fix": "https://github.com/duckdb/duckdb/pull/28217",
+    "fix_commit": "14fffe4edf9a24a8393d6ede381522a0779b89cb",
+    "versions": {"affected": "v2.0.0", "fixed": "v2.0.1"},
+    "dialect": "DuckDB upstream; the case is BigQuery GoogleSQL",
+    "classification": "upstream_defect",
+    "preconditions": "None for the difference: the one-row witness has no ties. Contracts mode also declares order_id a NOT NULL key, so the numbering is fixed there.",
+    "expected_observation": "On one row the left query returns no row (1 + 10 > 1) and the right query returns it. Upstream's top-n window elimination dropped the + 10 and returned the row on the left as well.",
+    "evidence": "Upstream sqllogictest added with the fix (row_number() + 10 <= 1 returns no rows); the witness is re-evaluated here by kumosql-eval.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); window family of the four-mode scoring",
+    "related": ["window-default-frame-ties-vs-row-order"],
+    "observed_at": "321cb9b",
+    "observed": {"sql": "unknown", "schema": "unknown", "project": "unknown", "contracts": "unknown"}
+  },
+  "notes": "Adding 10 to every row number makes rn <= 1 false for every row, so the left query is always empty. The right query keeps the first row. A rewrite that treats any filter over a ROW_NUMBER() projection as a top-n limit merges the two."
+}

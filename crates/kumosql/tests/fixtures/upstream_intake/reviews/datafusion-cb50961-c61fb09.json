@@ -1,0 +1,88 @@
+{
+  "format": "kumosql-upstream-review-1",
+  "upstream": "datafusion",
+  "repository": "https://github.com/apache/datafusion",
+  "license": "Apache-2.0",
+  "reviewed_on": "2026-12-12",
+  "range": {
+    "from_ref": "parent of 86e10a5 (main, 2026-10-21)",
+    "from_commit": "cb509618a6945be8acfd85c1b51aec1fd6b96f62",
+    "to_ref": "c61fb09 (main, 2026-10-25; released in 56.0.0)",
+    "to_commit": "c61fb09ac123d669382287ceb7b8f36267fc4711",
+    "first_parent": true,
+    "commits": 87
+  },
+  "selection": {
+    "command": "git log --first-parent --format='%h %s' cb509618a6945be8acfd85c1b51aec1fd6b96f62..c61fb09ac123d669382287ceb7b8f36267fc4711 | grep -iE 'wrong|incorrect|fix.*(result|null|filter|pushdown|join|subquer|distinct|aggregate|window|in list|not in|coalesce|cast|count|limit|union)'",
+    "screened": 24,
+    "shortlist_rule": "Read every screened subject and the pull request of each plausible one. Keep a fix whose user-visible defect is a query result that a BigQuery query of the same shape could also get wrong. Drop memory, spilling, CSV, FFI, Clippy, statistics-only and physical join fixes without further record."
+  },
+  "candidates": [
+    {
+      "id": "datafusion-26720",
+      "title": "fix: keep RANGE default window frame for nullable UNIQUE ORDER BY keys",
+      "commit": "c61fb09ac123d669382287ceb7b8f36267fc4711",
+      "issue": "https://github.com/apache/datafusion/issues/26720",
+      "fix": "https://github.com/apache/datafusion/pull/26721",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/datafusion-26720-default-frame-null-peers.json",
+      "reason": "A frame-unit rewrite that is valid only when the sort key has no peers, and NULLs are peers. The existing window cases create peers with equal non-NULL dates; none uses NULLs or a key whose NULLs are distinct."
+    },
+    {
+      "id": "datafusion-24960",
+      "title": "fix: correlated exists/not exists subqueries hit the count bug for groupless aggregates",
+      "commit": "86e10a5499b1d17d8ad746c247faeeb7913c64e8",
+      "issue": "https://github.com/apache/datafusion/issues/24960",
+      "fix": "https://github.com/apache/datafusion/pull/25391",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "duplicate",
+      "duplicate_of": "crates/kumosql-prover/tests/rules.rs",
+      "probe": {
+        "left_sql": "SELECT a FROM t WHERE EXISTS (SELECT COUNT(*) FROM u WHERE u.k = t.a)",
+        "right_sql": "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.a)"
+      },
+      "reason": "The minimized pair is already a negative rule test: a grand-total aggregate always yields a row, so the prover must not prove the two equal."
+    },
+    {
+      "id": "datafusion-25258",
+      "title": "fix: Correct ANY/ALL results for unaliased subqueries on the same table",
+      "commit": "c76ed5396ad3f4a4dc9d9ceeddc419a146b871f9",
+      "issue": "https://github.com/apache/datafusion/issues/25258",
+      "fix": "https://github.com/apache/datafusion/pull/25273",
+      "classification": "dialect_difference",
+      "decision": "excluded",
+      "exclusion": "no_bigquery_equivalent",
+      "probe": {
+        "left_sql": "SELECT a FROM t WHERE a > ANY (SELECT a FROM t)",
+        "right_sql": "SELECT a FROM t WHERE a > (SELECT MIN(a) FROM t)"
+      },
+      "reason": "A comparison quantified over a subquery (> ANY, = ALL) is not in the BigQuery grammar, which quantifies only LIKE. KumoSQL's GoogleSQL parser refuses the probe, which this test checks."
+    },
+    {
+      "id": "datafusion-23819",
+      "title": "fix: do not drop GROUP BY keys using nullable UNIQUE constraints",
+      "commit": "9eeb66f2f4f399ab9857a2a18e4e582dc9d04e06",
+      "issue": "https://github.com/apache/datafusion/issues/23819",
+      "fix": "https://github.com/apache/datafusion/pull/26220",
+      "classification": "unsupported",
+      "decision": "excluded",
+      "exclusion": "unsupported",
+      "reason": "The defect needs a unique key whose NULLs are distinct on a nullable column. The four-mode contracts adapter refuses that fact (its contracts mode is unsupported), and the prover's declared keys compare NULLs equal, under which dropping the key is sound. Only the lower modes could be scored, where the pair is an ordinary missing-key difference."
+    }
+  ],
+  "follow_ups": [
+    {
+      "candidate": "datafusion-26720",
+      "proposal": "The prover answers unknown (row selection not proven stable) and finds no counterexample, although the result bag is deterministic. Refuting it needs window counterexamples with NULL peers.",
+      "issue": null
+    },
+    {
+      "candidate": "datafusion-23819",
+      "proposal": "Score key-based GROUP BY and window simplifications under a unique key whose NULLs are distinct, once contracts can carry that fact without NOT NULL.",
+      "issue": null
+    }
+  ],
+  "summary": {"shortlisted": 4, "accepted": 1, "excluded": 3}
+}
