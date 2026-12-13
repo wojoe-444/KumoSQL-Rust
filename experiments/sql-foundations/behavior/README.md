@@ -75,6 +75,31 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### SAFE calls and casts
+
+[SafeBoundary](SafeBoundary.lean) models strict functions that evaluate
+arguments in order, stopping at the first failure. Even if an earlier
+argument is NULL, a later failure still propagates. Given the arguments
+and the result the operation would produce, Lean proves exactly when
+the SAFE prefix changes the result. A runtime failure in the operation
+becomes NULL. Argument failures, unsupported results and analysis errors
+retain their kind. SAFE_CAST applies the same rule to a conversion after
+successful argument evaluation.
+
+The [error encoding](../../../crates/kumosql-eval/src/error.rs) doubles
+a leading NUL in a new runtime message. A [guard](../../../crates/kumosql-eval/src/functions/mod.rs)
+adds a distinct prefix for each SAFE call whose argument raised the error.
+Lean proves that encoding any byte list at any depth is reversible, that
+each encoded message identifies one depth and payload, and that nested
+wrappers consume exactly their own prefixes. A deferred aggregate keeps
+the original encoding until the error is read. Decoding occurs once when
+returning the error or converting it to another kind.
+
+These results concern the strict evaluation path and error boundaries.
+They assume the argument outcomes, their order, the operation result and
+the placement of the guards. Individual function arithmetic, signature
+selection and the compiler's choice of casts are separate questions.
+
 ### Conditional expressions
 
 [ConditionalEval](ConditionalEval.lean) models the branch selection in
@@ -645,6 +670,14 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [SAFE message replay](../../../crates/kumosql-eval/src/functions/lean.rs)
+  compares the raw encoding, public message and one wrapping step
+  for ten synthetic texts at seven depths. The [evaluator replay](../../../crates/kumosql-eval/tests/safe_boundaries.rs)
+  checks 225 SQL and SQLX outcomes from five unary inputs and 25 input
+  pairs. Cases include division by zero, a negative substring length,
+  a date overflow, failed casts and nested operations. Separate regression
+  tests exercise interval counts in ten functions, deferred aggregates,
+  WITH bindings and messages containing the internal prefix.
 * The [conditional replay](../../../crates/kumosql-eval/tests/lean_conditionals.rs)
   checks 13 results for each of 125 triples of TRUE, FALSE, NULL, runtime
   error and unsupported evaluation. It checks 14 zero-conversion cases

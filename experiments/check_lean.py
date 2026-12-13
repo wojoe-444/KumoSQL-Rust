@@ -246,6 +246,35 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
+def safe_boundaries(tmp):
+    def replay(package_args, test):
+        return subprocess.run(
+            ["cargo", "test", "--locked", "-p", "kumosql-eval", *package_args,
+             test, "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+            cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+        ).stdout
+
+    messages = replay(["--lib"], "functions::lean::replay_message_boundaries")
+    evaluations = replay(["--test", "safe_boundaries"], "replay_safe")
+    examples = []
+    for source, tag, function, count in (
+        (messages, "MARK", "inspect", 10 * 7),
+        (evaluations, "UNARY", "unary", 5),
+        (evaluations, "BINARY", "binary", 5**2),
+    ):
+        cases = re.findall(rf"\b{tag} (example : {function} .+)", source)
+        if len(cases) != count or len({c.partition(" = ")[0] for c in cases}) != count:
+            sys.exit(f"Incomplete SAFE replay for {tag}")
+        examples.extend(cases)
+    src = tmp / "SafeExamples.lean"
+    src.write_text(
+        "import SafeBoundary\nopen SafeBoundary\n" + "\n".join(examples) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} message and SQL and SQLX SAFE cases")
+
+
 def conditionals(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_conditionals",
@@ -485,6 +514,7 @@ def check(tmp):
     ordered(tmp)
     search_predicates(tmp)
     conditionals(tmp)
+    safe_boundaries(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)

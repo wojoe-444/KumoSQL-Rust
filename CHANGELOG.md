@@ -12,6 +12,7 @@ Try the [offline smoke tests](docs/testing-0.3.md) with the candidate checkout.
 
 ### Migrating from 0.2.1
 
+- The local evaluator now propagates failures in interval count expressions passed to `SAFE.` date, time and array functions. It also preserves leading NUL characters in `ERROR` messages, including text that matches the internal argument marker.
 - New fields can break exhaustive Rust struct literals and patterns. Use `..Default::default()` for options where available, initialize new fields explicitly on types such as `pipeline::Model`, and use `..` in patterns. Strict JSON consumers should allow additional output fields.
 - Qualify `pipeline::RowCondition` and `prover::RowCondition` when importing both modules. They describe different conditions.
 - Some proofs now return unknown rather than accepting unsupported inputs. Treat this as inconclusive, not evidence that queries differ. Certificate replay is experimental.

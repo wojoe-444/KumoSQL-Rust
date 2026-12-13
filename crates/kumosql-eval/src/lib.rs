@@ -56,7 +56,7 @@ pub use types::EvalType;
 pub use value::{format_double, group_key, Interval, Key, Value};
 
 use crate::engine::Compiler;
-use crate::error::{unsup, ARG_MARK};
+use crate::error::{runtime_text, unsup};
 use crate::runtime::{Ctx, Env};
 
 /// Evaluate one GoogleSQL query or the query body of a Dataform SQLX file.
@@ -174,13 +174,7 @@ fn check_writable(v: &value::Value) -> Result<(), EvalFailure> {
 
 fn clean(result: Result<EvalResult, EvalFailure>) -> Result<EvalResult, EvalFailure> {
     result.map_err(|e| match e {
-        EvalFailure::RuntimeError(m) => {
-            let mut m = m.as_str();
-            while let Some(rest) = m.strip_prefix(ARG_MARK) {
-                m = rest;
-            }
-            EvalFailure::RuntimeError(m.to_string())
-        }
+        EvalFailure::RuntimeError(m) => EvalFailure::RuntimeError(runtime_text(&m).to_owned()),
         other => other,
     })
 }

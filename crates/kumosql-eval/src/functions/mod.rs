@@ -7,6 +7,8 @@
 //! argument still propagates, so every argument of a safe call is guarded.
 
 pub(crate) mod array;
+#[cfg(test)]
+mod lean;
 pub(crate) mod math;
 pub(crate) mod misc;
 pub(crate) mod string;
@@ -53,7 +55,13 @@ impl<'a> Call<'a> {
         if matches!(self.raw[i], Expr::Lambda { .. }) {
             return Err(unsup(format!("lambda argument of {}", self.name)));
         }
-        let e = c.expr(self.raw[i], cx)?;
+        self.compile_arg(c, self.raw[i], cx)
+    }
+
+    // Some functions take a subexpression of an argument, e.g. the
+    // count of a written INTERVAL. Its errors still belong to the caller.
+    fn compile_arg(&self, c: &Compiler, expr: &Expr, cx: &Cx) -> R<CExpr> {
+        let e = c.expr(expr, cx)?;
         Ok(if self.safe { guard(e) } else { e })
     }
 

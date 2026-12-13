@@ -1537,9 +1537,10 @@ impl Compiler<'_> {
             let mut values: Vec<Value> = Vec::with_capacity(fns.len());
             for f in &fns {
                 let x = f(&env.child(&values)).map_err(|e| match e {
-                    EvalFailure::RuntimeError(m) => {
-                        unsup(format!("WITH expression whose binding fails ({m})"))
-                    }
+                    EvalFailure::RuntimeError(m) => unsup(format!(
+                        "WITH expression whose binding fails ({})",
+                        crate::error::runtime_text(&m)
+                    )),
                     other => other,
                 })?;
                 values.push(x);

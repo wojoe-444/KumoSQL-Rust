@@ -741,9 +741,10 @@ impl<'d> Compiler<'d> {
                         return Err(anal("STRING literal does not coerce to BYTES in BigQuery"));
                     }
                     let converted = v::cast(v, target, self.zone).map_err(|e| match e {
-                        EvalFailure::RuntimeError(m) => {
-                            anal(format!("Could not cast literal to {target}: {m}"))
-                        }
+                        EvalFailure::RuntimeError(m) => anal(format!(
+                            "Could not cast literal to {target}: {}",
+                            crate::error::runtime_text(&m)
+                        )),
                         other => other,
                     })?;
                     return Ok(CExpr::constant(
