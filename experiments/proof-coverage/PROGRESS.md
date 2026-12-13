@@ -5,16 +5,16 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 9,440 function sites in 378 source files, including 3,593 with explicit public visibility. It also records 2,141 enum variants, 190 public use declarations and 27 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 7 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 9 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 148 Lean source files, 95 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,440 functions, 296 have individual links and 9,144 have only a family obligation. Of 9,487 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 154 Lean source files, 97 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,440 functions, 304 have individual links and 9,136 have only a family obligation. Of 17,373 dispatch labels, 165 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Verify registry construction, premise completeness and structural discharge inputs. Check production equality, shallow call traversal, slot alignment and general predicate implications.
+1. Verify registry construction, premise completeness and structural discharge inputs. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
 2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
@@ -23,32 +23,32 @@ Of 9,440 functions, 296 have individual links and 9,144 have only a family oblig
 
 Each site inherits its family obligation. Focused sites also link to more specific review items. Every other function needs individual semantic review. Dispatch counts include syntactic candidates.
 
-| Family | Files | Functions | Public | Dispatch | Focused | Awaiting individual review |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| analysis | 33 | 1049 | 359 | 887 | 2 | 1047 |
-| api | 7 | 84 | 42 | 102 | 1 | 83 |
-| assets | 20 | 551 | 229 | 154 | 0 | 551 |
-| bq | 13 | 322 | 192 | 70 | 7 | 315 |
-| checks | 9 | 116 | 48 | 56 | 23 | 93 |
-| cli | 4 | 11 | 2 | 40 | 0 | 11 |
-| contracts | 6 | 148 | 63 | 160 | 8 | 140 |
-| core | 7 | 29 | 23 | 0 | 0 | 29 |
-| duckdb | 4 | 92 | 19 | 265 | 0 | 92 |
-| eval | 22 | 649 | 174 | 1207 | 12 | 637 |
-| facts | 23 | 478 | 225 | 477 | 2 | 476 |
-| googlesql-fixtures | 13 | 133 | 70 | 197 | 0 | 133 |
-| kumosql | 2 | 31 | 22 | 5 | 9 | 22 |
-| mcp | 37 | 545 | 254 | 229 | 3 | 542 |
-| pipeline | 43 | 1360 | 468 | 1069 | 12 | 1348 |
-| protocol | 1 | 9 | 3 | 7 | 0 | 9 |
-| prover | 39 | 918 | 258 | 1495 | 164 | 754 |
-| python | 3 | 35 | 1 | 0 | 1 | 34 |
-| refactor | 36 | 984 | 560 | 267 | 1 | 983 |
-| regression-bench | 16 | 102 | 74 | 83 | 0 | 102 |
-| rewrite | 14 | 374 | 91 | 378 | 28 | 346 |
-| sql | 14 | 808 | 255 | 1310 | 22 | 786 |
-| types | 11 | 609 | 158 | 1029 | 1 | 608 |
-| web | 1 | 3 | 3 | 0 | 0 | 3 |
+| Family | Files | Functions | Public | Dispatch labels | Labels with open rules | Focused functions | Awaiting individual review |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| analysis | 33 | 1049 | 359 | 1585 | 0 | 2 | 1047 |
+| api | 7 | 84 | 42 | 115 | 0 | 1 | 83 |
+| assets | 20 | 551 | 229 | 436 | 0 | 0 | 551 |
+| bq | 13 | 322 | 192 | 259 | 20 | 7 | 315 |
+| checks | 9 | 116 | 48 | 69 | 0 | 23 | 93 |
+| cli | 4 | 11 | 2 | 63 | 0 | 0 | 11 |
+| contracts | 6 | 148 | 63 | 190 | 0 | 8 | 140 |
+| core | 7 | 29 | 23 | 34 | 0 | 0 | 29 |
+| duckdb | 4 | 92 | 19 | 308 | 0 | 0 | 92 |
+| eval | 22 | 649 | 174 | 1684 | 11 | 12 | 637 |
+| facts | 23 | 478 | 225 | 622 | 0 | 2 | 476 |
+| googlesql-fixtures | 13 | 133 | 70 | 308 | 0 | 0 | 133 |
+| kumosql | 2 | 31 | 22 | 11 | 0 | 9 | 22 |
+| mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
+| pipeline | 43 | 1360 | 468 | 2444 | 0 | 12 | 1348 |
+| protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
+| prover | 39 | 918 | 258 | 2856 | 116 | 171 | 747 |
+| python | 3 | 35 | 1 | 0 | 0 | 1 | 34 |
+| refactor | 36 | 984 | 560 | 664 | 0 | 1 | 983 |
+| regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
+| rewrite | 14 | 374 | 91 | 635 | 8 | 28 | 346 |
+| sql | 14 | 808 | 255 | 2558 | 10 | 23 | 785 |
+| types | 11 | 609 | 158 | 1903 | 0 | 1 | 608 |
+| web | 1 | 3 | 3 | 0 | 0 | 0 | 3 |
 
 ## Obligations inherited by every site and dispatch label
 
@@ -126,10 +126,12 @@ The Rust numeric domain, atom mapping and runtime error scope must justify the m
 
 Aligned filter pairs keep the same rows and value slots agree on applicable rows.
 
-Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.
+The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.
 
-- **Model theorems** `BoolCertificate.unsatisfiable`, `OrderedFormula.checked`
-- **Finite replay** `predicates`, `ordered`
+- **Open operation rules** `prover/smt:static_proof_with`, `prover/smt:slots_set_expr`, `prover/smt:slots_select::factors`, `prover/smt:slots_select`, `prover/logic:Solver < 'f >::pred`, `prover/logic:Solver < 'f >::valid`, `prover/smt:facts_for`
+- **Source projection** `prover/smt:static_proof_with`, `prover/util:dedup`, `prover/smt:align_impl`
+- **Model theorems** `BoolCertificate.unsatisfiable`, `OrderedFormula.checked`, `VerdictProof.projection`, `VerdictProof.filter_step`, `VerdictProof.loop_success`, `VerdictProof.labels_mem`, `VerdictProof.disclosed`, `VerdictProof.projection_requires_value`, `VerdictProof.fact_required`, `VerdictBoolean.inverted`, `VerdictBoolean.lowers`, `VerdictBoolean.checked`, `VerdictRecheck.valid_pair`, `VerdictRecheck.checked_query`, `VerdictProof.aligned_iff`, `VerdictProof.aligned_slots`, `VerdictAlignment.recover`, `VerdictAlignment.run_slots`, `VerdictAlignment.checked_select`
+- **Finite replay** `predicates`, `ordered`, `predicate_verdicts`
 - **Open prerequisites** `proof.canonical`
 
 ### proof.facts
@@ -146,6 +148,7 @@ Every successful proof yields a complete premise list with sound discharge class
 
 Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.
 
+- **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:Registry::new`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
 - **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
@@ -156,6 +159,7 @@ Approval requires a permitted outcome, shape, determinism and all necessary prem
 
 The classifier and policy compose for supplied text lists, registry and structural judgments. Completeness, observation flags, missing conditions, the translator and its abstraction of vectors and diagnostics are trusted.
 
+- **Open operation rules** `prover/admission:check_premises`, `prover/admission:decide`
 - **Source projection** `prover/admission:check_premises`, `prover/admission:decide`, `prover/admission:Admission::refuse`
 - **Model theorems** `ProofAdmission.criteria`, `ProofAdmission.strict`, `ProofAdmission.authorized`, `AdmissionCorrespondence.step_agrees`, `AdmissionCorrespondence.loop_agrees`, `AdmissionCorrespondence.admission_agrees`
 - **Finite replay** `ordered`
@@ -167,6 +171,7 @@ A changed query carries independent, correctly scoped evidence and no planner ve
 
 The translated trust predicate consumes an existing admission. Its composition with decide requires that admission to be the one supplied. Caller decisions, statement pairing, proof inputs, planner results and independence remain trusted.
 
+- **Open operation rules** `rewrite/rewrite:trusted`, `rewrite/rewrite:verify_sql`, `rewrite/rewrite:verify_inner`
 - **Source projection** `rewrite/rewrite:trusted`
 - **Model theorems** `RewriteGate.changed_query`, `RewriteEvidence.trusted_iff`, `ProofAdmission.every_statement`, `AdmissionCorrespondence.trust_agrees`, `AdmissionCorrespondence.automatic_iff`, `AdmissionCorrespondence.changed_iff`, `AdmissionPipeline.parsed_authorization`, `AdmissionPipeline.sqlx_authorization`
 - **Finite replay** `verification`
@@ -188,6 +193,7 @@ Stronger predicates narrow only eligible root filters. Earlier filters preserve 
 
 The projection starts with successful canonicalization, no positional or volatility blocker, supplied shallow call traces and aligned slots. It trusts normalization, aggregate vocabulary, fact labels, predicate answers and membership-preserving deduplication. The development-only threshold check needs faithful lowering, common input rows and shared deterministic phase semantics.
 
+- **Open operation rules** `prover/containment:selects_rows_by_position`, `prover/containment:filter_stages`, `prover/containment:stronger_filter`
 - **Source projection** `prover/containment:stronger_filter`, `prover/containment:filter_stages`, `prover/volatile:is_aggregate_call`, `prover/volatile:is_aggregate_name`
 - **Model theorems** `FilterStages.item_calls`, `FilterStages.all_clauses`, `FilterStages.count_groups`, `FilterStages.window_guard`, `FilterStages.monotone_iff`, `FilterProof.step_discloses`, `FilterProof.step_safe`, `FilterProof.slot_result`, `FilterProof.collected`, `FilterProof.fact_required`, `FilterRecheck.checked_slot`, `FilterRecheck.checked_optional`, `FilterRecheck.checked_pipeline`
 - **Open prerequisites** `proof.predicates`, `proof.facts`
@@ -198,6 +204,7 @@ Observing SELECT as a set preserves membership after any LIMIT or pipe. Equality
 
 The projection takes a parsed root and suffix presence. It assumes faithful result lists and grouping equality, ignores ordering without row selection and does not establish the equality prover verdict.
 
+- **Open operation rules** `prover/containment:distinct_root`
 - **Source projection** `prover/containment:distinct_root`
 - **Model theorems** `FilterStages.placement_iff`, `FilterStages.preserves_membership`, `FilterStages.distinct_equality`
 
@@ -207,6 +214,7 @@ Contained means pointwise inclusion under the chosen bag or set semantics.
 
 The set-operation steps and branch expansion are projected. Independent checks cover plain aligned bodies with threshold filters. Equality proofs, lowering, selection of shortcuts and recursive metadata remain open. See the separate filter and DISTINCT obligations.
 
+- **Open operation rules** `prover/containment:check_containment_with_ties`, `prover/containment:branches`, `prover/containment:prove_contained`
 - **Source projection** `prover/containment:prove_contained`, `prover/containment:branches`
 - **Model theorems** `ContainmentRules.sound`, `ContainmentFilter.pipeline`, `ContainmentCounts.refuted`, `ContainmentSteps.plain_iff`, `ContainmentSteps.alternatives`, `ContainmentSteps.expansion`, `ContainmentSteps.branch_sound`, `ContainmentSteps.recheck_sound`, `ContainmentSteps.separate_checked`, `ContainmentSteps.checked_use_sound`
 - **Finite replay** `containment`
@@ -218,6 +226,7 @@ The direction, multiplicity and assumptions of a containment claim justify its i
 
 The projection checks mode transfer, status, position, determinism and premise decisions. SQLX pairing, the bound registry, shape inputs, valid witnesses and the translator are trusted. Production does not run the independent recheck.
 
+- **Open operation rules** `prover/containment:assess_containment`, `prover/containment:decide_containment`, `prover/containment:implies`
 - **Source projection** `prover/containment:assess_containment`, `prover/containment:decide_containment`, `prover/containment:implies`, `prover/admission:premises`
 - **Model theorems** `AdmissionClassification.unknown_adds_refusal`, `ContainmentAdmission.covers_iff`, `ContainmentAdmission.witness_iff`, `ContainmentAdmission.witness_sound`, `ContainmentAdmission.no_identity`, `ContainmentAdmission.assessment_scope`, `ContainmentAdmission.authorization_iff`, `ContainmentAdmission.usable_iff`, `ContainmentAdmission.no_pair`, `ContainmentAdmission.facts_required`
 - **Open prerequisites** `containment.rules`, `proof.authorize`
@@ -228,6 +237,7 @@ Splitting and masking preserve source spans and only isolate active interpolatio
 
 Rust supplies context, token and relation kinds and the correspondence between byte offsets and sections.
 
+- **Open operation rules** `sql/sqlx:mask_recording`
 - **Model theorems** `SqlxScan.lossless`, `Front.covers_width`
 - **Finite replay** `scanner`, `observations`
 
@@ -237,6 +247,7 @@ Bindings are injective, collision-free and uncaptured in both input queries.
 
 Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.
 
+- **Open operation rules** `prover/sqlx:physical_reads`
 - **Source projection** `prover/sqlx:pair`, `prover/sqlx:interpolated`, `prover/sqlx:static_query`, `prover/sqlx:bindings`
 - **Model theorems** `SqlxBinding.pair_iff`, `SqlxBinding.static_iff`, `SqlxBinding.binding_lookup`, `SqlxTargets.exact_target`, `SqlxTargets.separate_targets`
 - **Open prerequisites** `sqlx.sections`
@@ -257,6 +268,7 @@ Every accepted interpolation consumes the intended literal target exactly once p
 
 Trivial sections, table-factor positions, CTE scope and the caller catalog must justify the model inputs.
 
+- **Open operation rules** `eval/sqlx:table_path`
 - **Model theorems** `Binding.pair_exact`, `Binding.no_capture`, `Resolution.exact_read`
 - **Finite replay** `targets`
 - **Open prerequisites** `sqlx.sections`
@@ -285,6 +297,7 @@ Acceptance implies one budgeted read-only query and excludes writes throughout t
 
 Both detectors consume a shared visitor trace. The independent field graph excludes nested Statement values under Query. The projection assumes Rust type resolution, container semantics, the parser, character counts, event generation and the shape encoding. Semantic effects inside query expressions remain open.
 
+- **Open operation rules** `sql/validation:validate_readonly_query_with_max`, `sql/validation:is_query_shaped::body`, `sql/validation:visit_statement`, `sql/ast:<DmlDetector as Visitor>::visit_statement`
 - **Source projection** `sql/validation:validate_readonly_query_with_max`, `sql/validation:is_query_shaped`, `sql/validation:visit_statement`, `sql/ast:<DmlDetector as Visitor>::visit_statement`, `sql/ast:contains_dml_or_ddl`
 - **Model theorems** `Front.permit_iff`, `ReadonlyAst.no_statement_edge`, `ReadonlyAst.no_nested_statement`, `ReadonlyAst.shaped_all`, `ReadonlyAst.detectors`, `ReadonlyAst.front_agrees`, `ReadonlyAst.accepted_iff`
 - **Finite replay** `observations`
@@ -295,6 +308,7 @@ The warehouse token gate excludes extra statements, writes and locking clauses.
 
 After lexing, the projection checks the query prefix, delimiter suffix, path exceptions and forbidden words and locks at every position. Character counts, blankness, ASCII folding, token boundaries and kinds, GoogleSQL semantics and downstream dry-run enforcement remain open.
 
+- **Open operation rules** `bq/sql_validation:is_symbol`, `bq/sql_validation:is_word`, `bq/sql_validation:single_query`, `bq/sql_validation:validate_readonly_query_with_max`, `bq/sql_validation:lex`
 - **Source projection** `bq/sql_validation:validate_readonly_query_with_max`, `bq/sql_validation:single_query`, `bq/sql_validation:is_word`, `bq/sql_validation:is_symbol`
 - **Model theorems** `ReadonlyLex.single_iff`, `ReadonlyLex.token_iff`, `ReadonlyLex.scan_iff`, `ReadonlyLex.warehouse_iff`
 

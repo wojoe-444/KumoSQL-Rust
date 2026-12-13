@@ -9,6 +9,7 @@ mod classifier;
 pub mod containment;
 pub mod readonly;
 pub mod sqlx;
+pub mod verdict;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

@@ -2,7 +2,9 @@
   "prover/admission:assess": {
     "EquivalenceStatus::Proven": "External premises force conditional scope. Otherwise restricted observations or scoped premises prevent unconditional credit.",
     "EquivalenceStatus::Unknown": "Timeout takes precedence over missing conditions. Neither missing conditions nor unsupported or inconclusive results authorize a change.",
-    "EquivalenceStatus::NotEquivalent": "The witness refutes the requested observation under the declared facts."
+    "EquivalenceStatus::NotEquivalent": "The witness refutes the requested observation under the declared facts.",
+    "Discharge::External": "An unproved external premise makes an otherwise successful assessment conditional.",
+    "Discharge::Scope": "Keep the successful-results limitation visible even without any external premises."
   },
   "prover/admission:premise": {
     "PremiseKind::DeclaredType": "Only declared, correctly bound types can count as input evidence.",
@@ -20,28 +22,222 @@
   },
   "prover/admission:decide": {
     "ProofOutcome::WitnessedDifference": "Any witnessed difference blocks automatic use.",
-    "ProofOutcome::Unresolved": "No timeout, unsupported input or inconclusive result can authorize use."
+    "ProofOutcome::Unresolved": "No timeout, unsupported input or inconclusive result can authorize use.",
+    "UnresolvedCause::TimedOut": "A time limit never authorizes a change. Preserve the timeout reason.",
+    "UnresolvedCause::Unsupported": "Refuse unsupported inputs and keep the reason distinct from a timeout."
   },
   "prover/containment:assess_containment": {
     "ContainmentStatus::Contained": "Keep narrow within broad by position. External premises force conditional status and other successes retain the column restriction.",
     "ContainmentStatus::NotContained": "The witness is valid under the declared multiplicity semantics.",
-    "ContainmentStatus::Unknown": "Preserve unsupported or inconclusive status without admission."
+    "ContainmentStatus::Unknown": "Preserve unsupported or inconclusive status without admission.",
+    "Discharge::External": "Retain conditional status when directional inclusion uses an external premise."
   },
   "prover/containment:decide_containment": {
     "ProofOutcome::Unresolved": "Refuse use and retain the reason for uncertainty.",
     "ProofOutcome::WitnessedDifference": "Refuse use even if the witness only refutes bag containment.",
     "ContainmentSemantics::Bag": "A multiplicity deficit refutes bag containment and can coexist with set containment.",
-    "ContainmentSemantics::Set": "Absence from the broad query refutes both set and bag containment."
+    "ContainmentSemantics::Set": "Absence from the broad query refutes both set and bag containment.",
+    "UnresolvedCause::TimedOut": "A time limit never authorizes a change. Preserve the timeout reason.",
+    "UnresolvedCause::Unsupported": "Refuse unsupported inputs and keep the reason distinct from a timeout."
   },
   "eval/sqlx:table_path": {
     "RefFunction::SelfRef": "Recover a static name from config and reject computed identity fields.",
     "RefFunction::Ref": "Resolve the exact static target and reject incomplete qualification or dynamic object fields.",
     "RefFunction::Resolve": "The resolved physical identity agrees with the static target even without a dependency edge.",
-    "RefFunction::When": "A conditional template cannot yield an unconditional static table path."
+    "RefFunction::When": "A conditional template cannot yield an unconditional static table path.",
+    "JsValue::Object": "A one-object target cannot hide dynamic identity fields in the argument map.",
+    "JsValue::String": "All fields in an accepted object argument are literal strings.",
+    "database": "A computed database cannot identify a static self reference.",
+    "project": "Treat a computed project as a potential change to the database component.",
+    "dataset": "Reject a computed dataset even if a literal schema is present.",
+    "schema": "A computed schema prevents static resolution independently of the table name.",
+    "name": "Resolve self only from an explicit static name."
   },
   "sql/sqlx:mask_recording": {
     "SqlPart::Interpolation": "Each substitution has a fresh token and correctly paired original and masked spans.",
     "SqlPart::Comment": "Comments remain byte-preserved and do not extend the last code boundary.",
     "SqlPart::Code": "Preserve SQL bytes, quoted content and the boundary before trailing whitespace."
+  },
+  "prover/smt:static_proof_with": {
+    "Decision::Holds": "Only a filter may skip the value proof on truth agreement. Preserve all labels for the fact-dependent route.",
+    "SlotKind::Projection": "Value pairs require identical expressions or a row proof of value equality, including NULL."
+  },
+  "prover/smt:slots_set_expr": {
+    "SetExpr::Select": "Slots are local to the same SELECT and preserve their phase.",
+    "SetExpr::Query": "Descend through the same query wrapper, retaining its modifiers.",
+    "SetExpr::SetOperation": "Pair left and right children in order, preserving operator, duplicate policy and column matching.",
+    "SetExpr::From": "Any unvisited FROM-only body must agree structurally."
+  },
+  "prover/smt:slots_select::factors": {
+    "TableFactor::Derived": "An aligned derived table preserves names, multiplicities and bindings visible outside it.",
+    "TableFactor::NestedJoin": "Preserve nested relation and join order, keeping each condition within its binding scope.",
+    "TableFactor::Pivot": "Only equivalent inputs may share the same pivot specification and aggregate domains.",
+    "TableFactor::Unpivot": "Equivalent inputs must expose the same columns and NULL treatment to UNPIVOT."
+  },
+  "prover/smt:slots_select": {
+    "JoinKind::Left": "Later ON conditions cannot assume base facts unconditionally for the right input after null extension.",
+    "JoinKind::Right": "Later ON conditions cannot assume base facts unconditionally for the preceding left inputs after null extension.",
+    "JoinKind::Full": "Later ON conditions must account for null extension on both sides.",
+    "JoinConstraint::On": "Attach each ON condition to the correct visible input columns before applying that join's null extension.",
+    "SelectItem::Expr": "Only extract eligible row expressions and detect aggregation before using the input WHERE as a premise."
+  },
+  "prover/logic:Solver < 'f >::pred": {
+    "Expr::Literal": "TRUE, FALSE and NULL have distinct truth and falsity bit pairs.",
+    "Expr::BinaryOp": "AND and OR combine both bits under SQL three-valued logic. Comparisons need a common domain and unordered-value semantics.",
+    "Expr::UnaryOp": "NOT swaps the truth and falsity bits, preserving UNKNOWN.",
+    "Expr::IsNull": "For predicates, NULL is exactly the absence of both truth and falsity. Negation still produces a total Boolean.",
+    "Expr::IsBool": "IS TRUE, IS FALSE and IS UNKNOWN select exactly one truth class. Negation complements that total test.",
+    "Expr::IsDistinctFrom": "Group two NULLs or two NaNs together and preserve the negated form even when ordinary equality is UNKNOWN.",
+    "Expr::InList": "Expanding a nonempty list preserves the shared comparison domain and UNKNOWN when only NULL prevents a definitive miss.",
+    "Expr::Between": "Splitting into two comparisons must preserve coercions, evaluation stability and three-valued negation.",
+    "Expr::Case": "Only the first selected branch contributes a value. A missing ELSE yields NULL.",
+    "Expr::Function": "Boolean IF and fallback forms preserve branch priority, NULL selection and evaluation scope.",
+    "Expr::Exists": "The opaque existence test is total and must distinguish its query and correlation context.",
+    "Expr::Like": "The opaque pattern test is UNKNOWN on NULL input. Reused atoms must agree on pattern, escape and domain.",
+    "Expr::Identifier": "Each local reference denotes one nullable Boolean in its resolved scope.",
+    "Expr::CompoundIdentifier": "Qualification and path boundaries must survive term interning without collisions.",
+    "Expr::Parameter": "Repeated references share one value only where parameter binding guarantees it.",
+    "BinaryOperator::And": "Truth needs both inputs true. One false input suffices for falsity.",
+    "BinaryOperator::Or": "Either true input suffices. Falsity needs both inputs false.",
+    "BinaryOperator::Eq": "Equality propagates NULL and fails for unordered operands.",
+    "BinaryOperator::NotEq": "Disequality swaps the two equality bits, including for NaN.",
+    "BinaryOperator::Gt": "Strictly greater excludes ties and unordered pairs and preserves UNKNOWN on NULL.",
+    "BinaryOperator::GtEq": "Greater or equal includes ordered ties without turning unordered values into successes.",
+    "BinaryOperator::Lt": "Strictly less excludes ties and unordered pairs and preserves UNKNOWN on NULL.",
+    "BinaryOperator::LtEq": "Less or equal includes ordered ties and propagates either NULL.",
+    "UnaryOperator::Not": "Negation preserves UNKNOWN by exchanging both Boolean tests.",
+    "Literal::Bool": "A Boolean literal sets exactly its corresponding truth or falsity bit.",
+    "Literal::Null": "Neither truth nor falsity holds for a NULL predicate.",
+    "Literal::String": "Only comparable enum labels in the shared comparison domain may use the specialized IN rule.",
+    "Sort::Unknown": "Inferring a Boolean term must not overwrite a conflicting constraint.",
+    "Sort::Bool": "Boolean use must agree with all preceding uses of the same term.",
+    "IF": "Only TRUE selects the first value arm. FALSE and UNKNOWN select the alternative.",
+    "COALESCE": "Use the first non-NULL Boolean, including FALSE. All NULL arguments yield NULL.",
+    "IFNULL": "Use the second argument only if the first is NULL."
+  },
+  "prover/logic:Solver < 'f >::valid": {
+    "Atom::PairLe": "A model requiring abstract pair ordering cannot refute the query without a realizable comparison domain.",
+    "Atom::EnumLabel": "A model assigning enum labels needs an admissible domain before it can stand as a counterexample.",
+    "Atom::Unordered": "A candidate requiring NaN needs evidence that its input can be unordered.",
+    "SearchError::Arithmetic": "Overflow or inexactness in a constraint blocks both proof and refutation.",
+    "SearchError::Budget": "Budget exhaustion or a deadline must return uncertainty."
+  },
+  "prover/sqlx:physical_reads": {
+    "kumosql_sql::ast::TableFactor::Table": "Count actual base table reads with their dotted paths and multiplicities, excluding shadowing CTE references."
+  },
+  "prover/smt:facts_for": {
+    "INT64": "Use integrality and exactness only under a bound INT64 declaration and report its use.",
+    "NUMERIC": "Exact comparison must respect the declared NUMERIC domain, scale and overflow behavior.",
+    "BIGNUMERIC": "Preserve the wider domain when using exactness and disclose reliance on the declaration."
+  },
+  "sql/validation:validate_readonly_query_with_max": {
+    "Statement::Query": "Accept only a single strictly parsed query that passes both write detectors and all shape checks."
+  },
+  "sql/validation:is_query_shaped::body": {
+    "SetExpr::Select": "Accept the SELECT body as a query shape, subject to the independent nested write checks.",
+    "SetExpr::From": "Treat the FROM-only pipe source as a query body while checking its surrounding statement.",
+    "SetExpr::Query": "Recheck the nested query including its CTEs.",
+    "SetExpr::SetOperation": "Both operands must have query shape."
+  },
+  "sql/validation:visit_statement": {
+    "Statement::Query": "Every non-query statement seen by the visitor must set the persistent write flag."
+  },
+  "sql/ast:<DmlDetector as Visitor>::visit_statement": {
+    "Statement::Query": "DML and DDL detection must survive nested statement visits even when the root is a query."
+  },
+  "bq/sql_validation:is_symbol": {
+    "Kind::Symbol": "A matching text in a literal or backtick identifier is never punctuation."
+  },
+  "bq/sql_validation:is_word": {
+    "Kind::Word": "Require an unquoted word and compare its contents without ASCII case distinctions."
+  },
+  "bq/sql_validation:single_query": {
+    "(": "Skip only leading opening parentheses while locating the first keyword.",
+    ";": "Allow trailing terminators while rejecting any further non-terminator token.",
+    "SELECT": "Recognize SELECT only as the first non-parenthesis word.",
+    "WITH": "Allow a leading WITH but keep all remaining tokens subject to write and lock checks."
+  },
+  "bq/sql_validation:validate_readonly_query_with_max": {
+    "Kind::Word": "Apply the keyword policy only to unquoted word tokens.",
+    ".": "Exempt a keyword only immediately after a path separator.",
+    "INTO": "Reject an unqualified INTO that could indicate an output target.",
+    "CREATE": "Reject an unqualified CREATE irrespective of letter case.",
+    "MERGE": "Reject an unqualified MERGE irrespective of letter case.",
+    "SET": "Reject the unqualified SET keyword including inside a WITH body.",
+    "ASSERT_ROWS_MODIFIED": "Reject the DML assertion keyword outside dotted paths.",
+    "FOR": "Inspect the next token after an unqualified FOR even across whitespace and comments.",
+    "SHARE": "Reject FOR SHARE only when both lock tokens are words.",
+    "UPDATE": "Reject FOR UPDATE even when the case of the two words differs."
+  },
+  "bq/sql_validation:lex": {
+    "b": "Treat the b prefix as part of a bytes literal only when a quote follows immediately.",
+    "r": "Treat the r prefix as part of a raw literal only when a quote follows immediately.",
+    "br": "Treat the br prefix as part of a raw bytes literal only when a quote follows immediately.",
+    "rb": "Treat the rb prefix as part of a raw bytes literal only when a quote follows immediately."
+  },
+  "prover/admission:Registry::new": {
+    "Domain::Float64": "A floating-point declaration alone cannot exclude NaN or justify exact arithmetic.",
+    "Domain::Unknown": "An unrecognized type must not discharge a type premise.",
+    "NUMERIC": "Only the bound NUMERIC column justifies the exact decimal type note.",
+    "BIGNUMERIC": "Validate the wider decimal declaration before registering the shared exact decimal type note."
+  },
+  "prover/admission:classify": {
+    "Discharge::External": "Discharge the general fact note only after registry recognition and exclusion of other consumed facts.",
+    "PremiseKind::DeclaredFact": "A declared type alone does not consume a key or row constraint. An actual declared fact must remain visible."
+  },
+  "rewrite/rewrite:trusted": {
+    "VerificationStatus::Proven": "A proven change may be trusted only with a permitted admission for that verification.",
+    "VerificationStatus::Unchanged": "Unchanged status also requires the attached permission and justified identity."
+  },
+  "rewrite/rewrite:verify_sql": {
+    "Statement::Query": "Align query pairs by statement position, preserving their shells, names and requested order.",
+    "EquivalenceStatus::Proven": "Check the proof admission and record all relied-on premises before accepting a changed pair.",
+    "EquivalenceStatus::NotEquivalent": "A separating result must prevent approval even if other pairs succeeded."
+  },
+  "rewrite/rewrite:verify_inner": {
+    "failed": "Any failed required check prevents a trusted rewrite.",
+    "passed": "Passing planner evidence cannot replace semantic admission.",
+    "not_run": "A missing planner check cannot count as a positive planner result."
+  },
+  "prover/containment:implies": {
+    "ContainmentSemantics::Bag": "Bag containment entails set containment. Reverse transfer requires additional multiplicity evidence."
+  },
+  "prover/containment:check_containment_with_ties": {
+    "ContainmentSemantics::Bag": "A checked subbag counterexample exhibits a row with excessive multiplicity.",
+    "ContainmentSemantics::Set": "A checked subset counterexample exhibits an absent broad-side row."
+  },
+  "prover/containment:distinct_root": {
+    "SetExpr::Select": "Place deduplication after any limit or pipe so the original observation is preserved."
+  },
+  "prover/containment:branches": {
+    "SetExpr::SetOperation": "Flatten only positionally aligned operands without name-based matching modifiers.",
+    "SetOperator::Union": "Only union branches can be used as separate sufficient broad alternatives here.",
+    "SetQuantifier::All": "For bags, preserve duplicates by flattening only UNION ALL."
+  },
+  "prover/containment:prove_contained": {
+    "ContainmentSemantics::Bag": "Use multiplicity-preserving comparisons unless a duplicate-free result justifies the set rule.",
+    "ContainmentSemantics::Set": "Bag equality suffices. Otherwise preserve membership through the distinct transform.",
+    "SmtStatus::Proven": "The equality shortcut requires a successful proof and transfers all its assumptions.",
+    "SetExpr::SetOperation": "Do not apply operand inclusion through a wrapper, pipe, limit or name-based column alignment.",
+    "SetOperator::Except": "EXCEPT can only reduce the left operand. Never use the right operand as its upper bound.",
+    "SetOperator::Intersect": "Each operand bounds the intersection under the requested semantics.",
+    "SetQuantifier::All": "Under ALL, prove the necessary multiplicity relation before claiming bag containment.",
+    "SetQuantifier::Distinct": "A DISTINCT narrow result contributes at most one copy of each row."
+  },
+  "prover/containment:selects_rows_by_position": {
+    "PipeOperator::Limit": "Refuse monotonicity when a pipe can change row selection by position."
+  },
+  "prover/containment:filter_stages": {
+    "SelectItem::Expr": "Inspect every projected expression for grouping and window effects.",
+    "SelectItem::Wildcard": "Inspect all wildcard replacements before narrowing the filter.",
+    "SelectItem::QualifiedWildcard": "Include qualifier and replacement expressions in the stage test."
+  },
+  "prover/containment:stronger_filter": {
+    "Decision::Holds": "Preserve every declaration used for agreement or implication, even when a different slot narrows.",
+    "SlotKind::Where": "Strict narrowing belongs at the root and cannot cross grouping or window evaluation.",
+    "SlotKind::Having": "Root HAVING narrowing needs unchanged earlier inputs and no subsequent window effects.",
+    "SlotKind::Qualify": "Narrow only after agreeing on the input to window evaluation.",
+    "SlotKind::On": "Require agreement on join matches. Implication alone can change null extension.",
+    "SlotKind::Projection": "An output expression cannot narrow a result through filter implication."
   }
 }

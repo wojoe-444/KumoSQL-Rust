@@ -120,23 +120,65 @@
       "entry": [
         "prover/logic:filter_equivalent",
         "prover/smt:align_with_rows",
-        "prover/row_conditions:prove_pair"
+        "prover/row_conditions:prove_pair",
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:slots_select",
+        "prover/smt:facts_for",
+        "prover/logic:value_equivalent",
+        "prover/smt:align_impl",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid"
       ],
       "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
-      "trust": "Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.",
+      "trust": "The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.",
       "requires": [
         "proof.canonical"
       ],
       "model": [
         "BoolCertificate.unsatisfiable",
-        "OrderedFormula.checked"
+        "OrderedFormula.checked",
+        "VerdictProof.projection",
+        "VerdictProof.filter_step",
+        "VerdictProof.loop_success",
+        "VerdictProof.labels_mem",
+        "VerdictProof.disclosed",
+        "VerdictProof.projection_requires_value",
+        "VerdictProof.fact_required",
+        "VerdictBoolean.inverted",
+        "VerdictBoolean.lowers",
+        "VerdictBoolean.checked",
+        "VerdictRecheck.valid_pair",
+        "VerdictRecheck.checked_query",
+        "VerdictProof.aligned_iff",
+        "VerdictProof.aligned_slots",
+        "VerdictAlignment.recover",
+        "VerdictAlignment.run_slots",
+        "VerdictAlignment.checked_select"
       ],
       "replay": [
         "predicates",
-        "ordered"
+        "ordered",
+        "predicate_verdicts"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:align_impl"
+      ],
+      "reviewed_dispatch": [
+        "prover/smt:static_proof_with",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/smt:slots_select",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid",
+        "prover/smt:facts_for"
+      ]
     },
     {
       "id": "proof.facts",
@@ -160,7 +202,8 @@
       "entry": [
         "prover/admission:assess",
         "prover/admission:premise",
-        "prover/admission:classify"
+        "prover/admission:classify",
+        "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
       "trust": "Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.",
@@ -188,6 +231,12 @@
       "implementation": [],
       "translated": [
         "prover/admission:premise",
+        "prover/admission:classify"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:assess",
+        "prover/admission:premise",
+        "prover/admission:Registry::new",
         "prover/admission:classify"
       ]
     },
@@ -220,6 +269,10 @@
         "prover/admission:check_premises",
         "prover/admission:decide",
         "prover/admission:Admission::refuse"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:check_premises",
+        "prover/admission:decide"
       ]
     },
     {
@@ -253,6 +306,11 @@
       "implementation": [],
       "translated": [
         "rewrite/rewrite:trusted"
+      ],
+      "reviewed_dispatch": [
+        "rewrite/rewrite:trusted",
+        "rewrite/rewrite:verify_sql",
+        "rewrite/rewrite:verify_inner"
       ]
     },
     {
@@ -323,6 +381,11 @@
         "prover/containment:filter_stages",
         "prover/volatile:is_aggregate_call",
         "prover/volatile:is_aggregate_name"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:selects_rows_by_position",
+        "prover/containment:filter_stages",
+        "prover/containment:stronger_filter"
       ]
     },
     {
@@ -343,6 +406,9 @@
       "certificate": [],
       "implementation": [],
       "translated": [
+        "prover/containment:distinct_root"
+      ],
+      "reviewed_dispatch": [
         "prover/containment:distinct_root"
       ]
     },
@@ -382,6 +448,11 @@
       "translated": [
         "prover/containment:prove_contained",
         "prover/containment:branches"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:check_containment_with_ties",
+        "prover/containment:branches",
+        "prover/containment:prove_contained"
       ]
     },
     {
@@ -418,6 +489,11 @@
         "prover/containment:decide_containment",
         "prover/containment:implies",
         "prover/admission:premises"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:assess_containment",
+        "prover/containment:decide_containment",
+        "prover/containment:implies"
       ]
     },
     {
@@ -439,7 +515,10 @@
         "observations"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "reviewed_dispatch": [
+        "sql/sqlx:mask_recording"
+      ]
     },
     {
       "id": "sqlx.pair",
@@ -472,6 +551,9 @@
         "prover/sqlx:interpolated",
         "prover/sqlx:static_query",
         "prover/sqlx:bindings"
+      ],
+      "reviewed_dispatch": [
+        "prover/sqlx:physical_reads"
       ]
     },
     {
@@ -521,7 +603,10 @@
         "targets"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "reviewed_dispatch": [
+        "eval/sqlx:table_path"
+      ]
     },
     {
       "id": "sqlx.restore",
@@ -574,7 +659,8 @@
         "sql/ast:<DmlDetector as Visitor>::visit_statement",
         "sql/ast:contains_dml_or_ddl",
         "sql/ast:walk_statement",
-        "sql/ast:walk_query"
+        "sql/ast:walk_query",
+        "sql/validation:is_query_shaped::body"
       ],
       "rule": "Acceptance implies one budgeted read-only query and excludes writes throughout the AST.",
       "trust": "Both detectors consume a shared visitor trace. The independent field graph excludes nested Statement values under Query. The projection assumes Rust type resolution, container semantics, the parser, character counts, event generation and the shape encoding. Semantic effects inside query expressions remain open.",
@@ -599,6 +685,12 @@
         "sql/validation:visit_statement",
         "sql/ast:<DmlDetector as Visitor>::visit_statement",
         "sql/ast:contains_dml_or_ddl"
+      ],
+      "reviewed_dispatch": [
+        "sql/validation:validate_readonly_query_with_max",
+        "sql/validation:is_query_shaped::body",
+        "sql/validation:visit_statement",
+        "sql/ast:<DmlDetector as Visitor>::visit_statement"
       ]
     },
     {
@@ -629,6 +721,13 @@
         "bq/sql_validation:single_query",
         "bq/sql_validation:is_word",
         "bq/sql_validation:is_symbol"
+      ],
+      "reviewed_dispatch": [
+        "bq/sql_validation:is_symbol",
+        "bq/sql_validation:is_word",
+        "bq/sql_validation:single_query",
+        "bq/sql_validation:validate_readonly_query_with_max",
+        "bq/sql_validation:lex"
       ]
     },
     {
