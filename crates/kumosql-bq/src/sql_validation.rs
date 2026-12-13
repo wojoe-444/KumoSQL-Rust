@@ -415,6 +415,85 @@ pub fn is_plain_select_star(sql: &str, table: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Fixed synthetic inputs only. Code points keep control characters,
+    /// quotes and multibyte spelling intact across the test output stream.
+    #[test]
+    #[ignore = "used by experiments/check_lean.py"]
+    fn warehouse_lex_replay() {
+        fn points(text: &str) -> Vec<u32> {
+            text.chars().map(u32::from).collect()
+        }
+
+        let inputs = [
+            "",
+            "\t\n \r\u{c}",
+            "\u{a0}\u{2003}",
+            "# SELECT 1",
+            "/* hidden */",
+            "SELECT 1",
+            "((sElEcT 1));;;",
+            "WITH x AS (SELECT 2) SELECT * FROM x",
+            "SELECT 1; -- more\n SELECT 2",
+            "SELECT 1; /* ; */ ; # UPDATE",
+            "select 'x; SET', \"CREATE\"",
+            "select r'\\'x', b\"a\", Br'c', RB\"d\"",
+            "select '''a;''b\\'c'''",
+            "SELECT \"\"\"; \\\" 😺 \"\"\"",
+            "SELECT 𐐀, 😀, ä",
+            "select 'a\\界''𐐀'",
+            "select `a\\`;CREATE`",
+            "select a.set, t . create, x.for update",
+            "select x FOR /* a */ UPDATE",
+            "select x for\nshare",
+            "select * INTO y",
+            "SELECT ASSERT_ROWS_MODIFIED",
+            "SELECT MERGE",
+            "SELECT x # ;\n-- ;\r\n;",
+            "SELECT 1.2e3_a, _k2",
+            "select/*/ 1",
+            "select 'abc",
+            "select R\"a\\",
+            "select b'''x''",
+            "select `x\\`",
+            "SELECT 1;\u{b}",
+            "select \u{0}",
+            "select 1/*é*/;",
+            "SELECT 1--𐐀",
+            "SELECT /* **/ 1",
+            "SELECT 1 #\rSET",
+            "select r1'SET'",
+            "select a.for share; ;",
+            "select 1; /* ok */ +",
+            "SELECT 1;#;\n;",
+        ];
+        for (i, sql) in inputs.into_iter().enumerate() {
+            let tokens = lex(sql).map(|ts| {
+                ts.into_iter()
+                    .map(|t| {
+                        let tag = match t.kind {
+                            Kind::Word => "word",
+                            Kind::Number => "number",
+                            Kind::Quoted => "quoted",
+                            Kind::Str => "str",
+                            Kind::Symbol => "symbol",
+                        };
+                        (tag, points(t.text))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let n = sql.chars().count();
+            let row = (
+                i,
+                points(sql),
+                tokens,
+                validate_readonly_query(sql).is_ok(),
+                validate_readonly_query_with_max(sql, n).is_ok(),
+                validate_readonly_query_with_max(sql, n.saturating_sub(1)).is_ok(),
+            );
+            println!("WAREHOUSE {}", serde_json::to_string(&row).unwrap());
+        }
+    }
+
     #[test]
     fn max_chars_bounds_the_text() {
         let long = format!("SELECT {}1", " ".repeat(MAX_QUERY_CHARS));

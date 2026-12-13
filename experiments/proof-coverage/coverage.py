@@ -115,9 +115,14 @@ TRANSLATED = {
                          "no_statement_edge", "no_nested_statement", "shaped_all",
                          "detectors", "front_agrees", "accepted_iff")}),
     "readonly.lex": ({"bq/sql_validation:" + name for name in (
+        "validate_readonly_query", "lex", "scan_string", "scan_until",
         "validate_readonly_query_with_max", "single_query", "is_word", "is_symbol")},
         {"ReadonlyLex." + name for name in (
-            "single_iff", "token_iff", "scan_iff", "warehouse_iff")}),
+            "single_iff", "token_iff", "scan_iff", "warehouse_iff")} |
+        {"WarehouseProof." + name for name in (
+            "seek_iff", "maximal_iff", "run_parts", "literal_eq", "word_eq", "action_eq",
+            "grammar_fits", "width_iff", "span_fits", "partition_text", "loop_iff", "lex_iff",
+            "partition_unique", "text_iff", "default_iff", "suffix_only")}),
     "sqlx.pair": ({"prover/sqlx:" + name for name in (
         "pair", "interpolated", "static_query", "bindings")},
         {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
@@ -321,6 +326,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("warehouse_text" in c["replay"]) == (key == "readonly.lex"),
+                "warehouse replay misassigned")
         require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
                 "dynamic replay misassigned")
         require(("physical_reads" in c["replay"]) == (key == "sqlx.reads"),
@@ -548,8 +555,9 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
         "Verify mask construction, scope traversal, map iteration, computed targets "
         "and restoration beyond the static assessment path.",
-        "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
-        "tokenization, visitor traces and the warehouse dry-run checks.",
+        "3. Derive strict parser results and visitor traces for AST validation. Connect the "
+        "[warehouse text gate](TRANSLATION.md#bigquery-token-path) to UTF-8 byte scanning, "
+        "dry-run checks and the execution request.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
         "",
         "## Remaining work by family", "",
