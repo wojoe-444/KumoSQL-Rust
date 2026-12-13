@@ -1,0 +1,19 @@
+# Measurement support for #316, not a workspace member: its own [workspace] keeps it out of the
+# root build, tests and releases. Nothing here is published or used by a shipped crate.
+[workspace]
+
+[package]
+name = "evaluator-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Runs the same edge-case queries through kumosql-eval and the prover's bounded evaluator and reports where they agree."
+
+[dependencies]
+kumosql-eval = { path = "../../../crates/kumosql-eval" }
+kumosql-prover = { path = "../../../crates/kumosql-prover" }
+rust_decimal = "1"
+serde_json = "1"
+
+[profile.dev]
+debug = 0

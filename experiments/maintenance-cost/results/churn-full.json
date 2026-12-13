@@ -1,0 +1,2152 @@
+{
+  "provenance": {
+    "revision": "1b2ac906328935425eecda78de1d4f31ff2c1203",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T01:54:51.828Z"
+  },
+  "window": {
+    "from": "(root)",
+    "to": "1b2ac90",
+    "first": "2026-11-28",
+    "last": "2026-12-13",
+    "units": 163
+  },
+  "method": {
+    "unit": "first-parent commit (merged pull request diffed against its first parent, or direct commit)",
+    "excluded": "fixtures, testdata, baselines, goldens, recorded outputs, corpora, manifests, snapshots, docs/upstream archive, lock files, images, TSV and JSON data, non-Rust files under crates/*/tests",
+    "kinds": "docs-only / tests-only / other-only: no production source; release: release or dependency-bump title with <50 source lines; refactor-like: pull request title starts with a refactor verb, branch starts with refactor/ or chore/, most source files renamed, or balanced add/delete (>100 lines, within 15%) with no test change; behavior: other source changes that also change tests; source-only: other source changes without tests (unclassified: an untested behavior change or an unlabelled refactor)",
+    "co_change": "pairs touched in the same unit, units touching more than 8 crates or modules skipped, minimum support 3"
+  },
+  "excluded_lines": {
+    "generated": 12148,
+    "fixture": 41689,
+    "data": 2568,
+    "archive": 11984
+  },
+  "kinds": {
+    "source-only": {
+      "units": 7,
+      "src_lines": 3683
+    },
+    "behavior": {
+      "units": 107,
+      "src_lines": 338187
+    },
+    "docs-only": {
+      "units": 22,
+      "src_lines": 0
+    },
+    "other-only": {
+      "units": 4,
+      "src_lines": 0
+    },
+    "tests-only": {
+      "units": 21,
+      "src_lines": 0
+    },
+    "refactor-like": {
+      "units": 2,
+      "src_lines": 2291
+    }
+  },
+  "crates": [
+    {
+      "crate": "kumosql-prover",
+      "units": 52,
+      "src_units": 41,
+      "src_units_with_tests": 30,
+      "src_lines": 37137,
+      "src_add": 35823,
+      "src_del": 1314,
+      "test_lines": 15975,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 36,
+        "source-only": 5
+      }
+    },
+    {
+      "crate": "kumosql-cli",
+      "units": 25,
+      "src_units": 22,
+      "src_units_with_tests": 21,
+      "src_lines": 26454,
+      "src_add": 15593,
+      "src_del": 10861,
+      "test_lines": 18261,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 22
+      }
+    },
+    {
+      "crate": "kumosql-pipeline",
+      "units": 21,
+      "src_units": 21,
+      "src_units_with_tests": 15,
+      "src_lines": 41487,
+      "src_add": 40919,
+      "src_del": 568,
+      "test_lines": 8789,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 21
+      }
+    },
+    {
+      "crate": "kumosql-analysis",
+      "units": 22,
+      "src_units": 20,
+      "src_units_with_tests": 15,
+      "src_lines": 38323,
+      "src_add": 37293,
+      "src_del": 1030,
+      "test_lines": 13237,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 19,
+        "refactor-like": 1
+      }
+    },
+    {
+      "crate": "kumosql-sql",
+      "units": 19,
+      "src_units": 19,
+      "src_units_with_tests": 10,
+      "src_lines": 25681,
+      "src_add": 24856,
+      "src_del": 825,
+      "test_lines": 3313,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 18,
+        "refactor-like": 1
+      }
+    },
+    {
+      "crate": "kumosql-mcp",
+      "units": 19,
+      "src_units": 15,
+      "src_units_with_tests": 10,
+      "src_lines": 19893,
+      "src_add": 19074,
+      "src_del": 819,
+      "test_lines": 6868,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 15
+      }
+    },
+    {
+      "crate": "kumosql-refactor",
+      "units": 13,
+      "src_units": 13,
+      "src_units_with_tests": 10,
+      "src_lines": 26835,
+      "src_add": 26201,
+      "src_del": 634,
+      "test_lines": 5334,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 12,
+        "refactor-like": 1
+      }
+    },
+    {
+      "crate": "kumosql-assets",
+      "units": 10,
+      "src_units": 10,
+      "src_units_with_tests": 7,
+      "src_lines": 20290,
+      "src_add": 19997,
+      "src_del": 293,
+      "test_lines": 5307,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 9,
+        "refactor-like": 1
+      }
+    },
+    {
+      "crate": "kumosql-rewrite",
+      "units": 15,
+      "src_units": 10,
+      "src_units_with_tests": 8,
+      "src_lines": 10547,
+      "src_add": 10116,
+      "src_del": 431,
+      "test_lines": 9336,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 8,
+        "refactor-like": 2
+      }
+    },
+    {
+      "crate": "kumosql-eval",
+      "units": 11,
+      "src_units": 8,
+      "src_units_with_tests": 5,
+      "src_lines": 22389,
+      "src_add": 22136,
+      "src_del": 253,
+      "test_lines": 6560,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 7,
+        "source-only": 1
+      }
+    },
+    {
+      "crate": "bindings-python",
+      "units": 8,
+      "src_units": 8,
+      "src_units_with_tests": 7,
+      "src_lines": 1435,
+      "src_add": 1339,
+      "src_del": 96,
+      "test_lines": 813,
+      "doc_lines": 163,
+      "src_units_by_kind": {
+        "behavior": 8
+      }
+    },
+    {
+      "crate": "kumosql-ui",
+      "units": 8,
+      "src_units": 6,
+      "src_units_with_tests": 4,
+      "src_lines": 22776,
+      "src_add": 11388,
+      "src_del": 11388,
+      "test_lines": 6012,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 6
+      }
+    },
+    {
+      "crate": "kumosql-types",
+      "units": 7,
+      "src_units": 6,
+      "src_units_with_tests": 4,
+      "src_lines": 17345,
+      "src_add": 17304,
+      "src_del": 41,
+      "test_lines": 5597,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 6
+      }
+    },
+    {
+      "crate": "kumosql-facts",
+      "units": 5,
+      "src_units": 5,
+      "src_units_with_tests": 5,
+      "src_lines": 11977,
+      "src_add": 11890,
+      "src_del": 87,
+      "test_lines": 8030,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 5
+      }
+    },
+    {
+      "crate": "kumosql-bq",
+      "units": 5,
+      "src_units": 5,
+      "src_units_with_tests": 1,
+      "src_lines": 10057,
+      "src_add": 10020,
+      "src_del": 37,
+      "test_lines": 232,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 5
+      }
+    },
+    {
+      "crate": "kumosql-duckdb",
+      "units": 5,
+      "src_units": 4,
+      "src_units_with_tests": 2,
+      "src_lines": 1961,
+      "src_add": 1943,
+      "src_del": 18,
+      "test_lines": 2966,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 4
+      }
+    },
+    {
+      "crate": "kumosql",
+      "units": 12,
+      "src_units": 4,
+      "src_units_with_tests": 0,
+      "src_lines": 48,
+      "src_add": 48,
+      "src_del": 0,
+      "test_lines": 14025,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 4
+      }
+    },
+    {
+      "crate": "kumosql-contracts",
+      "units": 3,
+      "src_units": 3,
+      "src_units_with_tests": 3,
+      "src_lines": 3311,
+      "src_add": 3269,
+      "src_del": 42,
+      "test_lines": 2978,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 3
+      }
+    },
+    {
+      "crate": "kumosql-core",
+      "units": 4,
+      "src_units": 3,
+      "src_units_with_tests": 0,
+      "src_lines": 698,
+      "src_add": 686,
+      "src_del": 12,
+      "test_lines": 0,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "source-only": 1,
+        "behavior": 2
+      }
+    },
+    {
+      "crate": "kumosql-checks",
+      "units": 2,
+      "src_units": 2,
+      "src_units_with_tests": 1,
+      "src_lines": 1014,
+      "src_add": 1013,
+      "src_del": 1,
+      "test_lines": 1157,
+      "doc_lines": 0,
+      "src_units_by_kind": {
+        "behavior": 2
+      }
+    },
+    {
+      "crate": "kumosql-googlesql-fixtures",
+      "units": 1,
+      "src_units": 1,
+      "src_units_with_tests": 1,
+      "src_lines": 4503,
+      "src_add": 4503,
+      "src_del": 0,
+      "test_lines": 838,
+      "doc_lines": 150,
+      "src_units_by_kind": {
+        "behavior": 1
+      }
+    }
+  ],
+  "modules": [
+    {
+      "module": "kumosql-prover::canonical",
+      "units": 19,
+      "lines": 7380
+    },
+    {
+      "module": "kumosql-prover::smt",
+      "units": 14,
+      "lines": 2039
+    },
+    {
+      "module": "kumosql-prover::equivalence",
+      "units": 12,
+      "lines": 1126
+    },
+    {
+      "module": "kumosql-cli::(root)",
+      "units": 11,
+      "lines": 2959
+    },
+    {
+      "module": "kumosql-prover::(root)",
+      "units": 11,
+      "lines": 126
+    },
+    {
+      "module": "kumosql-mcp::tools",
+      "units": 10,
+      "lines": 13368
+    },
+    {
+      "module": "kumosql-assets::asset_index",
+      "units": 10,
+      "lines": 12325
+    },
+    {
+      "module": "kumosql-sql::sqlx",
+      "units": 9,
+      "lines": 2939
+    },
+    {
+      "module": "kumosql-prover::logic",
+      "units": 9,
+      "lines": 2319
+    },
+    {
+      "module": "kumosql-prover::containment",
+      "units": 9,
+      "lines": 1030
+    },
+    {
+      "module": "kumosql-pipeline::(root)",
+      "units": 9,
+      "lines": 152
+    },
+    {
+      "module": "kumosql-prover::plan",
+      "units": 8,
+      "lines": 3356
+    },
+    {
+      "module": "kumosql-pipeline::loader",
+      "units": 8,
+      "lines": 2564
+    },
+    {
+      "module": "bindings-python",
+      "units": 8,
+      "lines": 1435
+    },
+    {
+      "module": "kumosql-cli::servers",
+      "units": 8,
+      "lines": 950
+    },
+    {
+      "module": "kumosql-analysis::(root)",
+      "units": 8,
+      "lines": 113
+    },
+    {
+      "module": "kumosql-sql::parser",
+      "units": 7,
+      "lines": 4706
+    },
+    {
+      "module": "kumosql-cli::sql",
+      "units": 7,
+      "lines": 2347
+    },
+    {
+      "module": "kumosql-prover::tie_determinism",
+      "units": 7,
+      "lines": 2262
+    },
+    {
+      "module": "kumosql-pipeline::analysis",
+      "units": 7,
+      "lines": 1637
+    },
+    {
+      "module": "kumosql-pipeline::pipeline",
+      "units": 7,
+      "lines": 1521
+    },
+    {
+      "module": "kumosql-mcp::project",
+      "units": 7,
+      "lines": 946
+    },
+    {
+      "module": "kumosql-cli::query_runner",
+      "units": 6,
+      "lines": 8365
+    },
+    {
+      "module": "kumosql-pipeline::lineage",
+      "units": 6,
+      "lines": 3293
+    },
+    {
+      "module": "kumosql-sql::formatting",
+      "units": 6,
+      "lines": 2935
+    },
+    {
+      "module": "kumosql-prover::eval",
+      "units": 6,
+      "lines": 2535
+    },
+    {
+      "module": "kumosql-refactor::project_reduction",
+      "units": 6,
+      "lines": 2530
+    },
+    {
+      "module": "kumosql-analysis::reconcile",
+      "units": 6,
+      "lines": 2517
+    },
+    {
+      "module": "kumosql-analysis::data_profile",
+      "units": 6,
+      "lines": 2308
+    },
+    {
+      "module": "kumosql-prover::search",
+      "units": 6,
+      "lines": 1455
+    },
+    {
+      "module": "kumosql-refactor::pipeline_equivalence",
+      "units": 6,
+      "lines": 1185
+    },
+    {
+      "module": "kumosql-prover::schema",
+      "units": 6,
+      "lines": 640
+    },
+    {
+      "module": "kumosql-mcp::(root)",
+      "units": 6,
+      "lines": 595
+    },
+    {
+      "module": "kumosql-mcp::protocol",
+      "units": 6,
+      "lines": 321
+    },
+    {
+      "module": "kumosql-sql::(root)",
+      "units": 6,
+      "lines": 52
+    },
+    {
+      "module": "kumosql-sql::ast",
+      "units": 5,
+      "lines": 3758
+    },
+    {
+      "module": "kumosql-ui::live",
+      "units": 5,
+      "lines": 3610
+    },
+    {
+      "module": "kumosql-cli::pipeline",
+      "units": 5,
+      "lines": 2350
+    },
+    {
+      "module": "kumosql-pipeline::boundary",
+      "units": 5,
+      "lines": 1595
+    },
+    {
+      "module": "kumosql-pipeline::types",
+      "units": 5,
+      "lines": 1443
+    },
+    {
+      "module": "kumosql-rewrite::rewrite",
+      "units": 5,
+      "lines": 1431
+    },
+    {
+      "module": "kumosql-sql::js",
+      "units": 5,
+      "lines": 1425
+    },
+    {
+      "module": "kumosql-cli::data",
+      "units": 5,
+      "lines": 1288
+    },
+    {
+      "module": "kumosql-mcp::index",
+      "units": 5,
+      "lines": 820
+    },
+    {
+      "module": "kumosql-eval::engine",
+      "units": 4,
+      "lines": 5463
+    },
+    {
+      "module": "kumosql-analysis::malloy_serving",
+      "units": 4,
+      "lines": 3809
+    },
+    {
+      "module": "kumosql-refactor::incremental_fit",
+      "units": 4,
+      "lines": 3088
+    },
+    {
+      "module": "kumosql-types::static_checks",
+      "units": 4,
+      "lines": 2960
+    },
+    {
+      "module": "kumosql-ui::api",
+      "units": 4,
+      "lines": 2538
+    },
+    {
+      "module": "kumosql-ui::smoke",
+      "units": 4,
+      "lines": 2358
+    },
+    {
+      "module": "kumosql-pipeline::job_sql",
+      "units": 4,
+      "lines": 2304
+    },
+    {
+      "module": "kumosql-analysis::duplicates",
+      "units": 4,
+      "lines": 2003
+    },
+    {
+      "module": "kumosql-facts::admission",
+      "units": 4,
+      "lines": 1994
+    },
+    {
+      "module": "kumosql-ui::console",
+      "units": 4,
+      "lines": 1774
+    },
+    {
+      "module": "kumosql-prover::sqlsolver",
+      "units": 4,
+      "lines": 1535
+    },
+    {
+      "module": "kumosql-eval::value",
+      "units": 4,
+      "lines": 1521
+    },
+    {
+      "module": "kumosql-cli::refactor",
+      "units": 4,
+      "lines": 1316
+    },
+    {
+      "module": "kumosql-sql::token",
+      "units": 4,
+      "lines": 1156
+    },
+    {
+      "module": "kumosql-prover::lift_subqueries",
+      "units": 4,
+      "lines": 1148
+    },
+    {
+      "module": "kumosql-analysis::fingerprint",
+      "units": 4,
+      "lines": 980
+    }
+  ],
+  "crate_pairs": [
+    {
+      "a": "bindings-python",
+      "b": "kumosql-cli",
+      "together": 7,
+      "jaccard": 0.32,
+      "a_units": 8,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-pipeline",
+      "together": 6,
+      "jaccard": 0.19,
+      "a_units": 18,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-prover",
+      "together": 6,
+      "jaccard": 0.11,
+      "a_units": 21,
+      "b_units": 39
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-mcp",
+      "together": 5,
+      "jaccard": 0.17,
+      "a_units": 21,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-pipeline",
+      "b": "kumosql-sql",
+      "together": 5,
+      "jaccard": 0.16,
+      "a_units": 19,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-cli",
+      "together": 5,
+      "jaccard": 0.15,
+      "a_units": 18,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-pipeline",
+      "together": 5,
+      "jaccard": 0.14,
+      "a_units": 21,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-sql",
+      "together": 5,
+      "jaccard": 0.1,
+      "a_units": 39,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-rewrite",
+      "b": "kumosql-sql",
+      "together": 4,
+      "jaccard": 0.18,
+      "a_units": 9,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-pipeline",
+      "together": 4,
+      "jaccard": 0.17,
+      "a_units": 9,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-refactor",
+      "together": 4,
+      "jaccard": 0.09,
+      "a_units": 39,
+      "b_units": 12
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-mcp",
+      "together": 3,
+      "jaccard": 0.15,
+      "a_units": 9,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-assets",
+      "together": 3,
+      "jaccard": 0.13,
+      "a_units": 18,
+      "b_units": 9
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-ui",
+      "together": 3,
+      "jaccard": 0.13,
+      "a_units": 21,
+      "b_units": 5
+    },
+    {
+      "a": "bindings-python",
+      "b": "kumosql-analysis",
+      "together": 3,
+      "jaccard": 0.13,
+      "a_units": 8,
+      "b_units": 18
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-refactor",
+      "together": 3,
+      "jaccard": 0.11,
+      "a_units": 18,
+      "b_units": 12
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-cli",
+      "together": 3,
+      "jaccard": 0.11,
+      "a_units": 9,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-mcp",
+      "b": "kumosql-sql",
+      "together": 3,
+      "jaccard": 0.11,
+      "a_units": 14,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-mcp",
+      "b": "kumosql-pipeline",
+      "together": 3,
+      "jaccard": 0.1,
+      "a_units": 14,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-mcp",
+      "together": 3,
+      "jaccard": 0.1,
+      "a_units": 18,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-sql",
+      "together": 3,
+      "jaccard": 0.09,
+      "a_units": 21,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-rewrite",
+      "together": 3,
+      "jaccard": 0.07,
+      "a_units": 39,
+      "b_units": 9
+    }
+  ],
+  "crate_pairs_behavior_only": [
+    {
+      "a": "bindings-python",
+      "b": "kumosql-cli",
+      "together": 7,
+      "jaccard": 0.32,
+      "a_units": 8,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-pipeline",
+      "together": 6,
+      "jaccard": 0.2,
+      "a_units": 17,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-prover",
+      "together": 6,
+      "jaccard": 0.12,
+      "a_units": 21,
+      "b_units": 34
+    },
+    {
+      "a": "kumosql-pipeline",
+      "b": "kumosql-sql",
+      "together": 5,
+      "jaccard": 0.17,
+      "a_units": 19,
+      "b_units": 16
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-mcp",
+      "together": 5,
+      "jaccard": 0.17,
+      "a_units": 21,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-cli",
+      "together": 5,
+      "jaccard": 0.15,
+      "a_units": 17,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-pipeline",
+      "together": 5,
+      "jaccard": 0.14,
+      "a_units": 21,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-sql",
+      "together": 5,
+      "jaccard": 0.11,
+      "a_units": 34,
+      "b_units": 16
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-pipeline",
+      "together": 4,
+      "jaccard": 0.17,
+      "a_units": 8,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-refactor",
+      "together": 4,
+      "jaccard": 0.1,
+      "a_units": 34,
+      "b_units": 11
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-mcp",
+      "together": 3,
+      "jaccard": 0.16,
+      "a_units": 8,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-rewrite",
+      "b": "kumosql-sql",
+      "together": 3,
+      "jaccard": 0.15,
+      "a_units": 7,
+      "b_units": 16
+    },
+    {
+      "a": "bindings-python",
+      "b": "kumosql-analysis",
+      "together": 3,
+      "jaccard": 0.14,
+      "a_units": 8,
+      "b_units": 17
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-ui",
+      "together": 3,
+      "jaccard": 0.13,
+      "a_units": 21,
+      "b_units": 5
+    },
+    {
+      "a": "kumosql-assets",
+      "b": "kumosql-cli",
+      "together": 3,
+      "jaccard": 0.12,
+      "a_units": 8,
+      "b_units": 21
+    },
+    {
+      "a": "kumosql-analysis",
+      "b": "kumosql-mcp",
+      "together": 3,
+      "jaccard": 0.11,
+      "a_units": 17,
+      "b_units": 14
+    },
+    {
+      "a": "kumosql-mcp",
+      "b": "kumosql-sql",
+      "together": 3,
+      "jaccard": 0.11,
+      "a_units": 14,
+      "b_units": 16
+    },
+    {
+      "a": "kumosql-mcp",
+      "b": "kumosql-pipeline",
+      "together": 3,
+      "jaccard": 0.1,
+      "a_units": 14,
+      "b_units": 19
+    },
+    {
+      "a": "kumosql-cli",
+      "b": "kumosql-sql",
+      "together": 3,
+      "jaccard": 0.09,
+      "a_units": 21,
+      "b_units": 16
+    },
+    {
+      "a": "kumosql-prover",
+      "b": "kumosql-rewrite",
+      "together": 3,
+      "jaccard": 0.08,
+      "a_units": 34,
+      "b_units": 7
+    }
+  ],
+  "module_pairs": [
+    {
+      "a": "bindings-python",
+      "b": "kumosql-cli::(root)",
+      "together": 5,
+      "jaccard": 0.71,
+      "a_units": 5,
+      "b_units": 7
+    },
+    {
+      "a": "kumosql-prover::canonical",
+      "b": "kumosql-prover::smt",
+      "together": 5,
+      "jaccard": 0.36,
+      "a_units": 12,
+      "b_units": 7
+    },
+    {
+      "a": "kumosql-sql::parser",
+      "b": "kumosql-sql::source_map",
+      "together": 3,
+      "jaccard": 1,
+      "a_units": 3,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-facts::(root)",
+      "b": "kumosql-facts::admission",
+      "together": 3,
+      "jaccard": 1,
+      "a_units": 3,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-mcp::protocol",
+      "b": "kumosql-mcp::tools",
+      "together": 3,
+      "jaccard": 0.75,
+      "a_units": 3,
+      "b_units": 4
+    },
+    {
+      "a": "kumosql-prover::(root)",
+      "b": "kumosql-prover::sqlsolver",
+      "together": 3,
+      "jaccard": 0.5,
+      "a_units": 6,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-pipeline::(root)",
+      "b": "kumosql-pipeline::loader",
+      "together": 3,
+      "jaccard": 0.5,
+      "a_units": 5,
+      "b_units": 4
+    },
+    {
+      "a": "kumosql-sql::js",
+      "b": "kumosql-sql::sqlx",
+      "together": 3,
+      "jaccard": 0.5,
+      "a_units": 3,
+      "b_units": 6
+    },
+    {
+      "a": "kumosql-cli::(root)",
+      "b": "kumosql-cli::sql",
+      "together": 3,
+      "jaccard": 0.43,
+      "a_units": 7,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-prover::equivalence",
+      "b": "kumosql-prover::smt",
+      "together": 3,
+      "jaccard": 0.27,
+      "a_units": 7,
+      "b_units": 7
+    }
+  ],
+  "cross_crate_module_pairs": [
+    {
+      "a": "bindings-python",
+      "b": "kumosql-cli::(root)",
+      "together": 5,
+      "jaccard": 0.71,
+      "a_units": 5,
+      "b_units": 7
+    },
+    {
+      "a": "kumosql-cli::sqlsolver",
+      "b": "kumosql-prover::sqlsolver",
+      "together": 2,
+      "jaccard": 0.67,
+      "a_units": 2,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-rewrite::format",
+      "b": "kumosql-sql::formatting",
+      "together": 2,
+      "jaccard": 0.67,
+      "a_units": 2,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-cli::servers",
+      "b": "kumosql-mcp::index",
+      "together": 2,
+      "jaccard": 0.4,
+      "a_units": 4,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-rewrite::rewrite",
+      "b": "kumosql-sql::formatting",
+      "together": 2,
+      "jaccard": 0.4,
+      "a_units": 4,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-cli::sqlsolver",
+      "b": "kumosql-prover::(root)",
+      "together": 2,
+      "jaccard": 0.33,
+      "a_units": 2,
+      "b_units": 6
+    },
+    {
+      "a": "bindings-python",
+      "b": "kumosql-cli::sql",
+      "together": 2,
+      "jaccard": 0.33,
+      "a_units": 5,
+      "b_units": 3
+    },
+    {
+      "a": "kumosql-mcp::parsecheck",
+      "b": "kumosql-sql::sqlx",
+      "together": 2,
+      "jaccard": 0.33,
+      "a_units": 2,
+      "b_units": 6
+    },
+    {
+      "a": "kumosql-rewrite::engine",
+      "b": "kumosql-sql::sqlx",
+      "together": 2,
+      "jaccard": 0.33,
+      "a_units": 2,
+      "b_units": 6
+    },
+    {
+      "a": "kumosql-rewrite::rewrite",
+      "b": "kumosql-sql::sqlx",
+      "together": 2,
+      "jaccard": 0.25,
+      "a_units": 4,
+      "b_units": 6
+    }
+  ],
+  "units": [
+    {
+      "sha": "fab8008",
+      "date": "2026-11-28",
+      "kind": "source-only",
+      "title": "Bootstrap KumoSQL-Rust Cargo workspace and kumosql-core"
+    },
+    {
+      "sha": "b4307e8",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-bq: BigQuery client, dry runs, catalog, schema fetch, and access cache (#1)"
+    },
+    {
+      "sha": "200e601",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-sql: BigQuery/GoogleSQL parser, AST, formatter, SQLX, and scripts (#2)"
+    },
+    {
+      "sha": "eab53c7",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-eval: Pure-Rust GoogleSQL reference evaluator (#4)"
+    },
+    {
+      "sha": "763857a",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-types: GoogleSQL type inference, 400+ signatures, 8 static checks, and schema snapshots (#3)"
+    },
+    {
+      "sha": "9d844f9",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-prover: Canonicalizer, algebraic & SMT prover, tie determinism, difference surface, and subquery lifter (#5)"
+    },
+    {
+      "sha": "9a9625c",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-pipeline: Dataform/Git loader, graph, column lineage, impact, coverage, and project checks (#9)"
+    },
+    {
+      "sha": "6b76a91",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-rewrite: rule engine, cleanup rules, verification pipeline, simplify, filter pushdown and optimizer (#15)"
+    },
+    {
+      "sha": "2fad926",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-analysis: table profiles, duplicates, overlaps, rollups, incremental checks, profiling and reconciliation (#16)"
+    },
+    {
+      "sha": "f3741fb",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-mcp: agent-facing stdio MCP server with 14 bounded tools and profile resources (#17)"
+    },
+    {
+      "sha": "de0e852",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-refactor: costs, change reports, scopes/tags/catalogs, shared models, minimizer and project reduction (#18)"
+    },
+    {
+      "sha": "51890bb",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-ui: local Axum browser UI server, embedded frontend, security boundary and smoke test (#19)"
+    },
+    {
+      "sha": "0a95779",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-cli: unified kumosql binary for all 28 commands and E2E tests (#20)"
+    },
+    {
+      "sha": "aeac77c",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Parity hardening: RS256 service-account auth, evaluator extensions, CI/toolchain, canary benchmarks (#21)"
+    },
+    {
+      "sha": "7871d4e",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Add kumosql-assets: Tableau workbooks, notebook timelines, local asset index and rename-asset (#22)"
+    },
+    {
+      "sha": "322e1ce",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync foundation and pipeline crates with KumoSQL master (a62b32b6) (#24)"
+    },
+    {
+      "sha": "733f583",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync analysis and refactor with KumoSQL #939, #940/#964, #968: key-check, crosswalk, audit columns, incremental-fit (#23)"
+    },
+    {
+      "sha": "42d7d22",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync kumosql-ui with KumoSQL #958, #964, #970: job SQL and views at --project, Settings crosswalk, redacted failure logging (#25)"
+    },
+    {
+      "sha": "6fab4ba",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync kumosql-mcp with KumoSQL MCP PRs #937/#963, #958-#962, #967, #969, #970 (24 tools) (#26)"
+    },
+    {
+      "sha": "18d0832",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync kumosql-cli, README and ARCHITECTURE with KumoSQL #935-#970 (37 commands) (#27)"
+    },
+    {
+      "sha": "1a703fd",
+      "date": "2026-11-28",
+      "kind": "behavior",
+      "title": "Sync P1/P2 audit fixes with KumoSQL #971 (asset_index, BigQuery caps, q run, sqlx-config) (#28)"
+    },
+    {
+      "sha": "a3f9cfe",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Restore pipeline reports, add MCP Git input and record Python parity baseline (#29)"
+    },
+    {
+      "sha": "c6afd85",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Support project boundary files in MCP (#30)"
+    },
+    {
+      "sha": "d2f7d44",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Add the optional SQLSolver proof command (#31)"
+    },
+    {
+      "sha": "05218ad",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Enforce the saved-project smoke restart deadline (#32)"
+    },
+    {
+      "sha": "4ecb806",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Run read-only queries on local DuckDB databases (#33)"
+    },
+    {
+      "sha": "e49bf5c",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Match Python join estimates and preserve SQL semantics when applying plans (#34)"
+    },
+    {
+      "sha": "680b83a",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Expand SQL equivalence proofs and opt-in syntax coverage (#35)"
+    },
+    {
+      "sha": "03fad4b",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Run profiling and reconciliation on read-only DuckDB databases (#36)"
+    },
+    {
+      "sha": "fb7ed36",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Add exact arithmetic and deadlines to the SQL prover (#37)"
+    },
+    {
+      "sha": "8ad1b48",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Port UI diagnostics, refactor deadlines and remaining canary rules (#38)"
+    },
+    {
+      "sha": "2291a8a",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Run the explicit Z3 backend with the external solver (#40)"
+    },
+    {
+      "sha": "b031163",
+      "date": "2026-11-29",
+      "kind": "docs-only",
+      "title": "Import KumoSQL documentation and add Rust guides (#41)"
+    },
+    {
+      "sha": "a3024bc",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Record the 0.1.0 crates.io release (tag v0.1.0) and keep main publishable"
+    },
+    {
+      "sha": "d7cf31f",
+      "date": "2026-11-29",
+      "kind": "docs-only",
+      "title": "Update Rust installation guides for the published CLI (#42)"
+    },
+    {
+      "sha": "dc8b51f",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Release KumoSQL 0.2.0 as a Rust library (#43)"
+    },
+    {
+      "sha": "e50e2be",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Import report dependencies for change impact (#44)"
+    },
+    {
+      "sha": "fa657f6",
+      "date": "2026-11-29",
+      "kind": "behavior",
+      "title": "Resolve column logic through SELECT * (#45)"
+    },
+    {
+      "sha": "0ae6bb9",
+      "date": "2026-12-02",
+      "kind": "behavior",
+      "title": "Expand SELECT * over DDL-declared tables and read CALL-only scripts from child jobs (#47)"
+    },
+    {
+      "sha": "af47431",
+      "date": "2026-12-02",
+      "kind": "other-only",
+      "title": "Update yanked pin-project-lite 0.2.18 to 0.2.19 (#46)"
+    },
+    {
+      "sha": "2b748ad",
+      "date": "2026-12-02",
+      "kind": "docs-only",
+      "title": "Release KumoSQL 0.2.1 (#48)"
+    },
+    {
+      "sha": "6d5576e",
+      "date": "2026-12-03",
+      "kind": "tests-only",
+      "title": "Add a GitHub Pages gallery of KumoSQL output visualizations"
+    },
+    {
+      "sha": "841a045",
+      "date": "2026-12-06",
+      "kind": "behavior",
+      "title": "Add a kumosql JSON command, Python bindings, and reshape and serving checks (#50)"
+    },
+    {
+      "sha": "cc28a5c",
+      "date": "2026-12-09",
+      "kind": "behavior",
+      "title": "kumosql-pipeline: add flexible base-unit builders, DDL schemas, manual lineage, and in-memory loaders (#51)"
+    },
+    {
+      "sha": "8a168f9",
+      "date": "2026-12-10",
+      "kind": "refactor-like",
+      "title": "Decouple analysis, refactor, rewrite, and assets entrypoints from Dataform/disk (#52)"
+    },
+    {
+      "sha": "9fe1c9b",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Fix SQL equivalence and project reduction patch bugs (#79) (#82)"
+    },
+    {
+      "sha": "bdf0cfb",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Ensure recursive subquery lifting covers all nested forms and avoids false correlation (#87)"
+    },
+    {
+      "sha": "61069cd",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Prove SELECT * REPLACE, FULL JOIN USING and tie-dependent pairs (#97)"
+    },
+    {
+      "sha": "2814bd4",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Define the shared fact model and derivation graph (kumosql-facts)"
+    },
+    {
+      "sha": "82c40d0",
+      "date": "2026-12-11",
+      "kind": "tests-only",
+      "title": "Add adversarial fixture corpus for conditional SQL proofs"
+    },
+    {
+      "sha": "7be499c",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Preserve Dataform assertion scope through project loading"
+    },
+    {
+      "sha": "f075e36",
+      "date": "2026-12-11",
+      "kind": "docs-only",
+      "title": "Add prover rule, assumption and duplicate-check audit (#94)"
+    },
+    {
+      "sha": "d24e397",
+      "date": "2026-12-11",
+      "kind": "tests-only",
+      "title": "Specify BigQuery equivalence guarantees and refusal boundaries (#96)"
+    },
+    {
+      "sha": "5ff274e",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Generate zero-row violation SQL and Dataform assertions from facts"
+    },
+    {
+      "sha": "d8ecad9",
+      "date": "2026-12-11",
+      "kind": "docs-only",
+      "title": "Speed up PR checks and validate both Cargo lockfiles before push"
+    },
+    {
+      "sha": "7dbaa9b",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Keep ROLLUP, CUBE and grouping sets out of the anti join rewrite"
+    },
+    {
+      "sha": "85d46a9",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Preserve conditional result coercion in retained comparisons"
+    },
+    {
+      "sha": "0d42456",
+      "date": "2026-12-11",
+      "kind": "other-only",
+      "title": "Trim pull request CI to Ubuntu checks and one Linux build"
+    },
+    {
+      "sha": "2705d13",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Guard join elimination against collation and lossy comparisons"
+    },
+    {
+      "sha": "38a5dc7",
+      "date": "2026-12-11",
+      "kind": "tests-only",
+      "title": "Curate BigQuery analyst examples and adversarial near misses (#93)"
+    },
+    {
+      "sha": "43427da",
+      "date": "2026-12-11",
+      "kind": "other-only",
+      "title": "Add auto-merge workflow for owner pull requests"
+    },
+    {
+      "sha": "785877e",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Guard predicate equality chains across comparison domains"
+    },
+    {
+      "sha": "f847b81",
+      "date": "2026-12-11",
+      "kind": "source-only",
+      "title": "Lower a private typed shadow plan and exercise grouped join bounds (#99)"
+    },
+    {
+      "sha": "b5c34ad",
+      "date": "2026-12-11",
+      "kind": "tests-only",
+      "title": "Add bounded tiny-database generation and shrinking for rule tests"
+    },
+    {
+      "sha": "cbbdf82",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Add an opt-in source span sidecar for parsed expressions (prerequisite for #99)"
+    },
+    {
+      "sha": "444e081",
+      "date": "2026-12-11",
+      "kind": "tests-only",
+      "title": "Correct BigQuery fixture expectations and package the validator with its data"
+    },
+    {
+      "sha": "946b547",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Add fact admission policies, evidence side table and consistency checks (#57)"
+    },
+    {
+      "sha": "e9cc5cc",
+      "date": "2026-12-11",
+      "kind": "source-only",
+      "title": "Guard stronger-filter containment against LIMIT/OFFSET, volatile calls and NaN"
+    },
+    {
+      "sha": "64a607a",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Separate comparison guarantees for base and grouped join proofs (#100)"
+    },
+    {
+      "sha": "5829e80",
+      "date": "2026-12-12",
+      "kind": "other-only",
+      "title": "Run auto-merge on pull_request: GitHub blocks pull_request_target by default"
+    },
+    {
+      "sha": "75ff501",
+      "date": "2026-12-11",
+      "kind": "docs-only",
+      "title": "Clarify legacy verdict classification and correct the rule audit inventory"
+    },
+    {
+      "sha": "f94cc25",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Preserve anti-join groups when ON can distinguish representatives"
+    },
+    {
+      "sha": "b9ef156",
+      "date": "2026-12-12",
+      "kind": "source-only",
+      "title": "Preserve enclosing scopes and comparison orientation in the typed plan"
+    },
+    {
+      "sha": "006a182",
+      "date": "2026-12-12",
+      "kind": "source-only",
+      "title": "Observe set containment after LIMIT/OFFSET and pipes, not before"
+    },
+    {
+      "sha": "0e72ebd",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Pair source spans with tree nodes only when the pairing is certain"
+    },
+    {
+      "sha": "29f953e",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Refuse legacy canonical forms that move positional ? and star ordinals"
+    },
+    {
+      "sha": "1c321bd",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Guard predicate ordering, literal coercions and inexact difference bounds"
+    },
+    {
+      "sha": "ab197c2",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Trial Lean join proofs and independently audit their assumptions"
+    },
+    {
+      "sha": "b6b17ed",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Cover the check-to-fact round trip in an integration test"
+    },
+    {
+      "sha": "e7facda",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Add offline adversarial proof tests and family split checks"
+    },
+    {
+      "sha": "f68423d",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Propagate facts through projections, filters, grouping and unions"
+    },
+    {
+      "sha": "de68eb2",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Bind wrapped duplicate checks to the derived table’s COUNT"
+    },
+    {
+      "sha": "74a555f",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Check COUNT and COUNT DISTINCT reuse in the optional Lean trial"
+    },
+    {
+      "sha": "355afba",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Extend optional Lean join research with eight independently prepared modules"
+    },
+    {
+      "sha": "2de494e",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Replay versioned Rust certificates for two narrow SQL rewrites"
+    },
+    {
+      "sha": "02ac2e5",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Add a four-mode offline harness for assertion-free BigQuery proofs (#92)"
+    },
+    {
+      "sha": "a1dd04e",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Trial independent Lean replay of two Rust certificates"
+    },
+    {
+      "sha": "9eaa6ff",
+      "date": "2026-12-11",
+      "kind": "behavior",
+      "title": "Load standalone contracts and bridge admitted facts into the prover"
+    },
+    {
+      "sha": "15aa16d",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Classify join premise sufficiency in Lean and bound the Rust lab corpus (#176)"
+    },
+    {
+      "sha": "1179644",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Test least-cost join contract search against exhaustive enumeration"
+    },
+    {
+      "sha": "510285f",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Check multi-step conditional bag rewrite certificates in Lean"
+    },
+    {
+      "sha": "5ca538f",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Discover and prove two conditional UNION ALL bag identities"
+    },
+    {
+      "sha": "1d9e5c9",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Decide projected star join equivalence and synthesize minimal contracts"
+    },
+    {
+      "sha": "0aad088",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Test each replay fingerprint independently in Python and Lean"
+    },
+    {
+      "sha": "9e15102",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Prove nullable anti-join, outer guard and class-mean criteria"
+    },
+    {
+      "sha": "3bce457",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Measure certificate replay coverage across the pinned four-mode benchmark"
+    },
+    {
+      "sha": "5502661",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Connect Darwin and JoinTrial to nullable row-producing joins"
+    },
+    {
+      "sha": "d8b238f",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Prove bag observation, nullable grouping and guarded error laws"
+    },
+    {
+      "sha": "82b8689",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Discover and certify minimal LEFT padding rules for bags and DISTINCT"
+    },
+    {
+      "sha": "8d114c2",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Audit synthetic certificate replay in Rust and Lean"
+    },
+    {
+      "sha": "2810732",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Check the offline Rust verdict inventory and module scope"
+    },
+    {
+      "sha": "5684f25",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Prove filter pushdown and explicit row refinements for join experiments"
+    },
+    {
+      "sha": "fa47228",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Replay experimental single-key GROUP BY and DISTINCT certificates"
+    },
+    {
+      "sha": "683d8c6",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Discover and certify minimal grouping keys under nullable contracts"
+    },
+    {
+      "sha": "cfc944f",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Release KumoSQL 0.3.0"
+    },
+    {
+      "sha": "62c818f",
+      "date": "2026-12-12",
+      "kind": "refactor-like",
+      "title": "Format and score Dataform SQLX with independent layout verification"
+    },
+    {
+      "sha": "3a14814",
+      "date": "2026-12-12",
+      "kind": "docs-only",
+      "title": "Prove SQLX splitting, placeholder round trips and block preservation in Lean 4"
+    },
+    {
+      "sha": "4b9d3f4",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Add one-line unique key and NOT NULL assumptions to the Rust prover"
+    },
+    {
+      "sha": "d3e95d7",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Warn on age-only staleness in analysis and support strict freshness"
+    },
+    {
+      "sha": "5fc9724",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Analyze observed usage and query sources offline from SQL, SQLX, or typed reads"
+    },
+    {
+      "sha": "e9c7fbf",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Prove structure-preserving FLOAT64 SUM and AVG rewrites"
+    },
+    {
+      "sha": "5b02fca",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept Dataform SQLX directly in rewrite and evidence APIs"
+    },
+    {
+      "sha": "28c61ac",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Protect SQLX proofs and keep bag verifier queries independent"
+    },
+    {
+      "sha": "62707f7",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Support project-free SQL and SQLX checks, comparisons and edits in MCP"
+    },
+    {
+      "sha": "f3ca419",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Evaluate scopes, tags, catalogs and source joins from inline data"
+    },
+    {
+      "sha": "f480ea0",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Prove PIVOT and UNPIVOT rewrites and conditional aggregates"
+    },
+    {
+      "sha": "2121589",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept inline SQL and SQLX in both refactor advisors"
+    },
+    {
+      "sha": "0d4deb3",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Support static Dataform SQLX in local DuckDB translation and analysis"
+    },
+    {
+      "sha": "d580dfd",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Analyze workloads and measured costs from inline SQL, SQLX and jobs"
+    },
+    {
+      "sha": "11aaa0c",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Trace Dataform SQLX directly in pipeline lineage APIs"
+    },
+    {
+      "sha": "9d27dc9",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Evaluate SQLX query bodies offline in kumosql-eval"
+    },
+    {
+      "sha": "5b0bfab",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept inline SQL and SQLX in the CLI and Python bindings"
+    },
+    {
+      "sha": "b2006cb",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Validate original SQLX before filter advice and rewrite verification"
+    },
+    {
+      "sha": "4645ac4",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Separate inline SQL from files and validate crosswalks in memory"
+    },
+    {
+      "sha": "afc73ee",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Support named inline SQLX for shared models and project reduction"
+    },
+    {
+      "sha": "8da304f",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Preserve case-sensitive routine names and dashed paths in SQL verification"
+    },
+    {
+      "sha": "69e3302",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept Dataform SQLX in kumosql-types SQL entry points"
+    },
+    {
+      "sha": "d33fef9",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Check complete Dataform SQLX assertions with original source locations"
+    },
+    {
+      "sha": "b574358",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Index supplied documents, boundaries and jobs and preview virtual renames"
+    },
+    {
+      "sha": "6af126b",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Prove lateral UNNEST, WITH OFFSET and array membership rewrites"
+    },
+    {
+      "sha": "7016f41",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Evaluate UNNEST, PIVOT and UNPIVOT in bounded counterexample searches"
+    },
+    {
+      "sha": "1fe3450",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Expose Dataform facts, contract-aware query proofs and generated checks"
+    },
+    {
+      "sha": "7bdf5bf",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Support in-memory Malloy and direct serving target SQL in CLI and Python"
+    },
+    {
+      "sha": "a8de4a3",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Analyze named SQL and SQLX in memory with Pipeline::from_sql"
+    },
+    {
+      "sha": "294d2b1",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Trace column lineage through compiled Dataform graphs and scheduled jobs"
+    },
+    {
+      "sha": "cff1264",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept Dataform SQLX across kumosql-prover entrypoints"
+    },
+    {
+      "sha": "6fa7584",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Harden SQLX scanning and restore pure relation rewrites safely"
+    },
+    {
+      "sha": "ef335cf",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Expose offline asset scans, change reports and local MCP tools in the CLI and Python"
+    },
+    {
+      "sha": "1289b1f",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Preserve rewrite comments and SQLX references and stabilize canonical cleanup"
+    },
+    {
+      "sha": "c98efce",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Infer window keys through derived queries and SQLX output claims"
+    },
+    {
+      "sha": "398df8e",
+      "date": "2026-12-12",
+      "kind": "source-only",
+      "title": "Lower typed PIVOT and UNPIVOT into the prover shadow plan"
+    },
+    {
+      "sha": "3111b74",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Parse Dataform SQLX with original source spans and strict execution boundaries"
+    },
+    {
+      "sha": "42b6d99",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Preserve operation separators and incremental dependency variants"
+    },
+    {
+      "sha": "519bf2a",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept inline profiles, value sets and schema evidence in CLI and Python"
+    },
+    {
+      "sha": "87ce613",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Exercise one complete Dataform model across the public Rust APIs"
+    },
+    {
+      "sha": "2dbcb90",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Rename vendored Dataform fixture to dataform-logs"
+    },
+    {
+      "sha": "3da6562",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Profile inline CSV, TSV and JSON in Rust and MCP"
+    },
+    {
+      "sha": "c9bc123",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Fix date-part and UNNEST lineage and align guides with KumoSQL 0.3.0"
+    },
+    {
+      "sha": "c84ce3a",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Accept inline reconciliation results and join inputs in MCP"
+    },
+    {
+      "sha": "bd80a39",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Challenge successful BigQuery proofs with independent offline execution"
+    },
+    {
+      "sha": "ac3c4c6",
+      "date": "2026-12-12",
+      "kind": "behavior",
+      "title": "Recover pinned GoogleSQL compliance fixtures and historical benchmark splits"
+    },
+    {
+      "sha": "fccc096",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Prove SQL and SQLX contracts and replay Rust observations in Lean"
+    },
+    {
+      "sha": "addd2f7",
+      "date": "2026-12-13",
+      "kind": "tests-only",
+      "title": "Exercise ternary logic partitions and unsafe rewrites with seeded offline tests"
+    },
+    {
+      "sha": "56d8921",
+      "date": "2026-12-13",
+      "kind": "behavior",
+      "title": "Prove window bounds and numbering in Lean, fix LEAD and NUMERIC RANGE overflow"
+    },
+    {
+      "sha": "237491e",
+      "date": "2026-12-13",
+      "kind": "behavior",
+      "title": "Prove SQL ternary partitions and replay Boolean solver decisions in Lean"
+    },
+    {
+      "sha": "a247532",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Score the native Rust evaluator against pinned GoogleSQL results"
+    },
+    {
+      "sha": "3ffa2b3",
+      "date": "2026-12-13",
+      "kind": "tests-only",
+      "title": "Benchmark Rust type inference against pinned GoogleSQL output headers"
+    },
+    {
+      "sha": "41ff97a",
+      "date": "2026-12-12",
+      "kind": "tests-only",
+      "title": "Check contained DuckDB translation against GoogleSQL expected results"
+    },
+    {
+      "sha": "321cb9b",
+      "date": "2026-12-13",
+      "kind": "docs-only",
+      "title": "Compare KumoSQL analysis with a pinned local GoogleSQL analyzer"
+    },
+    {
+      "sha": "dedf834",
+      "date": "2026-12-12",
+      "kind": "source-only",
+      "title": "Prove SQLX table reference resolution and qualified lookup in Lean"
+    },
+    {
+      "sha": "87b53ca",
+      "date": "2026-12-13",
+      "kind": "behavior",
+      "title": "Prove fixed-point SQL arithmetic and fix decimal overflow in division, rounding and parsing"
+    },
+    {
+      "sha": "811533a",
+      "date": "2026-12-13",
+      "kind": "behavior",
+      "title": "Prove SQL literal round trips and fix escape validation and UTF-8 diagnostic spans"
+    },
+    {
+      "sha": "1b2ac90",
+      "date": "2026-12-13",
+      "kind": "tests-only",
+      "title": "Add offline upstream regression review and replay for DuckDB and DataFusion"
+    }
+  ]
+}
