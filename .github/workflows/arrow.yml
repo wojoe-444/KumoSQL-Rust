@@ -1,0 +1,19 @@
+name: Arrow exchange
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['bindings/arrow/**', 'crates/kumosql-eval/**', 'crates/kumosql/Cargo.toml', '.github/workflows/arrow.yml']
+permissions:
+  contents: read
+jobs:
+  arrow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path bindings/arrow/Cargo.toml
+      - run: cargo run --locked --manifest-path bindings/arrow/Cargo.toml --example orders
+      - run: cargo clippy --locked --manifest-path bindings/arrow/Cargo.toml --all-targets -- -D warnings
+      - run: |
+          cargo tree -p kumosql --locked -e normal > tree.txt
+          if grep -E 'arrow(-[a-z]+)? v' tree.txt; then exit 1; fi
