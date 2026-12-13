@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const version = "0.3.2";
+const version = "0.3.5";
 const root = resolve("target/release-check");
 const read = name => readFileSync(`docs/${name}.md`, "utf8").replaceAll("\r\n", "\n");
 const cargo = (...args) => execFileSync("cargo", args, {
