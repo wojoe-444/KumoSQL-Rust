@@ -1,0 +1,49 @@
+{
+  "note": "Synthetic tables shared by both analyzers. GoogleSQL receives them as CREATE TEMP TABLE statements, KumoSQL as a complete TypeCatalog and a lineage catalog built from the same type text.",
+  "tables": [
+    {
+      "name": "orders",
+      "columns": [
+        ["order_id", "INT64"],
+        ["customer_id", "INT64"],
+        ["amount", "NUMERIC"],
+        ["discount", "FLOAT64"],
+        ["status", "STRING"],
+        ["created_at", "TIMESTAMP"],
+        ["order_date", "DATE"],
+        ["tags", "ARRAY<STRING>"],
+        ["shipping", "STRUCT<city STRING, zip STRING, geo STRUCT<lat FLOAT64, lng FLOAT64>>"],
+        ["items", "ARRAY<STRUCT<sku STRING, qty INT64, price NUMERIC>>"]
+      ]
+    },
+    {
+      "name": "customers",
+      "columns": [
+        ["customer_id", "INT64"],
+        ["name", "STRING"],
+        ["region", "STRING"],
+        ["signup_date", "DATE"],
+        ["score", "BIGNUMERIC"],
+        ["active", "BOOL"]
+      ]
+    },
+    {
+      "name": "events",
+      "columns": [
+        ["event_id", "STRING"],
+        ["customer_id", "INT64"],
+        ["ts", "TIMESTAMP"],
+        ["local_dt", "DATETIME"],
+        ["payload", "JSON"],
+        ["raw", "BYTES"]
+      ]
+    },
+    {
+      "name": "region",
+      "columns": [
+        ["region", "STRING"],
+        ["manager", "STRING"]
+      ]
+    }
+  ]
+}
