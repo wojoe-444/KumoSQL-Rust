@@ -27,6 +27,33 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_closed_requires_union_inference_and_projection(self):
+        for key, dependency in [("proof.closed", "proof.closed_union"),
+                                ("proof.closed_union", "proof.closed_types")]:
+            deps = self.by_id[key]["requires"]
+            deps.remove(dependency)
+            with self.assertRaisesRegex(ValueError, "disconnected closed union proof"):
+                ledger.evidence(self.claims)
+            deps.append(dependency)
+
+    def test_closed_union_requires_filter_and_bag_composition(self):
+        claim = self.by_id["proof.closed_union"]
+        for key, item in [("translated", "prover/closed:infer_set_expr"),
+                          ("translated", "prover/eval:coerce_columns"),
+                          ("model", "ClosedUnionProof.filter_iff"),
+                          ("model", "ClosedUnionProof.multiplicity"),
+                          ("model", "ClosedUnionProof.projected_iff")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_closed_union_replay_requires_its_own_link(self):
+        self.by_id["proof.closed_union"]["replay"].remove("closed_unions")
+        self.by_id["proof.closed_types"]["replay"].append("closed_unions")
+        with self.assertRaisesRegex(ValueError, "closed union replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_requires_expression_inference(self):
         self.by_id["proof.closed"]["requires"].remove("proof.closed_types")
         with self.assertRaisesRegex(ValueError, "disconnected closed expression typing"):

@@ -1,4 +1,55 @@
 {
+  "prover/closed:closed_select": {
+    "SelectItem::Expr": "Only named expressions on a single implicit input row are modeled.",
+    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
+    "SelectItem::QualifiedWildcard": "Reject qualified wildcards on the closed route.",
+    "TableFactor::Derived": "Open for derived tables. Check alias scoping, sample exclusion and empty join lists."
+  },
+  "prover/closed:closed_set_expr": {
+    "SetExpr::Select": "Check the leaf modifiers, named expressions and optional WHERE predicate.",
+    "SetExpr::Query": "Recheck query headers at every level of nesting.",
+    "SetExpr::SetOperation": "Check both children and exclude column matching. The evaluator also rejects any mode.",
+    "SetOperator::Union": "Inherit the left names and combine the types positionally without finalizing NULL.",
+    "SetQuantifier::All": "Keep all occurrences, including duplicates within or across branches."
+  },
+  "prover/closed:infer_select": {
+    "ClosedType::Bool": "Permit Boolean filter expressions even if their result is NULL.",
+    "ClosedType::Null": "An untyped NULL filter drops the input row but preserves the projection schema.",
+    "SelectItem::Expr": "Infer every expression even when WHERE eliminates all rows.",
+    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
+    "TableFactor::Derived": "Open for derived tables. Check alias scoping, sample exclusion and empty join lists."
+  },
+  "prover/closed:infer_set_expr": {
+    "SetExpr::Select": "Check the leaf modifiers, named expressions and optional WHERE predicate.",
+    "SetExpr::Query": "Recheck query headers at every level of nesting.",
+    "SetExpr::SetOperation": "Check both children and exclude column matching. The evaluator also rejects any mode.",
+    "SetOperator::Union": "Inherit the left names and combine the types positionally without finalizing NULL.",
+    "SetQuantifier::All": "Keep all occurrences, including duplicates within or across branches."
+  },
+  "prover/eval:Evaluator < '_ >::truth": {
+    "Value::Bool": "Retain only TRUE at the WHERE boundary.",
+    "Value::Null": "Unknown is discarded."
+  },
+  "prover/eval:Evaluator < '_ >::select": {
+    "SelectItem::Expr": "Only named expressions on a single implicit input row are modeled.",
+    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
+    "SelectItem::QualifiedWildcard": "Reject qualified wildcards on the closed route."
+  },
+  "prover/eval:Evaluator < '_ >::set_expr": {
+    "SetExpr::Select": "Check the leaf modifiers, named expressions and optional WHERE predicate.",
+    "SetExpr::Query": "Recheck query headers at every level of nesting.",
+    "SetExpr::SetOperation": "Check both children and exclude column matching. The evaluator also rejects any mode.",
+    "SetOperator::Union": "Inherit the left names and combine the types positionally without finalizing NULL.",
+    "SetQuantifier::All": "Keep all occurrences, including duplicates within or across branches.",
+    "SetExpr::From": "Reject pipe bodies.",
+    "SetOperator::Except": "Outside closed evaluation. Difference multiplicities remain open here.",
+    "SetOperator::Intersect": "Outside closed evaluation. Intersection multiplicities remain open here.",
+    "SetQuantifier::None": "An omitted quantifier cannot reach the closed UNION ALL path."
+  },
+  "prover/eval:coerce_columns": {
+    "Value::Float": "Outside the projected domain. Prove no float is introduced by actual execution.",
+    "Value::Int": "Keep integer precision on the closed domain where no branch produces a float."
+  },
   "prover/closed:closed_expr": {
     "Expr::Nested": "Descend through every grouping expression.",
     "Expr::Literal": "Only INT64, BOOL, STRING and NULL literals are included.",

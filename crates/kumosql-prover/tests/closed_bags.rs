@@ -321,3 +321,156 @@ fn closed_projection_observations() {
         println!("PROJECTION {case}");
     }
 }
+
+// A self-comparison observes whether the closed route accepted each
+// individual tree. The public pair result and actual rows are separate.
+fn tree_observation(sql: &str, options: &SmtOptions) -> Json {
+    let query = kumosql_sql::parse_query(sql).unwrap();
+    let result = prove_equivalent_smt(sql, sql, options);
+    let closed = result.status == SmtStatus::Proven
+        && result.method.as_deref() == Some("closed query evaluation");
+    let rows = evaluate_sql(sql, &Database::new()).ok().map(|r| {
+        let data: Vec<_> = r
+            .rows
+            .iter()
+            .map(|row| row.iter().map(cell_json).collect::<Vec<_>>())
+            .collect();
+        json!([r.columns, data])
+    });
+    assert!(!closed || rows.is_some());
+    json!([query, closed, rows])
+}
+
+fn union_cases() -> Vec<Json> {
+    let one = "SELECT 1 AS n";
+    let empty = "SELECT 1 AS n WHERE FALSE";
+    let twice = "SELECT 1 AS n UNION ALL SELECT 1 AS x";
+    let both = "SELECT 1 AS n UNION ALL SELECT 2 AS x";
+    [
+        (one, "SELECT 1 AS N WHERE TRUE", true, true),
+        (one, "SELECT 1 AS n WHERE NULL", true, false),
+        (empty, "SELECT NULL AS n WHERE NULL", true, true),
+        (empty, "SELECT TRUE AS n WHERE FALSE", true, false),
+        (
+            empty,
+            "SELECT 9223372036854775807 + 1 AS n WHERE FALSE",
+            true,
+            true,
+        ),
+        (
+            empty,
+            "SELECT 1 AS n WHERE 9223372036854775807 + 1 = 0",
+            true,
+            false,
+        ),
+        (empty, "SELECT NOT 1 AS n WHERE FALSE", true, false),
+        (empty, "SELECT 1 AS n WHERE 0", true, false),
+        (one, "SELECT 1 AS n WHERE (1 + 1 = 2) OR NULL", true, true),
+        (empty, "SELECT 1 AS n WHERE TRUE AND NULL", true, true),
+        (
+            both,
+            "SELECT 2 AS n UNION ALL SELECT 1 AS different",
+            true,
+            true,
+        ),
+        (both, "SELECT 2 AS x UNION ALL SELECT 1 AS n", true, false),
+        (both, "SELECT 2 AS x UNION ALL SELECT 1 AS n", false, true),
+        (twice, one, true, false),
+        (twice, both, true, false),
+        (
+            twice,
+            "SELECT 1 AS n UNION ALL (SELECT 1 AS y UNION ALL SELECT 0 AS z WHERE FALSE)",
+            true,
+            true,
+        ),
+        (
+            "SELECT 's' AS n",
+            "SELECT NULL AS n WHERE FALSE UNION ALL SELECT 's' AS x",
+            true,
+            true,
+        ),
+        (
+            "SELECT TRUE AS n",
+            "SELECT NULL AS n WHERE FALSE UNION ALL SELECT TRUE AS y",
+            true,
+            true,
+        ),
+        (
+            empty,
+            "SELECT 1 AS n WHERE FALSE UNION ALL SELECT TRUE AS y WHERE FALSE",
+            true,
+            false,
+        ),
+        (
+            one,
+            "SELECT 1 AS n UNION ALL SELECT 1 AS x, 2 AS y WHERE FALSE",
+            true,
+            false,
+        ),
+        (
+            one,
+            "SELECT 1 AS n UNION ALL SELECT NULL AS y WHERE FALSE",
+            true,
+            true,
+        ),
+        (
+            one,
+            "SELECT 1 AS n UNION DISTINCT SELECT 1 AS n",
+            true,
+            false,
+        ),
+        (one, "SELECT DISTINCT 1 AS n", true, false),
+        (one, "SELECT 1 AS n LIMIT 1", true, false),
+        (one, "SELECT 1 AS n ORDER BY n", true, false),
+        (
+            "SELECT 1 AS a, NULL AS b UNION ALL SELECT NULL AS c, FALSE AS d",
+            "SELECT NULL AS a, FALSE AS b UNION ALL SELECT 1 AS x, NULL AS y",
+            true,
+            true,
+        ),
+        (
+            "SELECT 1 AS a UNION ALL SELECT 1 AS b UNION ALL SELECT 2 AS c",
+            "SELECT 1 AS a UNION ALL SELECT 2 AS b UNION ALL SELECT 2 AS c",
+            true,
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (l, r, names, expected))| {
+        let opts = SmtOptions {
+            compare_names: names,
+            conditional: false,
+            counterexamples: false,
+            ..Default::default()
+        };
+        let verdict = prove_equivalent_smt(l, r, &opts);
+        let success = verdict.status == SmtStatus::Proven
+            && verdict.method.as_deref() == Some("closed query evaluation");
+        assert_eq!(success, expected, "tree {i}: {verdict:?}");
+        let a = tree_observation(l, &opts);
+        let b = tree_observation(r, &opts);
+        if success {
+            let count = a[2][1].as_array().unwrap().len();
+            assert_eq!(
+                verdict.reason,
+                format!("both queries read no data and return the same {count} row(s)")
+            );
+        }
+        json!([i, names, a, b, success])
+    })
+    .collect()
+}
+
+#[test]
+fn closed_union_route() {
+    assert_eq!(union_cases().len(), 27);
+}
+
+#[test]
+#[ignore = "emits synthetic observations for experiments/check_lean.py"]
+fn closed_union_observations() {
+    for case in union_cases() {
+        println!("UNION_TREE {case}");
+    }
+}

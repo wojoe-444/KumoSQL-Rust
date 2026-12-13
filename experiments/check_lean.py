@@ -214,19 +214,12 @@ def bounded_posts(tmp):
           f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
 
 
-def closed_projections(tmp):
-    """Reconstruct types and single-row results from parsed SELECT items."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+def closed_terms():
     string, _, boolean, _, _ = warehouse_terms()
     ops = {"Plus": ".math .add", "Minus": ".math .sub", "Multiply": ".math .mul",
            "And": ".logic .conj", "Or": ".logic .disj", "Eq": ".rel .eq",
            "NotEq": ".rel .ne", "Lt": ".rel .lt", "LtEq": ".rel .le",
            "Gt": ".rel .gt", "GtEq": ".rel .ge"}
-    lines = ["import ClosedProjection", "open ClosedKeys ClosedTypes"]
 
     def term(e):
         match e:
@@ -263,6 +256,19 @@ def closed_projections(tmp):
             case _:
                 sys.exit("Unexpected closed result cell")
 
+    return term, cell, string, boolean
+
+
+def closed_projections(tmp):
+    """Reconstruct types and single-row results from parsed SELECT items."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    term, cell, string, boolean = closed_terms()
+    lines = ["import ClosedProjection", "open ClosedKeys ClosedTypes"]
+
     def projection(name, trace):
         items, result = trace
         es = ",".join(f"({string(n)},{term(e)})" for n, e in items)
@@ -293,6 +299,79 @@ def closed_projections(tmp):
     src.write_text("\n".join(lines) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean checked {total} closed projection pairs and {errors} evaluation errors")
+
+
+def closed_unions(tmp):
+    """Reconstruct filtered query trees, including nested UNION ALL and empty schemas."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_union_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    term, cell, string, boolean = closed_terms()
+    lines = ["import ClosedUnionProof", "open ClosedUnion"]
+
+    def query(q):
+        header = (q["with"] is not None, bool(q["pipes"]), bool(q["order_by"]), q["limit"] is not None)
+        return f".query ⟨{','.join(map(boolean, header))}⟩ ({tree(q['body'])})"
+
+    def tree(t):
+        match t:
+            case {"Query": q}:
+                return query(q)
+            case {"SetOperation": s} if s["op"] == "Union":
+                flags = (s["quantifier"] == "All", s["mode"] is not None, s["corresponding"] is not None)
+                return (f".union {' '.join(map(boolean, flags))} "
+                        f"({tree(s['left'])}) ({tree(s['right'])})")
+            case {"Select": s} if not s["from"]:
+                flags = (s["distinct"], s["select_as"] is not None, s["group_by"] is not None,
+                         s["having"] is not None, s["qualify"] is not None, bool(s["window"]))
+                items = []
+                for item in s["projection"]:
+                    e = item["Expr"]
+                    name = e["alias"]["value"]
+                    if not name.isascii():
+                        sys.exit("Expected ASCII projection name in union replay")
+                    items.append(f"({string(name.lower())},{term(e['expr'])})")
+                w = s["where_clause"]
+                predicate = "none" if w is None else f"(some ({term(w)}))"
+                return f".select ⟨{','.join(map(boolean, flags))}⟩ [{','.join(items)}] {predicate}"
+            case _:
+                sys.exit("Unexpected closed union AST")
+
+    def observation(name, trace):
+        q, closed, data = trace
+        lines.append(f"def {name} : Tree := {query(q)}")
+        lines.append(f"#guard (run {name}).isSome == {boolean(closed)}")
+        if not closed:
+            return 0
+        names, rows = data
+        columns = ",".join(map(string, names))
+        values = ",".join("[" + ",".join(map(cell, row)) + "]" for row in rows)
+        lines.append(f"#guard (run {name}).map (·.names) == some [{columns}]")
+        lines.append(f"#guard (run {name}).map (·.rows) == some [{values}]")
+        return len(rows)
+
+    total = accepted = 0
+    for line in result.stdout.splitlines():
+        if "UNION_TREE " not in line:
+            continue
+        i, names, left, right, ok = json.loads(line.partition("UNION_TREE ")[2])
+        if type(i) is not int or i != total:
+            sys.exit("Invalid union index")
+        n = observation(f"l{i}", left)
+        observation(f"r{i}", right)
+        args = f"{boolean(names)} l{i} r{i}"
+        lines.append(f"#guard verify {args} {n} == {boolean(ok)}")
+        lines.append(f"#guard !verify {args} {n + 1}")
+        accepted += ok
+        total += 1
+    if (total, accepted) != (27, 12):
+        sys.exit(f"Incomplete union replay {total}/{accepted}")
+    src = tmp / "ClosedUnionReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {total} closed query pairs including {accepted} successes")
 
 
 def closed_bags(tmp):
@@ -1203,6 +1282,7 @@ def check(tmp):
     query_pages(tmp)
     closed_bags(tmp)
     closed_projections(tmp)
+    closed_unions(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

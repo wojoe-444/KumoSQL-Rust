@@ -13,6 +13,7 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
+CLOSED_UNION = BEHAVIOR / "RustClosedUnion.lean"
 CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
 BOUNDED = BEHAVIOR / "RustBounded.lean"
@@ -39,7 +40,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
-            CLOSED: "--closed", CLOSED_TYPES: "--closed-types"}
+            CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
+            CLOSED_UNION: "--closed-union"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -141,6 +143,7 @@ def challenge(lean, compiled):
     challenge_pages(lean, compiled)
     challenge_closed(lean, compiled)
     challenge_closed_types(lean, compiled)
+    challenge_closed_union(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -426,6 +429,32 @@ def challenge_pages(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "PageProof.lean", PAGES)
     print(f"Result loop controls rejected {len(mutations)} translated mutations")
+
+
+def challenge_closed_union(lean, compiled):
+    closed, evaluator = (f"crates/kumosql-prover/src/{f}.rs" for f in ("closed", "eval"))
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (closed, evaluator)}
+    mutations = [
+        (closed, "q.order_by.is_empty()", "!q.order_by.is_empty()", "header_iff"),
+        (closed, "!s.distinct", "s.distinct == true", "simple_iff"),
+        (closed, "infer_expr(where_clause, &sources)?,\n            ClosedType::Bool | ClosedType::Null",
+         "infer_expr(where_clause, &sources)?,\n            ClosedType::Bool | ClosedType::String",
+         "where_iff"),
+        (closed, "l.len() != r.len()", "l.len() < r.len()", "merge_iff"),
+        (evaluator, "Value::Null => Ok(None),", "Value::Null => Ok(Some(true)),", "keep_iff"),
+        (evaluator, "self.truth(w, &e2)? != Some(true)", "self.truth(w, &e2)? != Some(false)",
+         "keep_iff"),
+        (evaluator, "mode.is_some() || corresponding.is_some()",
+         "mode.is_none() || corresponding.is_some()", "allowed_iff"),
+        (evaluator, "columns: l.columns,", "columns: r.columns,", "combine_iff"),
+        (evaluator, "rows.extend(r.rows);", "rows.extend(r.rows.into_iter().skip(1));", "combine_iff"),
+    ]
+    proof = BEHAVIOR / "ClosedUnionProof.lean"
+    verify_mutations(lean, compiled, sources, mutations, proof, CLOSED_UNION)
+    bypass = [(evaluator, "if has_float {", "if true {", None)]
+    verify_mutations(lean, compiled, sources, bypass, proof, CLOSED_UNION,
+                     "unsupported Rust in closed coerce_columns")
+    print(f"Closed union controls rejected {len(mutations)} translated mutations and a coercion bypass")
 
 
 def challenge_closed_types(lean, compiled):

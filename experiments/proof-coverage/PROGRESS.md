@@ -9,8 +9,8 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 198 Lean source files, 122 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,622 functions, 376 have individual links and 9,246 have only a family obligation. Of 17,552 dispatch labels, 384 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 201 Lean source files, 124 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,622 functions, 386 have individual links and 9,236 have only a family obligation. Of 17,552 dispatch labels, 419 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 310 | 209 | 710 |
+| prover | 39 | 919 | 258 | 2872 | 345 | 219 | 700 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -139,6 +139,18 @@ Normalized identifier parts, source scopes and decoded literals are supplied. In
 - **Finite replay** `closed_projections`
 - **Open prerequisites** `proof.input`
 
+### proof.closed_union
+
+Derive filters, schema compatibility, row counts and verdicts for nested positional UNION ALL trees over named FROM-free projections.
+
+Supplied AST structure, literal decoding, normalized names, nonaggregate classification and available evaluation budget. Derived scopes, actual evaluator fidelity and BigQuery semantics remain open. The final typed recheck bypasses formatting.
+
+- **Open operation rules** `prover/closed:closed_select`, `prover/closed:closed_set_expr`, `prover/closed:infer_select`, `prover/closed:infer_set_expr`, `prover/eval:Evaluator < '_ >::truth`, `prover/eval:Evaluator < '_ >::select`, `prover/eval:Evaluator < '_ >::set_expr`, `prover/eval:coerce_columns`
+- **Source projection** `prover/closed:closed_select`, `prover/closed:closed_set_expr`, `prover/closed:is_closed`, `prover/closed:infer_select`, `prover/closed:infer_set_expr`, `prover/closed:infer_query`, `prover/eval:Evaluator < '_ >::truth`, `prover/eval:Evaluator < '_ >::select`, `prover/eval:Evaluator < '_ >::set_expr`, `prover/eval:coerce_columns`
+- **Model theorems** `ClosedUnionProof.header_iff`, `ClosedUnionProof.simple_iff`, `ClosedUnionProof.allowed_iff`, `ClosedUnionProof.where_iff`, `ClosedUnionProof.keep_iff`, `ClosedUnionProof.filter_iff`, `ClosedUnionProof.schema_iff`, `ClosedUnionProof.columns_ok`, `ClosedUnionProof.result_columns`, `ClosedUnionProof.select_iff`, `ClosedUnionProof.selects_typed`, `ClosedUnionProof.merge_iff`, `ClosedUnionProof.widths`, `ClosedUnionProof.valid_rows`, `ClosedUnionProof.row_cons`, `ClosedUnionProof.widen`, `ClosedUnionProof.row_widen`, `ClosedUnionProof.combine_iff`, `ClosedUnionProof.union_typed`, `ClosedUnionProof.multiplicity`, `ClosedUnionProof.run_iff`, `ClosedUnionProof.returns_typed`, `ClosedUnionProof.verify_iff`, `ClosedUnionProof.checked_success`, `ClosedUnionProof.projected_iff`, `ClosedUnionProof.counts_agree`
+- **Finite replay** `closed_unions`
+- **Open prerequisites** `proof.closed_types`
+
 ### proof.closed
 
 Closed evaluation yields the same typed result bag under the documented order policy.
@@ -149,7 +161,7 @@ Supplied schemas and rectangular evaluator outputs in the closed domain. Closure
 - **Source projection** `prover/closed:prove_closed`, `prover/closed:ClosedType::finalized`, `prover/closed:kinds`, `prover/eval:same_bag`, `prover/eval:bag`, `prover/eval:row_key`, `prover/value:Value::group_key`, `prover/value:Value::is_null`, `prover/value:Value::type_name`
 - **Model theorems** `ClosedProof.split_code`, `ClosedProof.join_unique`, `ClosedProof.string_encoding`, `ClosedProof.key_encoding`, `ClosedProof.group_code`, `ClosedProof.key_unique`, `ClosedProof.lookup_count`, `ClosedProof.mapEq_iff`, `ClosedProof.keyed_count`, `ClosedProof.keyed_perm`, `ClosedProof.bag_iff`, `ClosedProof.finalized_eq`, `ClosedProof.kinds_perm`, `ClosedProof.accepts_iff`, `ClosedProof.prove_iff`, `ClosedProof.valid_iff`, `ClosedProof.recheck_iff`, `ClosedProof.checked_iff`, `ClosedProof.no_forged_bag`, `ClosedProof.recheck_implies_prove`, `ClosedProof.count_bound`, `ClosedProof.collision_refused`
 - **Finite replay** `closed_bags`
-- **Open prerequisites** `proof.input`, `proof.closed_types`
+- **Open prerequisites** `proof.input`, `proof.closed_types`, `proof.closed_union`
 
 ### proof.canonical
 

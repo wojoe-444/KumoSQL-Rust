@@ -27,6 +27,19 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed_union": ({"prover/closed:" + name for name in (
+                               "closed_select", "closed_set_expr", "is_closed",
+                               "infer_select", "infer_set_expr", "infer_query")} |
+                           {"prover/eval:Evaluator < '_ >::" + name for name in (
+                               "truth", "select", "set_expr")} | {"prover/eval:coerce_columns"},
+                           {"ClosedUnionProof." + name for name in (
+                               "header_iff", "simple_iff", "allowed_iff", "where_iff",
+                               "keep_iff", "filter_iff", "schema_iff", "columns_ok",
+                               "result_columns", "select_iff", "selects_typed", "merge_iff",
+                               "widths", "valid_rows", "row_cons", "widen",
+                               "row_widen", "combine_iff", "union_typed", "multiplicity",
+                               "run_iff", "returns_typed", "verify_iff", "checked_success",
+                               "projected_iff", "counts_agree")}),
     "proof.closed_types": ({"prover/closed:" + name for name in (
                                "closed_expr", "unify_type", "resolve_column", "infer_expr")},
                            {"ClosedTypeProof." + name for name in (
@@ -311,6 +324,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.closed_union" in dependencies.get("proof.closed", set()) and
+            "proof.closed_types" in dependencies.get("proof.closed_union", set()),
+            "disconnected closed union proof")
     require("proof.closed_types" in dependencies.get("proof.closed", set()) and
             "proof.input" in dependencies.get("proof.closed_types", set()),
             "disconnected closed expression typing")
@@ -372,6 +388,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("closed_unions" in c["replay"]) == (key == "proof.closed_union"),
+                "closed union replay misassigned")
         require(("closed_projections" in c["replay"]) == (key == "proof.closed_types"),
                 "projection replay misassigned")
         require(("closed_bags" in c["replay"]) == (key == "proof.closed"),
