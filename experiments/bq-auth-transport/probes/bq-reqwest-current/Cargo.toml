@@ -1,0 +1,11 @@
+# Measurement probe for experiments/bq-auth-transport (issue #317). Not published or used by a shipped crate.
+[workspace]
+
+[package]
+name = "probe-bq-reqwest-current"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+kumosql-bq = { path = "../../../../crates/kumosql-bq", default-features = false, features = ["reqwest-transport"] }

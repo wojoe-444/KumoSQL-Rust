@@ -1,0 +1,26 @@
+# Dependency study for issue #317, not a workspace member: its own [workspace] keeps it out of the
+# root build, tests and releases. Nothing here is published or used by a shipped crate, and it adds
+# no dependency to any shipped crate.
+[workspace]
+exclude = ["probes"]
+
+[package]
+name = "bq-auth-transport-study"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Offline prototype of a guarded auth and transport boundary for kumosql-bq, with dependency measurements."
+
+[features]
+# Adds the 127.0.0.1 timeout tests over kumosql-bq's real reqwest transport.
+real-transport = ["kumosql-bq/reqwest-transport", "dep:reqwest"]
+
+[dependencies]
+kumosql-bq = { path = "../../crates/kumosql-bq", default-features = false }
+serde_json = "1"
+url = "2"
+# Only to build a reqwest client with proxies off for the local tests; the same 0.12 line as kumosql-bq.
+reqwest = { version = "0.12", default-features = false, features = ["blocking"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
