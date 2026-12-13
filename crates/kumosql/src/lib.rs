@@ -34,6 +34,27 @@
 //!
 //! `docs/feature-profiles.md` lists every feature, the dependency counts of each profile and the
 //! migration notes for `default-features = false`.
+//!
+//! # Query API (default or `rewrite`)
+//!
+//! For one query at a time, `Kumo` is the short path: tables, columns, lineage, checks,
+//! formatting, inferred types and verified optimization, each cached on the `Query`.
+//!
+//! ```
+//! # #[cfg(feature = "rewrite")] {
+//! let query = kumosql::Kumo::new().query("SELECT a FROM d.t").unwrap();
+//! assert_eq!(query.tables(), ["d.t"]);
+//! # }
+//! ```
+
+#[cfg(feature = "rewrite")]
+mod query;
+
+#[cfg(feature = "rewrite")]
+pub use query::{
+    Checks, Formatted, Interpolation, Kumo, Lineage, Optimization, OptimizationStep, OutputColumn,
+    Query, QueryError, Report, TableRef,
+};
 
 #[doc(inline)]
 pub use kumosql_core as core;

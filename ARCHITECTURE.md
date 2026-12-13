@@ -9,7 +9,7 @@ The `kumosql` package re-exports focused library crates under one namespace. The
 | `types` | `kumosql-types` | Type inference, built-in signatures, static checks, and schema snapshots |
 | `eval` | `kumosql-eval` | In-memory reference evaluator for GoogleSQL |
 | `facts` | `kumosql-facts` | Scoped facts, stable fact identity, derivation graph, and explanations; no project, SQL, or warehouse dependencies |
-| `checks` | `kumosql-checks` | Zero-row BigQuery violation SQL, standalone check scripts and Dataform assertion text generated from facts; depends only on `kumosql-facts` and never executes anything |
+| `checks` | `kumosql-checks` | Zero-row BigQuery violation SQL, standalone check scripts and Dataform assertion text generated from facts, plus relational checks (join match counts, disjoint keys); depends only on `kumosql-facts` and never executes anything |
 | `contracts` | `kumosql-contracts` | Standalone contract manifest (`kumosql/contracts/v1`), Rust builders, and the bridge that gives the prover only the facts a selection policy admits |
 | `duckdb` | `kumosql-duckdb` | Read-only DuckDB execution through an installed local program |
 | `prover` | `kumosql-prover` | Equivalence, counterexamples, canonicalization, and optional external solvers |
@@ -25,8 +25,9 @@ Three crates sit outside the `kumosql` namespace:
 
 | Crate | Responsibilities |
 | --- | --- |
-| `kumosql-cli` | The `kumosql` executable, the workspace's only binary. It is a thin, offline JSON front end over `pipeline` and `analysis` (actions, Malloy sources and field paths, transforms, Malloy serving, and profile containment) with versioned JSON Schemas. Each command is also a library function that returns a typed envelope. The crate has no HTTPS transport. See the [CLI guide](docs/cli.md). |
-| `kumosql-python` (`bindings/python`) | The `kumosql` Python package: a thin PyO3 wrapper that runs `kumosql_cli::run` and returns each document as a dict, identical to the binary's output. It is its own Cargo workspace with its own `Cargo.lock`, excluded from the root workspace so root builds need no Python. It is not published to crates.io. Its version must equal the workspace version. See the [Python guide](docs/python.md). |
+| `kumosql-api` | Typed offline requests, reports and versioned JSON Schemas shared by native applications, the CLI and Python. See [embedding](docs/embedding.md). |
+| `kumosql-cli` | The `kumosql` executable parses arguments and prints reports. Its library re-exports the shared API for compatibility. See the [CLI guide](docs/cli.md). |
+| `kumosql-python` (`bindings/python`) | The `kumosql` Python package: a thin PyO3 wrapper that runs `kumosql_api::run` and returns each document as a dict, identical to the binary's output. It is its own Cargo workspace with its own `Cargo.lock`, excluded from the root workspace so root builds need no Python. It is not published to crates.io. Its version must equal the workspace version. See the [Python guide](docs/python.md). |
 | `kumosql-googlesql-fixtures` | Development-only test support, never published (`publish = false`) and never a dependency of a shipped crate: the reader, recovered manifest, historical splits and inventory for the pinned GoogleSQL compliance fixtures that the type, evaluator and translation scorers share. It reads an explicit local checkout and makes no network connection. See [its README](crates/kumosql-googlesql-fixtures/README.md). |
 | `kumosql-regression-bench` | Development-only test support, never published (`publish = false`) and never a dependency of a shipped crate: an offline regression benchmark over small pinned samples of public Dataform projects, BigQuery SQL, SQLite SQLLogicTest queries, BigQuery edge cases and BigQuery Utils UDF tests, with provenance, independent expectations, an adjudication ledger and replay by case ID. Extended runs read explicit local inputs; it makes no network connection. See [its README](crates/kumosql-regression-bench/README.md). |
 

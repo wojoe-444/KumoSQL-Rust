@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/to-sqlx.schema.json",
+  "title": "kumosql to-sqlx",
+  "description": "SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files. The files are returned here; kumosql writes nothing to disk.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "files", "warnings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/to-sqlx/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "files": {
+      "description": "One SQLX file per Dataform action, with its project-relative path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "contents"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "pattern": "^definitions/([^/\\\\]+/)*[^/\\\\]+\\.sqlx$" },
+          "contents": { "type": "string" }
+        }
+      }
+    },
+    "warnings": {
+      "description": "What the conversion could not carry over exactly, or chose between.",
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

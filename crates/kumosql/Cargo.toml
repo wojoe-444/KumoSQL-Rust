@@ -112,3 +112,7 @@ required-features = ["local"]
 [[test]]
 name = "upstream_intake"
 required-features = ["local"]
+
+[[test]]
+name = "query_facade"
+required-features = ["rewrite"]

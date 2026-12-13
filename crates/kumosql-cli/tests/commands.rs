@@ -732,7 +732,7 @@ fn containment_limits_stdin_and_in_memory_inputs() {
 fn every_schema_prints_with_its_id() {
     // Exercise the shipped files independently of the command registry. This also keeps
     // the binary test harness from linking the entire CLI alongside the schema validator.
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kumosql-api/schemas/v1");
     for file in std::fs::read_dir(dir).unwrap() {
         let name = file.unwrap().file_name();
         let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
@@ -777,6 +777,104 @@ fn schemas_reject_documents_that_break_the_contract() {
     let mut doc: Value = serde_json::from_str(&run.stdout).unwrap();
     doc["actions"][0]["type"] = "spreadsheet".into();
     assert!(!validator.is_valid(&doc));
+}
+
+/// Run `kumosql` with `stdin` piped in, from the working folder `cwd`.
+fn kumosql_with_stdin(args: &[&str], stdin: &[u8], cwd: &Path) -> Run {
+    use std::io::Write;
+    let mut child = Command::new(BIN)
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("RUST_BACKTRACE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the kumosql binary runs");
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let out = child.wait_with_output().unwrap();
+    Run {
+        stdout: String::from_utf8(out.stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8(out.stderr).expect("stderr is UTF-8"),
+        code: out.status.code().expect("exited"),
+    }
+}
+
+/// An empty scratch folder of this test binary.
+fn scratch(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kumosql-cli-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn to_sqlx_converts_a_file_to_sqlx_documents_with_config_blocks() {
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/workbook.sql")]);
+    compact(&run);
+    let doc = checked(&run, "to-sqlx");
+    let files = doc["files"].as_array().unwrap();
+    assert!(!files.is_empty(), "{}", run.stdout);
+    for file in files {
+        let path = file["path"].as_str().unwrap();
+        assert!(
+            path.starts_with("definitions/") && path.ends_with(".sqlx"),
+            "{path}"
+        );
+        // A table built by CREATE TABLE ... AS SELECT must carry its config block.
+        assert!(
+            file["contents"].as_str().unwrap().contains("config"),
+            "{path} has no config block: {}",
+            file["contents"]
+        );
+    }
+    assert!(doc["warnings"].is_array());
+    let pretty = kumosql(&[
+        "to-sqlx",
+        &fixture("to_sqlx/workbook.sql"),
+        "--pretty",
+        "--offline",
+    ]);
+    ok(&pretty);
+    checked(&pretty, "to-sqlx");
+    let a: Value = serde_json::from_str(&pretty.stdout).unwrap();
+    assert_eq!(a, doc);
+}
+
+#[test]
+fn to_sqlx_reads_stdin_and_writes_no_files() {
+    let sql = std::fs::read(fixtures().join("to_sqlx/workbook.sql")).unwrap();
+    let from_file = kumosql(&["to-sqlx", &fixture("to_sqlx/workbook.sql")]);
+    for args in [vec!["to-sqlx"], vec!["to-sqlx", "-"]] {
+        let cwd = scratch("to-sqlx-stdin");
+        let run = kumosql_with_stdin(&args, &sql, &cwd);
+        compact(&run);
+        checked(&run, "to-sqlx");
+        assert_eq!(run.stdout, from_file.stdout, "{args:?}");
+        assert!(
+            std::fs::read_dir(&cwd).unwrap().next().is_none(),
+            "to-sqlx wrote into its working folder"
+        );
+        std::fs::remove_dir_all(&cwd).unwrap();
+    }
+    let cwd = scratch("to-sqlx-stdin-bad");
+    let run = kumosql_with_stdin(&["to-sqlx"], b"\xff\xfe", &cwd);
+    input_error(&run, "bad_input");
+    std::fs::remove_dir_all(&cwd).unwrap();
+}
+
+#[test]
+fn to_sqlx_input_errors_name_the_file_only() {
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/no_such.sql")]);
+    let doc = input_error(&run, "not_found");
+    assert!(doc["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no_such.sql"));
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx")]);
+    input_error(&run, "not_readable");
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/not_utf8.bin")]);
+    input_error(&run, "bad_input");
 }
 
 // ------------------------------------------------------------------------------ flags
@@ -923,6 +1021,7 @@ fn runs_are_byte_identical() {
             "sales.region_code".into(),
             "regions.code".into(),
         ],
+        vec!["to-sqlx".into(), fixture("to_sqlx/workbook.sql")],
     ];
     for args in cases {
         let first = kumosql(&args);

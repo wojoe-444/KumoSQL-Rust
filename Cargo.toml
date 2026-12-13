@@ -14,6 +14,7 @@ license = "MIT"
 repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 
 [workspace.dependencies]
+kumosql-api = { path = "crates/kumosql-api", version = "0.3.2" }
 kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.3.2" }
 kumosql-assets = { path = "crates/kumosql-assets", version = "0.3.2" }
 kumosql-bq = { path = "crates/kumosql-bq", version = "0.3.2", default-features = false }

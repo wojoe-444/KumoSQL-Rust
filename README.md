@@ -40,6 +40,9 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Inspect workbooks, notebooks, and data-asset references | `assets` |
 | Dry-run or submit bounded queries to your own BigQuery project | `bq`, with the optional `bigquery` feature for the built-in HTTPS transport |
 | Embed the MCP protocol on streams you provide | `mcp`, with the optional `mcp` feature |
+| Convert GoogleSQL scripts, workbooks and job exports to Dataform SQLX | `pipeline::to_sqlx::convert` |
+
+In builds from this source, use `kumosql to-sqlx workbook.sql` or `kumosql.to_sqlx(sql="CREATE TABLE ds.t AS SELECT 1 AS id")` in Python. Both return proposed files and warnings without writing files. Review [conversion limits](docs/cli.md#kumosql-to-sqlx-sql-file) before deploying.
 
 The default features include every module above except `mcp`. To build only what an application uses, turn them off and name a profile, for example `default-features = false, features = ["parser", "formatter"]`, `["proof"]` or `["dataform", "lineage"]`. See [feature profiles](docs/feature-profiles.md) for the modules each feature exposes, dependency counts and migration notes.
 

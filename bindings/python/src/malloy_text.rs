@@ -1,8 +1,8 @@
 //! Build the same in-memory requests as the CLI.
 use std::path::PathBuf;
 
-use kumosql_cli::malloy_input::{MalloyText, Operation};
-use kumosql_cli::Request;
+use kumosql_api::malloy_input::{MalloyText, Operation};
+use kumosql_api::Request;
 use pyo3::prelude::*;
 
 type Document = (String, String, Vec<(String, String)>);

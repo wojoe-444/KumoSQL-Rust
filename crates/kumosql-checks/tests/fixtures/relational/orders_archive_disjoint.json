@@ -1,0 +1,6 @@
+{
+  "check": "disjoint_keys",
+  "left": { "relation": "shop.sales.orders", "columns": ["region", "order_id"] },
+  "right": { "relation": "shop.archive.orders", "columns": ["region_code", "id"] },
+  "matching": "sql"
+}

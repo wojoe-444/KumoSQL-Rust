@@ -1,5 +1,7 @@
 # Feature profiles
 
+The default build exposes `Kumo` and `Query`. With defaults disabled, enable `rewrite` for the full query API, including optimization.
+
 The `kumosql` crate is a facade over the workspace crates. Each of its modules has a Cargo feature,
 so an application that only parses SQL, only proves queries or only reads a Dataform project can
 build just that part. You choose features by what the application does, not by the workspace layout.

@@ -43,7 +43,7 @@ jobs:
           # Compare the merge tree with the base. Run everything on diff errors too.
           check=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
-             git diff --quiet HEAD^1 HEAD -- bindings Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml'; then
+             git diff --quiet HEAD^1 HEAD -- bindings crates/kumosql-protocol crates/kumosql-api Cargo.toml Cargo.lock ':(glob)crates/*/Cargo.toml'; then
             check=false
             # A workflow-only change still gets the cheap Ubuntu bindings check.
             git diff --quiet HEAD^1 HEAD -- .github/workflows/wheels.yml || check=true
@@ -98,6 +98,18 @@ jobs:
       # The test binary links libpython from setup-python.
       - working-directory: bindings/python
         run: LD_LIBRARY_PATH="$pythonLocation/lib" cargo test --locked
+      - name: Compare inline JSON from the Python extension and a standalone Rust process
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_TARGET_DIR: ${{ github.workspace }}/bindings/python/target
+        run: |
+          python -m pip install "jsonschema>=4.18,<5"
+          cargo build --locked --manifest-path bindings/python/Cargo.toml
+          cargo build --locked -p kumosql-protocol --example request
+          cp "$CARGO_TARGET_DIR/debug/libkumosql_native.so" bindings/python/python/kumosql/_native.so
+          PYTHONPATH=bindings/python/python python crates/kumosql-protocol/tests/conformance.py "$CARGO_TARGET_DIR/debug/examples/request"
+          cargo test --locked -p kumosql-protocol --no-default-features
+
 
   build:
     # No packaging builds on pull requests.

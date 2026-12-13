@@ -53,7 +53,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: stable
+      - name: Check SQL proof inventory against production sources
+        run: python3 -ISB experiments/proof-coverage/coverage.py
       - run: cargo test --locked --workspace --all-features
+      - name: Exercise the public API from an independent Cargo workspace
+        run: cargo run --manifest-path examples/kumo-query/Cargo.toml --target-dir target
 
   # The `kumosql` feature profiles (docs/feature-profiles.md): default features, each feature
   # alone, the example applications inside and outside the workspace, dependency counts, the
