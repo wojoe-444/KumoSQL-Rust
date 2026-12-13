@@ -2,9 +2,9 @@
   "format_version": 1,
   "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
   "baseline": {
-    "commit": "8823d43",
+    "commit": "4b5216e",
     "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
-    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. Model references record partial claims. This scan establishes no correspondence with machine execution."
+    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
   },
   "scope": {
     "in": "Every place in non-test kumosql-prover source that sets a successful equivalence status a public entry point returns: EquivalenceStatus::Proven, or SmtStatus::Proven from smt::prove_equivalent_smt, smt::prove_equivalent_smt_extended, smt::prove_queries, sqlsolver::prove_equivalent_with_backend, sqlsolver::prove_equivalent_sqlsolver or z3::prove_equivalent_z3.",
@@ -147,7 +147,7 @@
     {"id": "RF-BACKEND", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "aadf7c38aea8163caf3ba82d3a645e8bb51ad1fbd17e177601b7b7d7e401cfbb"},
     {"id": "RF-RUN-SQLSOLVER", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "paths": ["VP-08"], "sha256": "5aed1dce7d8532d78fcff5c75e38f061ba46bfec69e46e031622d780d8324aff"},
     {"id": "RF-Z3", "file": "z3.rs", "item": "fn prove_equivalent_z3", "paths": ["VP-09"], "sha256": "8563cf74867a07eaf001c9f2c59604ffd72f512452517f2f584c5f505f17a77d"},
-    {"id": "RF-SQLX", "file": "sqlx.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"], "sha256": "f20078c1e866a4b5420a2d8aee64d4271e8c5873bca8a6a02dbc496ce1bba529"},
+    {"id": "RF-SQLX", "file": "sqlx.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"], "sha256": "fd0eff16ffd8f8a31a3ee9fb4e603844d1ed8fffa669f30fbf67137b89c8b4ac"},
     {"id": "RF-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity", "paths": ["VP-01"], "sha256": "2f303d5328569d42a4f6822bb69b4beae8106018e4f70bc63ed4de3dc51e2fab"},
     {"id": "RF-WITH-KEYS", "file": "smt.rs", "item": "fn prove_queries_with_keys", "paths": ["VP-02", "VP-03", "VP-04", "VP-08"], "sha256": "79490712b9aea79adec5c5f6399a4765ec34902872aa03b43a4c676c2f66697c"},
     {"id": "RF-KEYED-GATE", "file": "smt.rs", "item": "fn nondeterminism_with_keys", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "6146025df284a2f27fbdb1ced714c4caa9aeaf8d412bcfbdd172790f2d8ea5ec"},

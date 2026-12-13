@@ -102,6 +102,51 @@ def predicates(tmp):
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
 
 
+def physical_reads(tmp):
+    """Check finite visitor outputs and masked SQL against hand-written scope paths."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "sqlx::read_replay::observations", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    visits, dynamic = [], []
+    for line in result.stdout.splitlines():
+        match = re.search(r"\b(VISIT|PHYSICAL|DYNAMIC) (.*)", line)
+        if not match:
+            continue
+        kind, rest = match.groups()
+        if kind == "VISIT":
+            fields = re.fullmatch(r"(\d+) (\d+)", rest)
+            if not fields or int(fields[1]) != len(visits):
+                sys.exit("Missing or malformed visit")
+            visits.append((int(fields[2]), []))
+        elif kind == "PHYSICAL":
+            fields = re.fullmatch(r"(\d+) ([a-z.]+) ([1-9]\d*)", rest)
+            if not fields or int(fields[1]) != len(visits) - 1:
+                sys.exit("Unexpected read count")
+            visits[-1][1].append(f'("{fields[2]}", {fields[3]})')
+        else:
+            fields = re.fullmatch(
+                r'(\d+) (__sqlx_[0-9a-f]{16}__) (\d+) (true|false) ("[a-zA-Z0-9_ *.]+")', rest)
+            if not fields or int(fields[1]) != len(dynamic):
+                sys.exit("Missing or malformed dynamic decision")
+            dynamic.append(fields.groups())
+    if len(visits) != 8 or len(dynamic) != 5 or any(n != len(rows) for n, rows in visits):
+        sys.exit("Incomplete SQLX read replay")
+    lines = ["import ReadExamples", "open PhysicalRead", "#guard visits.length == 8",
+             '#guard (masked "k").length == 5']
+    for i, (_, rows) in enumerate(visits):
+        lines.append(f"#guard allReads visits[{i}] [{', '.join(rows)}]")
+    for i, key, count, flag, sql in dynamic:
+        term = f'dynamicCase "{key}" (masked "{key}")[{i}] {sql} {count}'
+        lines.extend([f"#guard {term} {flag}", f"#guard !{term} (!{flag})"])
+    src = tmp / "PhysicalReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked eight table maps and five SQLX decisions and rejected flipped decisions")
+
+
 def schema_registry(tmp):
     """Compare every Rust map entry in six fixed catalogs with the Lean projection."""
     result = subprocess.run(
@@ -735,6 +780,7 @@ def check(tmp):
     codecs(tmp)
     predicates(tmp)
     schema_registry(tmp)
+    physical_reads(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)
     union_partition_challenge(LEAN, tmp)

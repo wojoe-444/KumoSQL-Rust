@@ -140,6 +140,30 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disconnected SQLX catalog proof"):
             ledger.evidence(self.claims)
 
+    def test_read_proof_requires_scope_and_authority(self):
+        claim = self.by_id["sqlx.reads"]
+        for name in ("visible_iff", "read_count", "dynamic_iff", "uncaptured", "admitted_read"):
+            claim["model"].remove("ReadProof." + name)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append("ReadProof." + name)
+
+    def test_reads_do_not_verify_the_parser(self):
+        self.by_id["sqlx.reads"]["translated"].append("sql/ast:ObjectName::parts")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_reads_need_catalog_proof(self):
+        self.by_id["sqlx.reads"]["requires"].remove("sqlx.binding")
+        with self.assertRaisesRegex(ValueError, "disconnected SQLX read proof"):
+            ledger.evidence(self.claims)
+
+    def test_read_replay_scope(self):
+        self.by_id["sqlx.reads"]["replay"].remove("physical_reads")
+        self.by_id["sqlx.pair"]["replay"].append("physical_reads")
+        with self.assertRaisesRegex(ValueError, "physical read replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_sqlx_requires_registry_completeness(self):
         self.by_id["sqlx.registry"]["model"].remove("RegistrySqlx.exact_iff")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):

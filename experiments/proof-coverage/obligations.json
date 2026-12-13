@@ -396,7 +396,8 @@
         "proof.search",
         "proof.backend",
         "sqlx.registry",
-        "sqlx.binding"
+        "sqlx.binding",
+        "sqlx.reads"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
@@ -713,7 +714,7 @@
         "prover/sqlx:bindings"
       ],
       "rule": "Bindings are injective, collision-free and uncaptured in both input queries.",
-      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.",
+      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. Concrete substitution and computed targets remain open.",
       "requires": [
         "sqlx.sections"
       ],
@@ -732,9 +733,6 @@
         "prover/sqlx:interpolated",
         "prover/sqlx:static_query",
         "prover/sqlx:bindings"
-      ],
-      "reviewed_dispatch": [
-        "prover/sqlx:physical_reads"
       ]
     },
     {
@@ -802,6 +800,59 @@
         "prover/sqlx:bindings",
         "prover/sqlx:schema",
         "prover/admission:assess"
+      ]
+    },
+    {
+      "id": "sqlx.reads",
+      "entry": [
+        "prover/sqlx:new",
+        "prover/sqlx:physical_reads",
+        "sql/ast:bound",
+        "sql/ast:visit_query_tables_mut",
+        "sql/ast:visit_factor_tables_mut",
+        "sql/ast:ObjectName::table_name",
+        "sql/ast:ObjectName::dotted",
+        "sql/ast:ObjectName::parts",
+        "sql/ast:TableName::from_parts",
+        "sql/ast:Statement::visit_tables_mut",
+        "prover/admission:assess"
+      ],
+      "rule": "Derive local names from WITH paths and count every nonlocal table callback. For checked static SQLX pairs every alias supplying an admitted premise has positive, uncaptured reads on both sides with the expected multiplicities. Direct caller declarations need no read.",
+      "trust": "The projection covers the final dynamic guard in Input::new and selected scope and visitor branches. Parsing, trace paths and completeness, ObjectName parts, masked text, preexisting dynamic and literal flags, map and string semantics and absence of counter overflow remain assumptions. Extra presence and total-count checks run in development only. Eight map comparisons and five dynamic decisions are finite replay.",
+      "requires": [
+        "sqlx.binding",
+        "sqlx.sections"
+      ],
+      "model": [
+        "ReadProof.visible_iff",
+        "ReadProof.local_iff",
+        "ReadProof.read_count",
+        "ReadProof.dynamic_iff",
+        "ReadProof.witnessed",
+        "ReadProof.partition",
+        "ReadProof.single",
+        "ReadProof.uncaptured",
+        "ReadProof.checked_read",
+        "ReadProof.admitted_read"
+      ],
+      "replay": [
+        "physical_reads"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:new",
+        "prover/sqlx:physical_reads",
+        "sql/ast:bound",
+        "sql/ast:visit_query_tables_mut",
+        "sql/ast:visit_factor_tables_mut",
+        "sql/ast:ObjectName::table_name",
+        "sql/ast:ObjectName::dotted"
+      ],
+      "reviewed_dispatch": [
+        "prover/sqlx:physical_reads",
+        "sql/ast:visit_query_tables_mut",
+        "sql/ast:visit_factor_tables_mut"
       ]
     },
     {

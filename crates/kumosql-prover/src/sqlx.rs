@@ -324,3 +324,54 @@ fn physical_reads(sql: &str) -> BTreeMap<String, usize> {
     }
     reads
 }
+
+#[cfg(test)]
+mod read_replay {
+    use super::*;
+
+    // Fixed inputs only. Lean supplies the expected scope paths independently.
+    #[test]
+    #[ignore = "consumed by experiments/check_lean.py"]
+    fn observations() {
+        for (i, sql) in [
+            "SELECT * FROM x JOIN x AS b ON TRUE",
+            "WITH X AS (SELECT * FROM x) SELECT * FROM x",
+            "WITH RECURSIVE X AS (SELECT * FROM x) SELECT * FROM x",
+            "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM b",
+            "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM b",
+            "WITH X AS (SELECT 1) SELECT * FROM `d.x`",
+            "WITH X AS (SELECT 1) SELECT * FROM (SELECT * FROM x)",
+            "SELECT * FROM x; SELECT * FROM x",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(kumosql_sql::parse_statements_extended(sql).is_ok());
+            let reads = physical_reads(sql);
+            println!("VISIT {i} {}", reads.len());
+            for (path, count) in reads {
+                println!("PHYSICAL {i} {path} {count}");
+            }
+        }
+        for (i, sql) in [
+            "SELECT * FROM ${ref('orders')}",
+            "SELECT * FROM ${ref('orders')} UNION ALL SELECT * FROM ${ref('orders')}",
+            "SELECT ${ref('orders')}",
+            "SELECT * FROM d.${ref('orders')}",
+            "SELECT ${ref('orders')} FROM ${ref('orders')}",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let input = Input::new(sql).unwrap();
+            let key = content_sentinel("${ref('orders')}");
+            assert_eq!(input.names.len(), 1);
+            assert_eq!(input.targets[&key], "orders");
+            let count = physical_reads(&input.sql).get(&key).copied().unwrap_or(0);
+            println!(
+                "DYNAMIC {i} {key} {count} {} {:?}",
+                input.dynamic, input.sql
+            );
+        }
+    }
+}
