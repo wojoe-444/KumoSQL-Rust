@@ -596,7 +596,14 @@ impl Authenticator {
         let response = self
             .transport
             .post_form(OAUTH_TOKEN_URL, &headers, &form)
-            .map_err(|error| refresh_error(error.to_string()))?;
+            // A caller-supplied transport's error may echo the credentials it received.
+            .map_err(|_| {
+                refresh_error(
+                    "OAuth token exchange failed. Check the transport settings. \
+                     For a custom reqwest client, use ReqwestTransport::with_client_builder."
+                        .to_string(),
+                )
+            })?;
         let token = response
             .body
             .get("access_token")
@@ -605,11 +612,25 @@ impl Authenticator {
         let token = match token {
             Some(token) if (200..300).contains(&response.status) => token,
             _ => {
-                // The OAuth error code (`invalid_grant`, ...) is safe to show; nothing else is.
+                // Only known codes are safe to show. An arbitrary error string may echo a secret.
                 let code = response
                     .body
                     .get("error")
                     .and_then(Value::as_str)
+                    .filter(|code| {
+                        matches!(
+                            *code,
+                            "invalid_request"
+                                | "invalid_client"
+                                | "invalid_grant"
+                                | "unauthorized_client"
+                                | "unsupported_grant_type"
+                                | "invalid_scope"
+                                | "access_denied"
+                                | "server_error"
+                                | "temporarily_unavailable"
+                        )
+                    })
                     .map(|code| format!(" ({code})"))
                     .unwrap_or_default();
                 return Err(refresh_error(format!(
@@ -685,12 +706,9 @@ impl TokenProvider for Authenticator {
 
 /// Check the endpoint recorded in the credentials before exchanging or signing them.
 fn validate_token_uri(info: &Value, source: CredentialSource) -> Result<(), AuthError> {
-    match info
-        .get("token_uri")
-        .and_then(Value::as_str)
-        .filter(|uri| !uri.is_empty())
-    {
-        None | Some(OAUTH_TOKEN_URL) => Ok(()),
+    match info.get("token_uri") {
+        None => Ok(()),
+        Some(Value::String(uri)) if uri == OAUTH_TOKEN_URL => Ok(()),
         Some(_) => Err(AuthError::Invalid {
             origin: source,
             reason: format!("token_uri must be {OAUTH_TOKEN_URL}"),
@@ -1141,6 +1159,31 @@ mod tests {
     }
 
     #[test]
+    fn oauth_diagnostics_do_not_echo_transport_or_response_text() {
+        let dir = tempfile::tempdir().unwrap();
+        for transport_error in [false, true] {
+            let mock = Arc::new(MockTransport::new());
+            if transport_error {
+                mock.fail(
+                    HttpMethod::Post,
+                    "/token",
+                    crate::transport::TransportError::Connect("csecret".into()),
+                );
+            } else {
+                mock.on(HttpMethod::Post, "/token", 400, json!({"error": "csecret"}));
+            }
+            let auth = auth(
+                empty_env(&dir).with(ENV_CREDENTIALS_JSON, authorized_user()),
+                mock,
+            );
+            let err = auth.resolve().unwrap_err();
+            assert!(matches!(err, AuthError::Refresh { .. }));
+            assert!(!format!("{err:?}").contains("csecret"));
+            assert!(!err.to_string().contains("csecret"));
+        }
+    }
+
+    #[test]
     fn redirect_response_cannot_supply_an_access_token() {
         let dir = tempfile::tempdir().unwrap();
         let mock = Arc::new(MockTransport::new());
@@ -1171,6 +1214,10 @@ mod tests {
             ),
             (
                 r#"{"type": "authorized_user", "client_id": "a", "client_secret": "b", "refresh_token": "c", "token_uri": "http://evil.example/token"}"#,
+                OAUTH_TOKEN_URL,
+            ),
+            (
+                r#"{"type": "authorized_user", "client_id": "a", "client_secret": "b", "refresh_token": "c", "token_uri": 1}"#,
                 OAUTH_TOKEN_URL,
             ),
             (
