@@ -167,6 +167,28 @@ class Controls(unittest.TestCase):
                 ledger.evidence(self.claims)
             claim["model"].append("VolatilityProof." + proof)
 
+    def test_disclosure_needs_both_analyses_and_public_verdict(self):
+        claim = self.by_id["proof.disclosure"]
+        for dep in ("proof.volatility", "proof.identity"):
+            claim["requires"].remove(dep)
+            with self.assertRaisesRegex(ValueError, "disconnected dynamic disclosure"):
+                ledger.evidence(self.claims)
+            claim["requires"].append(dep)
+
+    def test_disclosure_requires_full_label_provenance(self):
+        claim = self.by_id["proof.disclosure"]
+        for proof in ("order_iff", "tie_opt_in", "premise_iff", "labels_iff", "direct_iff", "refusal"):
+            claim["model"].remove("Disclosure." + proof)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append("Disclosure." + proof)
+
+    def test_disclosure_replay_cannot_count_as_parser_traversal(self):
+        self.by_id["proof.disclosure"]["replay"].remove("dynamic_disclosure")
+        self.by_id["proof.input"]["replay"].append("dynamic_disclosure")
+        with self.assertRaisesRegex(ValueError, "dynamic replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_dynamic_identity_needs_registry(self):
         self.by_id["proof.identity"]["requires"].remove("proof.registry")
         with self.assertRaisesRegex(ValueError, "disconnected dynamic identity proof"):

@@ -1,4 +1,4 @@
-//! Project nonemptiness of the blocker list. A call trace and tie
+//! Project blocker presence and ordered premises. A call trace and tie
 //! reports are inputs. An empty projected list does not imply determinism.
 use super::{check, domain, function, text, Result};
 use quote::quote;
@@ -32,7 +32,7 @@ fn names(file: &File, id: &str) -> Result<String> {
         let name = word.value();
         check(
             name.bytes()
-                .all(|b| b.is_ascii_uppercase() || matches!(b, b'_' | b'.')),
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.')),
             id,
         )?;
         words.push(format!("{name:?}"));
@@ -59,6 +59,102 @@ fn choice(expr: &Expr, expected: Expr, lean: &str) -> Result<String> {
         "true" | "false" => Ok(text(expr)),
         _ => Err("unsupported volatility test".into()),
     }
+}
+
+// Project the ordering witness after unnesting. The expression IDs and
+// callback stream themselves are supplied by the caller of the model.
+fn evidence(file: &File, smt: &File) -> Result<&'static str> {
+    let order = function(
+        file,
+        "",
+        "order_decides",
+        &text(quote!(fn order_decides(f: &Function) -> bool)),
+    )?;
+    let Some(Stmt::Expr(last, None)) = order.stmts.last() else {
+        return Err("missing ordering witness".into());
+    };
+    let expected: syn::Block = syn::parse_quote!({
+        let name = f.upper_name();
+        if !matches!(
+            name.as_str(),
+            "ARRAY_AGG" | "STRING_AGG" | "ARRAY_CONCAT_AGG"
+        ) || f.order_by.is_empty()
+        {
+            return false;
+        }
+        let first = match f.args.first() {
+            Some(FunctionArg::Expr(e)) => e.unnested(),
+            _ => return false,
+        };
+        #last
+    });
+    check(text(&order) == text(expected), "aggregate ordering")?;
+    let test = if text(last)
+        == text(quote!(f
+            .order_by
+            .iter()
+            .any(|o| o.expr.unnested() == first)))
+    {
+        "c.orderBy.contains first"
+    } else {
+        check(
+            text(last)
+                == text(quote!(f
+                    .order_by
+                    .iter()
+                    .any(|o| o.expr.unnested() != first))),
+            "ordering equality",
+        )?;
+        "c.orderBy.any (fun key => key != first)"
+    };
+    let limits = function(
+        file,
+        "",
+        "count_inner_limits",
+        &text(quote!(fn count_inner_limits(query: &Query, root: bool) -> usize)),
+    )?;
+    let expected: syn::Block = syn::parse_quote!({
+        struct Limits(usize, bool);
+        impl Visitor for Limits {
+            fn visit_query(&mut self, query: &Query) {
+                if self.1 {
+                    self.1 = false;
+                    return;
+                }
+                if query.limit.is_some()
+                    || query
+                        .pipes
+                        .iter()
+                        .any(|p| matches!(p, PipeOperator::Limit(_)))
+                {
+                    self.0 += 1;
+                }
+            }
+        }
+        let mut v = Limits(0, root);
+        walk_query(query, &mut v);
+        v.0
+    });
+    check(text(limits) == text(expected), "inner limit traversal")?;
+    let mut uses = smt.items.iter().filter_map(|item| match item {
+        Item::Impl(i) if text(&i.self_ty) == "ArrayUse" => Some(i),
+        _ => None,
+    });
+    let array = uses.next().ok_or("missing ArrayUse")?;
+    let expected: syn::ItemImpl = syn::parse_quote!(impl Visitor for ArrayUse {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            self.expansion |= matches!(factor, TableFactor::Unnest { .. });
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.constructed |= matches!(expr, Expr::ArraySubquery(_));
+        }
+    });
+    check(
+        uses.next().is_none() && text(array) == text(expected),
+        "array detection",
+    )?;
+    Ok(test)
 }
 
 pub fn run() -> Result<()> {
@@ -237,6 +333,8 @@ pub fn run() -> Result<()> {
         ) -> (Vec<String>, Vec<String>))),
     )?;
     let arrays = guard(&gate, 6)?;
+    let clock = guard(&gate, 7)?;
+    let routines = guard(&gate, 8)?;
     let limits = guard(&gate, 9)?;
     let windows = guard(&gate, 10)?;
     let unordered = guard(&gate, 11)?;
@@ -261,13 +359,13 @@ pub fn run() -> Result<()> {
             }
             assumptions.extend(report.judged_assuming);
         }
-        if !scan.stable.is_empty() {
+        if #clock {
             assumptions.push(
                 "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"
                     .to_string(),
             );
         }
-        if !scan.routines.is_empty() {
+        if #routines {
             assumptions.push(ROUTINE_ASSUMPTION.to_string());
         }
         if #limits {
@@ -320,6 +418,7 @@ pub fn run() -> Result<()> {
 
     println!(
         r#"import VolatilityInput
+import RustRegistry
 
 /- Projected from volatile.rs and smt.rs by --volatility. -/
 namespace VolatilityGate
@@ -329,6 +428,8 @@ def stable : List String := {stable}
 def ordered : List String := {ordered}
 def approximate : List String := {approx}
 def positional : List String := {pos}
+def aggregates : List String := {aggregates}
+def builtins : List String := {builtins}
 
 def base (name : String) := if "SAFE.".toList.isPrefixOf name.toList then String.mk (name.toList.drop 5) else name
 
@@ -342,9 +443,15 @@ def hardCall (c : Call) :=
   else if stable.contains n || ordered.contains n then false
   else approximate.contains n || "APPROX_".toList.isPrefixOf n.toList || "HLL_COUNT.".toList.isPrefixOf n.toList
 
+def decides (c : Call) :=
+  if !["ARRAY_AGG", "STRING_AGG", "ARRAY_CONCAT_AGG"].contains c.name || c.orderBy.isEmpty then false
+  else match c.first with
+    | none => false
+    | some first => {witness}
+
 def tieCall (c : Call) :=
   let n := base c.name
-  !byWindow c && !perRow.contains n && !stable.contains n && ordered.contains n && !c.decided
+  !byWindow c && !perRow.contains n && !stable.contains n && ordered.contains n && !(decides c)
 
 def hard (e : Trace) :=
   let sampling := e.samples.any (fun s => s != .absent)
@@ -359,7 +466,83 @@ def blocked (e : Trace) (same : Bool) :=
   hard e || (arrays && e.unsupported) || (limits && e.unsupported) ||
     (windows && e.windowUnsupported) || {unordered} || (!{same} && ties)
 
+def queries (v : Evidence) := v.visits.filterMap fun
+  | .inner q => some q
+  | _ => none
+
+def hasLimit (q : QueryVisit) := q.limit || q.pipes.contains .limit
+
+def arraysOf (r : Report) := r.findings.filterMap fun
+  | .array detail => some detail
+  | _ => none
+
+def windowsOf (r : Report) := r.findings.filterMap fun
+  | .window detail => some detail
+  | _ => none
+
+def trace (v : Evidence) : Trace where
+  calls := v.visits.filterMap fun | .call c => some c | _ => none
+  samples := (v.visits.filterMap fun
+      | .sampleTable => some Sample.table
+      | .sampleDerived => some Sample.derived
+      | _ => none) ++
+    ((v.root :: queries v).flatMap fun q =>
+      q.pipes.filterMap fun | .sample => some Sample.pipe | _ => none)
+  expansion := v.visits.any fun | .unnest => true | _ => false
+  constructed := v.visits.any fun | .arraySubquery => true | _ => false
+  innerLimits := ((queries v).filter hasLimit).length
+  limit := v.root.limit
+  ordered := v.ordered
+  unsupported := v.report.unsupported.isSome
+  arrayTie := !(arraysOf v.report).isEmpty
+  limitTie := v.report.findings.contains .limit
+  windowUnsupported := v.keyed.unsupported.isSome
+  windowTie := !(windowsOf v.keyed).isEmpty
+
+def stableCall (c : Call) :=
+  let n := base c.name
+  !byWindow c && !perRow.contains n && stable.contains n
+
+def routineCall (c : Call) :=
+  let n := base c.name
+  !byWindow c && !hardCall c && !stable.contains n && !ordered.contains n &&
+    !aggregates.contains n && !builtins.contains n
+
+def sharedTime := "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"
+
+def sites (v : Evidence) :=
+  let e := trace v
+  ((e.calls.filter tieCall).map fun c => "order-dependent aggregate " ++ c.text) ++
+  (if {arrays} then (arraysOf v.report).map fun d => "tie-dependent array order: " ++ d else []) ++
+  (if {limits} && !e.unsupported && e.limitTie then
+     ["LIMIT inside a subquery can select different rows on each run"] else []) ++
+  (if {windows} then (windowsOf v.keyed).map fun d => "tie-dependent window: " ++ d else [])
+
+def tieLabel (t : String) := PremiseRegistry.SAME_TIE_BREAKING_ASSUMPTION ++ ": " ++ t
+
+def assumptions (v : Evidence) (same : Bool) :=
+  let e := trace v
+  (if {arrays} then v.report.facts else []) ++
+  (if {clock} then [sharedTime] else []) ++
+  (if {routines} then [PremiseRegistry.ROUTINE_ASSUMPTION] else []) ++
+  (if {limits} && !e.unsupported && !e.limitTie then v.report.facts else []) ++
+  (if {windows} then v.keyed.facts else []) ++
+  (if {same} then (sites v).map tieLabel else [])
+
 end VolatilityGate"#,
+        aggregates = names(&file, "AGGREGATES")?,
+        builtins = names(&file, "DETERMINISTIC_BUILTINS")?,
+        witness = evidence(&file, &smt)?,
+        clock = choice(
+            clock,
+            syn::parse_quote!(!scan.stable.is_empty()),
+            "(e.calls.any stableCall)"
+        )?,
+        routines = choice(
+            routines,
+            syn::parse_quote!(!scan.routines.is_empty()),
+            "(e.calls.any routineCall)"
+        )?,
         per = names(&file, "PER_ROW")?,
         stable = names(&file, "STABLE")?,
         ordered = names(&file, "ORDER_DEPENDENT")?,

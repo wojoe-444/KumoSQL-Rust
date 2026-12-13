@@ -1,13 +1,15 @@
 namespace VolatilityGate
 
-/-- One function callback. The name is upper case. The final flag
-    supplies order_decides for an order-dependent aggregate. -/
+/-- One function callback. Names are uppercase. Equal expression IDs
+    stand for equal ASTs after removing grouping parentheses. -/
 structure Call where
   name : String
   over : Bool := false
   orderedRows : Bool := false
   named : Bool := false
-  decided : Bool := false
+  text : String := ""
+  first : Option Nat := none
+  orderBy : List Nat := []
 
 inductive Sample where
   | absent | table | derived | pipe
@@ -28,5 +30,39 @@ structure Trace where
   limitTie : Bool := false
   windowUnsupported : Bool := false
   windowTie : Bool := false
+
+inductive Finding where
+  | array (detail : String)
+  | window (detail : String)
+  | limit | other
+  deriving DecidableEq
+
+structure Report where
+  findings : List Finding := []
+  facts : List String := []
+  unsupported : Option String := none
+
+inductive Pipe where
+  | limit | sample | other
+  deriving DecidableEq
+
+structure QueryVisit where
+  limit : Bool := false
+  pipes : List Pipe := []
+
+inductive Visit where
+  | call (c : Call)
+  | sampleTable | sampleDerived | unnest | arraySubquery
+  | inner (q : QueryVisit)
+  | other
+
+/-- Root metadata and visitor callbacks in traversal order. The unkeyed
+    checks share a report, while windows can also use SQLX keys. -/
+structure Evidence where
+  root : QueryVisit := {}
+  ordered : Bool := false
+  visits : List Visit := []
+  report : Report := {}
+  keyed : Report := {}
 
 end VolatilityGate

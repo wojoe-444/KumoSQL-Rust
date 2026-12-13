@@ -1,4 +1,19 @@
 {
+  "prover/volatile:order_decides": {
+    "ARRAY_AGG": "Equal ordering expressions must include the first collected value before treating ties as harmless.",
+    "ARRAY_CONCAT_AGG": "Require the collected array itself in the ordering. Ordering its elements is a separate obligation.",
+    "STRING_AGG": "Require the concatenated expression in the ordering. Collation and delimiter semantics remain open.",
+    "FunctionArg::Expr": "Only an expression in the first argument position supplies an ordering witness. Compare after removing grouping parentheses."
+  },
+  "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query": {
+    "PipeOperator::Limit": "Count a nonroot query once if any pipe limits it, even with a direct LIMIT or multiple limiting pipes."
+  },
+  "prover/smt:<ArrayUse as Visitor>::visit_table_factor": {
+    "TableFactor::Unnest": "Remember any UNNEST across the whole query when deciding whether array order requires analysis."
+  },
+  "prover/smt:<ArrayUse as Visitor>::visit_expr": {
+    "Expr::ArraySubquery": "Remember constructed arrays independently of the location of the expansion."
+  },
   "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr": {
     "Expr::Function": "Use the normalized dotted name of every visited function.",
     "WindowType::Named": "Route a named window to tie analysis even when the frame is hidden.",

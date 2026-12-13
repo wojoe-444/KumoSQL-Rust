@@ -102,6 +102,45 @@ def predicates(tmp):
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
 
 
+def dynamic_disclosure(tmp):
+    """Check public successes, refusals and all labels against independent visits."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "dynamic_identity",
+         "disclosure_observations", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    lines = ["import DisclosureExamples", "open VolatilityGate", "#guard fixtures.length == 12"]
+    seen = passed = 0
+    # Rust Debug strings on this fixed corpus use only this literal alphabet.
+    literal = r'"[A-Za-z0-9_() /.,:\x27-]+"'
+    for line in result.stdout.splitlines():
+        if "DISCLOSURE " not in line:
+            continue
+        fields = re.fullmatch(
+            rf"(\d+) (true|false) ({literal}) (None|Some\((\[{literal}(?:, {literal})*\])\))",
+            line.partition("DISCLOSURE ")[2])
+        if not fields or int(fields[1]) != seen:
+            sys.exit("Malformed or out-of-order dynamic verdict")
+        case = f"replay fixtures[{seen}] {fields[3]} {fields[2]}"
+        seen += 1
+        if fields[4] == "None":
+            lines.extend([f"#guard {case} none", f"#guard !{case} (some [DynamicIdentity.assumption])"])
+        else:
+            passed += 1
+            labels = f"labels{seen}"
+            lines.extend([f"def {labels} : List String := {fields[5]}",
+                          f"#guard {case} (some {labels})", f"#guard !{case} none",
+                          f"#guard !{case} (some {labels}.tail)",
+                          f"#guard !{case} (some ({labels} ++ {labels}))",
+                          f"#guard {labels}.length == 1 || !{case} (some {labels}.reverse)"])
+    if (seen, passed) != (12, 8):
+        sys.exit("Unexpected dynamic replay coverage")
+    src = tmp / "DisclosureReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked eight ordered assumption lists and four dynamic refusals")
+
+
 def physical_reads(tmp):
     """Check finite visitor outputs and masked SQL against hand-written scope paths."""
     result = subprocess.run(
@@ -781,6 +820,7 @@ def check(tmp):
     predicates(tmp)
     schema_registry(tmp)
     physical_reads(tmp)
+    dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)
     union_partition_challenge(LEAN, tmp)

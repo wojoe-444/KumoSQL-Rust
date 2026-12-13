@@ -45,3 +45,36 @@ fn mismatched_sources_and_volatile_identity_do_not_prove() {
     let volatile = TEMPLATE.replace("SELECT a", "SELECT RAND()");
     assert!(!prove_equivalent(&volatile, &volatile, &options).proven());
 }
+
+/// Finite observations for DisclosureExamples.lean. Emit the complete ordered
+/// list on success and distinguish any refusal from the empty list.
+#[test]
+#[ignore = "development-only Lean replay"]
+fn disclosure_observations() {
+    for (i, (projection, same_tie_breaking)) in [
+        ("a", false),
+        ("CURRENT_TIMESTAMP()", false),
+        ("my_ds.f(a)", false),
+        ("CURRENT_TIMESTAMP(), my_ds.f(a), CURRENT_DATE()", false),
+        ("ANY_VALUE(a)", false),
+        ("ANY_VALUE(a)", true),
+        ("ARRAY_AGG(a ORDER BY a)", false),
+        ("ARRAY_AGG(a ORDER BY x)", true),
+        ("RAND()", true),
+        ("APPROX_COUNT_DISTINCT(a)", true),
+        ("KEYS.NEW_KEYSET('AEAD_AES_GCM_256')", true),
+        ("ANY_VALUE(a), ANY_VALUE(x), ANY_VALUE(a)", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sql = TEMPLATE.replacen("SELECT a", &format!("SELECT {projection}"), 1);
+        let opts = ProveOptions {
+            same_tie_breaking,
+            ..Default::default()
+        };
+        let result = prove_equivalent(&sql, &sql, &opts);
+        let labels = result.proven().then_some(&result.assumptions);
+        println!("DISCLOSURE {i} {same_tie_breaking} {projection:?} {labels:?}");
+    }
+}
