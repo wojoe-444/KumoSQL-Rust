@@ -20,6 +20,9 @@ REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
 BINDING = BEHAVIOR / "RustSchemaBinding.lean"
 READS = BEHAVIOR / "RustReads.lean"
+VOLATILITY = BEHAVIOR / "RustVolatility.lean"
+IDENTITY = BEHAVIOR / "RustIdentity.lean"
+EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
@@ -29,7 +32,7 @@ UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
-            READS: "--physical-reads"}
+            READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -133,6 +136,42 @@ def challenge(lean, compiled):
     challenge_schema(lean, compiled)
     challenge_binding(lean, compiled)
     challenge_reads(lean, compiled)
+    challenge_identity(lean, compiled)
+    challenge_volatility(lean, compiled)
+
+
+def challenge_volatility(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, VOLATILE)}
+    verify_mutations(lean, compiled, sources, [
+        (VOLATILE, ', "KEYS.NEW_KEYSET"', "", "per_row_iff"),
+        (VOLATILE, '    "CURRENT_DATE",', '    "APPROX_NEW",', "prefix_disjoint"),
+        (VOLATILE, '    "HLL_COUNT.INIT",', '    "OTHER",', "approximate_prefix"),
+        (VOLATILE, "if self.sampling {", "if !self.sampling {", "hard_iff"),
+        (SMT, "if arrays.expansion && arrays.constructed {", "if false {", "clear_iff"),
+        (SMT, "if scan.inner_limits > 0 {", "if false {", "clear_iff"),
+        (SMT, "if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {",
+         "if false {", "clear_iff"),
+        (SMT, "if q.limit.is_some() && q.order_by.is_empty() {", "if false {", "clear_iff"),
+        (SMT, "if same_tie_breaking {", "if !same_tie_breaking {", "clear_iff"),
+    ], BEHAVIOR / "VolatilityProof.lean", VOLATILITY)
+    print("Volatility controls rejected nine translated mutations")
+
+
+def challenge_identity(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, EQUIVALENCE, INPUT, ADMISSION)}
+    verify_mutations(lean, compiled, sources, [
+        (SMT, "if ln.len() != rn.len()", "if ln.len() == rn.len()", "output_iff"),
+        (SMT, "&& ln != rn", "&& ln == rn", "output_iff"),
+        (SMT, "if !blocking.is_empty()", "if blocking.is_empty()", "checks_iff"),
+        (SMT, "if structural_only {\n        assumptions.push(crate::canonical",
+         "if !structural_only {\n        assumptions.push(crate::canonical", "checks_iff"),
+        (SMT, "if opts.exact_arithmetic && !structural_only",
+         "if opts.exact_arithmetic || !structural_only", "checks_iff"),
+        (SMT, "if l != r {", "if l == r {", "dynamic_iff"),
+        (SMT, "a masked Dataform expression compiles to the same deterministic SQL on both sides",
+         "FLOAT64 values are never NaN", "unregistered"),
+    ], BEHAVIOR / "IdentityProof.lean", IDENTITY)
+    print("Dynamic identity controls rejected seven translated mutations")
 
 
 def challenge_reads(lean, compiled):

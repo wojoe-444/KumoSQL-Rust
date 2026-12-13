@@ -2,9 +2,9 @@
   "format_version": 1,
   "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
   "baseline": {
-    "commit": "4b5216e",
+    "commit": "84fcfdc",
     "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
-    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
+    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. The volatility review moves KEYS.NEW_KEYSET from deterministic to per-row. For supplied scanner callbacks and tie reports the development checker derives blocker presence. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
   },
   "scope": {
     "in": "Every place in non-test kumosql-prover source that sets a successful equivalence status a public entry point returns: EquivalenceStatus::Proven, or SmtStatus::Proven from smt::prove_equivalent_smt, smt::prove_equivalent_smt_extended, smt::prove_queries, sqlsolver::prove_equivalent_with_backend, sqlsolver::prove_equivalent_sqlsolver or z3::prove_equivalent_z3.",
@@ -140,7 +140,7 @@
     {"id": "RF-SLOTS-SELECT", "file": "smt.rs", "item": "fn slots_select", "paths": ["VP-04"], "sha256": "ed509742e6f548587e4e034a0bddabc64f410a9c6306068988a850d13d2d4352"},
     {"id": "RF-FACTS-FOR", "file": "smt.rs", "item": "fn facts_for", "paths": ["VP-04"], "sha256": "56fb8d8cf091038f01e66fd576804fef70781e1f4653672aee13eaa699df1a72"},
     {"id": "RF-OUTPUT-COLUMNS", "file": "canonical.rs", "item": "fn output_columns", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "b937e6390ba7ddde76f327412af0c0e9689a3efd8aa4fe8ea5b85d7aa8cdda89"},
-    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "a66c39b93e694ecf2d9ea843a9896743c2d9c2c5fed8c2a59fb31d8a7d08995e"},
+    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "c41a6086ee09e37a78545a0de55ce292922cda7304dd147ba425652c14bf5dfb"},
     {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "40cfaa8969d70240366dfb6215964234afe932b09106f20a4c99cd624c22d24d"},
     {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "dbbde1ad11c8b2656615118d1b8d3758ae7baace4db3aaa53427730296ad5d19"},
     {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
@@ -249,11 +249,20 @@
       ],
       "audit_refs": ["R-GATE-01"],
       "obligations": [
-        {"id": "VP-01.O1", "statement": "Identical dynamic template source, matching blocks and equal parsed queries compile to the same deterministic SQL in the two compilation contexts.", "audit_refs": ["R-GATE-01"], "lean": {"level": "absent"}},
-        {"id": "VP-01.O2", "statement": "A query equals itself only when it is deterministic: the nondeterminism gate must block every volatile, approximate, sampled or tie-dependent construct, as it does for an unmasked pair.", "audit_refs": ["R-GATE-04", "R-GATE-07", "R-GATE-09"], "lean": {"level": "absent"}}
+        {"id": "VP-01.O1", "statement": "Identical dynamic template source, matching blocks and equal parsed queries compile to the same deterministic SQL in the two compilation contexts.", "audit_refs": ["R-GATE-01"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "route_iff"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "observations"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "contexts_matter"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "checked_refusal"}
+        ], "gap": "For the direct dynamic query route, the success projection requires identical source, blocks, name maps and equal supplied ASTs. Observation equality assumes a common compiler and deterministic execution. The checker verifies premise disclosure and refuses automatic use. It cannot establish JavaScript behavior, independent compilation contexts, correctness of supplied analyses or correspondence to compiled Rust."}},
+        {"id": "VP-01.O2", "statement": "A query equals itself only when it is deterministic: the nondeterminism gate must block every volatile, approximate, sampled or tie-dependent construct, as it does for an unmasked pair.", "audit_refs": ["R-GATE-04", "R-GATE-07", "R-GATE-09"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "clear_iff"},
+          {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "checked_calls"},
+          {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "no_fresh_key"}
+        ], "gap": "The dynamic checker excludes fresh draws and approximation prefixes on ordinary call visits, sampling and unresolved required tie checks from supplied evidence. Tie assumptions can still excuse reported ties. Missing callbacks, window diversion, name resolution, report correctness, undisclosed dependencies and actual SQL determinism remain open."}}
       ],
       "high_risk_boundaries": ["Compilation depends on external variables, config and includes. Neither SQL determinism nor JavaScript behavior follows from source identity."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Reflexivity only. Says nothing about the SQL that a masked expression produces."
     },
     {
