@@ -17,8 +17,10 @@ use kumosql_prover::ProverSchema;
 use kumosql_sql::ast::*;
 use serde_json::{json, Value};
 
-use crate::pipeline_equivalence::{opaque, resolve_model};
-use crate::refactor::{check_observable_within, Reads};
+use crate::pipeline_equivalence::{
+    opaque, resolve_model, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Authority,
+};
+use crate::refactor::{check_observable_admitting, Reads};
 use crate::sqltools::{cte_names, print, query_or_error, replace_in_query};
 
 /// Kinds that can be folded.
@@ -69,6 +71,9 @@ pub struct ConsolidationResult {
     /// A proof attempt reached [`ConsolidateOptions::timeout`] and counted as not proved, so an
     /// `unknown` status may only mean "not decided in time".
     pub timed_out: bool,
+    /// Whether the fold may be applied: permitted only with `equivalent`; refused with the
+    /// reasons when the proof was found but not admitted, or nothing was proved.
+    pub admission: Admission,
 }
 
 impl ConsolidationResult {
@@ -80,7 +85,7 @@ impl ConsolidationResult {
         let mut out = json!({
             "status": self.status, "reason": self.reason, "target": self.target, "folded": self.folded,
             "sql": self.sql, "original_sql": self.original_sql, "assumptions": self.assumptions,
-            "notes": self.notes,
+            "notes": self.notes, "admission": self.admission,
         });
         if self.timed_out {
             out["timed_out"] = json!(true);
@@ -273,6 +278,9 @@ pub struct ConsolidateOptions {
     /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
     /// cut short is not a proof: the result is `unknown` with `timed_out` set.
     pub timeout: Option<std::time::Duration>,
+    /// What the fold may rest on beyond an unconditional proof (the default admits only an
+    /// unconditional proof; see [`crate::pipeline_equivalence::ProveModelsOptions::admission`]).
+    pub admission: AdmissionPolicy,
 }
 
 fn selection_assumption(text: &str) -> bool {
@@ -344,7 +352,7 @@ pub fn consolidate_tables(
         .collect();
     candidate.insert(target_key.clone(), sql.clone());
     let reads = Reads::new(pipeline);
-    let (ok, assumptions, why) = check_observable_within(
+    let check = check_observable_admitting(
         pipeline,
         &candidate,
         std::slice::from_ref(&target_key),
@@ -353,7 +361,13 @@ pub fn consolidate_tables(
         None,
         &[],
         options.timeout,
+        Authority {
+            policy: options.admission,
+            stable_selection: options.stable_selection,
+        },
     );
+    let (ok, assumptions, why, admission) =
+        (check.ok, check.assumptions, check.why, check.admission);
     if ok {
         let unstable: Vec<&String> = assumptions
             .iter()
@@ -373,6 +387,10 @@ pub fn consolidate_tables(
                     assumptions: Vec::new(),
                     notes,
                     timed_out: false,
+                    admission: Admission::refuse(AdmissionReason::new(
+                        AdmissionCode::ExternalPremise,
+                        first.to_string(),
+                    )),
                 });
             }
             notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
@@ -387,6 +405,7 @@ pub fn consolidate_tables(
             assumptions,
             notes,
             timed_out: false,
+            admission,
         });
     }
     let timed_out = kumosql_prover::deadline::is_timeout_reason(&why);
@@ -395,6 +414,18 @@ pub fn consolidate_tables(
     } else {
         why
     };
+    let tie_refused = !options.stable_selection
+        && admission.reasons.iter().any(|r| {
+            matches!(
+                r.code,
+                AdmissionCode::ExternalPremise | AdmissionCode::OutOfScope
+            ) && selection_assumption(&r.detail)
+        });
+    if tie_refused {
+        why = format!(
+            "{why}; folding replaces a stored table with a recomputed query, so a LIMIT can pick other rows when the physical or tie order differs (state a stable-selection contract to accept this)"
+        );
+    }
     let hidden = star_without_columns(
         pipeline,
         members.iter().chain(std::iter::once(&target_key)),
@@ -416,6 +447,7 @@ pub fn consolidate_tables(
         assumptions: Vec::new(),
         notes,
         timed_out,
+        admission,
     })
 }
 

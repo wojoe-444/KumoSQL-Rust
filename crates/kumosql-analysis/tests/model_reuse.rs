@@ -79,7 +79,18 @@ fn aggregate_query_at_the_models_grain_reads_its_columns() {
     let model = "SELECT region, customer, SUM(amount) AS total, COUNT(*) AS n FROM orders GROUP BY region, customer";
     let query =
         "SELECT region, customer, SUM(amount) AS total FROM orders GROUP BY region, customer";
-    let reuse = rewrite_over_model(query, model, &options());
+    // a SUM can overflow, so the reuse is proved only where both queries succeed: reported, not
+    // returned, unless the caller accepts that scope
+    let strict = rewrite_over_model(query, model, &options());
+    assert_eq!(strict.status, "proven_not_admitted", "{strict:#?}");
+    let scoped = ReuseOptions {
+        admission: kumosql_prover::admission::AdmissionPolicy {
+            authorized_facts: false,
+            accept_error_scope: true,
+        },
+        ..options()
+    };
+    let reuse = rewrite_over_model(query, model, &scoped);
     assert!(reuse.rewritten(), "{reuse:#?}");
     assert_eq!(reuse.strategy.as_deref(), Some("aggregate-same-grain"));
     let sql = reuse.sql.unwrap();

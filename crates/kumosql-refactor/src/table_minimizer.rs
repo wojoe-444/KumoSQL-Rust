@@ -24,7 +24,10 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::minimizer_identity::{ambiguous, fresh_catalogs, internal_name};
-use crate::pipeline_equivalence::prove_pair_within;
+use crate::pipeline_equivalence::{
+    all_of, decide_proof, pair_options, prove_pair_within, refusal_of, Admission, AdmissionCode,
+    AdmissionPolicy, AdmissionReason, Authority,
+};
 use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
 
 pub const MAX_SQL_CHARS: usize = 200_000;
@@ -96,24 +99,43 @@ pub struct ProtectedProof {
     pub status: String,
     pub reason: String,
     pub assumptions: Vec<String>,
+    /// Whether the table's new SQL may replace the old automatically: `unchanged` is admitted
+    /// without a proof, `proved` only with an admitted proof ([`MinimizeOptions::admission`]).
+    pub admission: Admission,
 }
 
 impl ProtectedProof {
     fn new(table: &str, status: &str, reason: impl Into<String>, assumptions: Vec<String>) -> Self {
+        let reason = reason.into();
         ProtectedProof {
             table: table.into(),
             status: status.into(),
-            reason: reason.into(),
+            admission: if status == "unchanged" {
+                Admission::permit(AdmissionReason::new(
+                    AdmissionCode::Unchanged,
+                    reason.clone(),
+                ))
+            } else {
+                not_proved(&reason)
+            },
+            reason,
             assumptions,
         }
     }
 
+    fn with_admission(mut self, admission: Admission) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    /// The table is unchanged, or proved equal with an admitted proof.
     pub fn holds(&self) -> bool {
-        self.status == "unchanged" || self.status == "proved"
+        (self.status == "unchanged" || self.status == "proved") && self.admission.permitted
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"table": self.table, "status": self.status, "reason": self.reason, "assumptions": self.assumptions})
+        json!({"table": self.table, "status": self.status, "reason": self.reason,
+               "assumptions": self.assumptions, "admission": self.admission})
     }
 }
 
@@ -189,6 +211,10 @@ pub struct MinimizeOptions {
     /// cut short is not a proof, so the move or table it was meant to prove stays unproved.
     pub timeout: Option<std::time::Duration>,
     pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+    /// What a kept step may rest on beyond an unconditional proof. The default admits only
+    /// unconditional proofs: a step proved only for inputs on which both queries succeed, or only
+    /// with the declared keys and NOT NULL columns of `sources`, is rejected with that reason.
+    pub admission: AdmissionPolicy,
 }
 
 // ---------------------------------------------------------------------------------- setup
@@ -256,7 +282,8 @@ struct Setup {
     opaque_text: BTreeMap<String, String>,
     unscored: RefCell<usize>,
     scores: RefCell<BTreeMap<String, f64>>,
-    proofs: RefCell<BTreeMap<(String, String), (bool, Vec<String>, String)>>,
+    proofs: RefCell<BTreeMap<(String, String), Checked>>,
+    authority: Authority,
     timeout: Option<std::time::Duration>,
     timed_out: std::cell::Cell<usize>,
     forms: RefCell<BTreeMap<String, Vec<String>>>,
@@ -579,6 +606,7 @@ fn prepare(
         unscored: RefCell::new(0),
         scores: RefCell::default(),
         proofs: RefCell::default(),
+        authority: Authority::from(options.admission),
         timeout: options.timeout,
         timed_out: std::cell::Cell::new(0),
         forms: RefCell::default(),
@@ -965,10 +993,17 @@ fn prove_expanded(
     before: &BTreeMap<String, Vec<String>>,
     stop: &BTreeSet<String>,
     narrowed: Option<&[String]>,
-) -> (bool, Vec<String>, String) {
+) -> Checked {
     let left = match expanded(setup, &setup.original, key, stop, &[]) {
         Ok(q) => q,
-        Err(e) => return (false, Vec::new(), format!("{key}: {e}")),
+        Err(e) => {
+            return (
+                false,
+                Vec::new(),
+                format!("{key}: {e}"),
+                not_proved("could not expand"),
+            )
+        }
     };
     let left = match narrowed {
         Some(columns) => projected(left, columns),
@@ -976,11 +1011,23 @@ fn prove_expanded(
     };
     let right = match expanded(setup, state, key, stop, &[]) {
         Ok(q) => q,
-        Err(e) => return (false, Vec::new(), format!("{key}: {e}")),
+        Err(e) => {
+            return (
+                false,
+                Vec::new(),
+                format!("{key}: {e}"),
+                not_proved("could not expand"),
+            )
+        }
     };
     let (left, right) = (print(&left), print(&right));
     if left.len().max(right.len()) > MAX_SQL_CHARS {
-        return (false, Vec::new(), format!("{key}: the SQL grew too large"));
+        return (
+            false,
+            Vec::new(),
+            format!("{key}: the SQL grew too large"),
+            not_proved("the SQL grew too large"),
+        );
     }
     let signature = (left.clone(), right.clone());
     if let Some(hit) = setup.proofs.borrow().get(&signature) {
@@ -996,19 +1043,51 @@ fn prove_expanded(
     if result.timed_out {
         setup.timed_out.set(setup.timed_out.get() + 1);
     }
-    let outcome = if result.status == EquivalenceStatus::Proven {
+    // `check` compared the output columns before proving (or narrowed both sides to the same
+    // columns), so the positional proof covers the names
+    let decision = decide_proof(
+        key,
+        &left,
+        &right,
+        &result,
+        &pair_options(&schema, false, setup.timeout),
+        setup.authority,
+        true,
+    );
+    let proved = result.status == EquivalenceStatus::Proven;
+    let outcome = if proved && decision.admission.permitted {
         let mut assumptions = schema.notes();
         assumptions.extend(result.assumptions);
         (
             true,
             crate::util::dedup_keep_order(assumptions),
             format!("{key}: {}", result.reason),
+            decision.admission,
+        )
+    } else if proved {
+        (
+            false,
+            Vec::new(),
+            format!("{key}: {}", refusal_of(&decision.admission)),
+            decision.admission,
         )
     } else {
-        (false, Vec::new(), format!("{key}: {}", result.reason))
+        (
+            false,
+            Vec::new(),
+            format!("{key}: {}", result.reason),
+            decision.admission,
+        )
     };
     setup.proofs.borrow_mut().insert(signature, outcome.clone());
     outcome
+}
+
+/// `(admitted, assumptions, why not, admission)` of one protected table or a set of them.
+type Checked = (bool, Vec<String>, String, Admission);
+
+fn not_proved(why: &str) -> Admission {
+    Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, why))
 }
 
 fn kept_in_order(kept: Option<&Vec<String>>, original: Option<&Vec<String>>) -> bool {
@@ -1072,11 +1151,13 @@ fn default_keys(setup: &Setup, state: &BTreeMap<String, String>) -> Vec<String> 
     keys
 }
 
-/// Every protected table (or `keys`) of `state` keeps its output names and is proved equal.
-fn check(
+/// Every protected table (or `keys`) of `state` keeps its output names and is proved equal with
+/// an admitted proof; each decided proof's admission is pushed to `admissions`.
+fn check_proved(
     setup: &Setup,
     state: &BTreeMap<String, String>,
     keys: Option<&[String]>,
+    admissions: &mut Vec<Admission>,
 ) -> (bool, Vec<String>, String) {
     let keys: Vec<String> = match keys {
         Some(k) => k.to_vec(),
@@ -1136,7 +1217,15 @@ fn check(
         let narrowed: Option<Vec<String>> =
             (after.get(key) != before.get(key)).then(|| after[key].clone());
         let common = shared(setup, state);
-        let mut outcome = (false, Vec::new(), format!("{key}: not proved"));
+        let mut outcome: Checked = (
+            false,
+            Vec::new(),
+            format!("{key}: not proved"),
+            not_proved("not proved"),
+        );
+        // a proof that was found but not admitted is the reason reported, unless another route
+        // is admitted
+        let mut refused: Option<Checked> = None;
         let stops: Vec<BTreeSet<String>> = if common.is_empty() {
             vec![BTreeSet::new()]
         } else {
@@ -1147,15 +1236,43 @@ fn check(
             if outcome.0 {
                 break;
             }
+            if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
+                refused = Some(outcome.clone());
+            }
         }
         if !outcome.0 {
+            let outcome = refused.unwrap_or(outcome);
+            admissions.push(outcome.3);
             return (false, Vec::new(), outcome.2);
         }
         for a in outcome.1 {
             crate::util::push_unique(&mut assumptions, a);
         }
+        admissions.push(outcome.3);
     }
     (true, assumptions, String::new())
+}
+
+/// The marker [`refusal_of`] puts in a reason.
+const NOT_ADMITTED: &str = "automatic use does not admit";
+
+/// Every protected table (or `keys`) of `state` keeps its output names, is proved equal and the
+/// proof is admitted under the minimizer's [`AdmissionPolicy`].
+fn check(setup: &Setup, state: &BTreeMap<String, String>, keys: Option<&[String]>) -> Checked {
+    let mut admissions: Vec<Admission> = Vec::new();
+    let (ok, assumptions, why) = check_proved(setup, state, keys, &mut admissions);
+    let admission = if ok {
+        all_of(
+            admissions,
+            Admission::permit(AdmissionReason::new(
+                AdmissionCode::Unchanged,
+                "no checked table changed",
+            )),
+        )
+    } else {
+        admissions.pop().unwrap_or_else(|| not_proved(&why))
+    };
+    (ok, assumptions, why, admission)
 }
 
 // ---------------------------------------------------------------------------------- moves
@@ -2012,7 +2129,7 @@ fn answer_proofs(
             );
             continue;
         }
-        let (ok, assumptions, _) = check(setup, state, Some(std::slice::from_ref(key)));
+        let (ok, assumptions, _, admission) = check(setup, state, Some(std::slice::from_ref(key)));
         if !ok {
             return None;
         }
@@ -2025,7 +2142,8 @@ fn answer_proofs(
                 "proved",
                 "proved equal to the original by the prover",
                 all,
-            ),
+            )
+            .with_admission(admission),
         );
     }
     Some(proofs)
@@ -2062,7 +2180,7 @@ pub fn minimize_tables(
                        rejected: &mut usize|
      -> bool {
         *tried += 1;
-        let (ok, _, why) = check(&setup, candidate, None);
+        let (ok, _, why, _) = check(&setup, candidate, None);
         if !ok {
             *rejected += 1;
             if rejected_moves.len() < 20 && !rejected_moves.iter().any(|m| m["move"] == label) {
@@ -2151,7 +2269,7 @@ pub fn minimize_tables(
     if stop.is_empty() {
         if let Some((label, folded)) = fold_all(&setup, &start) {
             tried += 1;
-            let (ok, _, why) = check(&setup, &folded, None);
+            let (ok, _, why, _) = check(&setup, &folded, None);
             if ok {
                 let (other_state, other_path) = descend(
                     folded,
@@ -2434,13 +2552,16 @@ pub fn verify_tables(
             );
             continue;
         }
-        let (ok, assumptions, why) = check(&setup, &state, Some(std::slice::from_ref(&key)));
+        let (ok, assumptions, why, admission) =
+            check(&setup, &state, Some(std::slice::from_ref(&key)));
         let proof = if ok {
             let mut all = assumptions;
             all.extend(case_assumptions(&setup));
             ProtectedProof::new(&user, "proved", "proved equal to the original", all)
+                .with_admission(admission)
         } else {
             ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
+                .with_admission(admission)
         };
         results.insert(user, proof);
     }

@@ -8,11 +8,13 @@
 //! `exact_limit` candidates, else greedy plus local search. For facility-shaped problems
 //! [`upper_bound`] gives a Lagrangian bound on the best saving.
 //!
-//! Only candidates whose evidence is `proven` can be selected; a change that needs a condition is
+//! Only candidates whose evidence is `proven` **and** admitted ([`Evidence::admitted`]) can be
+//! selected; a bare `proven` label without a decision is refused. A change that needs a condition is
 //! listed with what it would need, never counted as a saving. Costs are in one caller-chosen unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionReason};
 use serde_json::{json, Map, Value};
 
 /// Evidence labels, strongest first.
@@ -24,6 +26,10 @@ pub struct Evidence {
     pub label: String,
     pub reason: String,
     pub conditions: Vec<String>,
+    /// Whether the change may count as a saving. A label alone admits nothing: evidence built
+    /// with [`Evidence::new`] is refused until whoever established it attaches a decision with
+    /// [`Evidence::with_admission`] (the advisor does, for what it shows itself).
+    pub admission: Admission,
 }
 
 impl Evidence {
@@ -35,9 +41,14 @@ impl Evidence {
         if !EVIDENCE.contains(&label) {
             return Err(format!("unknown evidence label '{label}'"));
         }
+        let reason = reason.into();
         Ok(Evidence {
             label: label.into(),
-            reason: reason.into(),
+            admission: Admission::refuse(AdmissionReason::new(
+                AdmissionCode::Refused,
+                format!("a {label} label without an admitted decision: {reason}"),
+            )),
+            reason,
             conditions,
         })
     }
@@ -46,12 +57,25 @@ impl Evidence {
         Evidence::new(label, reason, Vec::new()).expect("a known label")
     }
 
+    /// Attach the decision of whoever established the evidence (the caller owns it).
+    pub fn with_admission(mut self, admission: Admission) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    /// The label says `proven`. A claim, not permission: see [`Evidence::admitted`].
     pub fn proven(&self) -> bool {
         self.label == "proven"
     }
 
+    /// `proven` with a permitted admission: the only evidence [`select`] and [`upper_bound`] use.
+    pub fn admitted(&self) -> bool {
+        self.label == "proven" && self.admission.permitted
+    }
+
     pub fn to_json(&self) -> Value {
-        let mut out = json!({"label": self.label, "reason": self.reason});
+        let mut out = json!({"label": self.label, "reason": self.reason,
+                             "admission": self.admission});
         if !self.conditions.is_empty() {
             out["conditions"] = json!(self.conditions);
         }
@@ -314,7 +338,7 @@ pub fn select(
     let mut pool: Vec<String> = problem
         .candidates
         .iter()
-        .filter(|c| c.evidence.proven())
+        .filter(|c| c.evidence.admitted())
         .map(|c| c.id.clone())
         .filter(|id| allowed.is_none_or(|a| a.contains(id)))
         .collect();
@@ -471,7 +495,7 @@ pub fn upper_bound(
         None => problem
             .candidates
             .iter()
-            .filter(|c| c.evidence.proven())
+            .filter(|c| c.evidence.admitted())
             .map(|c| c.id.clone())
             .collect(),
     };
@@ -566,7 +590,9 @@ mod tests {
             refresh_per_day: 1.0,
             refresh_cost: refresh,
             storage_bytes: None,
-            evidence: Evidence::of(label, "test"),
+            evidence: Evidence::of(label, "test").with_admission(Admission::permit(
+                AdmissionReason::new(AdmissionCode::Proven, "test"),
+            )),
             detail: Map::new(),
             store: true,
         }
@@ -601,5 +627,44 @@ mod tests {
         let bound = selection.upper_bound.unwrap();
         assert!(bound + 1e-6 >= selection.saving);
         assert!(Template::new("bad", 1.0, vec![option(1.0, &["x"])]).is_err());
+    }
+
+    #[test]
+    fn a_bare_proven_label_is_never_selected() {
+        let problem = |evidence: Evidence| {
+            let templates: Vec<Box<dyn Work>> = vec![Box::new(
+                Template::new("dash", 10.0, vec![option(100.0, &[]), option(10.0, &["v"])])
+                    .unwrap(),
+            )];
+            let mut c = candidate("store:v", "v", 50.0, "proven");
+            c.evidence = evidence;
+            Problem::new(templates, vec![c], "bytes_billed", None, BTreeSet::new()).unwrap()
+        };
+        // a label someone typed is a claim without a decision: refused, reported with its reason
+        let bare = Evidence::new("proven", "the caller says so", Vec::new()).unwrap();
+        assert!(bare.proven() && !bare.admitted());
+        assert_eq!(bare.to_json()["admission"]["permitted"], json!(false));
+        assert!(select(&problem(bare), None, 12, None).chosen.is_empty());
+        // the same label with a permitted decision is selected
+        let decided = Evidence::new("proven", "shown", Vec::new())
+            .unwrap()
+            .with_admission(Admission::permit(AdmissionReason::new(
+                AdmissionCode::Proven,
+                "shown",
+            )));
+        assert_eq!(
+            select(&problem(decided), None, 12, None).chosen,
+            vec!["store:v".to_string()]
+        );
+        // a permitted decision never upgrades another label
+        let conditional = Evidence::new("conditional", "needs a refresh", Vec::new())
+            .unwrap()
+            .with_admission(Admission::permit(AdmissionReason::new(
+                AdmissionCode::Proven,
+                "mislabelled",
+            )));
+        assert!(select(&problem(conditional), None, 12, None)
+            .chosen
+            .is_empty());
     }
 }

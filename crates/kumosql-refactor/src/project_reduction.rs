@@ -1421,6 +1421,10 @@ pub struct ReduceOptions {
     /// and the reduction reports `timed_out`.
     pub timeout: Option<Duration>,
     pub progress: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+    /// What a rewrite or a kept output may rest on beyond an unconditional proof (see
+    /// [`crate::table_minimizer::MinimizeOptions::admission`]). The default admits only
+    /// unconditional proofs.
+    pub admission: kumosql_prover::admission::AdmissionPolicy,
 }
 
 impl Default for ReduceOptions {
@@ -1435,6 +1439,7 @@ impl Default for ReduceOptions {
             max_seconds: 300.0,
             timeout: None,
             progress: None,
+            admission: Default::default(),
         }
     }
 }
@@ -1451,6 +1456,7 @@ struct Plan {
     checked: Vec<String>,
     keep_columns: BTreeMap<String, Vec<String>>,
     sources: Map<String, Value>,
+    admission: kumosql_prover::admission::AdmissionPolicy,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1548,6 +1554,7 @@ fn run_reduction(
             timeout: options.timeout,
             max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
             progress: options.progress.clone(),
+            admission: plan.admission,
             ..MinimizeOptions::default()
         };
         match minimize_tables(&plan.tables, &plan.protected, &minimize) {
@@ -1755,6 +1762,7 @@ fn plan(
         checked,
         keep_columns,
         sources: sources_of(project, &options.source_columns),
+        admission: options.admission,
     })
 }
 
@@ -2247,6 +2255,7 @@ fn verify_against_plan(
             .cloned()
             .collect(),
         timeout,
+        admission: plan.admission,
         ..MinimizeOptions::default()
     };
     let verdicts = match verify_tables(&plan.tables, after, &plan.protected, &options) {

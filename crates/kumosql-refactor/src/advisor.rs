@@ -17,8 +17,9 @@
 //!
 //! **When results stay the same.** Storing a view changes when its rows are computed, so it is safe
 //! only when no read can tell: `changes_results` when the view reads a clock, `RAND()` or a UUID;
-//! `proven` when every stored input is a model refreshed by the same schedules (or observed in the
-//! same runs); `conditional` when an input is a declared source or refreshed on another schedule (the
+//! `proven` (and admitted) when every stored input is a model refreshed by the same schedules;
+//! `conditional` when the inputs were only observed in the same runs (a sample of past builds is not
+//! a proof), when an input is a declared source or refreshed on another schedule (the
 //! condition is listed and the change is never counted as a saving).
 
 use std::cell::RefCell;
@@ -34,6 +35,7 @@ use crate::costs::ObservedJob;
 use crate::materialization::{select, Candidate, Evidence, Problem, Selection, Work};
 use crate::sqltools::{parse_single, physical_reads, run_dependent, single_query};
 use crate::workload::{runs_per_day, workload, Workload};
+use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionReason};
 
 pub const STORED_KINDS: &[ModelKind] = &[ModelKind::Table, ModelKind::Incremental];
 
@@ -567,6 +569,12 @@ impl<'a> Freshness<'a> {
         (inputs, views)
     }
 
+    /// Every input has a declared schedule (so [`Self::same_runs`] judged the schedules, not
+    /// observed build times).
+    fn inputs_scheduled_together(&self, nodes: &BTreeSet<String>) -> bool {
+        nodes.iter().all(|n| self.schedules.contains_key(n))
+    }
+
     fn same_runs(&self, nodes: &BTreeSet<String>) -> (bool, String) {
         if nodes.iter().all(|n| self.schedules.contains_key(n)) {
             let sets: BTreeSet<&BTreeSet<String>> =
@@ -673,12 +681,25 @@ impl<'a> Freshness<'a> {
             .expect("a known label");
         }
         if inputs.is_empty() {
-            return Evidence::of(
-                "proven",
-                "reads no stored table, so every evaluation returns the same rows",
-            );
+            let reason = "reads no stored table, so every evaluation returns the same rows";
+            return Evidence::of("proven", reason).with_admission(Admission::permit(
+                AdmissionReason::new(AdmissionCode::Proven, reason),
+            ));
         }
         let (same, how) = self.same_runs(&inputs);
+        if same && !self.inputs_scheduled_together(&inputs) {
+            // Build times observed in past runs are a sample: they show what happened, not that
+            // every input is always refreshed together, so they cannot prove it.
+            return Evidence::new(
+                "conditional",
+                format!("{how}; observed runs are a sample, not a proof"),
+                vec![format!(
+                    "{node} and every one of {} keep being built in the same runs",
+                    inputs.iter().cloned().collect::<Vec<_>>().join(", ")
+                )],
+            )
+            .expect("a known label");
+        }
         if same {
             let verb = if store {
                 "a table refreshed in those runs after them equals the view"
@@ -689,7 +710,13 @@ impl<'a> Freshness<'a> {
                 Some(rest) => format!("every input is {rest}; {verb} at every read outside a run"),
                 None => format!("{how}; {verb} at every read outside a run"),
             };
-            return Evidence::of("proven", reason);
+            // the project's own schedules: a premise the project declares, named in the decision
+            return Evidence::of("proven", reason.clone()).with_admission(Admission::permit(
+                AdmissionReason::new(
+                    AdmissionCode::Proven,
+                    format!("the project's schedules refresh every input together: {reason}"),
+                ),
+            ));
         }
         Evidence::new(
             "conditional",

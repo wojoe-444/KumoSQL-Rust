@@ -29,6 +29,14 @@ fn orders_source_schema(key: &str) -> SourceSchema {
     BTreeMap::from([(key.to_string(), cols)])
 }
 
+/// `amount * 2` can overflow, so these chains are proved only where both versions build.
+fn accept_error_scope() -> kumosql_prover::admission::AdmissionPolicy {
+    kumosql_prover::admission::AdmissionPolicy {
+        authorized_facts: false,
+        accept_error_scope: true,
+    }
+}
+
 #[test]
 fn incremental_fit_action_from_model_and_pipeline_sources() {
     let mut model = Model::new(
@@ -208,11 +216,25 @@ fn project_reduction_score_sql_and_reduce_queries() {
     let score_sql = project_score_sql(queries.iter().map(|(_, sql)| *sql));
     assert_eq!(score_sql, project_score(&pipeline));
 
-    let reduction = reduce_queries(
+    let strict = reduce_queries(
         queries.clone(),
         &["c".to_string()],
         Some(schema.clone()),
         &ReduceOptions::default(),
+    )
+    .unwrap();
+    // the default policy does not admit the overflow-scoped inline: only the unused model goes
+    assert!(strict.verified, "{:?}", strict.notes);
+    assert_eq!(strict.actions_after, 3);
+    assert!(strict.changed.is_empty(), "{:?}", strict.changed);
+    let reduction = reduce_queries(
+        queries.clone(),
+        &["c".to_string()],
+        Some(schema.clone()),
+        &ReduceOptions {
+            admission: accept_error_scope(),
+            ..ReduceOptions::default()
+        },
     )
     .unwrap();
     assert!(reduction.verified, "{:?}", reduction.notes);
@@ -384,7 +406,10 @@ fn consolidate_sql_and_fold_sql_queries() {
         Some(schema.clone()),
         &["a".to_string(), "b".to_string()],
         "c",
-        &ConsolidateOptions::default(),
+        &ConsolidateOptions {
+            admission: accept_error_scope(),
+            ..ConsolidateOptions::default()
+        },
     )
     .unwrap();
     assert!(consolidated.proven(), "{:?}", consolidated);

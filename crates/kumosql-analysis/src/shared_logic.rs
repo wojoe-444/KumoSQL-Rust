@@ -935,9 +935,30 @@ pub fn verify_consumer(before: Option<&str>, after: Option<&str>, node: &str) ->
             "The consumer's before/after query is not available.",
         );
     };
-    let result = prove_equivalent(before, after, &ProveOptions::default());
+    let options = ProveOptions::default();
+    let result = prove_equivalent(before, after, &options);
+    // `proven` is a ready label, so it needs a proof automatic use admits; a proof that only holds
+    // on successful runs or under other premises is reported with them and is not ready
+    let admission = kumosql_prover::admission::decide(
+        &kumosql_prover::admission::assess(before, after, &result, &options),
+        &kumosql_prover::admission::AdmissionPolicy::default(),
+    );
     match result.status {
-        EquivalenceStatus::Proven => ConsumerResult::new(node, "proven", result.reason),
+        EquivalenceStatus::Proven => {
+            if admission.permitted {
+                return ConsumerResult::new(node, "proven", result.reason);
+            }
+            let refused: Vec<String> = admission.reasons.iter().map(|r| r.detail.clone()).collect();
+            ConsumerResult::new(
+                node,
+                "proven_with_assumptions",
+                format!(
+                    "{} (not admitted for automatic use: {})",
+                    result.reason,
+                    refused.join("; ")
+                ),
+            )
+        }
         EquivalenceStatus::NotEquivalent => ConsumerResult::new(node, "changed", result.reason),
         EquivalenceStatus::Unknown => ConsumerResult::new(node, UNKNOWN, result.reason),
     }

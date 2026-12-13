@@ -13,7 +13,10 @@
 //! is loaded again with the patch applied (in memory), and for every edited model the prover
 //! compares its query before the patch with its query after it, the new model inlined in place of
 //! the read. Each edited model is `proven`, `proven_with_assumptions`, `differs` or `unknown`; a
-//! downstream model is `unchanged` only when every edited model it reads through is proven. The
+//! downstream model is `unchanged` only when every edited model it reads through is proven. An
+//! edited model is `proven` only when its proof is admitted for automatic use under
+//! [`ExtractOptions::admission`] (see docs/project-proof-admission.md); a proof that is found but
+//! refused is `proven_with_assumptions`, and [`SharedModelPatch::admission`] carries the reasons. The
 //! verdict is the weakest of its models.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +25,11 @@ use std::sync::OnceLock;
 
 use kumosql_pipeline::{load_from_files, Pipeline};
 use kumosql_prover::{prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions};
+
+use crate::pipeline_equivalence::{
+    all_of, decide_proof, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Authority,
+    ProofOutcome,
+};
 use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -578,6 +586,14 @@ pub struct ModelCheck {
     pub reason: String,
     pub assumptions: Vec<String>,
     pub via: Vec<String>,
+    /// What the prover established for an edited model (`None` when no proof was attempted or
+    /// for a downstream model).
+    pub outcome: Option<ProofOutcome>,
+    /// Whether the edit may be applied to this model automatically. An edited model is `proven`
+    /// only with a permitted admission; a proof that is found but refused is
+    /// `proven_with_assumptions`. A downstream model is `unchanged` only when every edited model
+    /// it reads is admitted.
+    pub admission: Admission,
 }
 
 impl ModelCheck {
@@ -587,24 +603,49 @@ impl ModelCheck {
         reason: impl Into<String>,
         assumptions: Vec<String>,
     ) -> Self {
+        let reason = reason.into();
         ModelCheck {
             model: model.into(),
             role: "edited".into(),
             label: label.into(),
-            reason: reason.into(),
+            admission: Admission::refuse(AdmissionReason::new(
+                AdmissionCode::Refused,
+                reason.clone(),
+            )),
+            reason,
             assumptions,
             via: Vec::new(),
+            outcome: None,
         }
     }
 
     pub fn to_json(&self) -> Value {
         let mut out = json!({"model": self.model, "role": self.role, "label": self.label,
-                             "reason": self.reason, "assumptions": self.assumptions});
+                             "reason": self.reason, "assumptions": self.assumptions,
+                             "admission": self.admission});
         if !self.via.is_empty() {
             out["via"] = json!(self.via);
         }
+        if let Some(outcome) = self.outcome {
+            out["outcome"] = json!(outcome);
+        }
         out
     }
+}
+
+/// The patch may be applied automatically only when every check is admitted (and there is no
+/// diagnostic and at least one check).
+fn admission_of(diagnostics: &[String], checks: &[ModelCheck]) -> Admission {
+    if let Some(d) = diagnostics.first() {
+        return Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, d.clone()));
+    }
+    all_of(
+        checks.iter().map(|c| c.admission.clone()),
+        Admission::refuse(AdmissionReason::new(
+            AdmissionCode::Refused,
+            "no model was checked",
+        )),
+    )
 }
 
 /// The patch for one group with its checks. Nothing is written: apply it yourself (`git apply`).
@@ -647,6 +688,11 @@ impl SharedModelPatch {
         verdict_of(&self.diagnostics, &self.checks)
     }
 
+    /// Whether the patch may be applied automatically: every check admitted.
+    pub fn admission(&self) -> Admission {
+        admission_of(&self.diagnostics, &self.checks)
+    }
+
     pub fn assumptions(&self) -> Vec<String> {
         assumptions_of(&self.checks)
     }
@@ -655,7 +701,7 @@ impl SharedModelPatch {
         json!({
             "group": self.group.to_json(), "name": self.name, "kind": self.kind, "new_file": self.new_file,
             "changed_files": self.files.keys().collect::<Vec<_>>(), "diff": self.diff,
-            "verdict": self.verdict(), "assumptions": self.assumptions(),
+            "verdict": self.verdict(), "assumptions": self.assumptions(), "admission": self.admission(),
             "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
             "diagnostics": self.diagnostics,
         })
@@ -679,6 +725,11 @@ impl SharedCteSql {
         verdict_of(&self.diagnostics, &self.checks)
     }
 
+    /// Whether the patch may be applied automatically: every check admitted.
+    pub fn admission(&self) -> Admission {
+        admission_of(&self.diagnostics, &self.checks)
+    }
+
     pub fn assumptions(&self) -> Vec<String> {
         assumptions_of(&self.checks)
     }
@@ -691,6 +742,7 @@ impl SharedCteSql {
             "models": self.models,
             "verdict": self.verdict(),
             "assumptions": self.assumptions(),
+            "admission": self.admission(),
             "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
             "diagnostics": self.diagnostics,
         })
@@ -812,6 +864,8 @@ fn check(
     model: &str,
     before: &str,
     after: &str,
+    options: Option<&ProveOptions>,
+    authority: Authority,
 ) -> ModelCheck {
     if before.contains("__sqlx_token_") || after.contains("__sqlx_token_") {
         return ModelCheck::edited(
@@ -822,20 +876,45 @@ fn check(
         );
     }
     let result = prove(before, after);
-    match result.status {
+    // A caller-supplied prover does not say which options produced its answer, so its proof
+    // cannot be classified: it is reported, never admitted.
+    let decision =
+        options.map(|o| decide_proof(model, before, after, &result, o, authority, false));
+    let mut out = match result.status {
         EquivalenceStatus::Proven => {
-            let label = if result.assumptions.is_empty() {
+            let admitted = decision.as_ref().is_some_and(|d| d.admission.permitted);
+            let label = if admitted {
                 PROVEN
             } else {
                 PROVEN_WITH_ASSUMPTIONS
             };
-            ModelCheck::edited(model, label, result.reason, result.assumptions)
+            let mut check = ModelCheck::edited(model, label, result.reason, result.assumptions);
+            // keep a conditional proof's premises with it
+            check.assumptions.extend(result.conditional_assumptions);
+            check
         }
         EquivalenceStatus::NotEquivalent => {
             ModelCheck::edited(model, DIFFERS, result.reason, Vec::new())
         }
-        EquivalenceStatus::Unknown => ModelCheck::edited(model, UNKNOWN, result.reason, Vec::new()),
+        EquivalenceStatus::Unknown => {
+            let mut check = ModelCheck::edited(model, UNKNOWN, result.reason, Vec::new());
+            check.assumptions.extend(result.conditional_assumptions);
+            check
+        }
+    };
+    match decision {
+        Some(d) => {
+            out.outcome = Some(d.outcome);
+            out.admission = d.admission;
+        }
+        None => {
+            out.admission = Admission::refuse(AdmissionReason::new(
+                AdmissionCode::Refused,
+                "a caller-supplied prover gives no options to classify its proof",
+            ));
+        }
     }
+    out
 }
 
 /// Options of [`extract_shared_model`].
@@ -848,8 +927,13 @@ pub struct ExtractOptions<'a> {
     /// The project already loaded from `files`.
     pub pipeline: Option<&'a Pipeline>,
     /// `prove(old_sql, new_sql)` (default: the prover with the facts the project declares).
+    /// A caller-supplied prover's answers are reported but never admitted: nothing says which
+    /// options produced them.
     pub prove: Option<&'a dyn Fn(&str, &str) -> EquivalenceResult>,
     pub min_nodes: Option<usize>,
+    /// What an edited model's proof may rest on beyond an unconditional proof. The default admits
+    /// only unconditional proofs.
+    pub admission: AdmissionPolicy,
 }
 
 fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) -> String {
@@ -889,20 +973,16 @@ fn verify_extraction(
     after: &Pipeline,
     shared_key: &str,
     group: &RepeatedCte,
-    custom_prove: Option<&dyn Fn(&str, &str) -> EquivalenceResult>,
+    options: &ExtractOptions<'_>,
 ) -> Vec<ModelCheck> {
     let schema = crate::pipeline_equivalence::prover_schema(before);
-    let default_prove = move |old: &str, new: &str| {
-        prove_equivalent(
-            old,
-            new,
-            &ProveOptions::default().with_schema(schema.clone()),
-        )
+    let prove_options = ProveOptions::default().with_schema(schema);
+    let default_prove = |old: &str, new: &str| prove_equivalent(old, new, &prove_options);
+    let (prove, assess_with): (&dyn Fn(&str, &str) -> EquivalenceResult, _) = match options.prove {
+        Some(p) => (p, None),
+        None => (&default_prove, Some(&prove_options)),
     };
-    let prove: &dyn Fn(&str, &str) -> EquivalenceResult = match custom_prove {
-        Some(p) => p,
-        None => &default_prove,
-    };
+    let authority = Authority::from(options.admission);
     let shared_sql = after.models[shared_key].sql.clone();
     let edited: BTreeSet<String> = group.sites.iter().map(|s| s.model.clone()).collect();
     let mut checks = Vec::new();
@@ -918,7 +998,14 @@ fn verify_extraction(
         };
         match inline(&model.sql, shared_key, &shared_sql) {
             Err(why) => checks.push(ModelCheck::edited(key, UNKNOWN, why, Vec::new())),
-            Ok(inlined) => checks.push(check(prove, key, &before.models[key].sql, &inlined)),
+            Ok(inlined) => checks.push(check(
+                prove,
+                key,
+                &before.models[key].sql,
+                &inlined,
+                assess_with,
+                authority,
+            )),
         }
     }
     let status: BTreeMap<String, ModelCheck> = checks
@@ -955,18 +1042,34 @@ fn verify_extraction(
         } else {
             Vec::new()
         };
+        // Its text is unchanged; its rows are the same only as far as its inputs are: it inherits
+        // their admission and is `unchanged` only when every one is admitted.
+        let admission = all_of(
+            origins.iter().map(|o| status[o].admission.clone()),
+            Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, "no input")),
+        );
+        let (label, reason) = if proven && admission.permitted {
+            (
+                UNCHANGED,
+                "every edited model it reads returns the same rows",
+            )
+        } else if proven {
+            (
+                PROVEN_WITH_ASSUMPTIONS,
+                "every edited model it reads is proved to return the same rows, but not every proof is admitted",
+            )
+        } else {
+            (UNKNOWN, "an edited model it reads was not proven")
+        };
         checks.push(ModelCheck {
             model: node,
             role: "downstream".into(),
-            label: if proven { UNCHANGED } else { UNKNOWN }.into(),
-            reason: if proven {
-                "every edited model it reads returns the same rows"
-            } else {
-                "an edited model it reads was not proven"
-            }
-            .into(),
+            label: label.into(),
+            reason: reason.into(),
             assumptions: inherited,
             via: origins.into_iter().collect(),
+            outcome: None,
+            admission,
         });
     }
     checks
@@ -1058,7 +1161,7 @@ pub fn extract_shared_cte_sql(
         ),
     );
     after.invalidate();
-    let checks = verify_extraction(before, &after, &shared_key, &group, options.prove);
+    let checks = verify_extraction(before, &after, &shared_key, &group, options);
     Ok(SharedCteSql {
         group,
         name,
@@ -1236,7 +1339,7 @@ fn extract_from_files(
             diagnostics,
         });
     };
-    let checks = verify_extraction(before, &after, &shared_key, &group, options.prove);
+    let checks = verify_extraction(before, &after, &shared_key, &group, options);
     Ok(SharedModelPatch {
         group,
         name,
