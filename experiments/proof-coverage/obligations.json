@@ -2279,6 +2279,25 @@
       "implementation": []
     },
     {
+      "id": "rewrite.sqlfluff",
+      "entry": [
+        "rewrite/fix/mod:fix_sql",
+        "rewrite/fix/schema:expand_wildcards",
+        "rewrite/fix/schema:remove_unused_joins",
+        "rewrite/fix/style:am05",
+        "rewrite/fix/style:am06",
+        "rewrite/fix/style:st09",
+        "types/qualify:qualify_source"
+      ],
+      "rule": "Each proposed source edit preserves bindings, output order and multiplicity under the supplied schemas and keys. Skip unresolved edits and restore surviving literal SQLX calls.",
+      "trust": "The caller supplies complete ordered schemas and true unique keys. Rust resolves scopes, checks comparison direction and ordinal mapping, and splices source ranges. Applied codes report edits without issuing equivalence verdicts.",
+      "requires": ["rewrite.rules"],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
       "id": "rewrite.rules",
       "entry": [
         "rewrite/engine:builtin",
