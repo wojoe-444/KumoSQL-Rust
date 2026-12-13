@@ -182,6 +182,23 @@ fn sample_smoke_matches_the_baseline() {
 }
 
 #[test]
+fn heldout_report_marks_exposure_and_hides_case_names() {
+    // Exercise the serializer on development data without opening any held-out file.
+    let run = on_big_stack(|| {
+        let files = sample();
+        rust_run(&files.iter().collect::<Vec<_>>())
+    });
+    let report = report::heldout_json(&run, &BTreeMap::new());
+    assert_eq!(report["rust_split_exposure"], "tuned-on-test");
+    let cases = report["cases"].as_object().unwrap();
+    assert_eq!(cases.len(), run.cases.len());
+    for case in &run.cases {
+        assert!(cases.contains_key(&report::hidden_key(&case.id)));
+        assert!(!cases.contains_key(&case.id));
+    }
+}
+
+#[test]
 fn sample_is_development_only_under_the_types_scheme() {
     for file in sample() {
         assert_eq!(SCHEME.assign(&file.stem), Split::Dev, "{}", file.name);
@@ -626,7 +643,10 @@ fn full_heldout() {
         );
         (run, variants)
     });
-    println!("{} on the held-out files (aggregate only)", run.system);
+    println!(
+        "{} on the held-out files (tuned on test, aggregate only)",
+        run.system
+    );
     for (k, c) in &variants {
         println!(
             "  {k:<38} queries {} columns {} {:?} {:?}",
@@ -814,7 +834,7 @@ fn compare_systems(a: &Run, b: &Run) -> Json {
 }
 
 /// Replays named cases with every input and verdict. Development cases only, unless
-/// `KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test` records that the held-out split is now tuned on test.
+/// `KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test` explicitly opts into individual held-out cases.
 #[test]
 #[ignore = "needs KUMOSQL_TYPES_BENCH_CASES (and KUMOSQL_GOOGLESQL_CHECKOUT outside the sample)"]
 fn replay() {
@@ -830,7 +850,7 @@ fn replay() {
         let stem = id.split('/').next().unwrap_or_default();
         assert!(
             tuned || SCHEME.assign(stem) == Split::Dev,
-            "{id} is held out. Replaying it makes the held-out split tuned on test; set KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test and record the look."
+            "{id} is held out. Set KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test and record the look."
         );
     }
     on_big_stack(move || {
