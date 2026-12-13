@@ -16,6 +16,7 @@ PAGES = BEHAVIOR / "RustPages.lean"
 DEADLINE = BEHAVIOR / "RustDeadline.lean"
 CLOSED_UNION = BEHAVIOR / "RustClosedUnion.lean"
 CLOSED_LAYOUT = BEHAVIOR / "RustClosedLayout.lean"
+CLOSED_SYNTAX = BEHAVIOR / "RustClosedSyntax.lean"
 CLOSED_SOURCES = BEHAVIOR / "RustClosedSources.lean"
 CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
@@ -45,7 +46,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
-            CLOSED_LAYOUT: "--closed-layout", DEADLINE: "--deadline"}
+            CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -150,6 +151,7 @@ def challenge(lean, compiled):
     challenge_closed_union(lean, compiled)
     challenge_closed_sources(lean, compiled)
     challenge_closed_layout(lean, compiled)
+    challenge_closed_syntax(lean, compiled)
     challenge_deadline(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
@@ -467,6 +469,30 @@ def challenge_deadline(lean, compiled):
         verify_mutations(lean, compiled, sources, [(SMT, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
     print(f"Deadline controls rejected {len(mutations)} translated mutations and three bypasses")
+
+
+def challenge_closed_syntax(lean, compiled):
+    evaluator, util = (f"crates/kumosql-prover/src/{f}.rs" for f in ("eval", "util"))
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, evaluator, util)}
+    mutations = [
+        (AST, "parts.last().map(|p| p.value.clone())", "parts.first().map(|p| p.value.clone())",
+         "implicit_eq"),
+        (AST, "inner.implicit_name()", "inner.implicit_name().and(None)", "implicit_eq"),
+        (AST, "Some(alias.value.clone())", "Some(alias.value.to_uppercase())", "output_eq"),
+        (evaluator, "    s.to_lowercase()\n", "    s.to_uppercase()\n", "lower_eq"),
+        (util, "out.push(right);", "out.extend([right].into_iter().take(0));", "trace_exact"),
+        (util, "out.extend(spec.partition_by.iter());",
+         "out.extend(spec.partition_by.iter().take(0));", "trace_exact"),
+        (util, "        f(e);", "        let _ = &f;", "trace_exact"),
+        (util, "go(expr, f),", "{ let _ = expr; },", "trace_exact"),
+        (util, "if is_aggregate_call(f) {", "if !is_aggregate_call(f) {", "aggregate_eq"),
+        (util, "if f.over.is_some() {", "if f.over.is_none() {", "window_eq"),
+        (evaluator, "let aggregated = s.group_by.is_some()", "let aggregated = s.group_by.is_none()",
+         "plain_select"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "ClosedSyntaxProof.lean",
+                     CLOSED_SYNTAX)
+    print(f"Closed syntax controls rejected {len(mutations)} translated mutations")
 
 
 def challenge_closed_layout(lean, compiled):

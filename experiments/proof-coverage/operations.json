@@ -589,8 +589,73 @@
     "Value::String": "Preserve the decoded string verbatim, including empty strings and JSON-looking text."
   },
   "prover/eval:Evaluator < '_ >::output_names": {
-    "SelectItem::Expr": "Take the supplied normalized label. Derivation from implicit names remains open.",
+    "SelectItem::Expr": "Choose explicit aliases first, otherwise derive an implicit label from the expression, fold case and default to the empty string.",
     "SelectItem::Wildcard": "Recover every label in order from the computed source offsets, including empty products and repeated names.",
     "SelectItem::QualifiedWildcard": "Excluded by closed admission. Qualified expansion in the general evaluator remains open."
+  },
+  "sql/ast:Expr::implicit_name": {
+    "Expr::Identifier": "Use the identifier value before case folding.",
+    "Expr::CompoundIdentifier": "Use the last path segment, with no name for an empty path.",
+    "Expr::FieldAccess": "Use the terminal field name. Closed evaluation excludes field access.",
+    "Expr::Nested": "Parentheses preserve the implicit label."
+  },
+  "sql/ast:SelectItem::output_name": {
+    "SelectItem::Expr": "Prefer the explicit alias over the implicit label."
+  },
+  "prover/util:children": {
+    "Expr::Array": "Open for every array element.",
+    "Expr::ArraySubquery": "Open for excluding array subquery bodies.",
+    "Expr::Between": "Open for the subject and both bounds.",
+    "Expr::BinaryOp": "Visit both operands including the right subtree.",
+    "Expr::Case": "Open for optional operand, conditions, results and fallback.",
+    "Expr::Cast": "Open for operand, format and optional time zone.",
+    "Expr::CompoundIdentifier": "A bare path contains no calls.",
+    "Expr::Default": "Open for the default leaf.",
+    "Expr::Exists": "Open for excluding EXISTS bodies.",
+    "Expr::Extract": "Open for part, expression and time zone.",
+    "Expr::FieldAccess": "Recurse on the receiver.",
+    "Expr::Function": "Visit the function, expression arguments, HAVING, ordering, limit and window keys.",
+    "Expr::Identifier": "No calls occur under an identifier.",
+    "Expr::InList": "Open for the subject and all members.",
+    "Expr::InSubquery": "Visit the subject only.",
+    "Expr::InUnnest": "Open for subject and array.",
+    "Expr::IsBool": "Open for the tested expression.",
+    "Expr::IsDistinctFrom": "Open for the two compared expressions.",
+    "Expr::IsNull": "Inspect the tested expression for either polarity.",
+    "Expr::Lambda": "Open for the lambda body.",
+    "Expr::Like": "Open for the value and pattern.",
+    "Expr::LikeQuantified": "Open for the subject and local pattern expressions.",
+    "Expr::Literal": "Closed cell literals contain no calls. Other payloads remain open.",
+    "Expr::NamedArg": "Open for the named value.",
+    "Expr::Nested": "Recurse through parentheses.",
+    "Expr::Parameter": "Open for the parameter leaf.",
+    "Expr::ScalarWith": "Open for binding values and the body.",
+    "Expr::Struct": "Open for field expressions.",
+    "Expr::Subquery": "Stop before entering the scalar subquery.",
+    "Expr::Subscript": "Open for receiver and index.",
+    "Expr::Tuple": "Open for all tuple entries.",
+    "Expr::UnaryOp": "Visit the operand of NOT or unary minus. Other operators remain open.",
+    "LikePatterns::List": "Open for visiting every local pattern.",
+    "LikePatterns::Subquery": "Open for keeping pattern subqueries separate.",
+    "LikePatterns::Unnest": "Open for local pattern arrays.",
+    "FunctionArg::Expr": "Include expression arguments in order. Other arguments are erased by the projection.",
+    "Literal::Interval": "Open for visiting the interval value.",
+    "WindowType::Spec": "Include PARTITION BY and ORDER BY. Window frame bounds lie outside this proof."
+  },
+  "prover/util:visit_shallow::go": {
+    "Expr::ArraySubquery": "Open for array subquery isolation.",
+    "Expr::Exists": "Open for EXISTS scope.",
+    "Expr::InSubquery": "Inspect the left operand without entering the nested query.",
+    "Expr::LikeQuantified": "Open for quantified LIKE traversal.",
+    "Expr::Subquery": "Keep inner calls out of the outer trace.",
+    "LikePatterns::List": "Open for visiting every local pattern.",
+    "LikePatterns::Subquery": "Open for keeping pattern subqueries separate.",
+    "LikePatterns::Unnest": "Open for local pattern arrays."
+  },
+  "prover/util:contains_aggregate": {
+    "Expr::Function": "Check normalized aggregate vocabulary and absence of OVER at each shallow call."
+  },
+  "prover/util:contains_window": {
+    "Expr::Function": "Detect OVER independently of the aggregate vocabulary."
   }
 }

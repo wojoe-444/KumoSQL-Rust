@@ -263,22 +263,55 @@ def deadlines(tmp):
     print(f"Lean checked {len(seen)} deadline settlements and scope restorations")
 
 
-def normalized(ident):
+def spelling(ident):
     name = ident["value"]
     if not name.isascii():
         sys.exit("Expected ASCII identifier in closed replay")
-    return name.lower()
+    return name
 
 
-def closed_terms():
+def normalized(ident):
+    return spelling(ident).lower()
+
+
+def closed_terms(raw=False):
     string, _, boolean, _, _ = warehouse_terms()
     ops = {"Plus": ".math .add", "Minus": ".math .sub", "Multiply": ".math .mul",
            "And": ".logic .conj", "Or": ".logic .disj", "Eq": ".rel .eq",
            "NotEq": ".rel .ne", "Lt": ".rel .lt", "LtEq": ".rel .le",
            "Gt": ".rel .gt", "GtEq": ".rel .ge"}
 
+    def exprs(xs):
+        return "[" + ",".join(term(x) for x in xs) + "]"
+
+    def body(q):
+        item, = q["body"]["Select"]["projection"]
+        return term(item["Expr"]["expr"])
+
     def term(e):
         match e:
+            case {"Identifier": ident} if raw:
+                return f".ident {string(spelling(ident))}"
+            case {"CompoundIdentifier": parts} if raw:
+                return ".path [" + ",".join(string(spelling(p)) for p in parts) + "]"
+            case {"Subquery": q} if raw:
+                return f".sub ({body(q)})"
+            case {"InSubquery": {"expr": x, "subquery": q}} if raw:
+                return f".inQuery ({term(x)}) ({body(q)})"
+            case {"Function": f} if raw:
+                name = ".".join(spelling(n) for n in f["name"]).upper().removeprefix("SAFE.")
+                over = f["over"]
+                spec = {} if over is None else over["Spec"]
+                if spec.get("frame") is not None:
+                    sys.exit("Window frame outside shallow replay")
+                args = exprs(a["Expr"] for a in f["args"] if a != "Wildcard")
+                having = exprs([] if f["having"] is None else [f["having"]["expr"]])
+                order = exprs(o["expr"] for o in f["order_by"])
+                limit = exprs([] if f["limit"] is None else [f["limit"]])
+                parts = exprs(spec.get("partition_by", []))
+                keys = exprs(o["expr"] for o in spec.get("order_by", []))
+                return (f".call ⟨{string(name)},{boolean(over is not None)}⟩ "
+                        f"{args} {having} {order} {limit} {parts} {keys}")
             case {"Identifier": ident}:
                 return f".col [{string(normalized(ident))}]"
             case {"CompoundIdentifier": parts}:
@@ -373,6 +406,10 @@ def closed_layout(tmp):
     closed_trees(tmp, "layout", (14, 9))
 
 
+def closed_syntax(tmp):
+    closed_trees(tmp, "syntax", (18, 13))
+
+
 def closed_trees(tmp, kind, expected):
     """Reconstruct parsed query trees. No source offsets, inferred types or row maps as inputs."""
     result = subprocess.run(
@@ -380,15 +417,24 @@ def closed_trees(tmp, kind, expected):
          f"closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"],
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
-    term, cell, string, boolean = closed_terms()
-    derived = kind in {"source", "layout"}
+    raw = kind == "syntax"
+    term, cell, string, boolean = closed_terms(raw)
+    derived = kind in {"source", "layout", "syntax"}
     module, namespace, plan, run, check = (
         ("ClosedDerived", "ClosedDerived", "Plan", "execute", "checkPair") if derived else
         ("ClosedUnionProof", "ClosedUnion", "Tree", "run", "verify"))
     if kind == "layout":
         module, namespace = "ClosedLayoutProof", "ClosedLayout ClosedDerived"
         run, check = "evaluate", "verifyLayout"
+    if raw:
+        module, namespace, plan = "ClosedSyntaxProof", "ClosedSyntax", "Query"
+        run, check = "runQuery", "verifySyntax"
     lines = [f"import {module}", f"open {namespace}"]
+
+    def alias(a):
+        if a is None:
+            return "none"
+        return f"(some {string(spelling(a) if raw else normalized(a))})"
 
     def query(q):
         header = (q["with"] is not None, bool(q["pipes"]), bool(q["order_by"]), q["limit"] is not None)
@@ -400,8 +446,7 @@ def closed_trees(tmp, kind, expected):
             d = source["relation"]["Derived"]
             if d["sample"] is not None or source["joins"]:
                 sys.exit("Unexpected sample or join in closed source replay")
-            alias = "none" if d["alias"] is None else f"(some {string(normalized(d['alias']))})"
-            result = f".cons {alias} ({query(d['subquery'])}) ({result})"
+            result = f".cons {alias(d['alias'])} ({query(d['subquery'])}) ({result})"
         return result
 
     def tree(t):
@@ -421,13 +466,16 @@ def closed_trees(tmp, kind, expected):
                         items.append(".star")
                         continue
                     e = item["Expr"]
+                    if raw:
+                        items.append(f".expr {alias(e['alias'])} ({term(e['expr'])})")
+                        continue
                     name = string(normalized(e["alias"]))
                     value = term(e["expr"])
                     items.append(f".expr {name} ({value})" if s["from"] else f"({name},{value})")
                 w = s["where_clause"]
                 predicate = "none" if w is None else f"(some ({term(w)}))"
                 select = f".select ⟨{','.join(map(boolean, flags))}⟩ [{','.join(items)}] {predicate}"
-                if s["from"]:
+                if raw or s["from"]:
                     return f"{select} ({inputs(s['from'])})"
                 return f".leaf ({select})" if derived else select
             case _:
@@ -446,6 +494,19 @@ def closed_trees(tmp, kind, expected):
         lines.append(f"#guard ({run} {name}).map (·.rows) == some [{values}]")
         return len(rows)
 
+    if raw:
+        _, option, _, _, _ = warehouse_terms()
+        traces = [json.loads(s.partition("SHALLOW_EXPR ")[2]) for s in result.stdout.splitlines()
+                  if s.startswith("SHALLOW_EXPR ")]
+        if len(traces) != 17:
+            sys.exit("Incomplete shallow traversal replay")
+        for i, (expr, label, calls, agg, win) in enumerate(traces):
+            pairs = ",".join(f"({string(n)}, {boolean(b)})" for n, b in calls)
+            lines.append(f"def e{i} : Expr := {term(expr)}")
+            lines.append(f"#guard implicitLabel e{i} == {option(label)}")
+            lines.append(f"#guard (ClosedSyntax.trace e{i}).map (fun c => (c.baseName,c.over)) == [{pairs}]")
+            lines.append(f"#guard hasAggregate e{i} == {boolean(agg)}")
+            lines.append(f"#guard hasWindow e{i} == {boolean(win)}")
     marker = kind.upper() + "_TREE "
     total = accepted = 0
     for line in result.stdout.splitlines():
@@ -1380,6 +1441,7 @@ def check(tmp):
     closed_unions(tmp)
     closed_sources(tmp)
     closed_layout(tmp)
+    closed_syntax(tmp)
     deadlines(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)

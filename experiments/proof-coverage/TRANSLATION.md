@@ -95,7 +95,7 @@ Inference requires exactly one matching alias. Evaluation takes the first match.
 
 The [finite replay](../../crates/kumosql-prover/tests/closed_bags.rs) uses 24 parsed query pairs including 14 closed successes. It checks individual admission, accepted names and ordered rows, pair decisions and count tampering. Mutations remove the qualified offset, shift a cell read and drop a product cell. Each must break its designated theorem. Changing maximum to minimum must fail translation.
 
-The bridge supplies normalized ASCII identifiers, named expressions and the unsampled, join-free AST shape. The reference model assumes contiguous layout, decoded literals, nonaggregate expressions and sufficient evaluator resources. The following proof derives contiguity in a second model. Implicit names, AST fidelity, compiled Rust and BigQuery semantics remain open. No runtime Lean dependency is introduced.
+The bridge supplies normalized ASCII identifiers, named expressions and the unsampled, join-free AST shape. The reference model assumes contiguous layout, decoded literals, nonaggregate expressions and sufficient evaluator resources. The following proof derives contiguity in a second model. The syntax proof below adds implicit names for the modeled expressions. AST fidelity, compiled Rust and BigQuery semantics remain open. No runtime Lean dependency is introduced.
 
 ## Derived offsets and wildcard expansion
 
@@ -106,6 +106,18 @@ The same [extractor](src/admission/closed_sources.rs) emits [RustClosedLayout](.
 The 14 [layout replay pairs](../../crates/kumosql-prover/tests/closed_bags.rs) include repeated stars, duplicate names, empty products, mixed-width sources, nested products and UNION ALL. Seven translated mutations corrupt width, offset placement, offset forwarding, name copying, wildcard position, local indexing or output label selection. CI requires each mutation to elaborate and then fail its designated proof.
 
 The projection uses natural indices and assumes widths fit the machine representation. It inherits the explicit expression labels, normalized identifiers, decoded query structure and resource assumptions above. It specializes away joins, USING, sampling, aggregation, outer references and qualified or modified stars. The syntactic translation, execution of the compiled library and agreement with BigQuery remain unproved. Finite replay does not discharge these obligations.
+
+## Expression labels and shallow calls
+
+The [syntax projection](src/admission/closed_syntax.rs) checks the AST label methods, evaluator case folding, direct child enumeration, shallow traversal and aggregate and window detection. It matches the aggregate assignment in SELECT. The closed union extractor separately checks the whole SELECT body. [RustClosedSyntax](../sql-foundations/behavior/RustClosedSyntax.lean) specializes these operations to the [expression fragment](../sql-foundations/behavior/ClosedSyntaxInput.lean).
+
+[ClosedSyntaxProof](../sql-foundations/behavior/ClosedSyntaxProof.lean) derives each expression label from its alias or syntax. Explicit aliases take precedence, a path uses its final segment, and nesting preserves implicit names. Unnamed expressions get the empty label. Case folding happens after selecting the label. For admitted expressions the shallow function trace is empty. With GROUP BY and HAVING excluded, `plain_select` rules out the evaluator's aggregate branch. `syntax_iff` connects both decoded query trees through the layout evaluator to typed bag agreement and the two counts. `formatted_syntax` adds the faithful codec premise for the formatted verdict.
+
+The call traversal also covers expressions outside closed admission. `trace_exact` equates existential tests on the callback trace with a recursive search for any call predicate at this query level. The search includes function arguments, HAVING, ordering, LIMIT, window partition and ordering expressions. It visits the left operand of IN with a subquery and excludes the inner query. For the modeled containment roots, including wildcard replacements and qualifiers, `collect_safe` derives a narrowed root slot from successful collection. A strict WHERE change excludes grouping, aggregates and windows on either side. A strict HAVING change excludes windows. This result still assumes valid slot alignment and predicate evidence.
+
+The [finite replay](../../crates/kumosql-prover/tests/closed_bags.rs) supplies 18 parsed query pairs with original ASCII identifier spelling and optional aliases. A further 17 expressions compare implicit names, ordered call traces, aggregate detection and window detection. The trace and Boolean results serve only as expected outputs. Eleven mutations exercise label selection, case conversion, traversal and both classifications.
+
+This model trusts AST decoding and the correspondence of the source projection, including the function base names and OVER flags. Unicode folding, expression forms outside the fragment, window frame bounds, the semantic validity of predicate answers, actual Rust execution and BigQuery behavior remain open. The [operation inventory](operations.json) records remaining visitor branches individually.
 
 ## Aligned predicate verdicts
 

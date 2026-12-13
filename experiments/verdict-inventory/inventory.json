@@ -292,6 +292,10 @@
       "audit_refs": ["X-02", "X-07"],
       "obligations": [
         {"id": "VP-02.O1", "statement": "The closed-query whitelist (INT64, BOOL, STRING and NULL literals; + - *; comparisons; AND, OR, NOT; IS NULL; derived tables; UNION ALL) is evaluated exactly as BigQuery evaluates it, overflow errors included.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "fn closed_expr(e: &Expr) -> bool {"}], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "closed_empty"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "plain_select"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "compile_iff"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "syntax_iff"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "evaluate_eq"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "built_layout"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "verdict_iff"},
@@ -307,8 +311,12 @@
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "eval_fits"},
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "verify_iff"},
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "projected_iff"}
-        ], "gap": "The independent evaluator covers nonempty FROM-free expression lists on decoded ASTs, including signed range failures and SQL NULL logic. The checker composes WHERE, nested unsampled derived tables, comma products, plain stars and positional UNION ALL. A second model computes offsets from prior endpoints and proves the same result on every modeled plan. AST projection, decoding, implicit names, representable widths, resource limits, agreement with Rust evaluation and BigQuery behavior remain open."}},
+        ], "gap": "The independent evaluator covers nonempty FROM-free expression lists on decoded ASTs, including signed range failures and SQL NULL logic. The checker composes WHERE, nested unsampled derived tables, comma products, plain stars and positional UNION ALL. A second model computes offsets from prior endpoints and proves the same result on every modeled plan. The syntax checker derives implicit labels and excludes aggregation from admitted expressions. AST projection, decoding, Unicode case folding, representable widths, resource limits, agreement with Rust evaluation and BigQuery behavior remain open."}},
         {"id": "VP-02.O2", "statement": "The inferred output column types equal BigQuery's, including the rule that an untyped NULL column becomes INT64, and the result bags compare by BigQuery equality.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "/// BigQuery assigns untyped `NULL` output columns the type `INT64`."}], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "implicit_eq"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "output_eq"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "item_eq"},
+          {"file": "../sql-foundations/behavior/ClosedSyntaxProof.lean", "name": "formatted_syntax"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "resolved_read"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "output_names"},
           {"file": "../sql-foundations/behavior/ClosedLayoutProof.lean", "name": "star_values"},
