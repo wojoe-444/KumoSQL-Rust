@@ -309,5 +309,38 @@
   "prover/schema:ScopedUniqueKey::text": {
     "DeterminantMatching::NullSafe": "Preserve the full scoped key and require uniqueness for every qualifying key, including NULL keys.",
     "DeterminantMatching::Sql": "Preserve the NULL exemption and never apply this declaration to a comparison that equates NULL keys."
+  },
+  "prover/schema:base_type": {
+    "BIGDECIMAL": "Normalize the BIGDECIMAL head to BIGNUMERIC. Distinguish the extended domain while also emitting the shared exact NUMERIC label.",
+    "BIGINT": "Normalize the BIGINT head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "BIGNUMERIC": "Normalize the BIGNUMERIC head to BIGNUMERIC. Distinguish the extended domain while also emitting the shared exact NUMERIC label.",
+    "BOOL": "Normalize the BOOL head to BOOL. Retain the Boolean comparison domain independently of nullability.",
+    "BOOLEAN": "Normalize the BOOLEAN head to BOOL. Retain the Boolean comparison domain independently of nullability.",
+    "BYTEINT": "Normalize the BYTEINT head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "CHAR": "Normalize the CHAR head to STRING. Keep textual values outside the registry's exact comparison domains.",
+    "DECIMAL": "Normalize the DECIMAL head to NUMERIC. Preserve the fixed-point domain and its exact decimal label without promising infallible arithmetic.",
+    "DOUBLE": "Normalize the DOUBLE head to FLOAT64. Exclude this declaration from exact-value type evidence even with a parameter suffix.",
+    "FLOAT": "Normalize the FLOAT head to FLOAT64. Exclude this declaration from exact-value type evidence even with a parameter suffix.",
+    "FLOAT64": "Normalize the FLOAT64 head to FLOAT64. Exclude this declaration from exact-value type evidence even with a parameter suffix.",
+    "INT": "Normalize the INT head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "INT64": "Normalize the INT64 head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "INTEGER": "Normalize the INTEGER head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "NUMERIC": "Normalize the NUMERIC head to NUMERIC. Preserve the fixed-point domain and its exact decimal label without promising infallible arithmetic.",
+    "SMALLINT": "Normalize the SMALLINT head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "STRING": "Normalize the STRING head to STRING. Keep textual values outside the registry's exact comparison domains.",
+    "TEXT": "Normalize the TEXT head to STRING. Keep textual values outside the registry's exact comparison domains.",
+    "TINYINT": "Normalize the TINYINT head to INT64. Keep the integral domain distinct from approximate and decimal values.",
+    "VARCHAR": "Normalize the VARCHAR head to STRING. Keep textual values outside the registry's exact comparison domains."
+  },
+  "prover/comparison:Domain::from_base_type": {
+    "INT64": "Require an integer declaration for the exact integral domain.",
+    "NUMERIC": "Use the declared decimal domain without assuming the absence of overflow.",
+    "BIGNUMERIC": "Preserve the larger decimal domain when recording per-column evidence.",
+    "BOOL": "Associate Boolean declarations only with Boolean comparison evidence.",
+    "DATE": "Require calendar dates rather than inferred timestamp conversions.",
+    "DATETIME": "Preserve the civil datetime domain independently of any time zone.",
+    "TIME": "Associate time-of-day declarations with their own comparison domain.",
+    "TIMESTAMP": "Keep instant comparison separate from local datetime comparison.",
+    "FLOAT64": "Identify the floating domain but never issue a NaN-free type premise from it."
   }
 }

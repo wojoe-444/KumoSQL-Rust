@@ -137,6 +137,8 @@ def challenge_schema(lean, compiled):
         (SCHEMA, '"FLOAT64" | "FLOAT" | "DOUBLE" => "FLOAT64".to_string()',
          '"FLOAT64" | "FLOAT" | "DOUBLE" => "INT64".to_string()', "alias_table"),
         (SCHEMA, "matches.next().is_none().then_some(first)", "Some(first)", "resolution"),
+        (AST, 'let project = if parts.is_empty() {\n            None\n        } else {\n'
+         '            Some(parts.join("."))\n        };', "let project = parts.pop();", "dotted_parts"),
         (COMPARISON, '"BOOL" => Bool,', '"BOOL" => Unknown,', "eligible_iff"),
         (COMPARISON, '"FLOAT64" => Float64,', '"FLOAT64" => Int64,', "floating_alias"),
         (ADMISSION, "if !table.columns.is_empty() {", "if table.columns.is_empty() {", "column_row"),
@@ -145,7 +147,7 @@ def challenge_schema(lean, compiled):
         (ADMISSION, 'matches!(t.as_str(), "NUMERIC" | "BIGNUMERIC")',
          'matches!(t.as_str(), "NUMERIC")', "decimal_iff"),
     ], BEHAVIOR / "SchemaProof.lean", SCHEMA_OUTPUT)
-    print("Schema controls rejected eight translated mutations")
+    print("Schema controls rejected nine translated mutations")
 
 
 def challenge_registry(lean, compiled):

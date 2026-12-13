@@ -54,6 +54,70 @@ theorem decimal_iff (b : String) :
     decimal b = true ↔ b = "NUMERIC" ∨ b = "BIGNUMERIC" := by
   simp [decimal]
 
+/-- Read the remaining components independently of the mutable output list.
+    A dot always separates parts. Backticks affect whitespace retention. -/
+def components : List Char → Bool → String → List String
+  | [], _, part => if part.isEmpty then [] else [part]
+  | c :: cs, quoted, part =>
+    if c == '`' then components cs (!quoted) part
+    else if c == '.' then
+      (if part.isEmpty then [] else [part]) ++ components cs quoted ""
+    else if space c && !quoted then components cs quoted part
+    else components cs quoted (part.push c)
+
+theorem scan_parts (cs : List Char) (p : Parts) :
+    (cs.foldl partStep p).flush.done = p.done ++ components cs p.quoted p.part := by
+  induction cs generalizing p with
+  | nil => simp only [List.foldl_nil, Parts.flush, components]; split <;> simp
+  | cons c cs ih =>
+    rw [List.foldl_cons, ih, components, partStep]
+    split
+    · rfl
+    split
+    · unfold Parts.flush
+      split
+      · rename_i h
+        have empty : p.part = "" := by
+          revert h
+          generalize p.part = s
+          cases s with
+          | mk data =>
+            cases data with
+            | nil => exact fun _ => rfl
+            | cons c cs =>
+              intro eq
+              have zero := congrArg String.Pos.byteIdx (beq_iff_eq.mp eq)
+              change String.utf8ByteSize.go cs + c.utf8Size = 0 at zero
+              have := c.utf8Size_pos
+              omega
+        simp [empty]
+      · simp
+    split <;> rfl
+
+theorem join_tail (xs ys : List String) (ne : xs ≠ []) :
+    joinDots (xs ++ ys) = ys.foldl (fun a b => a ++ "." ++ b) (joinDots xs) := by
+  cases xs with
+  | nil => contradiction
+  | cons => simp [joinDots, List.foldl_append]
+
+theorem dotted_parts (parts : List String) : dotted parts = joinDots parts := by
+  unfold dotted
+  generalize h : parts.reverse = rev
+  have back : parts = rev.reverse := by simp [← h]
+  rw [back]
+  match rev with
+  | [] | [_] | [_,_] => rfl
+  | name :: dataset :: p :: ps =>
+    change joinDots [joinDots (p :: ps).reverse, dataset, name] = _
+    rw [List.reverse_cons (a := name), join_tail _ _ (by simp),
+      List.reverse_cons (a := dataset), join_tail _ _ (by simp)]
+    rfl
+
+theorem normalize_eq (s : String) :
+    normalize s = joinDots (components (trim s.toList) false "") := by
+  rw [normalize, dotted_parts, scan_parts]
+  rfl
+
 theorem resolution (keys : List String) (wanted found : String) :
     resolve keys wanted = some found ↔
       (wanted ∈ keys ∧ wanted = found) ∨
@@ -251,6 +315,10 @@ theorem sqlx_authority {db : Catalog} {t : Table} {label : String}
 #print axioms floating_alias
 #print axioms eligible_iff
 #print axioms decimal_iff
+#print axioms scan_parts
+#print axioms join_tail
+#print axioms dotted_parts
+#print axioms normalize_eq
 #print axioms resolution
 #print axioms parent_source
 #print axioms scope_text

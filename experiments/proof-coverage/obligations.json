@@ -259,7 +259,7 @@
         "prover/schema:ScopedUniqueKey::text"
       ],
       "rule": "Every lookup matches exactly a registry write. Arbitrary schema prefixes and insertion order preserve fixed kinds and separate declared types from facts. A fact for a distinct pair requires authorization. NaN registration follows for both projection and containment checks.",
-      "trust": "The projected registry consumes schema presence and the actual sequence of schema writes with arbitrary formatted prefixes. The translator, formatting, key equality and map semantics are trusted. Establish which writes follow from bound tables, type normalization, domain tests, fact identity, name resolution and coverage of every producer. Same-kind identity collisions remain possible.",
+      "trust": "The general registry projection accepts arbitrary schema writes. The catalog proof derives them from projected bound tables. Formatting, key equality and map semantics are trusted. Completeness of producers and the identity of same-kind facts remain open in production.",
       "requires": [
         "proof.resolve",
         "proof.facts",
@@ -299,6 +299,83 @@
       ]
     },
     {
+      "id": "proof.schema",
+      "entry": [
+        "prover/admission:Registry::new",
+        "prover/schema:base_type",
+        "prover/comparison:Domain::from_base_type",
+        "prover/schema:normalize_table_key",
+        "prover/schema:resolve_table",
+        "prover/schema:ProverSchema::resolve_key",
+        "sql/ast:TableName::parse",
+        "sql/ast:TableName::from_parts",
+        "sql/ast:TableName::dotted",
+        "prover/sqlx:schema",
+        "prover/sqlx:restore",
+        "prover/admission:assess",
+        "prover/containment:decide_containment"
+      ],
+      "rule": "For any bound catalog, registry lookup agrees in both directions with the fixed labels, the general note when present and the supported declarations. Used facts require authority in distinct-query admission and containment. Checked SQLX restoration preserves the source table under label separation.",
+      "trust": "Rust supplies the bound catalog and the actual proof labels. The translator assumes Rust string, whitespace, ASCII case, iteration and map semantics. Field validity, name binding, completeness of producers and truth of caller declarations are open. The SQLX checker is development-only and conservatively rejects duplicate labels. Six finite private-map comparisons provide replay evidence.",
+      "requires": [
+        "proof.registry",
+        "proof.resolve",
+        "sqlx.registry"
+      ],
+      "model": [
+        "SchemaProof.alias_table",
+        "SchemaProof.canonical",
+        "SchemaProof.floating_alias",
+        "SchemaProof.eligible_iff",
+        "SchemaProof.decimal_iff",
+        "SchemaProof.scan_parts",
+        "SchemaProof.join_tail",
+        "SchemaProof.dotted_parts",
+        "SchemaProof.normalize_eq",
+        "SchemaProof.resolution",
+        "SchemaProof.parent_source",
+        "SchemaProof.scope_text",
+        "SchemaProof.foreign_text",
+        "SchemaProof.type_rows",
+        "SchemaProof.column_row",
+        "SchemaProof.table_rows",
+        "SchemaProof.event_iff",
+        "SchemaProof.lookup_iff",
+        "SchemaProof.declared_iff",
+        "SchemaProof.fact_iff",
+        "SchemaProof.fact_event",
+        "SchemaProof.requires_authority",
+        "SchemaProof.fact_not_note",
+        "SchemaProof.containment_authority",
+        "SchemaProof.sqlx_iff",
+        "SchemaProof.sqlx_authority",
+        "SchemaCertificate.source_write",
+        "SchemaCertificate.unique_table",
+        "SchemaCertificate.represented",
+        "SchemaCertificate.unique_restored_table"
+      ],
+      "replay": [
+        "schema_registry"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/admission:Registry::new",
+        "prover/schema:base_type",
+        "prover/comparison:Domain::from_base_type",
+        "prover/schema:normalize_table_key",
+        "prover/schema:resolve_table",
+        "prover/schema:ProverSchema::resolve_key",
+        "sql/ast:TableName::parse",
+        "sql/ast:TableName::from_parts",
+        "sql/ast:TableName::dotted"
+      ],
+      "reviewed_dispatch": [
+        "prover/schema:base_type",
+        "prover/comparison:Domain::from_base_type"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -307,13 +384,14 @@
         "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Source translation covers registry writes, lookup, discharge, duplicate removal and the declared-facts note exception. Rust supplies schema events, FLOAT64 traces, premise completeness, same-query, infallibility and determinism.",
+      "trust": "Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. Binding, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.",
       "requires": [
         "proof.identity",
         "proof.closed",
         "proof.predicates",
         "proof.float",
         "proof.registry",
+        "proof.schema",
         "proof.statements",
         "proof.search",
         "proof.backend",
@@ -666,7 +744,7 @@
         "prover/sqlx:schema"
       ],
       "rule": "Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.",
-      "trust": "The replacement loop is projected. The Lean checker compares proposed rows with all translated writes for a supplied schema trace, checks piece restoration, rejects same-kind and cross-kind collisions and preserves fixed labels. Trace provenance, masks, span binding, map semantics, the actual assessment path and enforcement in production remain open.",
+      "trust": "The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Binding, masks, span provenance, map semantics, caller paths and enforcement in production remain open.",
       "requires": [
         "sqlx.pair",
         "proof.facts",
@@ -1004,7 +1082,7 @@
         "prover/schema:resolve_key"
       ],
       "rule": "Name resolution, column expansion and alias substitution preserve ownership and scope.",
-      "trust": "Catalog completeness, suffix uniqueness, qualification and CTE shadowing are Rust judgments.",
+      "trust": "The separate catalog proof covers dotted key normalization, exact match priority and unique suffix selection for foreign keys. Catalog completeness, alias qualification, CTE shadowing and column ownership in the actual query remain open.",
       "requires": [
         "sqlx.pair"
       ],

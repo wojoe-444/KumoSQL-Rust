@@ -136,7 +136,7 @@ fn table(body: &Block, aliases: bool) -> Result<String> {
     Ok(format!("[{}]", pairs.join(",\n   ")))
 }
 
-fn names(schema: &File, ast: &File) -> Result<&'static str> {
+fn names(schema: &File, ast: &File) -> Result<(&'static str, &'static str)> {
     let parse = function(
         ast,
         "TableName",
@@ -167,6 +167,19 @@ fn names(schema: &File, ast: &File) -> Result<&'static str> {
         "resolve_key",
         &text(quote!(fn resolve_key(&self, name: &str) -> Option<String>)),
     )?;
+    let Some(Stmt::Local(project)) = parts.stmts.get(2) else {
+        return Err("missing project component".into());
+    };
+    let leading = if text(project)
+        == text(quote!(
+            let project = if parts.is_empty() { None } else { Some(parts.join(".")) };
+        )) {
+        "p :: ps => joinDots [joinDots (p :: ps).reverse, dataset, name]"
+    } else if text(project) == text(quote!(let project = parts.pop();)) {
+        "p :: _ => joinDots [p, dataset, name]"
+    } else {
+        return Err("unsupported project extraction".into());
+    };
     check(
         text(parse)
             == text(quote!({
@@ -190,15 +203,11 @@ fn names(schema: &File, ast: &File) -> Result<&'static str> {
                 }
                 TableName::from_parts(parts)
             }))
-            && text(parts)
+            && text(&parts)
                 == text(quote!({
                     let name = parts.pop().unwrap_or_default();
                     let dataset = parts.pop();
-                    let project = if parts.is_empty() {
-                        None
-                    } else {
-                        Some(parts.join("."))
-                    };
+                    #project
                     TableName {
                         project,
                         dataset,
@@ -247,8 +256,8 @@ fn names(schema: &File, ast: &File) -> Result<&'static str> {
     });
     check(text(&lookup) == text(expected), "table resolution")?;
     match text(result).as_str() {
-        "matches . next () . is_none () . then_some (first)" => Ok("[first]"),
-        "Some (first)" => Ok("first :: _"),
+        "matches . next () . is_none () . then_some (first)" => Ok((leading, "[first]")),
+        "Some (first)" => Ok((leading, "first :: _")),
         _ => Err("unsupported suffix selection".into()),
     }
 }
@@ -279,7 +288,7 @@ pub fn run() -> Result<()> {
     let aliases = table(&base, true)?;
     let domains = table(&domain, false)?;
     let ast = syn::parse_file(&fs::read_to_string("crates/kumosql-sql/src/ast.rs")?)?;
-    let unique = names(&schema, &ast)?;
+    let (leading, unique) = names(&schema, &ast)?;
     println!(
         r#"import SchemaInput
 
@@ -319,7 +328,7 @@ def dotted (parts : List String) :=
   | [] => joinDots [""]
   | [name] => joinDots [name]
   | [name, dataset] => joinDots [dataset, name]
-  | name :: dataset :: p :: ps => joinDots [joinDots (p :: ps).reverse, dataset, name]
+  | name :: dataset :: {leading}
 
 def normalize (s : String) :=
   dotted (((trim s.toList).foldl partStep {{}}).flush.done)
