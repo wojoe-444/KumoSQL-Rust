@@ -169,6 +169,68 @@ fn a_proof_scoped_to_successful_runs_is_reported_but_refused() {
 }
 
 #[test]
+fn cached_admission_cannot_survive_removing_the_required_key() {
+    use kumosql_refactor::refactor::{check_observable_admitting, ProofCache, Reads};
+    let p = chain();
+    let reads = Reads::new(&p);
+    let cache = ProofCache::default();
+    let mut candidate: BTreeMap<_, _> = p
+        .models
+        .iter()
+        .map(|(key, model)| (key.clone(), model.sql.clone()))
+        .collect();
+    candidate.insert("p.d.distinct_ids".into(), p.models["p.d.ids"].sql.clone());
+    let check = |schema| {
+        check_observable_admitting(
+            &p,
+            &candidate,
+            &["p.d.distinct_ids".to_string()],
+            &reads,
+            Some(schema),
+            Some(&cache),
+            &[],
+            None,
+            FACTS.into(),
+        )
+    };
+    let keyed = prover_schema(&p)
+        .with_unique_key("p.raw.orders", ["id"])
+        .with_not_null("p.raw.orders", ["id"]);
+    let accepted = check(&keyed);
+    assert!(accepted.ok, "{accepted:?}");
+    assert!(!check(&prover_schema(&p)).ok);
+}
+
+#[test]
+fn a_limit_contract_does_not_authorize_window_ties() {
+    use kumosql_refactor::pipeline_equivalence::{decide_proof, Authority};
+    let opts = kumosql_prover::ProveOptions {
+        same_tie_breaking: true,
+        ..Default::default()
+    };
+    let authority = Authority {
+        stable_selection: true,
+        policy: SCOPE,
+    };
+    for (sql, allowed) in [
+        ("SELECT id FROM t ORDER BY score LIMIT 1", true),
+        (
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS n FROM t",
+            false,
+        ),
+        (
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS n FROM t ORDER BY score LIMIT 2",
+            false,
+        ),
+    ] {
+        let proof = kumosql_prover::prove_equivalent(sql, sql, &opts);
+        assert!(proof.proven(), "{proof:?}");
+        let check = decide_proof("project", sql, sql, &proof, &opts, authority, false);
+        assert_eq!(check.admission.permitted, allowed, "{check:?}");
+    }
+}
+
+#[test]
 fn declared_keys_are_refused_until_the_policy_authorizes_them() {
     let p = chain();
     let schema = prover_schema(&p)
@@ -431,6 +493,32 @@ fn tables(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn case_collisions_block_dependent_edits_only() {
+    let original = tables(&[
+        ("p.D.stage", "SELECT 1 AS id"),
+        ("p.d.stage", "SELECT 2 AS id"),
+        ("report", "SELECT id FROM `p.D.stage` WHERE TRUE"),
+        ("other", "SELECT 3 AS id WHERE TRUE"),
+    ]);
+    let mut candidate = original.clone();
+    candidate[2].1 = "SELECT id FROM `p.D.stage`".into();
+    candidate[3].1 = "SELECT 3 AS id".into();
+    let verified = verify_tables(
+        &original,
+        &candidate,
+        &["report".into(), "other".into()],
+        &MinimizeOptions::default(),
+    )
+    .unwrap();
+    assert!(!verified["report"].holds());
+    assert_eq!(
+        verified["report"].admission.reasons[0].code,
+        AdmissionCode::ExternalPremise
+    );
+    assert!(verified["other"].holds(), "{verified:?}");
+}
+
+#[test]
 fn a_protected_table_holds_only_with_an_admitted_proof() {
     let original = tables(&[
         ("stage", "SELECT id, amount * 2 AS d FROM orders"),
@@ -544,6 +632,28 @@ fn a_caller_supplied_prover_is_reported_but_never_admitted() {
 }
 
 // ------------------------------------------------------------------ materialization labels
+
+#[test]
+fn a_shared_schedule_does_not_prove_refresh_order() {
+    use kumosql_refactor::{advisor::Freshness, workload::workload};
+    let p = pipeline(&[
+        ("base", ModelKind::Table, "SELECT 1 AS id"),
+        ("daily", ModelKind::Table, "SELECT id FROM `p.d.base`"),
+    ]);
+    let usage = workload(&p, &[], None);
+    let schedules = BTreeMap::from([
+        ("p.d.base".into(), vec!["daily".into()]),
+        ("p.d.daily".into(), vec!["daily".into()]),
+    ]);
+    let fresh = Freshness::new(&p, &usage, &schedules);
+    let proof = fresh.evidence("p.d.daily", false, &Default::default());
+    assert_eq!(proof.label, "conditional", "{proof:?}");
+    assert!(proof.reason.contains("refresh order"));
+    assert!(!proof.admitted());
+    assert!(fresh
+        .evidence("p.d.base", false, &Default::default())
+        .admitted());
+}
 
 #[test]
 fn build_history_alone_never_proves_a_table_can_be_unstored() {

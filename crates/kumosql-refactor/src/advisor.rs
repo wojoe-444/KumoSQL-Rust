@@ -17,10 +17,9 @@
 //!
 //! **When results stay the same.** Storing a view changes when its rows are computed, so it is safe
 //! only when no read can tell: `changes_results` when the view reads a clock, `RAND()` or a UUID;
-//! `proven` (and admitted) when every stored input is a model refreshed by the same schedules;
-//! `conditional` when the inputs were only observed in the same runs (a sample of past builds is not
-//! a proof), when an input is a declared source or refreshed on another schedule (the
-//! condition is listed and the change is never counted as a saving).
+//! `proven` for a deterministic query without stored inputs. Matching schedules and past
+//! builds leave refresh order and intervening reads unverified. Such candidates remain
+//! conditional and never count toward estimated savings.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -701,22 +700,14 @@ impl<'a> Freshness<'a> {
             .expect("a known label");
         }
         if same {
-            let verb = if store {
-                "a table refreshed in those runs after them equals the view"
-            } else {
-                "the view equals the table"
-            };
-            let reason = match how.strip_prefix("refreshed by ") {
-                Some(rest) => format!("every input is {rest}; {verb} at every read outside a run"),
-                None => format!("{how}; {verb} at every read outside a run"),
-            };
-            // the project's own schedules: a premise the project declares, named in the decision
-            return Evidence::of("proven", reason.clone()).with_admission(Admission::permit(
-                AdmissionReason::new(
-                    AdmissionCode::Proven,
-                    format!("the project's schedules refresh every input together: {reason}"),
-                ),
-            ));
+            return Evidence::new(
+                "conditional",
+                format!("inputs are {how}, but schedule names do not establish refresh order"),
+                vec![format!(
+                    "{node} is refreshed after every input change and before any intervening read"
+                )],
+            )
+            .expect("a known label");
         }
         Evidence::new(
             "conditional",

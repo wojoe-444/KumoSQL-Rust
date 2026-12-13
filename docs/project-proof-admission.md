@@ -1,15 +1,13 @@
 # Admission in project consumers
 
-The prover reports what it proved. A project edit needs a separate decision:
-may this change be applied without a person reviewing its premises?
-`kumosql_prover::admission` makes that decision once (see
-[Admission in Rust](equivalence-contract.md#admission-in-rust)). This page
-covers the consumers in `kumosql-refactor` and `kumosql-analysis`. They take
-an edit, a recommendation or a selection from a proof (#302).
+Before using a project proof to make an edit, check the admission decision.
+The [Rust policy](equivalence-contract.md#admission-in-rust) evaluates the
+proof under the caller's assumptions. Project consumers also check the
+dependencies and output names involved in the edit.
 
 Every consumer follows the same rules.
 
-* **A claim is not permission.** Status fields and `proven()` helpers still
+* **Check permission separately.** Status fields and `proven()` helpers still
   say what was proved. Acceptance reads `admitted()`, `holds()` or `ok`.
   Each of these requires a permitted `Admission`. A proof that is found but
   refused is reported with its outcome, premises and reasons.
@@ -17,12 +15,13 @@ Every consumer follows the same rules.
   default admits only a proof over the named observation whose premises are
   all discharged. The prover discharges a scope note itself when no
   operation of either query can raise an error, or when the queries are the
-  same once parentheses are removed. Such a proof is admitted even though its
-  outcome reads `scoped`. For example, inlining a view verbatim expands to
+  same once parentheses are removed. A positional proof can still read
+  `scoped` if a separate name check establishes the required observation.
+  For example, inlining a view verbatim expands to
   the same query, so it is admitted even over arithmetic. Rewriting
   `amount * 2` as `2 * amount` is not admitted.
-  `authorized_facts` admits the declared facts the caller supplied: keys,
-  NOT NULL, no-NaN, declared equivalences and contract facts.
+  `authorized_facts` allows the operation to rely on the caller's declared
+  keys, NOT NULL constraints, no-NaN guarantees, equivalences and contract facts.
   `accept_error_scope` admits a proof that holds only for inputs on which
   both sides succeed.
 * **Fail closed without provenance.** A result whose options are unknown is
@@ -50,7 +49,10 @@ proof. The consumer widens it to the named observation in two cases only:
 * The consumer compared the names itself before proving. The layer-lemma
   search and the table minimizer do this.
 
-The widening is recorded as a reason on the admission.
+The admission records the name check. Callers that require exact output
+types must verify those separately. The minimizer refuses a changed query
+that depends on table names differing only by case, including through an
+upstream model. Unrelated edits remain eligible.
 
 ## Sites
 
@@ -64,7 +66,7 @@ The widening is recorded as a reason on the admission.
 | `project_reduction::reduce_project` | `ReduceOptions::admission` | passes the policy to the minimizer for rewrites and re-verification | `verified = false` with the note |
 | `shared_models` extraction | `ExtractOptions::admission` | `proven` only when admitted. `SharedModelPatch::admission()` conjoins the checks | `proven_with_assumptions` with `outcome` and `admission`. A caller-supplied `prove` is never admitted |
 | `materialization::{select, upper_bound}` | the evidence's own decision | `Evidence::admitted()`: label `proven` and a permitted admission | the candidate is listed and never counted |
-| `advisor` evidence | n/a | a node that reads no stored table, or inputs on the same declared schedules | observed build times are a sample, so they give `conditional` with the condition listed |
+| `advisor` evidence | freshness check | a deterministic model with no stored inputs | matching schedules or observed build times leave the candidate `conditional` because refresh order and intervening reads remain unknown |
 | `model_reuse::rewrite_over_model` | `ReuseOptions::admission` | `rewritten()` only with an admitted proof. Later candidates are still tried | `status = "proven_not_admitted"`, `sql = None`, with `strategy`, `inlined_sql`, `outcome` and `admission` |
 | `model_reuse::check_replacement` | `ReuseOptions::admission` | `status = "proven"` only when admitted | `proven_with_assumptions` |
 | `shared_logic::verify_consumer` | default | the ready label `proven` only when admitted | `proven_with_assumptions`, which is not ready |
@@ -76,9 +78,9 @@ Some premises are added by the consumer rather than by the prover:
   `accept_error_scope`.
 * `model_reuse` adds the ORDER BY note. A bag comparison never admits an
   order, so the note is always refused.
-* `consolidate` honors the stable-selection contract. It is the only
-  authorization of tie-breaking, and it is recorded as an
-  `authorized_premise`.
+* The stable-selection contract applies only when every unresolved tie is
+  at a `LIMIT`. It cannot authorize an unstable window, aggregate or array.
+  The decision records use of the contract as an `authorized_premise`.
 
 ## Compatibility
 
@@ -89,13 +91,14 @@ Some premises are added by the consumer rather than by the prover:
   `ProtectedProof`, `Evidence`, `ModelReuse` and `ReplacementCheck` gain an
   admission field, and their JSON gains `admission`. Option structs gain
   `admission`. Construct them with `..Default::default()`.
-* `ProofCache` now caches decided answers (`AdmittedHit`) keyed by the
-  authority they were decided under.
+* Initialize `ProofCache` with `ProofCache::default()`. Changing the pipeline
+  binding, schema, declared equivalences or authority invalidates cached
+  decisions. This prevents a proof from surviving the withdrawal of a key.
 * With the default policy, refactors, folds, minimizer steps, shared-model
   patches and model reuse that rest on declared keys, on operations that can
   fail (arithmetic, casts, SUM), on view merging or on an order now come
-  back refused. Pass an `AdmissionPolicy` to authorize those premises for
-  the operation.
+  back refused. An `AdmissionPolicy` can authorize declared facts or the
+  successful-execution scope. Neither option authorizes an ordering change.
 * `Evidence::new("proven", ...)` is no longer selected on its label alone.
   Attach the decision with `Evidence::with_admission`.
 * `ModelReuse` and `ReplacementCheck` serialize `outcome` and `admission`

@@ -128,17 +128,39 @@ pub fn decide_proof(
             ));
         }
     }
-    if authority.stable_selection
-        && matches!(
-            judged.outcome,
-            ProofOutcome::Unconditional | ProofOutcome::Scoped | ProofOutcome::Conditional
-        )
-    {
-        let before = judged.premises.len();
-        judged
-            .premises
-            .retain(|p| p.kind != PremiseKind::SameTieBreaking);
-        if judged.premises.len() != before || !judged.deterministic {
+    // Independently materialized results can differ even for identical expanded SQL.
+    // The stable-selection contract covers LIMIT alone, never a window, unordered
+    // aggregate, array or an input whose tie sites could not be inspected.
+    if result.proven() {
+        use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieKind};
+        let mut facts = options
+            .schema
+            .as_ref()
+            .map(ProverSchema::tie_facts)
+            .unwrap_or_default();
+        if !authority.policy.authorized_facts {
+            facts = kumosql_prover::tie_determinism::TieFacts {
+                types: facts.types,
+                ..Default::default()
+            };
+        }
+        let reports = [left, right].map(|sql| check_tie_determinism_with(sql, &facts));
+        let has_choice = reports.iter().any(|r| !r.deterministic());
+        if has_choice && assessment.deterministic {
+            // The identity shortcut in query rewriting preserves the computation,
+            // but the two executions here need not pick the same rows.
+            judged.deterministic = false;
+            judged.deterministic_given_facts = false;
+        }
+        if authority.stable_selection
+            && has_choice
+            && reports.iter().all(|r| {
+                r.unsupported.is_none() && r.findings.iter().all(|site| site.kind == TieKind::Limit)
+            })
+        {
+            judged
+                .premises
+                .retain(|p| p.kind != PremiseKind::SameTieBreaking);
             judged.deterministic = true;
             notes.push(AdmissionReason::new(
                 AdmissionCode::AuthorizedPremise,

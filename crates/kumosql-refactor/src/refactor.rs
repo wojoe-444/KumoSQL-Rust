@@ -18,6 +18,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use kumosql_pipeline::{Model, Pipeline, Target};
@@ -195,6 +196,8 @@ pub fn classify(
 /// Which pipeline models each SQL text reads (cached per text).
 pub struct Reads<'p> {
     pipeline: &'p Pipeline,
+    // A new immutable pipeline binding (including extra names) starts a new cache scope.
+    scope: Arc<()>,
     extra: BTreeSet<String>,
     cache: RefCell<BTreeMap<String, BTreeSet<String>>>,
 }
@@ -203,6 +206,7 @@ impl<'p> Reads<'p> {
     pub fn new(pipeline: &'p Pipeline) -> Self {
         Reads {
             pipeline,
+            scope: Arc::new(()),
             extra: BTreeSet::new(),
             cache: RefCell::default(),
         }
@@ -212,6 +216,7 @@ impl<'p> Reads<'p> {
     pub fn with_extra(pipeline: &'p Pipeline, extra: BTreeSet<String>) -> Self {
         Reads {
             pipeline,
+            scope: Arc::new(()),
             extra,
             cache: RefCell::default(),
         }
@@ -388,9 +393,17 @@ fn closure_signature(
     seen.into_iter().collect()
 }
 
-/// Shared proof cache: a proof depends only on the SQL an observable model reads (and the
-/// authority it was decided under, which is part of the key).
-pub type ProofCache = RefCell<BTreeMap<(String, Vec<(String, String)>), AdmittedHit>>;
+/// Create with `ProofCache::default()`. Reuse is restricted to a single set of proof inputs.
+pub type ProofCache = RefCell<CachedProofs>;
+
+#[derive(Default)]
+pub struct CachedProofs {
+    scope: Option<Arc<()>>,
+    schema: Option<ProverSchema>,
+    declared: Vec<Equivalence>,
+    authority: Authority,
+    entries: BTreeMap<(String, Vec<(String, String)>), AdmittedHit>,
+}
 
 /// Whether every observable model of a candidate pipeline is proved equal **and** admitted.
 #[derive(Debug, Clone, PartialEq)]
@@ -480,6 +493,26 @@ pub fn check_observable_admitting(
         admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, why.clone())),
         why,
     };
+    if !std::ptr::eq(pipeline, reads.pipeline) {
+        return refused("the read bindings belong to another pipeline".to_string());
+    }
+    if let Some(cache) = cache {
+        let mut c = cache.borrow_mut();
+        if !c
+            .scope
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, &reads.scope))
+            || c.schema.as_ref() != schema
+            || c.declared != declared
+            || c.authority != authority
+        {
+            c.entries.clear();
+            c.scope = Some(reads.scope.clone());
+            c.schema = schema.cloned();
+            c.declared = declared.to_vec();
+            c.authority = authority;
+        }
+    }
     if let Some(missing) = observable.iter().find(|k| !candidate.contains_key(*k)) {
         return refused(format!("{missing} no longer exists"));
     }
@@ -490,12 +523,8 @@ pub fn check_observable_admitting(
         let Some(after) = renamed.get(key) else {
             continue; // neither it nor anything upstream changed
         };
-        // the authority decides admission, so it is part of what a cached answer depends on
-        let signature = (
-            format!("{key}\u{1f}{authority:?}"),
-            closure_signature(candidate, key, reads),
-        );
-        let hit = cache.and_then(|c| c.borrow().get(&signature).cloned());
+        let signature = (key.clone(), closure_signature(candidate, key, reads));
+        let hit = cache.and_then(|c| c.borrow().entries.get(&signature).cloned());
         let hit = match hit {
             Some(hit) => hit,
             None => {
@@ -538,7 +567,10 @@ pub fn check_observable_admitting(
                     },
                 };
                 if let Some(cache) = cache {
-                    cache.borrow_mut().insert(signature, outcome.clone());
+                    cache
+                        .borrow_mut()
+                        .entries
+                        .insert(signature, outcome.clone());
                 }
                 outcome
             }

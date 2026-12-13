@@ -1187,6 +1187,21 @@ fn check_proved(
         if setup.unchanged(state, key) {
             continue;
         }
+        if !setup.ambiguous.is_empty()
+            && [&setup.original, state].iter().any(|tables| {
+                setup.closure(tables, key).iter().any(|(model, sql)| {
+                    setup.ambiguous.contains(model)
+                        || !setup.all_reads(sql).is_disjoint(&setup.ambiguous)
+                })
+            })
+        {
+            let reason = format!("{key}: table names that differ only by case require an unverified name resolution assumption");
+            admissions.push(Admission::refuse(AdmissionReason::new(
+                AdmissionCode::ExternalPremise,
+                &reason,
+            )));
+            return (false, Vec::new(), reason);
+        }
         if after.get(key).is_none_or(Vec::is_empty) || after.get(key) != before.get(key) {
             if setup.checked.contains(key) && kept_in_order(after.get(key), before.get(key)) {
                 continue;
@@ -2082,22 +2097,6 @@ fn holds_together(
     true
 }
 
-fn case_assumptions(setup: &Setup) -> Vec<String> {
-    if setup.ambiguous.is_empty() {
-        return Vec::new();
-    }
-    let back = setup.back.borrow();
-    let shown: Vec<String> = setup
-        .ambiguous
-        .iter()
-        .map(|k| back.get(k).map(|p| key_of(p)).unwrap_or_else(|| k.clone()))
-        .collect();
-    vec![format!(
-        "table names are case-sensitive; names that differ only by case ({}) are kept as written",
-        shown.join(", ")
-    )]
-}
-
 fn answer_proofs(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -2133,15 +2132,13 @@ fn answer_proofs(
         if !ok {
             return None;
         }
-        let mut all = assumptions;
-        all.extend(case_assumptions(setup));
         proofs.insert(
             user.clone(),
             ProtectedProof::new(
                 &user,
                 "proved",
                 "proved equal to the original by the prover",
-                all,
+                assumptions,
             )
             .with_admission(admission),
         );
@@ -2555,9 +2552,7 @@ pub fn verify_tables(
         let (ok, assumptions, why, admission) =
             check(&setup, &state, Some(std::slice::from_ref(&key)));
         let proof = if ok {
-            let mut all = assumptions;
-            all.extend(case_assumptions(&setup));
-            ProtectedProof::new(&user, "proved", "proved equal to the original", all)
+            ProtectedProof::new(&user, "proved", "proved equal to the original", assumptions)
                 .with_admission(admission)
         } else {
             ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
