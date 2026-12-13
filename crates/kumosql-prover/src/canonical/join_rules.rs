@@ -237,7 +237,7 @@ impl Canon<'_> {
                                 (None, Some(c)) if !reads_alias(left, &d) => (c, left),
                                 _ => return None,
                             };
-                            assumptions.push(self.join_comparison(
+                            assumptions.extend(self.join_comparison(
                                 column_expr(inner, &column)?,
                                 probe,
                                 JoinNeed::Multiplicity,
@@ -415,7 +415,7 @@ impl Canon<'_> {
         key: &Expr,
         probe: &Expr,
         need: JoinNeed,
-    ) -> Option<String> {
+    ) -> Option<[String; 2]> {
         let (k, kt) = self.join_key_type(key)?;
         let (p, pt) = self.join_key_type(probe)?;
         let key_domain = Domain::from_base_type(&kt);
@@ -431,7 +431,12 @@ impl Canon<'_> {
                 g.coverage_compatible.established() && g.at_most_one_group.established()
             }
         };
-        admitted.then(|| format!("join columns {k} and {p} have the same {kt} type (declared)"))
+        admitted.then(|| {
+            [
+                crate::schema::column_type_premise(&k, &kt),
+                crate::schema::column_type_premise(&p, &pt),
+            ]
+        })
     }
 
     fn join_key_type(&self, expr: &Expr) -> Option<(String, String)> {
