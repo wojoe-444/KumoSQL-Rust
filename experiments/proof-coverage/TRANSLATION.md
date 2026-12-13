@@ -1,4 +1,4 @@
-# Source translation for rewrite authorization and containment
+# Source translation for rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -42,6 +42,39 @@ The [set-operation extractor](src/admission/containment/steps.rs) covers the suf
 
 The [replay runner](../check_lean.py) passes the same query terms and witness rows to both checkers for 116 inclusions and 64 refutations across SQL and SQLX. These are finite checks. The implementation still needs evidence for SQLX binding, query lowering, grouping equality, shape judgments, registry construction and proof metadata. Earlier equality and stronger-filter shortcuts and the DISTINCT root transformation are outside the translated set steps. The additional checker runs only during development.
 
+## SQLX binding and premise restoration
+
+The [SQLX extractor](src/admission/sqlx.rs) reads [Input](../../crates/kumosql-prover/src/sqlx.rs) after both constructors succeed. [SqlxBinding](../sql-foundations/behavior/SqlxBinding.lean) checks the [generated functions](../sql-foundations/behavior/RustSqlx.lean) over arbitrary prepared pairs, ordered name maps and table values.
+
+- Pairing requires identical blocks and name maps. Either dynamic flag forces equality of the entire source. Static query selection also requires interpolation, no blocks and no dynamic flag.
+- Effective table lookup keeps a caller's entry. A missing key can acquire only the value at its target in the original catalog. A newly inserted alias cannot supply another alias. The theorem assumes unique target-map keys and erases allocation, insertion order in the output and the optional clone.
+- Restoration replaces quoted occurrences first and bare occurrences second, in key order. This describes the loop. Textual replacement alone cannot distinguish a literal occurrence from a generated one.
+
+Two additional checks run **only in Lean**.
+
+1. [SqlxRegistry](../sql-foundations/behavior/SqlxRegistry.lean) requires matching targets as well as a static pair. Each proposed premise decomposition must reconstruct its masked text, name every reference correctly, reproduce the original through replacement and preserve the special facts note. The resulting registry must retain every supplied kind. For example, a quoted and a bare key can restore to identical text. If the two kinds disagree, both iteration orders fail the check. With this check and the translated admission decision, a used declared fact other than the note requires explicit authority when the structural identity flag is false.
+2. [SqlxTargets](../sql-foundations/behavior/SqlxTargets.lean) accepts a narrow spelling such as `${ref('orders')}`. It compares the interpolation with the target, checks catalog membership and excludes normalized collisions. Under both checks, every right-hand reference has the corresponding original table value on the left and resolves to the exact registration in the evaluator model. This uses [Resolution.exact_read](../sql-foundations/behavior/Resolution.lean) for a constructed one-argument request.
+
+The checks use supplied registry rows, decompositions and catalog data. They do not derive complete registries or parse original SQLX. Rust still determines active spans, sentinel construction, scope, physical reads, dynamic expressions, schema contents and external table identity. The projection assumes canonical map iteration, nonempty keys, compatible string replacement and ordinary clone and lookup semantics. The modeled collision example is synthetic. Reachability from a real schema is open.
+
+## Read-only validation
+
+The [extractor](src/admission/readonly.rs) produces [RustReadonly](../sql-foundations/behavior/RustReadonly.lean) for two separate local decisions. Both start with the supplied character count, limit and blankness. Both reject a failed parse or tokenization. Their inputs and guarantees differ.
+
+### Strict AST path
+
+[ReadonlyAst](../sql-foundations/behavior/ReadonlyAst.lean) connects [the SQL validator](../../crates/kumosql-sql/src/validation.rs) to the front-end contract. It replaces the whole-statement Boolean with an explicit root, recursive query shape and visitor trace. The shape check holds for every modeled combination of SELECT, FROM, parentheses, set branches and CTEs. The two detectors run the same predicate over the same walk. An accepted input has one query and every reported statement event is a query.
+
+The [field extractor](src/admission/readonly/graph.rs) starts at the payload of `Statement::Query`. It follows fields of reachable structs and every enum variant, including tuples and elements of `Vec`, `Box` and `Option`. It treats `Statement` as a terminal so a newly reachable edge appears in the projection. Lean proves that no field path of any length reaches this terminal. The argument is independent of visitor coverage. It assumes that Rust resolves the extracted names and containers as modeled. Unrecognized reachable field types stop extraction.
+
+This does not establish how SQL text maps to the AST, whether the visitor trace is complete, which functions a query can invoke or whether every execution is free of effects.
+
+### BigQuery token path
+
+[ReadonlyLex](../sql-foundations/behavior/ReadonlyLex.lean) checks [the token gate](../../crates/kumosql-bq/src/sql_validation.rs) over arbitrary token streams. The statement must start with SELECT or WITH after zero or more opening parentheses. Only semicolons can follow the first delimiter. At every position an unquoted word outside a dotted path must avoid the five forbidden spellings and the two FOR locking clauses. The theorem checks the extracted list against a separate policy and expresses adjacency through arbitrary decompositions of the statement.
+
+Token kinds and boundaries, comment and quote handling, ASCII case conversion and the server's SQL semantics remain assumptions. This gate alone cannot establish syntax or balance parentheses. The later dry-run statement type, cost controls and transport are outside this projection.
+
 ## Reproduce
 
 ```sh
@@ -49,10 +82,12 @@ python3 -ISB experiments/proof-coverage/check_admission.py
 python3 -ISB experiments/check_lean.py
 ```
 
-The first command regenerates both modules in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
+The first command regenerates all projections in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
 
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
+- Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
+- Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
 
 Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 

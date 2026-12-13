@@ -1,0 +1,136 @@
+//! Shared text and validation helpers for the typed business checks ([`crate::periods`],
+//! [`crate::reconciliation`]). Plain BigQuery SQL only; nothing here runs anything.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+/// Why a typed business check could not be generated. Messages name the input field and the
+/// rule it breaks, never column names, table paths, literal values or row data.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TypedCheckError {
+    /// An input field breaks a structural rule.
+    #[error("invalid `{field}`: {reason}")]
+    InvalidInput {
+        /// The input field, as named in the serialized request (`entity`, `lines.key`, ...).
+        field: &'static str,
+        /// The rule it breaks.
+        reason: &'static str,
+    },
+}
+
+pub(crate) fn invalid(field: &'static str, reason: &'static str) -> TypedCheckError {
+    TypedCheckError::InvalidInput { field, reason }
+}
+
+/// A generated typed business check: one plain BigQuery query that returns **zero rows exactly
+/// when the rule holds** on the data it reads. Generating it is not evidence that it ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusinessCheckSql {
+    /// The check kind (`period_overlap`, `invoice_reconciliation`).
+    pub kind: String,
+    /// The rule in words (diagnostic text naming the caller's tables and columns).
+    pub description: String,
+    /// The query. Zero rows means the rule holds; there is no trailing semicolon.
+    pub sql: String,
+    /// The output columns, in order.
+    pub columns: Vec<String>,
+}
+
+impl BusinessCheckSql {
+    /// A self-describing script: a comment header, then the query and a semicolon.
+    pub fn standalone(&self) -> String {
+        format!(
+            "-- KumoSQL business check\n\
+             -- kind: {}\n\
+             -- meaning: {}\n\
+             -- Zero rows: the rule holds on this data. Each row is one violation, labelled in `violation`.\n\
+             -- Generated text only. KumoSQL does not run it.\n\
+             {};\n",
+            self.kind,
+            crate::comment_text(&self.description),
+            self.sql
+        )
+    }
+}
+
+/// A backtick-quoted identifier or table path; backtick and backslash are escaped.
+pub(crate) fn ident(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('`');
+    for c in name.chars() {
+        match c {
+            '`' => out.push_str("\\`"),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('`');
+    out
+}
+
+/// `base`, with trailing `_` added until it is not in `taken`.
+pub(crate) fn fresh(base: &str, taken: &BTreeSet<String>) -> String {
+    let mut s = base.to_owned();
+    while taken.contains(&s) {
+        s.push('_');
+    }
+    s
+}
+
+pub(crate) fn require_table(field: &'static str, table: &str) -> Result<(), TypedCheckError> {
+    if table.trim().is_empty() {
+        return Err(invalid(field, "table path must not be empty"));
+    }
+    if table.chars().any(char::is_control) {
+        return Err(invalid(
+            field,
+            "table path must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_column(field: &'static str, column: &str) -> Result<(), TypedCheckError> {
+    if column.is_empty() {
+        return Err(invalid(field, "column names must not be empty"));
+    }
+    if column.chars().any(char::is_control) {
+        return Err(invalid(
+            field,
+            "column names must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// A non-empty list of valid, pairwise distinct column names.
+pub(crate) fn require_columns(
+    field: &'static str,
+    columns: &[String],
+) -> Result<(), TypedCheckError> {
+    if columns.is_empty() {
+        return Err(invalid(field, "at least one column is required"));
+    }
+    let mut seen = BTreeSet::new();
+    for c in columns {
+        require_column(field, c)?;
+        if !seen.insert(c.as_str()) {
+            return Err(invalid(field, "columns must be distinct"));
+        }
+    }
+    Ok(())
+}
+
+/// `alias.k0 IS NOT NULL AND alias.k1 IS NOT NULL ...` style terms joined by `word`.
+pub(crate) fn each(names: &[String], f: impl Fn(&str) -> String, word: &str) -> String {
+    names.iter().map(|n| f(n)).collect::<Vec<_>>().join(word)
+}
+
+/// Internal positional aliases `k0, k1, ...` for key columns, so caller column names can never
+/// collide with the generator's own names.
+pub(crate) fn key_aliases(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("k{i}")).collect()
+}

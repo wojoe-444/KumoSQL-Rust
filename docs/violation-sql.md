@@ -56,7 +56,7 @@ Identifiers and string literals are rendered with BigQuery escapes. Plain SQL ou
 
 Each is a returned reason, never an approximation:
 
-- `Fact::Custom`: no defined SQL meaning (`Unsupported::CustomFact`). Disjointness, cardinality bounds, aggregate conservation and similar facts are custom facts today.
+- `Fact::Custom`: no defined SQL meaning (`Unsupported::CustomFact`). Disjointness, cardinality bounds, aggregate conservation and similar facts are custom facts today. For join match counts and disjoint keys, use the separate [relational checks](relational-checks.md).
 - A fact that fails `Fact::validate` (`CheckError::InvalidFact`).
 - Dataform output for relation names that are not valid `ref` names, for `${` or backslash-escaped text, and for an assertion name that is not `[A-Za-z_][A-Za-z0-9_]*`.
 - A relation bound to `TableRef::dataform` in plain SQL.

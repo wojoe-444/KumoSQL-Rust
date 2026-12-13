@@ -18,8 +18,8 @@ name = "kumosql_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Offline only: kumosql-cli has no HTTPS transport, and nothing here adds one.
-kumosql-cli = { path = "../../crates/kumosql-cli" }
+# Offline only: kumosql-api has no HTTPS transport, and nothing here adds one.
+kumosql-api = { path = "../../crates/kumosql-api" }
 # abi3: one wheel per platform covers CPython 3.9 and newer.
 pyo3 = { version = "0.30", features = ["abi3-py39"] }
 

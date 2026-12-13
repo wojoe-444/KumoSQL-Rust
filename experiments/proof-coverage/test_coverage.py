@@ -22,8 +22,18 @@ class Controls(unittest.TestCase):
         self.assertIn("query_optimizer/merge_filter", rules)
 
     def test_model_definition_is_not_theorem(self):
-        self.by_id["readonly.ast"]["model"] = ["Front.allow"]
+        self.by_id["readonly.ast"]["model"].append("Front.allow")
         with self.assertRaisesRegex(ValueError, "missing model"):
+            ledger.evidence(self.claims)
+
+    def test_no_translation_credit_for_tokenization(self):
+        self.by_id["readonly.lex"]["translated"].append("bq/sql_validation:lex")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_ast_graph_evidence_required(self):
+        self.by_id["readonly.ast"]["model"].remove("ReadonlyAst.no_nested_statement")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
     def test_replay_is_not_correspondence(self):
@@ -44,6 +54,16 @@ class Controls(unittest.TestCase):
 
     def test_no_translation_credit_for_filter_inference(self):
         self.by_id["containment.rules"]["translated"].append("prover/containment:stronger_filter")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_sqlx_scope(self):
+        self.by_id["sqlx.pair"]["translated"].append("prover/sqlx:new")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_sqlx_collision_evidence(self):
+        self.by_id["sqlx.registry"]["model"].remove("SqlxRegistry.collision_refused")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 

@@ -1,5 +1,7 @@
 # Project sessions: a Dataform project kept open across edits
 
+Start an empty session with `kumosql::Kumo::project()` or construct `ProjectSession` directly to configure limits.
+
 `kumosql::pipeline::ProjectSession` holds named SQL and SQLX documents in memory and answers graph, diagnostic, lineage and impact questions after each edit. It is meant for editors, language servers and other long-running local tools. A session never reads or writes files, starts no process and opens no connection.
 
 ```rust

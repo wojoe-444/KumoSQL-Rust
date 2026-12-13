@@ -4,7 +4,7 @@ use kumosql::pipeline::{BuildMode, ColumnRef, ProjectSession};
 
 #[test]
 fn project_session_through_the_facade() {
-    let mut session = ProjectSession::new();
+    let mut session: ProjectSession = kumosql::Kumo::project();
     session.add("stg.orders", "SELECT 1 AS amount").unwrap();
     session
         .add("totals", "SELECT SUM(amount) AS revenue FROM stg.orders")
