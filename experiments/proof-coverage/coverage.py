@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "containment.filter": ({"prover/containment:stronger_filter", "prover/containment:filter_stages",
+                            "prover/volatile:is_aggregate_call", "prover/volatile:is_aggregate_name"},
+                           {"FilterStages.item_calls", "FilterStages.all_clauses",
+                            "FilterStages.count_groups", "FilterStages.window_guard",
+                            "FilterStages.monotone_iff", "FilterProof.step_discloses",
+                            "FilterProof.step_safe", "FilterProof.slot_result", "FilterProof.collected",
+                            "FilterProof.fact_required", "FilterRecheck.checked_slot",
+                            "FilterRecheck.checked_optional", "FilterRecheck.checked_pipeline"}),
+    "containment.distinct": ({"prover/containment:distinct_root"},
+                             {"FilterStages.placement_iff", "FilterStages.preserves_membership",
+                              "FilterStages.distinct_equality"}),
     "readonly.ast": ({"sql/validation:validate_readonly_query_with_max",
                       "sql/validation:is_query_shaped", "sql/validation:visit_statement",
                       "sql/ast:<DmlDetector as Visitor>::visit_statement",
@@ -318,6 +329,9 @@ def inventory():
                 functions[f"{module}:{name}"].append(item)
                 if item["symbol"] != name:
                     functions[f"{module}:{item['symbol']}"].append(item)
+                else:
+                    # Disambiguate a module-level function from a method with the same name.
+                    functions[f"{module}:self::{name}"].append(item)
                 counts["pub"] += int(item["visibility"] == "pub")
                 counts["dispatch"] += len(item["operations"])
     require(totals.keys() == families.keys(), "family list changed")
@@ -412,7 +426,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "",
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
-        "Check production equality, stronger-filter and distinct-root containment paths.",
+        "Check production equality, shallow call traversal, slot alignment and general predicate implications.",
         "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
         "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
