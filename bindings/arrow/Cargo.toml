@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "kumosql-arrow"
+version = "0.3.2"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+license = "MIT"
+
+[dependencies]
+arrow-array = "60.2.0"
+arrow-schema = "60.2.0"
+kumosql-eval = { path = "../../crates/kumosql-eval" }

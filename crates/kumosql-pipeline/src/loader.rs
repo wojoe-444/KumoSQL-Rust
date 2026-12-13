@@ -1280,6 +1280,16 @@ fn build(
 
 /// Use table keys directly. There are no file names, settings or project discovery rules.
 pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) -> Pipeline {
+    load_named_sql_with(inputs, &LoadOptions::default()).0
+}
+
+/// [`load_named_sql`] with load options, also returning the input (index into `inputs`) that
+/// defined each model. A table defined twice belongs to its last definition, the one the loader
+/// keeps.
+pub(crate) fn load_named_sql_with<N: AsRef<str>, S: AsRef<str>>(
+    inputs: &[(N, S)],
+    options: &LoadOptions,
+) -> (Pipeline, BTreeMap<String, usize>) {
     enum Input<'a> {
         Sql(Target, &'a str),
         Sqlx(Box<Asset>),
@@ -1308,12 +1318,30 @@ pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) ->
             Input::Sqlx(asset) => project.second_step(*asset),
         }
     }
-    let mut pipeline = finish(project, &LoadOptions::default());
+    let mut pipeline = finish(project, options);
+    let mut origins: BTreeMap<String, usize> = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let origin = match &model.path {
+            Some(path) => inputs.iter().rposition(|(name, _)| name.as_ref() == path),
+            None => inputs.iter().rposition(|(name, text)| {
+                !crate::lineage_input::is_sqlx(text.as_ref())
+                    && Target::from_key(name.as_ref()).key() == *key
+            }),
+        };
+        if let Some(index) = origin {
+            origins.insert(key.clone(), index);
+        }
+    }
+    for (key, path) in &pipeline.source_paths {
+        if let Some(index) = inputs.iter().rposition(|(name, _)| name.as_ref() == path) {
+            origins.entry(key.clone()).or_insert(index);
+        }
+    }
     pipeline.source_paths.clear();
     for model in pipeline.models.values_mut() {
         model.path = None;
     }
-    pipeline
+    (pipeline, origins)
 }
 
 fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {

@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "kumosql-c"
+version = "0.3.2"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+license = "MIT"
+
+[lib]
+name = "kumosql_c"
+crate-type = ["cdylib"]
+
+[dependencies]
+kumosql-protocol = { path = "../../crates/kumosql-protocol" }

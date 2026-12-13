@@ -1168,6 +1168,7 @@ version = "0.3.2"
 dependencies = [
  "clap",
  "jsonschema",
+ "kumosql",
  "kumosql-analysis",
  "kumosql-api",
  "kumosql-prover",
@@ -1307,6 +1308,27 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "walkdir",
+]
+
+[[package]]
+name = "kumosql-profile-parser"
+version = "0.0.0"
+dependencies = [
+ "kumosql",
+]
+
+[[package]]
+name = "kumosql-profile-project"
+version = "0.0.0"
+dependencies = [
+ "kumosql",
+]
+
+[[package]]
+name = "kumosql-profile-proof"
+version = "0.0.0"
+dependencies = [
+ "kumosql",
 ]
 
 [[package]]
