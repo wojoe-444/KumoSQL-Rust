@@ -63,7 +63,8 @@ fn interval_arg<'a>(e: &'a Expr, what: &str) -> R<(&'a Expr, String)> {
     }
 }
 
-fn count_expr(c: &Compiler, e: &Expr, cx: &Cx, what: &str) -> R<CExpr> {
+fn count_expr(c: &Compiler, e: &Expr, cx: &Cx, call: &Call) -> R<CExpr> {
+    let what = &call.name;
     if let Expr::Literal(Literal::String(s)) = e {
         let t = s.value.trim();
         if !t
@@ -79,7 +80,7 @@ fn count_expr(c: &Compiler, e: &Expr, cx: &Cx, what: &str) -> R<CExpr> {
             .map_err(|_| anal(format!("INTERVAL value {t} out of INT64 range")))?;
         return Ok(CExpr::constant(EvalType::Int64, Value::Int64(n)));
     }
-    let value = c.expr(e, cx)?;
+    let value = call.compile_arg(c, e, cx)?;
     c.coerce(
         &value,
         &EvalType::Int64,
@@ -338,7 +339,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
             call.arity(2, 2)?;
             let (count_node, part) = interval_arg(call.raw[1], name)?;
             let sign: i64 = if name.ends_with("_ADD") { 1 } else { -1 };
-            let count = count_expr(c, count_node, cx, name)?;
+            let count = count_expr(c, count_node, cx, call)?;
             let kind = &name[..name.len() - 4];
             let value = call.arg(c, 0, cx)?;
             let unsupported_part = || anal(format!("{name} does not support the date part {part}"));
@@ -740,7 +741,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                         "GENERATE_DATE_ARRAY does not support the date part {part}"
                     )));
                 }
-                (part, count_expr(c, count_node, cx, name)?)
+                (part, count_expr(c, count_node, cx, call)?)
             } else {
                 (
                     "DAY".to_string(),
@@ -775,7 +776,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                     "GENERATE_TIMESTAMP_ARRAY does not support the date part {part}"
                 )));
             }
-            let count = count_expr(c, count_node, cx, name)?;
+            let count = count_expr(c, count_node, cx, call)?;
             let ext = [EvalType::Date, EvalType::Datetime];
             let a = typed(c, &call.arg(c, 0, cx)?, &EvalType::Timestamp, name, &ext)?;
             let b = typed(c, &call.arg(c, 1, cx)?, &EvalType::Timestamp, name, &ext)?;

@@ -10,7 +10,8 @@ use thiserror::Error;
 ///   name, a misplaced aggregate).
 /// * [`EvalFailure::RuntimeError`]: BigQuery fails while running the query on this data (division by zero,
 ///   INT64 overflow, an out-of-bounds `OFFSET`, an invalid `CAST`, a scalar subquery with several rows).
-///   `SAFE.` calls and `SAFE_CAST` turn these into `NULL`; nothing else does.
+///   `SAFE.` calls and `SAFE_CAST` turn errors from the operation into `NULL`. Errors in arguments
+///   still propagate. Explicit error handlers such as `IFERROR` may also catch runtime errors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EvalFailure {
     #[error("unsupported: {0}")]
@@ -27,7 +28,7 @@ impl EvalFailure {
         match self {
             EvalFailure::Unsupported(m)
             | EvalFailure::AnalysisError(m)
-            | EvalFailure::RuntimeError(m) => m.strip_prefix(ARG_MARK).unwrap_or(m),
+            | EvalFailure::RuntimeError(m) => m,
         }
     }
 
@@ -71,7 +72,27 @@ pub(crate) fn anal(what: impl Into<String>) -> EvalFailure {
 }
 
 pub(crate) fn rt(what: impl Into<String>) -> EvalFailure {
-    EvalFailure::RuntimeError(what.into())
+    // Only fresh messages enter here. ERROR(expr) can supply any string,
+    // including our argument marker. Double a leading NUL so a fresh
+    // message can never begin with ARG_MARK, even after nested guards.
+    let mut text = what.into();
+    if text.starts_with('\0') {
+        text.insert(0, '\0');
+    }
+    EvalFailure::RuntimeError(text)
+}
+
+/// Decode once, either when exposing the failure or when converting
+/// it into a different error kind. Never interpret the decoded payload.
+pub(crate) fn runtime_text(mut text: &str) -> &str {
+    while let Some(rest) = text.strip_prefix(ARG_MARK) {
+        text = rest;
+    }
+    if text.starts_with("\0\0") {
+        &text[1..]
+    } else {
+        text
+    }
 }
 
 pub type EvalResultOf<T> = Result<T, EvalFailure>;

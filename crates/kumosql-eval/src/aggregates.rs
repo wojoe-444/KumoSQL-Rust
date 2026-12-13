@@ -12,7 +12,7 @@ use kumosql_sql::{Expr, Function, FunctionArg, NullTreatment, OrderByExpr};
 
 use crate::ast_util::{self as au};
 use crate::engine::{cut_is_determined, sort_items, Compiler, Cx, Sig};
-use crate::error::{anal, rt, unsup};
+use crate::error::{anal, rt, unsup, EvalFailure};
 use crate::runtime::{eval_rows, CExpr, Env, ExprFn, Lit, Row, R};
 use crate::types::EvalType;
 use crate::value::{self as v, all_identical, group_key, Key, Value};
@@ -51,7 +51,8 @@ pub(crate) fn read_slot(v: &Value) -> R<Value> {
     if let Value::Struct(fields) = v {
         if let [(Some(name), Value::String(m))] = fields.as_slice() {
             if name == FAILED {
-                return Err(rt(m.clone()));
+                // The group stored an existing runtime error. Preserve its encoding.
+                return Err(EvalFailure::RuntimeError(m.clone()));
             }
         }
     }
