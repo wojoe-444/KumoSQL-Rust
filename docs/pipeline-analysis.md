@@ -29,6 +29,38 @@ For a script that checks a staging table, copies it with `CREATE TABLE … COPY`
 
 Load scheduled jobs with `pipeline::job_sql::load_job_sql` and add them to a pipeline using `job_sql::with_jobs`. Use `pipeline::boundary` to describe upstream producers and downstream readers outside the project. Inspect coverage and unresolved references before acting on a lineage result.
 
+### Scripts and stored procedures
+
+A BigQuery script given to `Pipeline::from_sql` or loaded as a scheduled job becomes one model per table it builds:
+
+- Each `CREATE TABLE … AS` and `CREATE VIEW` statement becomes a model, including statements inside `BEGIN … END` blocks.
+- A model keeps every earlier `DECLARE` and `SET`. It also keeps the temporary tables it reads, the temporary tables those read, and the `INSERT` or `MERGE` statements that fill them. Two tables built from one temporary table both trace to its sources.
+- In a job script, an `INSERT`, `MERGE` or `UPDATE` of a real table is also a step, as before. `Pipeline::from_sql` keeps these as unnamed `query` models.
+
+A `CALL` of a known procedure with simple arguments is read as the procedure body. Each table the body writes becomes a model. Its SQL declares each parameter with the call's argument as the default, then runs the body. A job step for such a table carries the `CALL`'s statement number, and its SQL replaces the `CALL` on the same lines, so line numbers still match the script file. Nested calls are inlined up to 8 deep. A recursive call is not inlined.
+
+Procedures are looked up in this order:
+
+1. The definition in the script itself.
+2. Procedures you supply as `CREATE PROCEDURE` text in a `ProcedureSet`, such as procedures that live only in BigQuery. Pass them to `Pipeline::from_sql_with_procedures`, `job_sql::script_steps_with`, `job_sql::with_jobs_and_procedures` or `job_sql::load_into_with`.
+3. For job SQL, a definition in another loaded job script. Manifest steps may name a table that a `CALL` writes.
+
+```rust
+use kumosql::pipeline::{job_sql, Pipeline, ProcedureSet};
+
+let procedures = ProcedureSet::from_sql([std::fs::read_to_string("procs/ops.refresh.sql")?.as_str()]);
+let pipeline = Pipeline::from_sql_with_procedures(script, None, &procedures);
+let with_jobs = job_sql::with_jobs_and_procedures(&project, &[job_sql::load_job_sql("jobs")?], &procedures);
+```
+
+An argument may be a literal, a script variable or another expression without a subquery. An `OUT` or `INOUT` argument must be a variable. A `CALL` is left as written when the procedure is unknown or ambiguous, the argument count differs, an argument is not simple, or the call is recursive. The statements around it are still read:
+
+- `Pipeline::from_sql` keeps the `CALL` as an unnamed `query` model.
+- Job SQL reports the `CALL` as a `job_call_not_inlined` diagnostic with its statement number and reason. Later steps keep the `CALL` as written. `job_sql::script_call_gaps` lists these gaps for one script.
+- `EXECUTE IMMEDIATE` is not expanded here either. Its statement stays visible as a gap, and the models around it load.
+
+None of this runs SQL or contacts BigQuery. Procedure texts come only from the script, the other loaded job files, or the `ProcedureSet` you pass.
+
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
 
 ## Production schedules
