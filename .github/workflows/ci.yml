@@ -54,6 +54,8 @@ jobs:
         with:
           key: stable
       - run: cargo test --locked --workspace --all-features
+      - name: Exercise the public API from an independent Cargo workspace
+        run: cargo run --manifest-path examples/kumo-query/Cargo.toml --target-dir target
 
   # Pull requests run Ubuntu only; Windows MSVC runs on main and manual runs.
   test-windows-msvc:

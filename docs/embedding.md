@@ -1,0 +1,30 @@
+# Embedding KumoSQL
+
+Use `kumosql-api` for the same versioned offline reports as the CLI and Python package. Use the individual modules of `kumosql` for engine-specific settings and richer Rust types.
+
+## Try a local report
+
+From an independent Cargo project, add the path to your checkout with `cargo add --path ../KumoSQL-Rust/crates/kumosql-api`. This crate first ships after 0.3.2.
+
+```rust
+use kumosql_api::{format_sql, lineage, Command};
+
+fn main() {
+    let sql = "select customer_id from orders";
+    let trace = lineage(sql).unwrap();
+    assert!(trace.report.tables.contains("orders"));
+    let formatted = format_sql(sql).unwrap();
+    println!("{}", formatted.report.sql);
+    assert_eq!(trace.schema, Command::Lineage.schema_id());
+}
+```
+
+For uniform dispatch, construct a `Request` and call `run(&request, false)`. The returned `Output` holds the serialized report, optional error message and status. Nothing is printed until your application chooses to print it. Use `Command::json_schema()` to inspect a report's contract. Additive fields keep their version and incompatible changes require a new schema version.
+
+Inline formatting and lineage need no project or network. Path-based operations read the local files you supply. The pipeline may read lineage time limits from the environment. Reports can contain sensitive SQL, names or data. Keep them out of logs. Treat proof outcomes and permission to apply an edit as separate fields.
+
+## Compatibility and packaging
+
+Applications that use `kumosql_cli` can keep their imports. The CLI enables the optional `cli` feature for clap support. Hosts using the default API and the Python extension do not need an argument parser or a built-in HTTPS client. Check with `cargo tree -p kumosql-api -e normal` from this repository.
+
+Release the underlying engine crates first, then `kumosql-api`, then `kumosql-cli`. Build the Python wheel from the same revision. The API embeds its response schemas in the crate. Run `cargo test -p kumosql-cli --test shared_api` to compare typed calls, compatibility imports and the binary for successful and invalid input.

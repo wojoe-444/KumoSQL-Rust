@@ -47,6 +47,16 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_sqlx_scope(self):
+        self.by_id["sqlx.pair"]["translated"].append("prover/sqlx:new")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_sqlx_collision_evidence(self):
+        self.by_id["sqlx.registry"]["model"].remove("SqlxRegistry.collision_refused")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
     def test_replay_must_run(self):
         self.by_id["proof.authorize"]["replay"].append("compile_module")
         with self.assertRaisesRegex(ValueError, "disconnected replay"):

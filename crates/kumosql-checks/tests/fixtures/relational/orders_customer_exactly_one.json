@@ -1,0 +1,16 @@
+{
+  "check": "join_match",
+  "child": { "relation": "shop.sales.orders", "columns": ["customer_id"] },
+  "parent": {
+    "relation": "shop.sales.customers",
+    "filter": {
+      "op": "compare",
+      "cmp": "eq",
+      "left": { "term": "column", "name": "is_current" },
+      "right": { "term": "value", "value": { "type": "bool", "value": true } }
+    },
+    "columns": ["customer_id"]
+  },
+  "matching": "sql",
+  "bounds": { "min": 1, "max": 1 }
+}
