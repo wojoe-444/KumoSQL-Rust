@@ -43,6 +43,38 @@
 //! Exactness: amounts are summed and compared in the column's own type. Use `NUMERIC`,
 //! `BIGNUMERIC` or `INT64` amount columns; `FLOAT64` sums are not exact and the check cannot
 //! make them so. Text only: nothing is executed. This check is not admitted as a proof premise.
+//!
+//! # What zero rows establish
+//!
+//! [`InvoiceReconciliation::exact_totals`] says what a zero-row result would establish about the
+//! totals, given the declared amount types. With tolerance `0` and exact amount types it returns
+//! [`TotalsReading::Exact`]: every invoice has one header whose amount equals the exact sum of
+//! its lines, so the sum of all header amounts equals the sum of all line amounts. It lists the
+//! premises of that conclusion and how each is met. Otherwise it returns
+//! [`TotalsReading::Withheld`] with the reasons. A positive tolerance bounds each invoice's
+//! difference. It does not establish equality, and the bound does not carry to grand totals: `n`
+//! invoices each off by the tolerance pass, with grand totals `n` times the tolerance apart.
+//!
+//! ```
+//! use kumosql_checks::reconciliation::{
+//!     AmountSource, AmountType, InvoiceReconciliation, Tolerance, TotalsReading,
+//! };
+//!
+//! let rule = |tolerance: &str| InvoiceReconciliation::new(
+//!     AmountSource::new("my-project.billing.invoices", ["invoice_id"], "total_amount"),
+//!     AmountSource::new("my-project.billing.invoice_lines", ["invoice_id"], "line_amount"),
+//!     tolerance.parse::<Tolerance>().unwrap(),
+//! );
+//! let exact = rule("0").exact_totals(AmountType::Numeric, AmountType::Numeric).unwrap();
+//! assert!(exact.is_exact());
+//! let within_a_cent = rule("0.01").exact_totals(AmountType::Numeric, AmountType::Numeric);
+//! assert!(!within_a_cent.unwrap().is_exact());
+//! ```
+//!
+//! This is a reading of a result the caller observes, not evidence that the query ran. It is
+//! never converted into a fact or a prover premise. The Lean model
+//! `experiments/sql-foundations/behavior/InvoiceTotals.lean` proves the exact reading for an
+//! integer amount domain, its converse, the tolerance drift and a rounding counterexample.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -81,6 +113,11 @@ impl Tolerance {
     /// The canonical decimal text (no redundant leading or trailing zeros).
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether this is exact equality. `"0.000"` parses to the canonical `"0"`.
+    pub fn is_zero(&self) -> bool {
+        self.0 == "0"
     }
 }
 
@@ -242,6 +279,41 @@ impl InvoiceReconciliation {
         )
     }
 
+    /// What a zero-row result of [`InvoiceReconciliation::violation_sql`] would establish about
+    /// the totals, given the declared SQL types of the header and line amount columns.
+    ///
+    /// Returns [`TotalsReading::Exact`] exactly when the tolerance is zero and both types are
+    /// exact (`INT64`, `NUMERIC`, `BIGNUMERIC`). The reasons of [`TotalsReading::Withheld`] come
+    /// in a fixed order: tolerance, then headers, then lines. KumoSQL does not read the schema:
+    /// a wrong declaration makes the reading wrong. The result says nothing about whether the
+    /// query ran or what it returned.
+    ///
+    /// # Errors
+    /// [`TypedCheckError::InvalidInput`] when [`InvoiceReconciliation::validate`] fails.
+    pub fn exact_totals(
+        &self,
+        headers: AmountType,
+        lines: AmountType,
+    ) -> Result<TotalsReading, TypedCheckError> {
+        self.validate()?;
+        let mut reasons = Vec::new();
+        if !self.tolerance.is_zero() {
+            reasons.push(WithheldReason::NonzeroTolerance);
+        }
+        for (side, ty) in [(Side::Headers, headers), (Side::Lines, lines)] {
+            if !ty.is_exact() {
+                reasons.push(WithheldReason::InexactAmount { side });
+            }
+        }
+        Ok(if reasons.is_empty() {
+            TotalsReading::Exact {
+                premises: TotalsPremise::ALL.to_vec(),
+            }
+        } else {
+            TotalsReading::Withheld { reasons }
+        })
+    }
+
     /// Generates the zero-row violation query.
     ///
     /// Output columns: the header key columns under their own names, then `violation`,
@@ -386,5 +458,184 @@ impl InvoiceReconciliation {
             sql,
             columns,
         })
+    }
+}
+
+/// The declared SQL type of an amount column. KumoSQL does not read the schema: the caller
+/// states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AmountType {
+    /// `INT64`: exact; overflow is a query error.
+    #[serde(rename = "int64")]
+    Int64,
+    /// `NUMERIC`: exact decimal with scale 9; overflow is a query error.
+    #[serde(rename = "numeric")]
+    Numeric,
+    /// `BIGNUMERIC`: exact decimal with scale 38; overflow is a query error.
+    #[serde(rename = "bignumeric")]
+    BigNumeric,
+    /// `FLOAT64`: binary floating point. Sums round and depend on the order of addition.
+    #[serde(rename = "float64")]
+    Float64,
+}
+
+impl AmountType {
+    /// Whether `SUM` and subtraction are exact in this type whenever they succeed. Mixing exact
+    /// types is exact too: `INT64` and `NUMERIC` coerce to `NUMERIC`, and either coerces to
+    /// `BIGNUMERIC`, without rounding.
+    pub fn is_exact(self) -> bool {
+        !matches!(self, AmountType::Float64)
+    }
+}
+
+/// One side of the reconciliation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// The header relation.
+    Headers,
+    /// The line relation.
+    Lines,
+}
+
+/// How a premise of [`TotalsReading::Exact`] is met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseBasis {
+    /// The generated query reports every breach as a row, so zero rows discharge it.
+    Checked,
+    /// The caller's declaration of the amount types; KumoSQL does not verify it.
+    Declared,
+    /// Neither checked nor declared: the caller must judge it.
+    Assumed,
+}
+
+/// A premise of the exact reading of a zero-row result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TotalsPremise {
+    /// Grain: every invoice key has at most one header row.
+    OneHeaderPerInvoice,
+    /// Coverage: every header has at least one line.
+    EveryHeaderHasLines,
+    /// Coverage: every line has a header.
+    EveryLineHasHeader,
+    /// No key column is `NULL` on either side.
+    NonNullKeys,
+    /// No amount is `NULL` on either side.
+    NonNullAmounts,
+    /// Both amount types are exact, as declared.
+    ExactAmounts,
+    /// `=` on non-NULL keys matches exactly the groups `GROUP BY` forms on each side.
+    KeyEquality,
+    /// The query ran to completion once and returned zero rows.
+    CompleteRun,
+}
+
+impl TotalsPremise {
+    /// Every premise, in the order [`TotalsReading::Exact`] lists them.
+    pub const ALL: [TotalsPremise; 8] = [
+        TotalsPremise::OneHeaderPerInvoice,
+        TotalsPremise::EveryHeaderHasLines,
+        TotalsPremise::EveryLineHasHeader,
+        TotalsPremise::NonNullKeys,
+        TotalsPremise::NonNullAmounts,
+        TotalsPremise::ExactAmounts,
+        TotalsPremise::KeyEquality,
+        TotalsPremise::CompleteRun,
+    ];
+
+    /// How the premise is met.
+    pub fn basis(self) -> PremiseBasis {
+        match self {
+            TotalsPremise::OneHeaderPerInvoice
+            | TotalsPremise::EveryHeaderHasLines
+            | TotalsPremise::EveryLineHasHeader
+            | TotalsPremise::NonNullKeys
+            | TotalsPremise::NonNullAmounts => PremiseBasis::Checked,
+            TotalsPremise::ExactAmounts => PremiseBasis::Declared,
+            TotalsPremise::KeyEquality | TotalsPremise::CompleteRun => PremiseBasis::Assumed,
+        }
+    }
+
+    /// The `violation` labels whose absence discharges a [`PremiseBasis::Checked`] premise;
+    /// empty for the others.
+    pub fn violations(self) -> &'static [&'static str] {
+        match self {
+            TotalsPremise::OneHeaderPerInvoice => &["duplicate_header"],
+            TotalsPremise::EveryHeaderHasLines => &["missing_lines"],
+            TotalsPremise::EveryLineHasHeader => &["missing_header"],
+            TotalsPremise::NonNullKeys => &["null_header_key", "null_line_key"],
+            TotalsPremise::NonNullAmounts => &["null_header_amount", "null_line_amount"],
+            TotalsPremise::ExactAmounts
+            | TotalsPremise::KeyEquality
+            | TotalsPremise::CompleteRun => &[],
+        }
+    }
+
+    /// The premise in words.
+    pub fn description(self) -> &'static str {
+        match self {
+            TotalsPremise::OneHeaderPerInvoice => "each invoice key has exactly one header row",
+            TotalsPremise::EveryHeaderHasLines => "each header has at least one line row",
+            TotalsPremise::EveryLineHasHeader => "each line row has a header",
+            TotalsPremise::NonNullKeys => "no key column is NULL on either side",
+            TotalsPremise::NonNullAmounts => "no amount is NULL on either side",
+            TotalsPremise::ExactAmounts => {
+                "both amount columns are INT64, NUMERIC or BIGNUMERIC as declared, so sums and \
+                 differences are exact and overflow is a query error"
+            }
+            TotalsPremise::KeyEquality => {
+                "on non-NULL keys, `=` between the two sides matches exactly the groups GROUP BY \
+                 forms on each side (review FLOAT64 and collated keys)"
+            }
+            TotalsPremise::CompleteRun => {
+                "the query ran to completion once and returned zero rows; the conclusion covers \
+                 only the data it read"
+            }
+        }
+    }
+}
+
+/// Why [`InvoiceReconciliation::exact_totals`] withholds the exact reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WithheldReason {
+    /// The tolerance is positive. Zero rows bound each invoice's difference by it, which is not
+    /// equality, and `n` passing invoices can put the grand totals `n` times the tolerance apart.
+    NonzeroTolerance,
+    /// The side's amount type is not exact (`FLOAT64`): sums round and depend on the order of
+    /// addition, so a zero difference does not mean equal exact totals.
+    InexactAmount {
+        /// The side with the inexact type.
+        side: Side,
+    },
+}
+
+/// What a zero-row result of the reconciliation check would establish about totals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reading", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TotalsReading {
+    /// Zero rows would establish, on the data the query read, that every invoice has one header
+    /// whose amount equals the exact sum of its line amounts, and that the sum of all header
+    /// amounts equals the sum of all line amounts, under `premises`.
+    Exact {
+        /// Every premise of the conclusion; see [`TotalsPremise::basis`].
+        premises: Vec<TotalsPremise>,
+    },
+    /// Zero rows would not establish equal totals.
+    Withheld {
+        /// Why, in a fixed order; never empty.
+        reasons: Vec<WithheldReason>,
+    },
+}
+
+impl TotalsReading {
+    /// Whether this is [`TotalsReading::Exact`].
+    pub fn is_exact(&self) -> bool {
+        matches!(self, TotalsReading::Exact { .. })
     }
 }
