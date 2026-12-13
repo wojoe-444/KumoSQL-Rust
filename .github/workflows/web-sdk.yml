@@ -1,0 +1,45 @@
+name: Web SDK
+
+on:
+  pull_request:
+    paths:
+      - 'bindings/web/**'
+      - 'crates/kumosql-protocol/**'
+      - 'crates/kumosql-sql/**'
+      - '.github/workflows/web-sdk.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'bindings/web/**'
+      - 'crates/kumosql-protocol/**'
+      - 'crates/kumosql-sql/**'
+      - '.github/workflows/web-sdk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: bindings/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/web -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: npm run build
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund --package-lock=false playwright-core@1.56.1 typescript@5.9.3
+      - run: CHROME_PATH="$(command -v google-chrome)" npm test
