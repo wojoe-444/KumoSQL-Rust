@@ -105,6 +105,28 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_schema_requires_provenance_and_authority(self):
+        claim = self.by_id["proof.schema"]
+        for name in ("SchemaProof.normalize_eq", "SchemaProof.declared_iff", "SchemaProof.fact_iff",
+                     "SchemaProof.requires_authority", "SchemaProof.containment_authority",
+                     "SchemaProof.sqlx_iff", "SchemaProof.sqlx_authority",
+                     "SchemaCertificate.unique_restored_table"):
+            claim["model"].remove(name)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append(name)
+
+    def test_catalog_does_not_prove_sqlx_binding(self):
+        self.by_id["proof.schema"]["translated"].append("prover/sqlx:schema")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_schema_replay_cannot_move_to_general_resolution(self):
+        self.by_id["proof.schema"]["replay"].remove("schema_registry")
+        self.by_id["proof.resolve"]["replay"].append("schema_registry")
+        with self.assertRaisesRegex(ValueError, "schema replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_sqlx_requires_registry_completeness(self):
         self.by_id["sqlx.registry"]["model"].remove("RegistrySqlx.exact_iff")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
