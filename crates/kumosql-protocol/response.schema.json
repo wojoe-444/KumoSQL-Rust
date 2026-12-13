@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "partial"
+          ]
+        },
+        "report": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "version",
+        "status",
+        "report"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "status": {
+          "const": "error"
+        },
+        "code": {
+          "enum": [
+            "invalid_request",
+            "unsupported_version",
+            "unsupported",
+            "too_large",
+            "invalid_sql",
+            "internal",
+            "cancelled",
+            "deadline"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "status",
+        "code"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

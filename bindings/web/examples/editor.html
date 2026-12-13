@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>KumoSQL local editor</title>
+<style>
+body { max-width: 50rem; margin: 3rem auto; padding: 1rem; font: 1rem system-ui; color: #16283f }
+textarea { width: 100%; padding: 1rem; box-sizing: border-box; font: 1rem/1.6 monospace }
+button { padding: .7rem 1.3rem; border: 0; border-radius: .25rem; background: #16584d; color: white }
+</style>
+<h1>Local query editor</h1>
+<label for="sql">SQL or Dataform SQLX</label>
+<textarea id="sql" rows="9">select customer_id, sum(amount) as total from orders group by customer_id</textarea>
+<button disabled>Format</button>
+<output aria-live="polite">Loading…</output>
+<script type="module">
+import { Kumo } from "@kumosql/core";
+const engine = await Kumo.init();
+const sql = document.querySelector("textarea");
+const button = document.querySelector("button");
+const status = document.querySelector("output");
+function analyze() {
+  const result = engine.analyze(sql.value);
+  status.value = result.status === "error" ? result.code :
+    "Complexity " + result.report.complexity.score + " · " + result.report.complexity.metrics.joins + " joins";
+}
+button.onclick = () => {
+  const result = engine.format(sql.value);
+  if (result.status === "error") { status.value = result.code; return; }
+  sql.value = result.report.sql;
+  analyze();
+};
+button.disabled = false;
+sql.oninput = analyze;
+analyze();
+</script>
+</html>
