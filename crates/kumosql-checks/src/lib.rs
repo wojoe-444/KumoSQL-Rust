@@ -33,6 +33,13 @@
 //! Unsupported facts (custom kinds, SQLX-unsafe text) return an [`Unsupported`] reason instead of
 //! an approximation. See `docs/violation-sql.md` for semantics, output columns and limits.
 //!
+//! # Relational checks
+//!
+//! [`relational`] checks two relations against each other: how many parent rows each child row
+//! matches ([`relational::JoinMatchCheck`]) and whether two relations share a key
+//! ([`relational::DisjointKeysCheck`]). They take strictly typed, serde-ready inputs and return
+//! the same kind of zero-row SQL. See `docs/relational-checks.md`.
+//!
 //! # Typed business checks
 //!
 //! Rules that are not single facts have typed inputs and their own modules: [`periods`]
@@ -46,6 +53,7 @@ mod generate;
 mod options;
 pub mod periods;
 pub mod reconciliation;
+pub mod relational;
 mod typed;
 
 pub use dataform::{dataform_assertion, DataformAssertion};
