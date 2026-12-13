@@ -107,6 +107,26 @@ const EXPECTED_PARTINGS: &[(&str, usize, usize)] = &[
     ("TP-4", 0, 1),
 ];
 
+// Keep the exact error and its direction visible independently of the aggregate counts.
+#[test]
+fn moving_a_fallible_join_condition_can_introduce_division_by_zero() {
+    let pair = pairs().into_iter().find(|p| p.id == "FJ-5").unwrap();
+    let (original, moved) = pair.sql.unwrap();
+    let rows = [vec![], vec![vec![None, Some(0)]]];
+    let db = database(&pair, &rows);
+    assert!(matches!(run(original, &db), Got::Rows(r) if r.is_empty()));
+    let err = evaluate(moved, &db, &EvalOptions::default()).unwrap_err();
+    assert!(
+        matches!(&err, EvalFailure::RuntimeError(msg) if msg.contains("division by zero")),
+        "{err:?}"
+    );
+    // No outer rows reach the original ON clause. A nonzero divisor removes the error.
+    let control = database(&pair, &[vec![], vec![vec![None, Some(1)]]]);
+    for sql in [original, moved] {
+        assert!(matches!(run(sql, &control), Got::Rows(r) if r.is_empty()));
+    }
+}
+
 #[test]
 fn kumosql_eval_agrees_with_the_model_on_every_database() {
     let mut failures = Vec::new();

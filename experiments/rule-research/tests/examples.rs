@@ -41,7 +41,8 @@ fn eval_rows(pair: &Pair, db: &[Bag], sql: &str) -> Bag {
             r.iter()
                 .map(|v| match v {
                     Value::Int64(i) => Some(*i),
-                    _ => None,
+                    Value::Null => None,
+                    other => panic!("unexpected result in an INT64 example: {other:?}"),
                 })
                 .collect()
         })
