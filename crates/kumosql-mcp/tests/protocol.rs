@@ -69,7 +69,7 @@ fn tools_list_describes_read_only_tools_with_common_arguments() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     );
     let tools = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 27);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -573,4 +573,53 @@ fn serve_loads_a_project_and_writes_only_json_rpc_to_the_output_stream() {
         f.cache().read_dir().unwrap().count() >= 2,
         "the index and its .gitignore are saved outside the project"
     );
+}
+
+#[test]
+fn convert_to_sqlx_needs_no_project_writes_nothing_and_pages_files() {
+    let server = Server::new(Session::new(Default::default(), Default::default()));
+    let sql = "CREATE OR REPLACE TABLE analytics.orders_clean AS\nSELECT id AS order_id FROM raw.orders;\n\nCREATE OR REPLACE VIEW analytics.order_totals AS\nSELECT order_id, COUNT(*) AS n FROM analytics.orders_clean GROUP BY order_id;\n";
+    let expected = kumosql_pipeline::to_sqlx::convert(sql).unwrap();
+    let a = draft_call(
+        &server,
+        "convert_to_sqlx",
+        json!({"sql": sql, "max_bytes": 20000}),
+        false,
+    );
+    assert_eq!(a["verdict"], "converted", "{a}");
+    assert_eq!(a["counts"]["files"], expected.files.len());
+    let files = a["files"].as_array().unwrap();
+    assert_eq!(files.len(), expected.files.len(), "{a}");
+    for (got, want) in files.iter().zip(&expected.files) {
+        assert_eq!(got["path"], want.path.as_str());
+        assert_eq!(got["contents"], want.contents.as_str());
+    }
+    let warnings: Vec<&str> = a["warnings"]
+        .as_array()
+        .map(|w| w.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(warnings, expected.warnings);
+
+    // a page that cannot hold every file names the argument that asks for the rest, never cuts one
+    let page = draft_call(
+        &server,
+        "convert_to_sqlx",
+        json!({"sql": sql, "offset": 1, "max_bytes": 20000}),
+        false,
+    );
+    assert_eq!(
+        page["files"][0]["path"],
+        expected.files[1].path.as_str(),
+        "{page}"
+    );
+
+    let refused = draft_call(
+        &server,
+        "convert_to_sqlx",
+        json!({"sql": "   -- nothing\n"}),
+        false,
+    );
+    assert_eq!(refused["verdict"], "cannot_convert", "{refused}");
+    assert!(refused.get("files").is_none());
+    draft_call(&server, "convert_to_sqlx", json!({}), true);
 }
