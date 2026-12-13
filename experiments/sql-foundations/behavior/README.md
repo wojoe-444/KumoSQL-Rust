@@ -35,6 +35,34 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Exact arithmetic in query equivalence
+
+[ExactPolynomial](ExactPolynomial.lean) models the exact arithmetic option
+of the [prover](../../../crates/kumosql-prover/src/exact.rs). It proves
+expansion into sums of products, factor sorting, coefficient collection
+and the zero-difference test over any commutative ring. The operations
+are integer literals, opaque atoms, negation, addition, subtraction and
+multiplication. Unary plus is the identity.
+
+[ExactSupport](ExactSupport.lean) proves expansion retains every referenced
+atom, including terms with coefficient zero. After zero coefficients are
+dropped, one product with coefficient zero suffices to recover every
+missing dependency. Its factors may be sorted or deduplicated in any
+order preserving membership. [ExactArithmetic](ExactArithmetic.lean)
+proves this transformation preserves strict NULL propagation, value and
+maximum type rank (INT64, NUMERIC, BIGNUMERIC) for each row. It also
+proves equal support is necessary for equivalence under arbitrary nullable
+assignments. For example, replacing `a + b - b` with `a` loses the NULL
+from `b` when only `b` is NULL. The certificate checker proves equivalence
+of two expressions by testing both support and polynomial difference.
+The projection theorem preserves row order and repetitions.
+
+The model assumes stable atoms and exact arithmetic without rounding,
+overflow or evaluation errors. It starts after parsing, classification
+and atom identification. It uses unbounded integer coefficients and a
+list representation. Rust's limits, classification, printed AST choices,
+SQLX masking and prover dispatch remain outside the universal proof.
+
 ### SQL and SQLX rewrite verification
 
 [ScriptSkeleton](ScriptSkeleton.lean) models the token pass in
@@ -463,6 +491,13 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [arithmetic replay](../../../crates/kumosql-prover/src/exact/lean.rs)
+  sends 255 input/output AST pairs from the Rust normalizer and 12
+  projection pairs proved through each of SQL and static SQLX to Lean.
+  Atoms are shared by structural equality. Each certificate quantifies
+  over all nullable assignments and type ranks for its particular pair.
+  Rust assertions also cover refusals for changed values, lost NULL
+  dependencies, dynamic SQLX, visible floating point and size limits.
 * The [verification replay](../../../crates/kumosql-rewrite/src/rewrite/lean.rs)
   checks 597 examples. It compares 12 folded script skeletons and 144
   exact structure comparisons, 28 SQL and 24 SQLX decisions, 80 status
