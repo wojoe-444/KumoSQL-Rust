@@ -2,6 +2,8 @@
 
 Use `kumosql-api` for the same versioned offline reports as the CLI and Python package. Use the individual modules of `kumosql` for engine-specific settings and richer Rust types.
 
+For hosts that exchange strings, see [inline JSON requests](inline-protocol.md). That interface accepts SQL and SQLX without exposing filesystem or tool operations.
+
 ## Try a local report
 
 From an independent Cargo project, add the path to your checkout with `cargo add --path ../KumoSQL-Rust/crates/kumosql-api`. This crate first ships after 0.3.2.
