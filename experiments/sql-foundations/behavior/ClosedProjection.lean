@@ -1,6 +1,6 @@
 import ClosedTypeProof
 
-/- Independent reference evaluation of FROM-free expression lists. An
+/- Independent reference evaluation of expressions with an explicit lookup. An
    unsupported operand, unresolved column or arithmetic error stops the
    whole derivation. Both operands are evaluated before applying a rule. -/
 namespace ClosedTypes
@@ -59,18 +59,21 @@ def applyOp : Binary → Cell → Cell → Option Cell
   | .rel op => relational op
   | .other => fun _ _ => none
 
-def eval : Term → Option Cell
+def evalWith (get : List String → Option Cell) : Term → Option Cell
   | .lit (.int i) => checked i
   | .lit v => some v
-  | .col _ | .reject => none
-  | .nested e => eval e
-  | .minus e => (eval e).bind minus
-  | .neg e => (eval e).bind neg
-  | .isNull e b => (eval e).map fun v => .bool ((v == .null) != b)
+  | .col ps => get ps
+  | .reject => none
+  | .nested e => evalWith get e
+  | .minus e => (evalWith get e).bind minus
+  | .neg e => (evalWith get e).bind neg
+  | .isNull e b => (evalWith get e).map fun v => .bool ((v == .null) != b)
   | .binary l op r => do
-    let a ← eval l
-    let b ← eval r
+    let a ← evalWith get l
+    let b ← evalWith get r
     applyOp op a b
+
+def eval := evalWith (fun _ => none)
 
 theorem checked_iff_value (i : Int) (v : Cell) :
     checked i = some v ↔ -(2^63) ≤ i ∧ i < 2^63 ∧ v = .int i := by
@@ -95,14 +98,17 @@ theorem rel_fits (op : RelOp) (a b v : Cell) (h : relational op a b = some v) :
     fits v .bool = true := by
   cases a <;> cases b <;> simp [relational] at h <;> subst v <;> rfl
 
-theorem eval_fits (e : Term) (t : Ty) (v : Cell)
-    (typed : Judges [] e t) (h : eval e = some v) : fits v t = true := by
+theorem eval_with_fits {ss : List Source} {get : List String → Option Cell}
+    (correct : ∀ ps t v, Binds ss ps t → get ps = some v → fits v t = true)
+    (e : Term) (t : Ty) (v : Cell)
+    (typed : Judges ss e t) (h : evalWith get e = some v) : fits v t = true := by
   induction e generalizing v t with
   | lit c =>
-    cases c <;> simp [Judges,LitType] at typed <;> subst t <;> simp [eval] at h
+    cases c <;> simp [Judges,LitType] at typed <;> subst t <;> simp [evalWith] at h
     all_goals first | exact checked_fits h | subst v; rfl
   | nested e ih => exact ih t v typed h
-  | col | reject => contradiction
+  | col ps => exact correct ps t v typed h
+  | reject => contradiction
   | minus e =>
     rw [Judges] at typed
     rw [typed.2]
@@ -117,18 +123,23 @@ theorem eval_fits (e : Term) (t : Ty) (v : Cell)
   | isNull e b =>
     rw [Judges] at typed
     rw [typed.2]
-    simp [eval] at h
+    simp [evalWith] at h
     obtain ⟨_,_,rfl⟩ := h
     rfl
   | binary l op r =>
     obtain ⟨x,y,_,_,ht⟩ := typed
-    simp [eval,Option.bind_eq_some_iff] at h
+    simp [evalWith,Option.bind_eq_some_iff] at h
     obtain ⟨a,_,b,_,hv⟩ := h
     cases op <;> simp [BinaryRule] at ht
     · exact ht.2.2.symm ▸ math_fits _ a b v hv
     · exact ht.2.2.symm ▸ logic_fits _ a b v hv
     · exact ht.2.symm ▸ rel_fits _ a b v hv
 
+theorem eval_fits (e : Term) (t : Ty) (v : Cell)
+    (typed : Judges [] e t) (h : eval e = some v) : fits v t = true := by
+  exact eval_with_fits (get := fun _ => none) (by simp) e t v typed h
+
+#print axioms eval_with_fits
 #print axioms checked_iff_value
 #print axioms checked_fits
 #print axioms math_fits

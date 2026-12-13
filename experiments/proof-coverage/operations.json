@@ -1,4 +1,15 @@
 {
+  "prover/eval:Evaluator < '_ >::from": {
+    "TableFactor::Unnest": "Lateral expansion is outside the closed derived-table product."
+  },
+  "prover/eval:Evaluator < '_ >::factor": {
+    "TableFactor::Derived": "Execute the unsampled subquery, then bind its output columns and normalized alias at the current width.",
+    "TableFactor::NestedJoin": "Open for nested joins and aliased groups.",
+    "TableFactor::Pivot": "Open for pivot aggregates and output names.",
+    "TableFactor::Table": "Open for catalog and CTE lookup in this evaluator.",
+    "TableFactor::Unnest": "Open for array expansion and offset columns.",
+    "TableFactor::Unpivot": "Open for null handling and column rotation."
+  },
   "prover/smt:SmtEquivalenceResult::proven": {
     "SmtStatus::Proven": "Only unconditional success sets the proven accessor."
   },
@@ -11,10 +22,10 @@
     "SmtStatus::Unknown": "A timed-out unknown never authorizes fallback."
   },
   "prover/closed:closed_select": {
-    "SelectItem::Expr": "Only named expressions on a single implicit input row are modeled.",
-    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
+    "SelectItem::Expr": "Check named expressions on the implicit row or each retained product row.",
+    "SelectItem::Wildcard": "Expand an unmodified star in source order with all duplicates on derived inputs.",
     "SelectItem::QualifiedWildcard": "Reject qualified wildcards on the closed route.",
-    "TableFactor::Derived": "Open for derived tables. Check alias scoping, sample exclusion and empty join lists."
+    "TableFactor::Derived": "Bind normalized aliases of independent subqueries. Sample and join exclusion remain AST projection requirements."
   },
   "prover/closed:closed_set_expr": {
     "SetExpr::Select": "Check the leaf modifiers, named expressions and optional WHERE predicate.",
@@ -27,8 +38,8 @@
     "ClosedType::Bool": "Permit Boolean filter expressions even if their result is NULL.",
     "ClosedType::Null": "An untyped NULL filter drops the input row but preserves the projection schema.",
     "SelectItem::Expr": "Infer every expression even when WHERE eliminates all rows.",
-    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
-    "TableFactor::Derived": "Open for derived tables. Check alias scoping, sample exclusion and empty join lists."
+    "SelectItem::Wildcard": "Expand an unmodified star in source order with all duplicates on derived inputs.",
+    "TableFactor::Derived": "Bind normalized aliases of independent subqueries. Sample and join exclusion remain AST projection requirements."
   },
   "prover/closed:infer_set_expr": {
     "SetExpr::Select": "Check the leaf modifiers, named expressions and optional WHERE predicate.",
@@ -42,8 +53,8 @@
     "Value::Null": "Unknown is discarded."
   },
   "prover/eval:Evaluator < '_ >::select": {
-    "SelectItem::Expr": "Only named expressions on a single implicit input row are modeled.",
-    "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
+    "SelectItem::Expr": "Check named expressions on the implicit row or each retained product row.",
+    "SelectItem::Wildcard": "Expand an unmodified star in source order with all duplicates on derived inputs.",
     "SelectItem::QualifiedWildcard": "Reject qualified wildcards on the closed route."
   },
   "prover/eval:Evaluator < '_ >::set_expr": {

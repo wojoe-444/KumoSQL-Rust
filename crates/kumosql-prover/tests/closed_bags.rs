@@ -346,7 +346,7 @@ fn union_cases() -> Vec<Json> {
     let empty = "SELECT 1 AS n WHERE FALSE";
     let twice = "SELECT 1 AS n UNION ALL SELECT 1 AS x";
     let both = "SELECT 1 AS n UNION ALL SELECT 2 AS x";
-    [
+    tree_cases([
         (one, "SELECT 1 AS N WHERE TRUE", true, true),
         (one, "SELECT 1 AS n WHERE NULL", true, false),
         (empty, "SELECT NULL AS n WHERE NULL", true, true),
@@ -434,32 +434,36 @@ fn union_cases() -> Vec<Json> {
             true,
             false,
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (l, r, names, expected))| {
-        let opts = SmtOptions {
-            compare_names: names,
-            conditional: false,
-            counterexamples: false,
-            ..Default::default()
-        };
-        let verdict = prove_equivalent_smt(l, r, &opts);
-        let success = verdict.status == SmtStatus::Proven
-            && verdict.method.as_deref() == Some("closed query evaluation");
-        assert_eq!(success, expected, "tree {i}: {verdict:?}");
-        let a = tree_observation(l, &opts);
-        let b = tree_observation(r, &opts);
-        if success {
-            let count = a[2][1].as_array().unwrap().len();
-            assert_eq!(
-                verdict.reason,
-                format!("both queries read no data and return the same {count} row(s)")
-            );
-        }
-        json!([i, names, a, b, success])
-    })
-    .collect()
+    ])
+}
+
+fn tree_cases<const N: usize>(cases: [(&str, &str, bool, bool); N]) -> Vec<Json> {
+    cases
+        .into_iter()
+        .enumerate()
+        .map(|(i, (l, r, names, expected))| {
+            let opts = SmtOptions {
+                compare_names: names,
+                conditional: false,
+                counterexamples: false,
+                ..Default::default()
+            };
+            let verdict = prove_equivalent_smt(l, r, &opts);
+            let success = verdict.status == SmtStatus::Proven
+                && verdict.method.as_deref() == Some("closed query evaluation");
+            assert_eq!(success, expected, "tree {i}: {verdict:?}");
+            let a = tree_observation(l, &opts);
+            let b = tree_observation(r, &opts);
+            if success {
+                let count = a[2][1].as_array().unwrap().len();
+                assert_eq!(
+                    verdict.reason,
+                    format!("both queries read no data and return the same {count} row(s)")
+                );
+            }
+            json!([i, names, a, b, success])
+        })
+        .collect()
 }
 
 #[test]
@@ -472,5 +476,52 @@ fn closed_union_route() {
 fn closed_union_observations() {
     for case in union_cases() {
         println!("UNION_TREE {case}");
+    }
+}
+
+fn source_cases() -> Vec<Json> {
+    let one = "SELECT 1 AS x";
+    let empty = "SELECT 1 AS x WHERE FALSE";
+    let two = "SELECT 2 AS x UNION ALL SELECT 2 AS x";
+    let product =
+        "SELECT b.x AS x FROM (SELECT 1 AS x UNION ALL SELECT 1 AS y) a, (SELECT 2 AS x) b";
+    tree_cases([
+        (product, two, true, true),
+        (product, "SELECT 2 AS x", true, false),
+        (product, "SELECT a.x AS x FROM (SELECT 1 AS x UNION ALL SELECT 1 AS x) a, (SELECT 2 AS x) b", true, false),
+        (one, "SELECT T.X AS X FROM (SELECT 1 AS x) t", true, true),
+        (one, "SELECT x AS x FROM (SELECT 1 AS x) x", true, true),
+        (one, "SELECT * FROM (SELECT 1 AS x)", true, true),
+        (one, "SELECT * FROM (SELECT 1 AS z) t", true, false),
+        (one, "SELECT * FROM (SELECT 1 AS z) t", false, true),
+        (one, "SELECT x AS x FROM (SELECT 1 AS x) a, (SELECT 1 AS x) b", true, false),
+        (one, "SELECT a.x AS x FROM (SELECT 1 AS x) a, (SELECT 2 AS x) a", true, false),
+        (one, "SELECT a.x AS x FROM (SELECT 1 AS x, 2 AS x) a", true, false),
+        (one, "SELECT a.x AS x FROM (SELECT 1 AS y) a", true, false),
+        (one, "SELECT a.x AS x FROM (SELECT * FROM (SELECT 1 AS x) y) a", true, true),
+        (one, "SELECT -b.y AS x FROM (SELECT FALSE AS f, NULL AS n) a, (SELECT -1 AS y) b WHERE NOT f AND n IS NULL", true, true),
+        (one, "SELECT a.x AS x FROM (SELECT 1 AS x UNION ALL SELECT NULL AS y) a WHERE x IS NOT NULL", true, true),
+        (empty, "SELECT z AS x FROM (SELECT 1 AS x WHERE FALSE) a", true, false),
+        (empty, "SELECT x AS x FROM (SELECT 1 AS x) a WHERE x", true, false),
+        (empty, "SELECT x + 9223372036854775807 AS x FROM (SELECT 1 AS x) a WHERE x > 1", true, true),
+        (empty, "SELECT * FROM (SELECT TRUE AS x WHERE FALSE) b", true, false),
+        (empty, "SELECT 1 AS x FROM (SELECT 1 AS x) a, (SELECT NULL AS y WHERE FALSE) b", true, true),
+        (two, "SELECT * FROM (SELECT 2 AS x) a UNION ALL SELECT b.y AS z FROM (SELECT 2 AS y) b", true, true),
+        ("SELECT 1 AS x, 2 AS y, 3 AS z", "SELECT *, a.x + b.y AS z FROM (SELECT 1 AS x) a, (SELECT 2 AS y) b", true, true),
+        ("SELECT 1 AS x, 3 AS y UNION ALL SELECT 2 AS x, 4 AS y", "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 AS x) a, (SELECT 3 AS y UNION ALL SELECT 4 AS y) b WHERE x + 2 = y", true, true),
+        ("SELECT 'yes' AS x", "SELECT c.x AS x FROM (SELECT NULL AS x) a, (SELECT 2 AS x) b, (SELECT 'yes' AS x) c", true, true),
+    ])
+}
+
+#[test]
+fn closed_source_route() {
+    assert_eq!(source_cases().len(), 24);
+}
+
+#[test]
+#[ignore = "emits synthetic observations for experiments/check_lean.py"]
+fn closed_source_observations() {
+    for case in source_cases() {
+        println!("SOURCE_TREE {case}");
     }
 }

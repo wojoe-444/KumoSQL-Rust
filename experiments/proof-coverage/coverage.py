@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed_sources": ({"prover/eval:Evaluator < '_ >::" + name for name in (
+                                 "from", "column_index", "column")},
+                             {"ClosedSourcesProof." + name for name in (
+                                 "absent", "singleton", "qualified_position", "index_sound",
+                                 "lookup_sound", "cross_spec", "cross_count", "append_typed",
+                                 "extend_valid")} |
+                             {"ClosedDerived." + name for name in (
+                                 "emit_typed", "scan_sound", "scan_typed", "project_typed",
+                                 "execute_typed", "expand_valid", "check_iff",
+                                 "projected_success", "verified_pair")} |
+                             {"ClosedProjection.eval_with_fits"}),
     "proof.deadline": ({"prover/deadline:" + name for name in (
                            "scope", "<Scope as Drop>::drop", "expired", "tick", "hit")} |
                        {"prover/smt:" + name for name in (
@@ -343,6 +354,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.closed_sources" in dependencies.get("proof.closed", set()) and
+            "proof.closed_union" in dependencies.get("proof.closed_sources", set()),
+            "disconnected closed sources proof")
     require("proof.closed_union" in dependencies.get("proof.closed", set()) and
             "proof.closed_types" in dependencies.get("proof.closed_union", set()),
             "disconnected closed union proof")
@@ -386,6 +400,10 @@ def evidence(claims):
                     and len(set(sites)) == len(sites) and set(sites) <= set(c["entry"])
                     and reviewed.isdisjoint(sites), f"{key}: invalid operation scope")
             reviewed.update(sites)
+        if key == "proof.closed_sources":
+            require({"prover/eval:width", "prover/eval:star_indices",
+                     "prover/eval:Evaluator < '_ >::twj", "prover/eval:Evaluator < '_ >::factor"}
+                    <= set(c["entry"]), "missing source layout prerequisites")
         if key in TRANSLATED:
             fields.add("translated")
             entries, proofs = TRANSLATED[key]
@@ -409,6 +427,8 @@ def evidence(claims):
                 f"{key}: schema replay misassigned")
         require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
                 "deadline replay misassigned")
+        require(("closed_sources" in c["replay"]) == (key == "proof.closed_sources"),
+                "closed sources replay misassigned")
         require(("closed_unions" in c["replay"]) == (key == "proof.closed_union"),
                 "closed union replay misassigned")
         require(("closed_projections" in c["replay"]) == (key == "proof.closed_types"),

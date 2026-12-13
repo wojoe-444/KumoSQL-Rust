@@ -15,6 +15,7 @@ SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
 DEADLINE = BEHAVIOR / "RustDeadline.lean"
 CLOSED_UNION = BEHAVIOR / "RustClosedUnion.lean"
+CLOSED_SOURCES = BEHAVIOR / "RustClosedSources.lean"
 CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
 BOUNDED = BEHAVIOR / "RustBounded.lean"
@@ -42,7 +43,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
-            CLOSED_UNION: "--closed-union", DEADLINE: "--deadline"}
+            CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources", DEADLINE: "--deadline"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -145,6 +146,7 @@ def challenge(lean, compiled):
     challenge_closed(lean, compiled)
     challenge_closed_types(lean, compiled)
     challenge_closed_union(lean, compiled)
+    challenge_closed_sources(lean, compiled)
     challenge_deadline(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
@@ -462,6 +464,22 @@ def challenge_deadline(lean, compiled):
         verify_mutations(lean, compiled, sources, [(SMT, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
     print(f"Deadline controls rejected {len(mutations)} translated mutations and three bypasses")
+
+
+def challenge_closed_sources(lean, compiled):
+    path = "crates/kumosql-prover/src/eval.rs"
+    sources = {path: (ROOT / path).read_text(encoding="utf-8")}
+    mutations = [
+        (path, "[i] => Ok(Some(src.offset + i)),", "[i] => Ok(Some(*i)),", "qualified_position"),
+        (path, "frame.row[idx]", "frame.row[idx + 1]", "lookup_sound"),
+        (path, "row.extend(b.iter().cloned());", "row.extend(b.iter().skip(1).cloned());", "cross_spec"),
+    ]
+    proof = BEHAVIOR / "ClosedSourcesProof.lean"
+    verify_mutations(lean, compiled, sources, mutations, proof, CLOSED_SOURCES)
+    bypass = [(path, "s.offset + s.columns.len())\n        .max()", "s.columns.len())\n        .max()", None)]
+    verify_mutations(lean, compiled, sources, bypass, proof, CLOSED_SOURCES,
+                     "unsupported Rust in closed width")
+    print(f"Closed source controls rejected {len(mutations)} translated mutations and a width bypass")
 
 
 def challenge_closed_union(lean, compiled):

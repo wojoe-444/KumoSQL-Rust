@@ -444,6 +444,58 @@
       ]
     },
     {
+      "id": "proof.closed_sources",
+      "entry": [
+        "prover/eval:Evaluator < '_ >::from",
+        "prover/eval:Evaluator < '_ >::twj",
+        "prover/eval:Evaluator < '_ >::factor",
+        "prover/eval:Evaluator < '_ >::column_index",
+        "prover/eval:Evaluator < '_ >::column",
+        "prover/eval:width",
+        "prover/eval:star_indices"
+      ],
+      "rule": "Link inferred column references to typed cells at evaluator offsets. Compose nested derived products, stars, filters and positional unions into typed bag verdicts.",
+      "trust": "Decoded AST with normalized names, contiguous widths, explicit expression names, plain stars, independent unsampled sources, no joins, no aggregates and sufficient budget. Lookup and product are source projections. The other four functions are pinned for drift only. Scope construction and SELECT projection are reference models. Compiled Rust, name derivation and BigQuery agreement remain open.",
+      "requires": [
+        "proof.closed_union"
+      ],
+      "model": [
+        "ClosedSourcesProof.absent",
+        "ClosedSourcesProof.singleton",
+        "ClosedSourcesProof.qualified_position",
+        "ClosedSourcesProof.index_sound",
+        "ClosedSourcesProof.lookup_sound",
+        "ClosedSourcesProof.cross_spec",
+        "ClosedSourcesProof.cross_count",
+        "ClosedSourcesProof.append_typed",
+        "ClosedSourcesProof.extend_valid",
+        "ClosedDerived.emit_typed",
+        "ClosedDerived.scan_sound",
+        "ClosedDerived.scan_typed",
+        "ClosedDerived.project_typed",
+        "ClosedDerived.execute_typed",
+        "ClosedDerived.expand_valid",
+        "ClosedDerived.check_iff",
+        "ClosedDerived.projected_success",
+        "ClosedDerived.verified_pair",
+        "ClosedProjection.eval_with_fits"
+      ],
+      "replay": [
+        "closed_sources"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/eval:Evaluator < '_ >::from",
+        "prover/eval:Evaluator < '_ >::column_index",
+        "prover/eval:Evaluator < '_ >::column"
+      ],
+      "reviewed_dispatch": [
+        "prover/eval:Evaluator < '_ >::from",
+        "prover/eval:Evaluator < '_ >::factor"
+      ]
+    },
+    {
       "id": "proof.closed",
       "entry": [
         "prover/closed:prove_closed",
@@ -462,7 +514,8 @@
         "proof.input",
         "proof.closed_types",
         "proof.closed_union",
-        "proof.deadline"
+        "proof.deadline",
+        "proof.closed_sources"
       ],
       "model": [
         "ClosedProof.split_code",

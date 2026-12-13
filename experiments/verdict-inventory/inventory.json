@@ -292,6 +292,9 @@
       "audit_refs": ["X-02", "X-07"],
       "obligations": [
         {"id": "VP-02.O1", "statement": "The closed-query whitelist (INT64, BOOL, STRING and NULL literals; + - *; comparisons; AND, OR, NOT; IS NULL; derived tables; UNION ALL) is evaluated exactly as BigQuery evaluates it, overflow errors included.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "fn closed_expr(e: &Expr) -> bool {"}], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ClosedSourcesProof.lean", "name": "cross_spec"},
+          {"file": "../sql-foundations/behavior/ClosedDerived.lean", "name": "scan_sound"},
+          {"file": "../sql-foundations/behavior/ClosedDerived.lean", "name": "projected_success"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "filter_iff"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "select_iff"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "run_iff"},
@@ -301,8 +304,12 @@
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "eval_fits"},
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "verify_iff"},
           {"file": "../sql-foundations/behavior/ClosedProjection.lean", "name": "projected_iff"}
-        ], "gap": "The independent evaluator covers nonempty FROM-free expression lists on decoded ASTs, including signed range failures and SQL NULL logic. For these leaves the checker also handles WHERE, nested queries and positional UNION ALL. AST projection, decoding, derived tables, resource limits, agreement with Rust evaluation and BigQuery behavior remain open."}},
+        ], "gap": "The independent evaluator covers nonempty FROM-free expression lists on decoded ASTs, including signed range failures and SQL NULL logic. The checker composes WHERE, nested unsampled derived tables, comma products, plain stars and positional UNION ALL. AST projection, decoding, implicit names, resource limits, agreement with Rust evaluation and BigQuery behavior remain open."}},
         {"id": "VP-02.O2", "statement": "The inferred output column types equal BigQuery's, including the rule that an untyped NULL column becomes INT64, and the result bags compare by BigQuery equality.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "/// BigQuery assigns untyped `NULL` output columns the type `INT64`."}], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ClosedSourcesProof.lean", "name": "lookup_sound"},
+          {"file": "../sql-foundations/behavior/ClosedSourcesProof.lean", "name": "extend_valid"},
+          {"file": "../sql-foundations/behavior/ClosedDerived.lean", "name": "execute_typed"},
+          {"file": "../sql-foundations/behavior/ClosedDerived.lean", "name": "verified_pair"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "merge_iff"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "returns_typed"},
           {"file": "../sql-foundations/behavior/ClosedUnionProof.lean", "name": "multiplicity"},
@@ -313,7 +320,7 @@
           {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "prove_iff"},
           {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "recheck_iff"},
           {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "collision_refused"}
-        ], "gap": "For supplied schemas and closed cells the projection compares finalized types and typed bags assuming faithful formatting and map primitives. A separate Lean checker compares typed rows directly. Expression typing is checked over normalized scopes. Establishing query closure, scope construction, full query inference, evaluator fidelity, SQL equality and compiled Rust behavior remains open."}},
+        ], "gap": "For supplied schemas and closed cells the projection compares finalized types and typed bags assuming faithful formatting and map primitives. A separate Lean checker compares typed rows directly. For independent derived tables, normalized scopes are built from child results and each accepted lookup selects a cell of the inferred type. Establishing query closure, scope construction in Rust, full query inference, evaluator fidelity, SQL equality and compiled Rust behavior remains open."}},
         {"id": "VP-02.O3", "statement": "No success is reported after the deadline has passed.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "trace_iff"},
           {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "parsed_iff"},
