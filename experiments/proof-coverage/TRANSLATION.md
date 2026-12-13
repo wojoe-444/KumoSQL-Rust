@@ -1,4 +1,4 @@
-# Source translation for rewrite authorization, containment, SQLX and read-only validation
+# Source translation for predicate verdicts, rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -18,6 +18,26 @@ The production policy consumes an assessment supplied by Rust. Its decision can 
 The note exception previously checked only the text and discharge. An assessment supplied with the exact declared-facts note but no schema could turn a registry miss into a proof. The production fix requires the note to be classified as a declared fact. [Integration tests](../../crates/kumosql-prover/tests/containment_admission.rs) exercise both admission APIs with a deliberately inconsistent result and the recognized note with and without a consumed key. This test makes no claim that ordinary proof generation emits an inconsistent result.
 
 [AdmissionPipeline](../sql-foundations/behavior/AdmissionPipeline.lean) composes the decision with the SQL, SQLX and rewrite evidence models. For a trusted changed rewrite, meaningful changed sections have static masks and pass the layout shortcut or the parsed route. On the parsed route every corresponding changed query pair preserves final order, has a positive verdict and satisfies the policy. Config and other block contents are preserved. The theorem requires the modeled verification flow. A caller attaching a separate decision is responsible for it.
+
+## FLOAT64 and NaN discharge
+
+An integer argument can be coerced by its container. For example, `STRUCT<x FLOAT64>(1)` has a floating field. The earlier visitor checked the child and missed the annotation. In the [containment regression](../../crates/kumosql-prover/tests/containment_admission.rs), the filter implication still succeeds, but the decision now reports the external NaN premise and refuses automatic use. The example demonstrates a faulty discharge. It does not show that the two result bags violate containment.
+
+The [extractor](src/admission/float.rs) checks the visitor structure, reads the schema and function allowlists, and translates the relevant field of `Structure::pair`, the expression tests and recursive type checks into [RustFloat](../sql-foundations/behavior/RustFloat.lean). [FloatGuardProof](../sql-foundations/behavior/FloatGuardProof.lean) proves both directions of the path criterion for every finite type tree. An unknown or floating leaf anywhere under a cast, array, range or record blocks the check. Either side suffices. The proof also covers missing tables, empty declarations, missing or unreviewed types, unreviewed calls, parameters, floating literals, division and unsupported table factors.
+
+For distinct queries with the NaN label registered correctly, `projection_blocked` combines predicate disclosure for a differing projection with classification and admission. The proof starts from a successful modeled verdict and a hazard on either trace. For directional containment, `containment_refused` starts from a report carrying the premise. Neither policy can waive this external premise.
+
+The [trace](../sql-foundations/behavior/FloatInput.lean) still comes from Rust. Completeness of table collection and AST traversal, schema binding, base-type normalization, function resolution, implicit conversions and actual evaluation of allowed operations remain open. In particular an accepted trace alone cannot establish the absence of NaN in every intermediate value.
+
+## Aligned predicate verdicts
+
+The [predicate extractor](src/admission/verdict.rs) checks the aligned branch of `static_proof_with` in [smt.rs](../../crates/kumosql-prover/src/smt.rs) and the string specialization of `util::dedup`. It starts after canonicalization and earlier exits. [VerdictProof](../sql-foundations/behavior/VerdictProof.lean) proves that every differing projection of an accepted alignment has a value proof. Filter agreement alone can drop both FALSE and UNKNOWN. Projection must distinguish them. The loop preserves declared labels, scoped premises, proof notes and the NaN restriction through deduplication. A registered fact in the resulting list requires fact authority under the hypotheses of `fact_required`.
+
+[VerdictBoolean](../sql-foundations/behavior/VerdictBoolean.lean) independently lowers nullable Boolean columns, constants, AND, OR, NOT and IS TRUE to truth and falsity tests. Lean constructs the mismatch formula itself and checks both branches of each certificate split. For WHERE it tests truth agreement on all inputs. For each projected value it tests both bits on rows kept by the left WHERE. [VerdictRecheck](../sql-foundations/behavior/VerdictRecheck.lean) composes these checks with the translated decision for a single filter and an arbitrary list of Boolean projections. It proves equal result lists for any common input, including duplicates and NULLs, even if supplied solver answers or identity flags are wrong.
+
+[VerdictAlignment](../sql-foundations/behavior/VerdictAlignment.lean) checks the translated length, compact text and masked structure comparisons in `align_impl`. On success, unzipping the submitted pairs recovers both complete ordered streams. For a single resolved source with only Boolean projections, Lean rebuilds those streams from the SELECTs. It checks the source key, column names, slot order and claimed identities before accepting certificates. The resulting theorem quantifies over all databases in that model. The fixture replay supplies equal dummy compact texts so that the structural check must stand on its own.
+
+The development replay exports the two canonical SELECTs separately from the aligned pairs in five fixtures over two input columns, comparing solver inputs and outputs with the translated decision and independent certificates. It includes a rejected change in the second projection. This is finite evidence. Production does not run Lean or require proof trees. The SQL parser, column mapping, normalization, general slot extraction, supplied premise lists, row conditions and meanings of other operators remain trusted. Grouping, errors and joins lie outside this query theorem.
 
 ## Independent semantic check
 
@@ -41,6 +61,24 @@ The table describes multiplicities only. Use requires positional approval, a suc
 The [set-operation extractor](src/admission/containment/steps.rs) covers the suffix of `prove_contained` and the recursive `branches` helper. [ContainmentSteps](../sql-foundations/behavior/ContainmentSteps.lean) checks the wrapper guard, candidate sides and mode changes for EXCEPT and INTERSECT, and the expansion of nested UNION branches. Its independent checker uses those choices with the existing threshold-filter model for leaves. For all recursion bounds, `checked_use_sound` establishes pointwise inclusion under the requested semantics for a pair accepted by both checks. A checked counterexample excludes acceptance at every bound in each applicable mode.
 
 The [replay runner](../check_lean.py) passes the same query terms and witness rows to both checkers for 116 inclusions and 64 refutations across SQL and SQLX. These are finite checks. The implementation still needs evidence for SQLX binding, query lowering, grouping equality, shape judgments, registry construction and proof metadata. Earlier equality and stronger-filter shortcuts and the DISTINCT root transformation are outside the translated set steps. The additional checker runs only during development.
+
+### Stronger filters and DISTINCT
+
+The [filter extractor](src/admission/containment/filter.rs) generates [RustFilter](../sql-foundations/behavior/RustFilter.lean) from the containment code and aggregate registry. It checks the surrounding Rust statements and projects the stage tests, per-slot decisions, fact contributions and DISTINCT placement. The following three regressions motivated the production fixes.
+
+| Input | Former result | Checked behavior |
+| --- | --- | --- |
+| Values 8 and 12, WHERE thresholds 10 and 5, HAVING COUNT(*) = 1 | Contained even though only the narrower query returned a row | The aggregate in HAVING blocks WHERE narrowing even without a separate HAVING slot. |
+| SUM(a) OVER () in a star replacement | Treated as row-local | Window detection includes replacements and qualified wildcard expressions on both sides. |
+| A LEFT JOIN condition equivalent only under a NOT NULL declaration, plus a stricter WHERE | The successful result omitted the declaration. | Admission requires authority for the declared fact even though it came from an equivalent slot. |
+
+[FilterStages](../sql-foundations/behavior/FilterStages.lean) compares the stage tests with all normalized calls supplied for the projection, replacements, qualifiers, HAVING and QUALIFY. It also proves that placing DISTINCT after a LIMIT or pipe preserves membership for any suffix transformation. Equality of transformed bags then suffices for original set inclusion. This result assumes the equality evidence is sound.
+
+[FilterProof](../sql-foundations/behavior/FilterProof.lean) proves disclosure for any contributing slot in an arbitrary successful alignment and composes it with containment admission. The projection tracks the slot contribution before deduplication. Other assumptions are supplied separately and deduplication must preserve membership.
+
+[FilterRecheck](../sql-foundations/behavior/FilterRecheck.lean) independently checks implied and equivalent nullable integer thresholds. It composes the guards with the existing grouping, window and projection model. For common input rows, common deterministic phases and aligned projection keys, success implies inclusion of the projected results for both multiplicity conventions. The check rejects an incorrect successful implication, an implicit COUNT group and a window on the broad side only.
+
+The threshold check runs only in Lean. Parsing, normalized names, shallow call traversal, completeness of the aggregate list, canonicalization, volatility, slot alignment, predicate decisions beyond the checked fragment, schema truth and report construction remain open. The Rust regression tests exercise the public API on finite cases.
 
 ## SQLX binding and premise restoration
 
@@ -85,9 +123,12 @@ python3 -ISB experiments/check_lean.py
 The first command regenerates all projections in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
 
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
+- Eleven FLOAT64 mutations skip array, cast, range, struct, division, nested element, field or leaf checks, allow AVG or FLOAT64, or accept just one side of a pair.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
 - Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
 - Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
+- Seven filter mutations move DISTINCT, omit wildcard replacements or HAVING, remove COUNT, allow HAVING before a window, hide a declaration or require windows on both sides before blocking a change.
+- Three alignment mutations permit unequal lengths or weaken comparisons of compact text and masked structure. Eight predicate mutations allow filter agreement for a projection, omit facts on either route, drop a premise or a note, ignore a failed pair, suppress NaN disclosure or reverse the duplicate test.
 
 Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 
@@ -100,7 +141,7 @@ A syntax-directed translator works here because the decision has a small finite 
 The remaining assumptions are substantive.
 
 - The translator, syntax parser, name and type resolution, standard macros, normal termination, Boolean operations, enum mapping, iteration, allocation and vector semantics are trusted. The kernel checks the generated functions. No Rust compiler correctness, typed intermediate representation correspondence or executable equivalence proof is provided.
-- Rust supplies the assessment. Proof status, completeness of the premise registry, resolution of declared facts, same-query checks, floating-point exclusion, failure analysis and determinism remain open. In particular a wrongly classified `Proved` premise can still pass policy.
+- Rust supplies the assessment. Proof status, completeness of the premise registry, resolution of declared facts, same-query checks, floating-point exclusion beyond the checked trace, failure analysis and determinism remain open. In particular a wrongly classified `Proved` premise can still pass policy.
 - The modeled SQLX flow takes source identities, static masks, parsed statements, layout, routine agreement, proof evidence, independence and planner status as inputs. Linking those values back to exact SQL and the caller's policy remains open. Authorization alone cannot prove that two queries return equal results.
 
 The next steps for this route are to check the registry against the bound schema, verify the completeness of the supplied premise list and establish the structural judgments from the actual queries. For larger Rust fragments, type-resolved extraction would reduce the reliance on spelling and manual control-flow templates. It would still need semantics for the selected library operations and a checked relation to the Lean input types.

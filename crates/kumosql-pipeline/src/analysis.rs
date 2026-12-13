@@ -421,6 +421,101 @@ fn note_side_reads(
     found
 }
 
+/// One analysis out of the analyses of independent parts of a pipeline (see
+/// [`crate::session`]): the parts share no model and no table name, so per-model entries are
+/// disjoint and shared entries are unions. The order is recomputed over the merged graph exactly as
+/// [`run`] computes it, and diagnostics are sorted (model, code, message) because the parts were
+/// analysed separately.
+pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
+    fn union<K: Ord + Clone, V: Ord + Clone>(
+        into: &mut BTreeMap<K, BTreeSet<V>>,
+        from: &BTreeMap<K, BTreeSet<V>>,
+    ) {
+        for (k, v) in from {
+            into.entry(k.clone()).or_default().extend(v.iter().cloned());
+        }
+    }
+    let mut out = Analysis::default();
+    for part in parts {
+        // Destructured so a new field cannot be forgotten here.
+        let Analysis {
+            upstream,
+            order: _,
+            parsed,
+            outputs,
+            lineage,
+            records,
+            reverse,
+            consumed,
+            conditions,
+            opaque_readers_of,
+            blind,
+            diagnostics,
+            statements_total,
+            statements_matched,
+            statements_by_model,
+            external_reads,
+            statement_reads,
+            statement_writes,
+            parsed_tables,
+            written_into,
+            template_reads,
+            script_reads,
+            star_branch_tables,
+            filters,
+            skipped,
+            queries,
+            unresolved,
+        } = part.as_ref();
+        union(&mut out.upstream, upstream);
+        out.parsed.extend(parsed.iter().cloned());
+        out.outputs
+            .extend(outputs.iter().map(|(k, v)| (k.clone(), v.clone())));
+        union(&mut out.lineage, lineage);
+        out.records
+            .extend(records.iter().map(|(k, v)| (k.clone(), v.clone())));
+        union(&mut out.reverse, reverse);
+        union(&mut out.consumed, consumed);
+        union(&mut out.conditions, conditions);
+        out.opaque_readers_of
+            .extend(opaque_readers_of.iter().cloned());
+        out.blind |= *blind;
+        out.diagnostics.extend(diagnostics.iter().cloned());
+        out.statements_total += statements_total;
+        out.statements_matched += statements_matched;
+        out.statements_by_model
+            .extend(statements_by_model.iter().map(|(k, v)| (k.clone(), *v)));
+        union(&mut out.external_reads, external_reads);
+        union(&mut out.statement_reads, statement_reads);
+        union(&mut out.statement_writes, statement_writes);
+        for (k, v) in parsed_tables {
+            out.parsed_tables
+                .entry(k.clone())
+                .or_default()
+                .extend(v.iter().cloned());
+        }
+        union(&mut out.written_into, written_into);
+        union(&mut out.template_reads, template_reads);
+        for (k, v) in script_reads {
+            out.script_reads
+                .entry(k.clone())
+                .or_default()
+                .extend(v.iter().map(|(t, w)| (t.clone(), w.clone())));
+        }
+        union(&mut out.star_branch_tables, star_branch_tables);
+        out.filters
+            .extend(filters.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.skipped.extend(skipped.iter().cloned());
+        out.queries
+            .extend(queries.iter().map(|(k, v)| (k.clone(), v.clone())));
+        union(&mut out.unresolved, unresolved);
+    }
+    out.order = topological_order(&out.upstream, &mut Vec::new());
+    out.diagnostics
+        .sort_by(|a, b| (&a.model, &a.code, &a.message).cmp(&(&b.model, &b.code, &b.message)));
+    out
+}
+
 fn topological_order(
     upstream: &BTreeMap<String, BTreeSet<String>>,
     diagnostics: &mut Vec<PipelineDiagnostic>,

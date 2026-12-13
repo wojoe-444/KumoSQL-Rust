@@ -1,0 +1,13 @@
+[package]
+name = "kumosql-profile-project"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+description = "Minimal KumoSQL consumer: load a Dataform project from memory and trace lineage"
+
+# An ordinary path dependency, not `workspace = true`, so this manifest works unchanged in an
+# independent Cargo project (scripts/check-feature-profiles.sh builds a copy outside the workspace).
+[dependencies]
+kumosql = { path = "../../../crates/kumosql", default-features = false, features = ["dataform", "lineage"] }

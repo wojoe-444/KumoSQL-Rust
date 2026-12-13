@@ -13,14 +13,21 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
+FILTER = BEHAVIOR / "RustFilter.lean"
+VERDICT = BEHAVIOR / "RustVerdict.lean"
+FLOAT = BEHAVIOR / "RustFloat.lean"
+SCHEMA = "crates/kumosql-prover/src/schema.rs"
+SMT = "crates/kumosql-prover/src/smt.rs"
+UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
-            READONLY: "--readonly"}
+            READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
 WAREHOUSE = "crates/kumosql-bq/src/sql_validation.rs"
 INPUT = "crates/kumosql-prover/src/sqlx.rs"
 ROUTE = "crates/kumosql-prover/src/containment.rs"
+VOLATILE = "crates/kumosql-prover/src/volatile.rs"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
 CLASSIFIER = BEHAVIOR / "AdmissionClassification.lean"
 ADMISSION = "crates/kumosql-prover/src/admission.rs"
@@ -110,6 +117,70 @@ def challenge(lean, compiled):
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
     print("SQLX controls rejected five translated mutations")
     challenge_readonly(lean, compiled)
+    challenge_filters(lean, compiled)
+    challenge_verdict(lean, compiled)
+    challenge_float(lean, compiled)
+
+
+def challenge_float(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, SCHEMA)}
+    verify_mutations(lean, compiled, sources, [
+        (ADMISSION, "!may_hold_float(t)", "true", "typed_event"),
+        (ADMISSION, "!may_hold_float(data_type)", "true", "typed_event"),
+        (ADMISSION, "!may_hold_float(element)", "true", "typed_event"),
+        (ADMISSION, "*op != BinaryOperator::Divide", "true", "immediate_checks"),
+        (ADMISSION, '| "SUBSTR"', '| "SUBSTR" | "AVG"', "reviewed_call"),
+        (ADMISSION, "=> may_hold_float(inner)", "=> false", "detected"),
+        (ADMISSION, "=> fields.iter().any(|f| may_hold_float(&f.data_type))", "=> false", "detected"),
+        (ADMISSION, "!fields.iter().any(|f| may_hold_float(&f.data_type))", "true", "typed_event"),
+        (ADMISSION, "DataType::Other(_) => true", "DataType::Other(_) => false", "detected"),
+        (ADMISSION, "query_has_no_float(l, schema) && query_has_no_float(r, schema)",
+         "query_has_no_float(l, schema) || query_has_no_float(r, schema)", "both_sides"),
+        (SCHEMA, 'base,\n        "INT64"\n            | "NUMERIC"',
+         'base,\n        "INT64" | "FLOAT64"\n            | "NUMERIC"', "reviewed_base"),
+    ], BEHAVIOR / "FloatGuardProof.lean", FLOAT)
+    print("FLOAT64 controls rejected eleven translated mutations")
+
+
+def challenge_verdict(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, UTIL)}
+    facts = "used.extend(a.fact_texts.iter().cloned());"
+    verify_mutations(lean, compiled, sources, [
+        (SMT, "ls.len() != rs.len() || ", "", "aligned_iff"),
+        (SMT, "rs.len() || query_to_sql_compact(&lq)",
+         "rs.len() && query_to_sql_compact(&lq)", "aligned_iff"),
+        (SMT, " || lq != rq {", " && lq != rq {", "aligned_iff"),
+        (SMT, "a.kind != SlotKind::Projection", "true", "projection"),
+        (SMT, facts + "\n                            continue;", "continue;", "filter_step"),
+        (SMT, facts + "\n                    used.extend(proof.premises);",
+         "used.extend(proof.premises);", "projection"),
+        (SMT, "used.extend(proof.premises);", "", "projection"),
+        (SMT, "used.extend(proof.notes);", "", "projection"),
+        (SMT, "all = false;\n                    break;", "continue;", "projection"),
+        (SMT, "if beyond_solver {", "if false {", "disclosed"),
+        (UTIL, "if !out.contains(&item)", "if out.contains(&item)", "labels_mem"),
+    ], BEHAVIOR / "VerdictProof.lean", VERDICT)
+    print("Predicate verdict controls rejected eleven translated mutations")
+
+
+def challenge_filters(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ROUTE, VOLATILE)}
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "if q.limit.is_some() || !q.pipes.is_empty() {",
+         "if q.limit.is_some() && !q.pipes.is_empty() {", "placement_iff"),
+        (ROUTE, "SelectItem::Wildcard(options) => options.replace.iter().any(|r| test(&r.expr))",
+         "SelectItem::Wildcard(options) => false", "item_calls"),
+        (ROUTE, "root.having.as_ref().is_some_and(test)", "false", "all_clauses"),
+        (VOLATILE, 'AGGREGATES: &[&str] = &[\n    "COUNT",', 'AGGREGATES: &[&str] = &[',
+         "count_groups"),
+        (ROUTE, "SlotKind::Having => !windows", "SlotKind::Having => true", "monotone_iff"),
+    ], BEHAVIOR / "FilterStages.lean", FILTER)
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "assumptions.extend(a.fact_texts.iter().cloned());\n            continue;",
+         "continue;", "step_discloses"),
+        (ROUTE, "left.windowed || right.windowed", "left.windowed && right.windowed", "step_safe"),
+    ], BEHAVIOR / "FilterProof.lean", FILTER)
+    print("Filter controls rejected seven translated mutations")
 
 
 def challenge_readonly(lean, compiled):

@@ -26,6 +26,9 @@ def main():
     request = validator("request.schema.json")
     response = validator("response.schema.json")
     cases = load("tests/corpus.json")
+    golden = load("tests/portable-v1.json")
+    shared = [case for case in cases if case["input"]["operation"]["op"] in {"analyze", "format"}]
+    assert [case["input"] for case in shared] == [case["input"] for case in golden]
     for case in cases:
         payload = case["input"]
         assert request.is_valid(payload) == (case["expect"] != "unsupported")
@@ -36,6 +39,8 @@ def main():
         assert not rust.stderr
         report = json.loads(rust.stdout)
         response.validate(report)
+        if case in shared:
+            assert report == golden[shared.index(case)]["output"]
         assert report == kumosql.request_json(text)
         if case["expect"] == "ok":
             assert report["status"] in ("ok", "partial")

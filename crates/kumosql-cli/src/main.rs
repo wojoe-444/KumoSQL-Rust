@@ -72,6 +72,9 @@ struct Common {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Speak the Language Server Protocol over stdio for open SQL and SQLX buffers.
+    #[cfg(feature = "lsp")]
+    Lsp,
     /// One record per Dataform action: type, file, tags, refs, assertions.
     Actions {
         /// The Dataform project folder.
@@ -214,6 +217,15 @@ enum Cmd {
         #[arg(long)]
         pretty: bool,
     },
+    /// Generate join match, disjoint key, period overlap and invoice reconciliation checks from
+    /// one kumosql/business-checks-request/v1 file. Nothing is run.
+    BusinessChecks {
+        /// The request JSON file, or - for stdin (up to 1 MiB).
+        #[arg(value_name = "REQUEST", default_value = "-")]
+        request: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -341,11 +353,14 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
         },
+        #[cfg(feature = "lsp")]
+        Cmd::Lsp => return Ok(None),
         Cmd::Format(_)
         | Cmd::Rewrite { .. }
         | Cmd::Check(_)
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
+        | Cmd::BusinessChecks { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -366,6 +381,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
 /// The request and `--pretty`.
 fn request(command: Cmd) -> Result<(Request, bool), CliError> {
     Ok(match command {
+        #[cfg(feature = "lsp")]
+        Cmd::Lsp => unreachable!("handled before JSON report dispatch"),
         Cmd::Actions {
             project_dir,
             common,
@@ -614,6 +631,16 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (Request::ToSqlx { input }, pretty)
         }
+        Cmd::BusinessChecks { request, output } => {
+            let request = if request.as_os_str() == "-" {
+                Request::BusinessChecksJson {
+                    json: kumosql_cli::read_business_checks_json(std::io::stdin().lock())?,
+                }
+            } else {
+                Request::BusinessChecks { request }
+            };
+            (request, output.pretty)
+        }
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
@@ -688,6 +715,13 @@ fn main() -> ExitCode {
             return emit(&Output::error(&error, pretty));
         }
     };
+    #[cfg(feature = "lsp")]
+    if matches!(cli.command, Cmd::Lsp) {
+        return match kumosql_cli::lsp::serve(std::io::stdin().lock(), std::io::stdout()) {
+            Ok(true) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     let schema = match stdin_schema(&mut cli.command) {
         Ok(schema) => schema,
         Err(output) => return emit(&output),

@@ -1,0 +1,93 @@
+[
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "analyze",
+        "sql": "SELECT '雪😀' AS label"
+      }
+    },
+    "output": {
+      "report": {
+        "complexity": {
+          "band": "low",
+          "metrics": {
+            "case_expressions": 0,
+            "ctes": 0,
+            "joins": 0,
+            "lines": 1,
+            "max_nesting": 0,
+            "predicates": 0,
+            "set_operations": 0,
+            "subqueries": 0,
+            "window_functions": 0
+          },
+          "score": 0.0
+        }
+      },
+      "status": "ok",
+      "version": 1
+    }
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "analyze",
+        "sql": "config { type: \"table\" }\nSELECT id FROM ${ref(\"orders\")}"
+      }
+    },
+    "output": {
+      "report": {
+        "complexity": {
+          "band": "low",
+          "metrics": {
+            "case_expressions": 0,
+            "ctes": 0,
+            "joins": 0,
+            "lines": 1,
+            "max_nesting": 0,
+            "predicates": 0,
+            "set_operations": 0,
+            "subqueries": 0,
+            "window_functions": 0
+          },
+          "score": 0.0
+        }
+      },
+      "status": "ok",
+      "version": 1
+    }
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "format",
+        "sql": "select 1 as n"
+      }
+    },
+    "output": {
+      "report": {
+        "changed": true,
+        "sql": "SELECT 1 AS n"
+      },
+      "status": "ok",
+      "version": 1
+    }
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "format",
+        "sql": "SELECT (private_marker"
+      }
+    },
+    "output": {
+      "code": "invalid_sql",
+      "status": "error",
+      "version": 1
+    }
+  }
+]

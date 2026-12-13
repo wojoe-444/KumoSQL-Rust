@@ -23,6 +23,8 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "BUSINESS_CHECKS_REQUEST",
+    "business_checks",
     "check",
     "change_report",
     "mcp_call",
@@ -359,6 +361,25 @@ def checks(
 ) -> dict[str, Any]:
     """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
     return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
+
+
+BUSINESS_CHECKS_REQUEST: str = _native.BUSINESS_CHECKS_REQUEST
+"""The ``request`` value of a :func:`business_checks` request."""
+
+
+def business_checks(request: StrPath | Mapping[str, Any]) -> dict[str, Any]:
+    """Generate join match, disjoint key, period overlap and invoice reconciliation checks.
+
+    ``request`` is a ``kumosql/business-checks-request/v1`` mapping, or the path of a JSON file
+    holding one. Returns a ``kumosql/business-checks/v1`` document with one zero-row BigQuery
+    query per check, in request order. Nothing is run: ``executed`` is always ``False``.
+    """
+    if isinstance(request, Mapping):
+        text = _json_text(request, _native.MAX_BUSINESS_CHECKS_BYTES, "bad_input")
+        return _document(_native.business_checks_json(text))
+    if not isinstance(request, (str, os.PathLike)):
+        raise TypeError("pass a request mapping or the path of a request file")
+    return _document(_native.business_checks(request))
 
 
 def prove(

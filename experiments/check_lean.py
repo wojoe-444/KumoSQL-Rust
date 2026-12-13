@@ -102,6 +102,26 @@ def predicates(tmp):
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
 
 
+def predicate_verdicts(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "smt::lean::replay_verdict", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    records = re.findall(r"VERDICT (\d+) (.+)", result.stdout)
+    if [int(i) for i, _ in records] != list(range(5)):
+        sys.exit("Missing, repeated or unexpected predicate verdict")
+    lines = ["import VerdictAlignment", "open PredicateVerdict"]
+    for i, term in records:
+        lines.extend([f"theorem observation{i} : alignedReplay {term} = true := by decide",
+                      f"#print axioms observation{i}"])
+    src = tmp / "VerdictReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean rechecked {len(records)} aligned Boolean verdicts from Rust")
+
+
 def partitions(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
@@ -643,6 +663,7 @@ def check(tmp):
     text_operations(tmp)
     codecs(tmp)
     predicates(tmp)
+    predicate_verdicts(tmp)
     partitions(tmp)
     targets(tmp)
     operators(tmp)

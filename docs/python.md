@@ -90,6 +90,7 @@ for result in paths["results"]:
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |
+| `business_checks(request)` | `kumosql business-checks <request>` (a path, or a request `dict`) |
 | `json_schema(command)` | `kumosql schema <command>` |
 
 Paths are `str` or any `os.PathLike`. `kumosql.__version__` is the version every document carries in `kumosql_version`. `kumosql.COMMANDS` lists the names `json_schema` takes. The package ships type annotations (`py.typed`).

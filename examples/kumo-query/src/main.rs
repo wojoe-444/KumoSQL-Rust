@@ -52,5 +52,12 @@ SELECT id, status FROM ${ref("shop", "orders")} WHERE amount > ${constants.MIN}
         Err(error) => println!("invalid input: {error}"),
         Ok(_) => unreachable!("not a query"),
     }
+    // Update an in-memory model and read the new revision.
+    let mut project = Kumo::project();
+    project.add("orders", "SELECT 1 AS id").unwrap();
+    let first = project.snapshot().revision();
+    project.update("orders", "SELECT 1 AS order_id").unwrap();
+    assert!(project.snapshot().revision() > first);
+    assert_eq!(project.snapshot().output_columns("orders"), ["order_id"]);
     Ok(())
 }

@@ -3,6 +3,7 @@
     "prover": "A successful verdict follows from the stated semantics and every premise survives assessment. Check AST lowering, normalization, solver encoding, schema and tie evidence.",
     "rewrite": "Only an authorized change preserves the promised observations. Check every rule, its preconditions, source binding and evidence composition.",
     "sql": "Text, tokens, statements and printed or restored SQL preserve scope, structure, offsets and read-only restrictions. Check syntax classification and complete AST traversal.",
+    "arrow": "Check typed batch conversion, nulls, bounds, ownership and rejection of lossy representations.",
     "eval": "For typed inputs return the correct bag, order, types, NULLs or failure. Check coercion, volatility, expression evaluation and physical operators.",
     "types": "Type and nullability judgments follow from scoped bindings. Check overload selection, implicit coercions and unknown types.",
     "facts": "Each propagated fact is valid on the output relation. Check source trust, join multiplicities, scope and NULL semantics.",
@@ -14,6 +15,7 @@
     "checks": "Generated assertion queries detect exactly the declared violation. Check quoting, NULL policy, predicates and row scope.",
     "duckdb": "Translated queries preserve the stated dialect fragment. Check type mapping, unsupported syntax and SQLX rewriting.",
     "protocol": "Only bounded inline requests are authorized. Preserve refusal and incomplete results across host language boundaries. Check version, capabilities, input validation and diagnostic redaction.",
+    "c": "C callers receive the same decision as the inline protocol. Check lengths, ownership, panic isolation and result lifetime.",
     "web": "Browser callers get only portable operations. Verify buffer lengths, complete responses, per-instance state and explicit refusals.",
     "api": "Host requests preserve engine decisions, assumptions and gaps. Check schema selection, offline dispatch, redaction and refusal to return unapproved edits.",
     "cli": "Command inputs and outputs preserve the library request and verdict, including refusal and limitations. Check argument decoding and serialization.",
@@ -120,23 +122,65 @@
       "entry": [
         "prover/logic:filter_equivalent",
         "prover/smt:align_with_rows",
-        "prover/row_conditions:prove_pair"
+        "prover/row_conditions:prove_pair",
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:slots_select",
+        "prover/smt:facts_for",
+        "prover/logic:value_equivalent",
+        "prover/smt:align_impl",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid"
       ],
       "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
-      "trust": "Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.",
+      "trust": "The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.",
       "requires": [
         "proof.canonical"
       ],
       "model": [
         "BoolCertificate.unsatisfiable",
-        "OrderedFormula.checked"
+        "OrderedFormula.checked",
+        "VerdictProof.projection",
+        "VerdictProof.filter_step",
+        "VerdictProof.loop_success",
+        "VerdictProof.labels_mem",
+        "VerdictProof.disclosed",
+        "VerdictProof.projection_requires_value",
+        "VerdictProof.fact_required",
+        "VerdictBoolean.inverted",
+        "VerdictBoolean.lowers",
+        "VerdictBoolean.checked",
+        "VerdictRecheck.valid_pair",
+        "VerdictRecheck.checked_query",
+        "VerdictProof.aligned_iff",
+        "VerdictProof.aligned_slots",
+        "VerdictAlignment.recover",
+        "VerdictAlignment.run_slots",
+        "VerdictAlignment.checked_select"
       ],
       "replay": [
         "predicates",
-        "ordered"
+        "ordered",
+        "predicate_verdicts"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:align_impl"
+      ],
+      "reviewed_dispatch": [
+        "prover/smt:static_proof_with",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/smt:slots_select",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid",
+        "prover/smt:facts_for"
+      ]
     },
     {
       "id": "proof.facts",
@@ -156,18 +200,71 @@
       "implementation": []
     },
     {
+      "id": "proof.float",
+      "entry": [
+        "prover/admission:query_has_no_float",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/admission:Structure::pair",
+        "prover/schema:type_excludes_nan",
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_table_factor",
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_expr"
+      ],
+      "rule": "For distinct queries with a recognized NaN premise, a risky type, disallowed event or incomplete column declaration on either supplied trace precludes rewrite and containment authorization. A successful predicate verdict for a differing projection supplies that premise.",
+      "trust": "The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, premise registration and query identity remain open. Type membership alone does not establish that every evaluated intermediate excludes NaN.",
+      "requires": [
+        "proof.resolve",
+        "proof.predicates"
+      ],
+      "model": [
+        "FloatGuardProof.any_field",
+        "FloatGuardProof.detected",
+        "FloatGuardProof.justified",
+        "FloatGuardProof.typed_event",
+        "FloatGuardProof.immediate_checks",
+        "FloatGuardProof.reviewed_call",
+        "FloatGuardProof.reviewed_base",
+        "FloatGuardProof.columns",
+        "FloatGuardProof.visits",
+        "FloatGuardProof.both_sides",
+        "FloatGuardProof.no_hazard",
+        "FloatGuardProof.pair_blocked",
+        "FloatGuardProof.rewrite_refused",
+        "FloatGuardProof.projection_blocked",
+        "FloatGuardProof.containment_refused"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/admission:query_has_no_float",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/admission:Structure::pair",
+        "prover/schema:type_excludes_nan"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_table_factor",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/schema:type_excludes_nan"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
         "prover/admission:premise",
-        "prover/admission:classify"
+        "prover/admission:classify",
+        "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.",
+      "trust": "Source translation covers lookup, discharge, duplicate removal and the declared-facts note exception. The FLOAT64 guard is checked on supplied traces. The premise list, registry construction, same-query, infallibility, determinism and completeness of those traces still come from Rust.",
       "requires": [
         "proof.identity",
         "proof.closed",
         "proof.predicates",
+        "proof.float",
         "proof.statements",
         "proof.search",
         "proof.backend",
@@ -188,6 +285,12 @@
       "implementation": [],
       "translated": [
         "prover/admission:premise",
+        "prover/admission:classify"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:assess",
+        "prover/admission:premise",
+        "prover/admission:Registry::new",
         "prover/admission:classify"
       ]
     },
@@ -220,6 +323,10 @@
         "prover/admission:check_premises",
         "prover/admission:decide",
         "prover/admission:Admission::refuse"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:check_premises",
+        "prover/admission:decide"
       ]
     },
     {
@@ -253,6 +360,11 @@
       "implementation": [],
       "translated": [
         "rewrite/rewrite:trusted"
+      ],
+      "reviewed_dispatch": [
+        "rewrite/rewrite:trusted",
+        "rewrite/rewrite:verify_sql",
+        "rewrite/rewrite:verify_inner"
       ]
     },
     {
@@ -279,6 +391,82 @@
       "implementation": []
     },
     {
+      "id": "containment.filter",
+      "entry": [
+        "prover/containment:stronger_filter",
+        "prover/containment:filter_stages",
+        "prover/volatile:is_aggregate_call",
+        "prover/volatile:is_aggregate_name",
+        "prover/containment:selects_rows_by_position",
+        "prover/smt:align",
+        "prover/smt:slots_select",
+        "prover/util:visit_shallow",
+        "prover/util:contains_aggregate",
+        "prover/util:contains_window",
+        "prover/logic:filter_equivalent",
+        "prover/logic:implies"
+      ],
+      "rule": "Stronger predicates narrow only eligible root filters. Earlier filters preserve every input to grouping and windows. Every admitted fact-dependent slot discloses its premises.",
+      "trust": "The projection starts with successful canonicalization, no positional or volatility blocker, supplied shallow call traces and aligned slots. It trusts normalization, aggregate vocabulary, fact labels, predicate answers and membership-preserving deduplication. The development-only threshold check needs faithful lowering, common input rows and shared deterministic phase semantics.",
+      "requires": [
+        "proof.predicates",
+        "proof.facts"
+      ],
+      "model": [
+        "FilterStages.item_calls",
+        "FilterStages.all_clauses",
+        "FilterStages.count_groups",
+        "FilterStages.window_guard",
+        "FilterStages.monotone_iff",
+        "FilterProof.step_discloses",
+        "FilterProof.step_safe",
+        "FilterProof.slot_result",
+        "FilterProof.collected",
+        "FilterProof.fact_required",
+        "FilterRecheck.checked_slot",
+        "FilterRecheck.checked_optional",
+        "FilterRecheck.checked_pipeline"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/containment:stronger_filter",
+        "prover/containment:filter_stages",
+        "prover/volatile:is_aggregate_call",
+        "prover/volatile:is_aggregate_name"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:selects_rows_by_position",
+        "prover/containment:filter_stages",
+        "prover/containment:stronger_filter"
+      ]
+    },
+    {
+      "id": "containment.distinct",
+      "entry": [
+        "prover/containment:distinct_root",
+        "prover/containment:prove_contained"
+      ],
+      "rule": "Observing SELECT as a set preserves membership after any LIMIT or pipe. Equality of the resulting bags suffices for original set inclusion.",
+      "trust": "The projection takes a parsed root and suffix presence. It assumes faithful result lists and grouping equality, ignores ordering without row selection and does not establish the equality prover verdict.",
+      "requires": [],
+      "model": [
+        "FilterStages.placement_iff",
+        "FilterStages.preserves_membership",
+        "FilterStages.distinct_equality"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/containment:distinct_root"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:distinct_root"
+      ]
+    },
+    {
       "id": "containment.rules",
       "entry": [
         "prover/containment:check_containment_with_ties",
@@ -287,10 +475,12 @@
         "prover/containment:branches"
       ],
       "rule": "Contained means pointwise inclusion under the chosen bag or set semantics.",
-      "trust": "Only the set-operation steps of prove_contained and branch expansion are projected. The independent Lean recheck proves inclusion for plain aligned bodies with threshold filters. Production equality, filter inference, distinct-root conversion, lowering and branch metadata remain open.",
+      "trust": "The set-operation steps and branch expansion are projected. Independent checks cover plain aligned bodies with threshold filters. Equality proofs, lowering, selection of shortcuts and recursive metadata remain open. See the separate filter and DISTINCT obligations.",
       "requires": [
         "proof.identity",
-        "proof.predicates"
+        "proof.predicates",
+        "containment.filter",
+        "containment.distinct"
       ],
       "model": [
         "ContainmentRules.sound",
@@ -312,6 +502,11 @@
       "translated": [
         "prover/containment:prove_contained",
         "prover/containment:branches"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:check_containment_with_ties",
+        "prover/containment:branches",
+        "prover/containment:prove_contained"
       ]
     },
     {
@@ -348,6 +543,11 @@
         "prover/containment:decide_containment",
         "prover/containment:implies",
         "prover/admission:premises"
+      ],
+      "reviewed_dispatch": [
+        "prover/containment:assess_containment",
+        "prover/containment:decide_containment",
+        "prover/containment:implies"
       ]
     },
     {
@@ -369,7 +569,10 @@
         "observations"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "reviewed_dispatch": [
+        "sql/sqlx:mask_recording"
+      ]
     },
     {
       "id": "sqlx.pair",
@@ -402,6 +605,9 @@
         "prover/sqlx:interpolated",
         "prover/sqlx:static_query",
         "prover/sqlx:bindings"
+      ],
+      "reviewed_dispatch": [
+        "prover/sqlx:physical_reads"
       ]
     },
     {
@@ -451,7 +657,10 @@
         "targets"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "reviewed_dispatch": [
+        "eval/sqlx:table_path"
+      ]
     },
     {
       "id": "sqlx.restore",
@@ -504,7 +713,8 @@
         "sql/ast:<DmlDetector as Visitor>::visit_statement",
         "sql/ast:contains_dml_or_ddl",
         "sql/ast:walk_statement",
-        "sql/ast:walk_query"
+        "sql/ast:walk_query",
+        "sql/validation:is_query_shaped::body"
       ],
       "rule": "Acceptance implies one budgeted read-only query and excludes writes throughout the AST.",
       "trust": "Both detectors consume a shared visitor trace. The independent field graph excludes nested Statement values under Query. The projection assumes Rust type resolution, container semantics, the parser, character counts, event generation and the shape encoding. Semantic effects inside query expressions remain open.",
@@ -529,6 +739,12 @@
         "sql/validation:visit_statement",
         "sql/ast:<DmlDetector as Visitor>::visit_statement",
         "sql/ast:contains_dml_or_ddl"
+      ],
+      "reviewed_dispatch": [
+        "sql/validation:validate_readonly_query_with_max",
+        "sql/validation:is_query_shaped::body",
+        "sql/validation:visit_statement",
+        "sql/ast:<DmlDetector as Visitor>::visit_statement"
       ]
     },
     {
@@ -559,6 +775,13 @@
         "bq/sql_validation:single_query",
         "bq/sql_validation:is_word",
         "bq/sql_validation:is_symbol"
+      ],
+      "reviewed_dispatch": [
+        "bq/sql_validation:is_symbol",
+        "bq/sql_validation:is_word",
+        "bq/sql_validation:single_query",
+        "bq/sql_validation:validate_readonly_query_with_max",
+        "bq/sql_validation:lex"
       ]
     },
     {
@@ -1018,6 +1241,81 @@
       "trust": "Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.",
       "requires": [],
       "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "facade.query",
+      "entry": [
+        "kumosql/query:Kumo::query",
+        "kumosql/query:Kumo::analyze",
+        "kumosql/query:Query::format",
+        "kumosql/query:Query::optimize",
+        "kumosql/query:Query::report",
+        "kumosql/query:Query::interpolations",
+        "kumosql/query:self::interpolations",
+        "kumosql/query:self::format",
+        "kumosql/query:self::optimize"
+      ],
+      "rule": "The Rust facade preserves query source, analysis scope and SQLX interpolation identity and publishes only authorized optimizations.",
+      "trust": "Cache identity, schema conversion, combined report coherence, formatting and rewrite dispatch remain open.",
+      "requires": [
+        "sqlx.restore",
+        "rewrite.gate"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "sqlx.convert",
+      "entry": [
+        "pipeline/to_sqlx/mod:convert",
+        "pipeline/to_sqlx/mod:plan",
+        "pipeline/to_sqlx/mod:statements",
+        "pipeline/to_sqlx/mod:guard",
+        "pipeline/to_sqlx/mod:references",
+        "pipeline/to_sqlx/mod:reads_self",
+        "pipeline/to_sqlx/mod:dependency",
+        "pipeline/to_sqlx/mod:render",
+        "pipeline/to_sqlx/input:decode",
+        "pipeline/to_sqlx/ddl:model",
+        "api/lib:to_sqlx",
+        "python/lib:to_sqlx",
+        "mcp/tools/to_sqlx:convert"
+      ],
+      "rule": "Conversion preserves action order, scopes references to prior targets, keeps model identities unique and refuses unsafe or ambiguous outputs atomically.",
+      "trust": "Decoding, statement spans, DDL recognition, destination normalization, generated names, dependency ordering, SQLX escaping and host dispatch remain open. Conversion warnings and output require review.",
+      "requires": [
+        "sqlx.sections"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "checks.asof",
+      "entry": [
+        "checks/asof:diagnose",
+        "checks/asof:validate",
+        "checks/asof:admissible",
+        "checks/asof:entity_set",
+        "checks/asof:checked_by"
+      ],
+      "rule": "At most one match per probe row is concluded only for an as-of join with an exclusive edge that equates exactly the checked entity columns, from a passing run of the same period-overlap rule on the data the join reads and with no applicable failure. Coverage is never concluded.",
+      "trust": "The caller's run record, BigQuery comparison and key equality semantics, and agreement between the Rust admission rule and the model are trusted. The model assumes the period query passes exactly when no two well-formed rows of one entity overlap, which checks.periods leaves open.",
+      "requires": [
+        "checks.periods"
+      ],
+      "model": [
+        "joins/AsOf.atMostOne",
+        "joins/AsOf.leftRows_preserved",
+        "joins/AsOf.exactlyOne_of_covered",
+        "joins/AsOf.closedDoubleMatch"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []

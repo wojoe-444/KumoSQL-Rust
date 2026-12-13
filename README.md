@@ -2,6 +2,8 @@
 
 KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can trace where a column comes from, assess what a change would affect, prove two queries equivalent, and verify SQL rewrites. It also provides a local SQL evaluator, profiling and reconciliation, and tools for inspecting Tableau workbooks and Jupyter notebooks.
 
+[Embed KumoSQL in an application](docs/embedding-guide.md) ? [Language server](docs/language-server.md) ? [Arrow exchange](bindings/arrow/README.md)
+
 ## Use in a Rust project
 
 Add the library from crates.io with Rust 1.90 or newer.
@@ -30,7 +32,7 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Evaluate GoogleSQL on local data | `eval` |
 | Prove equivalence and verify rewrites | `prover`, `rewrite` |
 | Declare [facts](docs/facts.md) and select [contracts](docs/contracts.md) for proofs | `facts`, `contracts` |
-| Generate [violation queries and Dataform assertions](docs/violation-sql.md) without executing them | `checks` |
+| Generate [violation queries and Dataform assertions](docs/violation-sql.md), and [join match, disjoint key, period and invoice checks](docs/business-checks.md) (one request from the CLI or Python), without executing them | `checks` |
 | Load Dataform projects and trace lineage and impact | `pipeline` |
 | List Dataform actions, summarize how each table transforms its inputs, and read Malloy models and field paths | `pipeline` |
 | Profile data, check keys, and reconcile tables | `analysis` |
@@ -43,6 +45,8 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Convert GoogleSQL scripts, workbooks and job exports to Dataform SQLX | `pipeline::to_sqlx::convert` |
 
 In builds from this source, use `kumosql to-sqlx workbook.sql` or `kumosql.to_sqlx(sql="CREATE TABLE ds.t AS SELECT 1 AS id")` in Python. Both return proposed files and warnings without writing files. Review [conversion limits](docs/cli.md#kumosql-to-sqlx-sql-file) before deploying.
+
+The default features include every module above except `mcp`. To build only what an application uses, turn them off and name a profile, for example `default-features = false, features = ["parser", "formatter"]`, `["proof"]` or `["dataform", "lineage"]`. See [feature profiles](docs/feature-profiles.md) for the modules each feature exposes, dependency counts and migration notes.
 
 ## Use from the command line
 

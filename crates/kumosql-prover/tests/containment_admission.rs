@@ -64,6 +64,78 @@ const NARROW: &str = "SELECT a, b FROM t WHERE a > 10";
 const BROAD: &str = "SELECT a, b FROM t WHERE a > 5";
 
 #[test]
+fn stronger_filter_cannot_change_an_implicit_group_in_having() {
+    use kumosql_prover::{evaluate_sql, Database, Table, Value};
+    // For a = 8 and a = 12, only the narrower filter gives a count of one.
+    let narrow = "SELECT 1 FROM t WHERE a > 10 HAVING COUNT(*) = 1";
+    let broad = "SELECT 1 FROM t WHERE a > 5 HAVING COUNT(*) = 1";
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into()],
+            rows: vec![vec![Value::Int(8)], vec![Value::Int(12)]],
+        },
+    );
+    assert_eq!(evaluate_sql(narrow, &db).unwrap().rows.len(), 1);
+    assert!(evaluate_sql(broad, &db).unwrap().rows.is_empty());
+    for mode in [BAG, SET] {
+        let r = check(narrow, broad, None, mode);
+        assert!(!r.contained(), "{r:?}");
+    }
+}
+
+#[test]
+fn stronger_filter_cannot_change_a_window_in_star_replace() {
+    for star in ["*", "t.*"] {
+        let query =
+            |cut| format!("SELECT {star} REPLACE (SUM(a) OVER () AS a) FROM t WHERE a > {cut}");
+        for mode in [BAG, SET] {
+            let r = check(&query(10), &query(5), None, mode);
+            assert!(!r.contained(), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn stronger_filter_discloses_facts_used_to_align_another_slot() {
+    let schema = typed().with_table(
+        "u",
+        TableSchema::new(["a", "b"])
+            .with_types([("a", "INT64"), ("b", "INT64")])
+            .with_not_null(["b"]),
+    );
+    let narrow = "SELECT t.a, u.a FROM t LEFT JOIN u ON t.a = u.a OR u.b IS NULL WHERE t.b > 10";
+    let broad = "SELECT t.a, u.a FROM t LEFT JOIN u ON t.a = u.a WHERE t.b > 5";
+    for mode in [BAG, SET] {
+        let r = check(narrow, broad, Some(&schema), mode);
+        assert!(r.contained(), "{r:?}");
+        assert!(
+            r.assumptions
+                .iter()
+                .any(|t| t == "u.b is NOT NULL (declared)"),
+            "{r:?}"
+        );
+        let d = r.decision(narrow, broad, Some(&schema), &positional(mode));
+        assert!(!d.admission.permitted, "{d:?}");
+        assert!(
+            has_reason(&d, AdmissionCode::ExternalPremise, "u.b is NOT NULL"),
+            "{d:?}"
+        );
+        let policy = ContainmentPolicy {
+            admission: AdmissionPolicy {
+                authorized_facts: true,
+                accept_error_scope: true,
+            },
+            ..positional(mode)
+        };
+        let authorized = r.decision(narrow, broad, Some(&schema), &policy);
+        assert!(authorized.admission.permitted, "{authorized:?}");
+        assert!(!check(narrow, broad, Some(&typed()), mode).contained());
+    }
+}
+
+#[test]
 fn a_stronger_filter_is_admitted_by_position_with_its_premises_discharged() {
     let schema = typed();
     let r = check(NARROW, BROAD, Some(&schema), BAG);
@@ -135,6 +207,44 @@ fn an_undischarged_nan_note_keeps_the_containment_conditional() {
         AdmissionCode::ExternalPremise,
         NAN_ASSUMPTION
     ));
+}
+
+#[test]
+fn typed_constructors_are_checked_before_discharging_nan() {
+    let schema = typed();
+    let query = |value: &str| kumosql_sql::parse_query(&format!("SELECT {value} AS k")).unwrap();
+    for (value, safe) in [
+        ("ARRAY<INT64>[1]", true),
+        ("STRUCT<x INT64>(1)", true),
+        ("ARRAY<FLOAT64>[1]", false),
+        ("STRUCT<x FLOAT64>(1)", false),
+        ("ARRAY<STRUCT<x FLOAT64>>[]", false),
+        ("STRUCT<x INT64, y ARRAY<FLOAT64>>(1, [])", false),
+        ("[1.0]", false),
+    ] {
+        assert_eq!(
+            kumosql_prover::admission::query_has_no_float(&query(value), Some(&schema)),
+            safe,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn typed_projection_keeps_nan_external_for_containment() {
+    let schema = typed();
+    let narrow = "SELECT STRUCT<x FLOAT64>(1) AS k FROM t WHERE a > 10";
+    let broad = "SELECT STRUCT<x FLOAT64>(1) AS k FROM t WHERE a > 5";
+    let r = check(narrow, broad, Some(&schema), BAG);
+    assert_eq!(r.status, ContainmentStatus::Contained, "{r:?}");
+    let mut policy = positional(BAG);
+    policy.admission.accept_error_scope = true;
+    let d = r.decision(narrow, broad, Some(&schema), &policy);
+    assert!(
+        has_reason(&d, AdmissionCode::ExternalPremise, NAN_ASSUMPTION),
+        "{d:?}"
+    );
+    assert!(!d.admission.permitted);
 }
 
 #[test]
