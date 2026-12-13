@@ -421,9 +421,8 @@ impl Session {
             let _ = project.roles();
             let _ = project.column_types();
             let _ = project.expression_index();
-            // `compare_queries` profiles a copy of the project without the keys its policy
-            // withholds (an incremental table's merge key); built here, the first comparison
-            // does not pay for a second profiling pass
+            // A merge key may be withheld from proofs, requiring a separate profiling pass.
+            self.stage(98, "preparing comparison facts");
             let _ = crate::tools::compare::project_facts(&project);
         });
         if let Err(place) = &warmed {

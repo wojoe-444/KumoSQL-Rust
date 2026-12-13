@@ -53,10 +53,8 @@ fn load(profiles: &Path) -> (Project, Duration) {
         duckdb_cli: None,
     };
     let project = Project::new(pipeline, Arc::new(settings));
-    // the one-time analysis the reference runs at load (`session.records()`), and what the
-    // server's own warm-up (`index.rs`) builds before it answers: the latency bound is for a call
-    // after that load, not for the load itself
-    let _ = project.pipeline.explain_lineage();
+    // Mirror Session's warm-up in index.rs. Report load time separately from each tool call.
+    let _ = project.records();
     let _ = project.profiles();
     let _ = project.roles();
     let _ = project.column_types();

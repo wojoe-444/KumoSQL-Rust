@@ -17,7 +17,8 @@ Changes since 0.3.2.
 
 ### Proof behavior
 
-- The prover treats `KEYS.NEW_KEYSET` as volatile. Queries that generate fresh keys could previously receive equivalence and containment proofs even when independent runs could return different keys.
+- The prover blocks identity and containment proofs for randomized encryption, key generation, rotation and rewrapping, and scalar model calls such as `AI.GENERATE`. These calls can return different results across runs of identical SQL.
+- Scoped key premises now show parentheses around each condition when combining filters. The [Dataform walkthrough](docs/dataform-to-proof.md) illustrates how a key affects rewrite admission.
 - SQLX proofs are stricter. Targets bind only from complete literal `ref` and `resolve` calls, colliding bindings are rejected, and dynamic SQLX proofs stop at their deadline.
 - A NaN-sensitive rewrite is admitted only when every table read has known non-floating declarations. Floating literals, parameters, division and unreviewed functions block admission.
 - The [proof inventory](experiments/proof-coverage/README.md) maps Rust decision paths to Lean models and lists [open assumptions](experiments/proof-coverage/PROGRESS.md). CI fails when it drifts from the code. Lean is not a dependency of any published crate. The models cover the listed fragments only. They check KumoSQL's reasoning against a model of GoogleSQL, not BigQuery itself, and they say nothing about whether your declared facts and contracts hold in your data. A proof remains evidence under its stated assumptions. Check the [admission decision](docs/equivalence-contract.md#admission-in-rust) before applying a change.
