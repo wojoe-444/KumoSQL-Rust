@@ -307,8 +307,9 @@ machine-readable `AdmissionReason`s.
   * `NAN_ASSUMPTION` is discharged only when every table both queries read
     is declared with a complete column list of known types other than
     FLOAT64 and no expression can produce a FLOAT64.
-  * `DECLARED_FACTS_NOTE` is discharged when no declared key, foreign key,
-    NOT NULL or no-NaN fact is consumed (declared types alone add the note).
+  * A recognized `DECLARED_FACTS_NOTE` is discharged when no declared key,
+    foreign key, NOT NULL or no-NaN fact is consumed (declared types alone
+    add the note). Without a schema the note stays unrecognized and external.
 * Declared types and column lists are bound inputs. Declared keys, foreign
   keys, NOT NULL and no-NaN columns stay external premises.
 * A result that depends on how ties are broken is refused, judged from the

@@ -19,6 +19,23 @@ inductive Discharge where
 structure Claim where
   kind : Kind
   discharge : Discharge
+  deriving DecidableEq
+
+/-- Structural judgments upstream of discharge. -/
+structure Signals where
+  sameQuery : Bool
+  cannotFail : Bool
+  noFloat : Bool
+
+abbrev Registry := String → Option Kind
+
+structure Entry where
+  text : String
+  claim : Claim
+  deriving DecidableEq
+
+def insertFresh (entries : List Entry) (e : Entry) : List Entry :=
+  if e ∈ entries then entries else entries ++ [e]
 
 structure Input where
   outcome : Outcome

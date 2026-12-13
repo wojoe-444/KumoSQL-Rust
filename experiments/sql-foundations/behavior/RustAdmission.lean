@@ -5,6 +5,33 @@ import AdmissionInput
 namespace RustAdmission
 open ProofAdmission
 
+def discharge (s : Signals) (k : Kind) : Discharge :=
+  if k == .DeclaredType then .input else
+  if k == .Unrecognized then .external else
+  if s.sameQuery then .proved else
+  if (k == .SuccessfulResultsScope || k == .ClosedEvaluation) then (if s.cannotFail then .proved else .scope) else
+  if (k == .NoNan) && s.noFloat then .proved else
+  .external
+
+def lookup (s : Signals) (registry : Registry) (label : String) : Entry :=
+  let k := (registry label).getD .Unrecognized
+  ⟨label, k, discharge s k⟩
+
+def collectEntries (s : Signals) (registry : Registry) (labels : List String) :=
+  (labels.map (lookup s registry)).foldl insertFresh []
+
+def consumesFact (note : String) (e : Entry) : Bool :=
+  e.claim.kind == .DeclaredFact && e.text != note
+
+def finish (note : String) (consumes : Bool) (e : Entry) : Claim :=
+  if (!consumes) && (e.text == note) && (((e.claim.kind == .DeclaredFact) && (e.claim.discharge == .external))) then
+    {e.claim with discharge := .proved}
+  else e.claim
+
+def classify (s : Signals) (registry : Registry) (note : String) (labels : List String) :=
+  let entries := collectEntries s registry labels
+  entries.map (finish note (entries.any (consumesFact note)))
+
 def action (p : Policy) (x : Claim) : Action :=
   if (x.discharge == .input || x.discharge == .proved) then .pass else
   if (x.discharge == .scope) && p.errors then .record else

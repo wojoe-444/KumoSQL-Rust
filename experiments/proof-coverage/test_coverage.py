@@ -37,9 +37,9 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
-    def test_no_translation_credit_for_classifier(self):
-        self.by_id["proof.assess"]["translated"] = ["prover/admission:assess"]
-        with self.assertRaisesRegex(ValueError, "unknown or missing fields"):
+    def test_no_translation_credit_for_entire_assessment(self):
+        self.by_id["proof.assess"]["translated"].append("prover/admission:assess")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
     def test_replay_must_run(self):

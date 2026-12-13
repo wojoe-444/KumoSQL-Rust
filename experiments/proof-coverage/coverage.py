@@ -27,10 +27,16 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.assess": ({"prover/admission:premise", "prover/admission:classify"},
+                     {"AdmissionClassification." + name for name in (
+                         "discharge_agrees", "dedup_unique", "fact_detection", "unknown_external",
+                         "classified_iff", "missing_refused", "unknown_adds_refusal", "fact_needs_authority")}),
     "proof.authorize": ({"prover/admission:check_premises", "prover/admission:decide",
                          "prover/admission:Admission::refuse"},
-                        {"step_agrees", "loop_agrees", "admission_agrees"}),
-    "rewrite.gate": ({"rewrite/rewrite:trusted"}, {"trust_agrees", "automatic_iff", "changed_iff"}),
+                        {"AdmissionCorrespondence." + name for name in (
+                            "step_agrees", "loop_agrees", "admission_agrees")}),
+    "rewrite.gate": ({"rewrite/rewrite:trusted"}, {"AdmissionCorrespondence." + name for name in (
+        "trust_agrees", "automatic_iff", "changed_iff")}),
 }
 CERTIFICATE_CONTROLS = {
     "cert.plan": {"independent_filter_fixture", "independent_grouped_left_fixture",
@@ -144,7 +150,8 @@ def evidence(claims):
             f"unmapped replay stages: {sorted((stages & called) - recorded)}")
     tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
-               HERE / "src/admission.rs", HERE / "check_admission.py"}
+               HERE / "src/admission.rs", HERE / "src/admission/classifier.rs", HERE / "check_admission.py",
+               ROOT / "crates/kumosql-prover/tests/containment_admission.rs"}
     for c in claims:
         key = c["id"]
         fields = {"id", "rule", "entry", "requires", "trust", "model", "replay",
@@ -153,7 +160,7 @@ def evidence(claims):
             fields.add("translated")
             entries, proofs = TRANSLATED[key]
             require(set(c.get("translated", [])) == entries <= set(c["entry"]) and
-                    {"AdmissionCorrespondence." + name for name in proofs} <= set(c["model"]),
+                    proofs <= set(c["model"]),
                     f"{key}: incomplete translation links")
         require(set(c) == fields, f"{key}: unknown or missing fields")
         require(c["rule"].strip() and c["trust"].strip() and c["entry"], f"{key}: empty scope")
@@ -375,7 +382,8 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "[specific open rules](operations.json). The rest still need operation-level review.",
         "",
         "## Next priorities", "",
-        "1. Establish premise classification and compose verdict soundness through rewrite authorization and containment.",
+        "1. Verify registry construction, premise completeness and structural discharge inputs. "
+        "Compose verdict soundness through rewrite authorization and containment.",
         "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
         "3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. "
         "Independently establish parser and visitor properties.",

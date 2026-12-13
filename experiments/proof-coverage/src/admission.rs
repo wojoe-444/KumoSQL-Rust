@@ -5,6 +5,8 @@ use quote::{quote, ToTokens};
 use std::{error::Error, fs};
 use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
+mod classifier;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn text(x: impl ToTokens) -> String {
@@ -103,6 +105,12 @@ fn boolean(expr: &Expr) -> Result<String> {
             "policy . authorized_facts" => "p.facts",
             "policy . accept_error_scope" => "p.errors",
             "self . admission . permitted" => "permitted",
+            "structure . same_query" => "s.sameQuery",
+            "structure . cannot_fail" => "s.cannotFail",
+            "structure . no_float" => "s.noFloat",
+            "consumes_fact" => "consumes",
+            "p . kind == PremiseKind :: DeclaredFact" => "(e.claim.kind == .DeclaredFact)",
+            "p . discharge == Discharge :: External" => "(e.claim.discharge == .external)",
             "true" => "true",
             "false" => "false",
             _ => return Err(format!("unsupported Boolean {}", text(expr)).into()),
@@ -135,6 +143,11 @@ fn condition(pat: &Pat) -> Result<String> {
         "ProofOutcome :: Conditional" => "a.outcome == .conditional",
         "ProofOutcome :: Unconditional" => "a.outcome == .unconditional",
         "ProofOutcome :: Scoped" => "a.outcome == .scoped",
+        "PremiseKind :: DeclaredType" => "k == .DeclaredType",
+        "PremiseKind :: Unrecognized" => "k == .Unrecognized",
+        "PremiseKind :: SuccessfulResultsScope" => "k == .SuccessfulResultsScope",
+        "PremiseKind :: ClosedEvaluation" => "k == .ClosedEvaluation",
+        "PremiseKind :: NoNan" => "k == .NoNan",
         "_" => "true",
         _ => return Err(format!("unsupported pattern {}", text(pat)).into()),
     }
@@ -399,6 +412,7 @@ fn translate(src: &str, rewrite: &str) -> Result<String> {
 namespace RustAdmission
 open ProofAdmission
 
+{}
 def action (p : Policy) (x : Claim) : Action :=
 {}  .reject
 
@@ -410,6 +424,7 @@ def trusted (permitted : Bool) (status : RewriteEvidence.Status) : Bool :=
 
 end RustAdmission
 ",
+        classifier::translate(&file)?,
         premises(&file)?,
         decide(&file)?,
         boolean(expr)?

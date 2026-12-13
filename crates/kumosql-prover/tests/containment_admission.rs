@@ -422,6 +422,71 @@ fn unresolved_pairs_name_their_cause() {
 }
 
 #[test]
+fn unknown_schema_note_stays_external_for_both_admission_paths() {
+    use kumosql_prover::{admission::decide, DECLARED_FACTS_NOTE};
+    let sql = "SELECT 1 AS n";
+    let opts = ProveOptions::default();
+    let mut eq = prove_equivalent(sql, sql, &opts);
+    let mut sub = check_containment(sql, sql, None);
+    assert_eq!(eq.status, EquivalenceStatus::Proven);
+    assert_eq!(sub.status, ContainmentStatus::Contained);
+    // A supplied result can contain the note without the corresponding
+    // schema registry. Even a permissive policy cannot authorize unknown text.
+    eq.assumptions.push(DECLARED_FACTS_NOTE.to_string());
+    sub.assumptions.push(DECLARED_FACTS_NOTE.to_string());
+    let policy = AdmissionPolicy {
+        authorized_facts: true,
+        accept_error_scope: true,
+    };
+    let a = assess(sql, sql, &eq, &opts);
+    let c = assess_containment(sql, sql, &sub, None);
+    for premises in [&a.premises, &c.premises] {
+        let note = premises
+            .iter()
+            .find(|p| p.text == DECLARED_FACTS_NOTE)
+            .unwrap();
+        assert_eq!(note.kind, PremiseKind::Unrecognized);
+        assert_eq!(note.discharge, Discharge::External);
+    }
+    let eq_decision = decide(&a, &policy);
+    let sub_decision = decide_containment(
+        &c,
+        &ContainmentPolicy {
+            admission: policy,
+            ..positional(BAG)
+        },
+    );
+    for decision in [eq_decision, sub_decision] {
+        assert!(!decision.permitted);
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|r| r.code == AdmissionCode::ExternalPremise));
+    }
+}
+
+#[test]
+fn recognized_note_is_vacuous_only_without_actual_fact_use() {
+    use kumosql_prover::DECLARED_FACTS_NOTE;
+    let schema = typed().with_unique_key("t", ["a"]);
+    let sql = "SELECT a FROM t";
+    let mut sub = check_containment(sql, sql, Some(&schema));
+    sub.assumptions = vec![DECLARED_FACTS_NOTE.to_string(); 2];
+    let note = |r: &ContainmentResult| {
+        let c = assess_containment(sql, sql, r, Some(&schema));
+        let mut notes = c.premises.iter().filter(|p| p.text == DECLARED_FACTS_NOTE);
+        let premise = notes.next().unwrap();
+        assert!(notes.next().is_none());
+        assert_eq!(premise.kind, PremiseKind::DeclaredFact);
+        premise.discharge.clone()
+    };
+    assert!(matches!(note(&sub), Discharge::Proved(_)));
+    sub.assumptions
+        .push("(a) is unique in t (declared key)".to_string());
+    assert_eq!(note(&sub), Discharge::External);
+}
+
+#[test]
 fn a_witness_takes_precedence_over_recorded_premises() {
     let schema = typed();
     let (n, b) = (
