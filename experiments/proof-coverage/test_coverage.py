@@ -55,6 +55,25 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deadline replay misassigned"):
             ledger.evidence(self.claims)
 
+    def test_closed_sources_require_union_and_binding(self):
+        claim = self.by_id["proof.closed_sources"]
+        for key, item, reason in [
+                ("entry", "prover/eval:width", "missing source layout prerequisites"),
+                ("requires", "proof.closed_union", "disconnected closed sources proof"),
+                ("translated", "prover/eval:Evaluator < '_ >::column_index", "incomplete translation links"),
+                ("model", "ClosedSourcesProof.lookup_sound", "incomplete translation links"),
+                ("model", "ClosedDerived.verified_pair", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_closed_sources_need_dedicated_replay(self):
+        self.by_id["proof.closed_sources"]["replay"].remove("closed_sources")
+        self.by_id["proof.closed_union"]["replay"].append("closed_sources")
+        with self.assertRaisesRegex(ValueError, "closed sources replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_requires_union_inference_and_projection(self):
         for key, dependency in [("proof.closed", "proof.closed_union"),
                                 ("proof.closed_union", "proof.closed_types")]:
