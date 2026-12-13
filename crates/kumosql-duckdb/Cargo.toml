@@ -5,9 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The translation benchmark uses unpublished local fixture support.
+exclude = ["/tests/googlesql_expected_results/"]
 description = "One contained, read-only DuckDB backend for KumoSQL-Rust: GoogleSQL translated for DuckDB from the parsed tree, run through the optional duckdb command-line program with external access off and a time limit, typed rows back. No C build dependencies."
 
 [dependencies]
 kumosql-sql.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+# Development-only GoogleSQL compliance fixtures (publish = false) for the translation check in
+# tests/googlesql_expected_results. Never a normal dependency.
+kumosql-googlesql-fixtures = { path = "../kumosql-googlesql-fixtures" }

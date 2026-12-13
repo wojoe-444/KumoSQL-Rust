@@ -1,0 +1,73 @@
+# DuckDB v1.5.6 (Variegata) 069cc9f9b5
+# case_id	expects	expected_results_split	conformance_split	outcome	stage
+analytic_rank/rank_date_timestamp	rows	dev	dev	agree	
+analytic_rank/rank_bytes	rows	dev	dev	agree	
+is_unknown/is_unknown_1	rows	dev	dev	agree	
+is_unknown/is_unknown_2	rows	dev	dev	agree	
+is_unknown/is_unknown_3	rows	dev	dev	agree	
+is_unknown/is_unknown_4	rows	dev	dev	agree	
+is_unknown/is_unknown_5	rows	dev	dev	agree	
+is_unknown/is_unknown_6	rows	dev	dev	agree	
+is_unknown/is_unknown_7	rows	dev	dev	agree	
+is_unknown/is_unknown_8	rows	dev	dev	agree	
+is_unknown/is_unknown_9	rows	dev	dev	agree	
+is_unknown/is_unknown_10	rows	dev	dev	agree	
+misc/default_error_int64	error	dev	dev	error_refused	translation
+misc/default_safe_error_int64	rows	dev	dev	refused	translation
+misc/default_error_no_rows	rows	dev	dev	refused	translation
+misc/cast_error_as_string	error	dev	dev	error_refused	translation
+misc/cast_safe_error_as_string	rows	dev	dev	refused	translation
+misc/if_error	error	dev	dev	error_refused	translation
+misc/if_no_error	rows	dev	dev	refused	translation
+misc/safe_error_fn_with_division_by_zero	error	dev	dev	error_refused	translation
+misc/safe_error_fn_with_error	error	dev	dev	error_refused	translation
+misc/error_as_interval	error	dev	dev	error_refused	translation
+misc/interval_to_interval_cast	rows	dev	dev	refused	translation
+misc/error_as_json	error	dev	dev	error_refused	translation
+nulliferror/no_error	rows	dev	dev	refused	translation
+nulliferror/try_expr_has_constant_folding_error	rows	dev	dev	refused	translation
+nulliferror/reference_to_subquery_with_error_not_absorbed	error	dev	dev	error_refused	translation
+nulliferror/arithmetic_reference_to_subquery_with_error_not_absorbed	error	dev	dev	error_refused	translation
+nulliferror/nested_try_expr_has_constant_folding_error	rows	dev	dev	refused	translation
+nulliferror/nested_try_expr_has_constant_folding_error_conditioned_on_aggregation	rows	dev	dev	refused	translation
+nulliferror/expr_has_error_should_still_be_foldable	rows	dev	dev	refused	translation
+nulliferror/expr_has_error_non_foldable	rows	dev	dev	refused	translation
+nulliferror/nested_nulliferror_absorbs_errors	rows	dev	dev	refused	translation
+nulliferror/aggregate_expr_error_explicit_grouping	rows	dev	dev	refused	translation
+nulliferror/nulliferror_on_uninlined_aggregated_subquery_with_error	error	dev	dev	error_refused	translation
+nulliferror/nulliferror_on_inlined_scalar_subquery_with_error_grouped	rows	dev	dev	refused	translation
+nulliferror/nulliferror_on_inlined_scalar_subquery_with_error	rows	dev	dev	refused	translation
+nulliferror/nulliferror_as_having_expression	rows	dev	dev	refused	translation
+nulliferror/nulliferror_as_order_by_expression	rows	dev	dev	refused	translation
+nulliferror/nulliferror_in_where_clause_handles_scalar_subquery_returning_multiple_rows	rows	dev	dev	refused	translation
+nulliferror/nulliferror_is_not_affected_by_neighboring_safe_calls	rows	dev	dev	refused	translation
+nulliferror/safe_mode	rows	dev	dev	refused	translation
+nulliferror/safe_mode_no_error	rows	dev	dev	refused	translation
+numeric/parse_numeric	rows	dev	dev	refused	translation
+numeric/parse_bignumeric	rows	dev	dev	refused	translation
+numeric/numeric_self_cast	rows	dev	dev	agree	
+numeric/sum_numeric	rows	dev	dev	refused	translation
+numeric/window_sum_numeric	rows	dev	dev	agree	
+numeric/window_sum_numeric_partition_by	rows	dev	dev	agree	
+numeric/window_sum_numeric_order_by	rows	dev	dev	agree	
+numeric/window_sum_numeric_order_by_with_range	rows	dev	dev	agree	
+numeric/truncation_in_array_does_not_change_orderedness	rows	dev	dev	refused	translation
+unnest_queries/unnest_1	rows	dev	dev	refused	translation
+unnest_queries/unnest_2	rows	dev	dev	refused	translation
+unnest_queries/unnest_3	rows	dev	dev	refused	translation
+unnest_queries/unnest_4	rows	dev	dev	refused	translation
+unnest_queries/unnest_5	rows	dev	dev	refused	translation
+unnest_queries/unnest_6	rows	dev	dev	refused	translation
+unnest_queries/unnest_7	rows	dev	dev	refused	translation
+unnest_queries/unnest_8	rows	dev	dev	refused	translation
+unnest_queries/unnest_9	rows	dev	dev	refused	translation
+unnest_queries/unnest_null_array	rows	dev	dev	refused	translation
+unnest_queries/unnest_null_array_via_cross_apply	rows	dev	dev	engine_error	execution
+unnest_queries/unnest_null_array_of_structs	rows	dev	dev	refused	translation
+unnest_queries/unnest_bool	rows	dev	dev	refused	translation
+unnest_queries/unnest_bytes	rows	dev	dev	refused	translation
+unnest_queries/unnest_numeric	rows	dev	dev	refused	translation
+unnest_queries/unnest_date	rows	dev	dev	refused	translation
+unnest_queries/unnest_timestamp	rows	dev	dev	refused	translation
+unnest_queries/unnest_time	rows	dev	dev	refused	translation
+unnest_queries/unnest_datetime	rows	dev	dev	refused	translation

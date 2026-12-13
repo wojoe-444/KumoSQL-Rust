@@ -1,0 +1,1154 @@
+# Rust DuckDB backend on the GoogleSQL compliance tests at google/googlesql@d82db99. See googlesql-duckdb-translation.md.
+# Cases the engine ran (in scope and not refused by translate_sql), 2026-12-12. Refusals are reproducible offline.
+case_id	expects	expected_results_split	conformance_split	duckdb_1_5_6	stage_1_5_6	duckdb_2_0_1	stage_2_0_1
+aggregation_distinct_queries/aggregation_distinct_any_value_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_any_value_empty	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_avg_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_avg_6	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_count_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_count_4	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_and_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_and_2	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_and_5	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_or_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_or_2	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_logical_or_5	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_min_max_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_min_max_14	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_min_max_15	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_sum_1	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_sum_6	rows	dev	dev	agree		agree	
+aggregation_distinct_queries/aggregation_distinct_sum_7	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_distinct_queries/aggregation_distinct_sum_7_with_group_by	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_distinct_queries/aggregation_distinct_sum_9	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_distinct_queries/aggregation_distinct_sum_9_with_group_by	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_order_by_queries/aggregation_order_by_string_agg	rows	heldout	dev	agree		agree	
+aggregation_order_by_queries/aggregation_order_by_string_agg_delimiter	rows	heldout	dev	agree		agree	
+aggregation_queries/aggregation_74	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_75	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_76	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_77	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_78	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_79	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_80	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_81	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_82	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_83	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_84	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_85	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_86	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_87	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_88	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_89	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_90	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_91	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_92	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_93	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_any_value_1	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_any_value_array	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_any_value_empty	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_avg_1	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_count_6	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_count_7	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_count_arrays_1	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_count_arrays_2	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_input_scan_column_pruning	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_min_max_7	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_string_agg_5	rows	dev	dev	agree		agree	
+aggregation_queries/aggregation_string_agg_6	rows	dev	dev	engine_error	execution	engine_error	execution
+aggregation_queries/aggregation_string_agg_error_1	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_queries/aggregation_string_agg_error_2	error	dev	dev	missed_error	execution	missed_error	execution
+aggregation_queries/scalar_aggregate_where_false	rows	dev	dev	agree		agree	
+aggregation_queries/timestamp_NULL_min_max	rows	dev	dev	agree		agree	
+aggregation_queries/timestamp_min_max	rows	dev	dev	agree		agree	
+analytic_any_value/analytic_any_value_array	rows	dev	dev	agree		agree	
+analytic_any_value/analytic_any_value_numeric	rows	dev	dev	wrong	translation	wrong	translation
+analytic_avg/analytic_avg_range_current_and_following_int64_asc	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_range_current_and_following_int64_desc	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_trailing_range_moving_avg_1	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_trailing_range_moving_avg_2	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_trailing_range_moving_avg_3a	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_trailing_range_moving_avg_3f	rows	heldout	dev	agree		agree	
+analytic_avg/analytic_avg_trailing_range_moving_avg_4	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_array	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_bytes	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_date_timestamp	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_distinct_5	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_distinct_numeric	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_numeric_1	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_numeric_2	rows	heldout	dev	agree		agree	
+analytic_count/analytic_count_numeric_3	rows	heldout	dev	agree		agree	
+analytic_cume_dist/cume_dist_bytes	rows	dev	heldout	agree		agree	
+analytic_cume_dist/cume_dist_date_timestamp	rows	dev	heldout	agree		agree	
+analytic_dense_rank/dense_rank_bytes	rows	dev	dev	agree		agree	
+analytic_dense_rank/dense_rank_date_timestamp	rows	dev	dev	agree		agree	
+analytic_first_value/first_value_array	rows	heldout	heldout	agree		agree	
+analytic_first_value/first_value_bytes	rows	heldout	heldout	agree		agree	
+analytic_first_value/first_value_date	rows	heldout	heldout	agree		agree	
+analytic_first_value/first_value_timestamp	rows	heldout	heldout	agree		agree	
+analytic_lag/lag_array	rows	dev	dev	agree		agree	
+analytic_lag/lag_array_default_expression	rows	dev	dev	agree		agree	
+analytic_lag/lag_bytes	rows	dev	dev	agree		agree	
+analytic_lag/lag_bytes_default_expression	rows	dev	dev	agree		agree	
+analytic_lag/lag_date	rows	dev	dev	agree		agree	
+analytic_lag/lag_date_default_expression	rows	dev	dev	agree		agree	
+analytic_lag/lag_timestamp	rows	dev	dev	agree		agree	
+analytic_lag/lag_timestamp_default_expression	rows	dev	dev	oracle_time_zone	oracle	oracle_time_zone	oracle
+analytic_last_value/last_value_array	rows	heldout	dev	agree		agree	
+analytic_last_value/last_value_bytes	rows	heldout	dev	agree		agree	
+analytic_last_value/last_value_date	rows	heldout	dev	agree		agree	
+analytic_last_value/last_value_timestamp	rows	heldout	dev	agree		agree	
+analytic_lead/lead_array	rows	dev	dev	agree		agree	
+analytic_lead/lead_array_default_expression	rows	dev	dev	agree		agree	
+analytic_lead/lead_bytes	rows	dev	dev	agree		agree	
+analytic_lead/lead_bytes_default_expression	rows	dev	dev	agree		agree	
+analytic_lead/lead_date	rows	dev	dev	agree		agree	
+analytic_lead/lead_date_default_expression	rows	dev	dev	agree		agree	
+analytic_lead/lead_timestamp	rows	dev	dev	agree		agree	
+analytic_lead/lead_timestamp_default_expression	rows	dev	dev	oracle_time_zone	oracle	oracle_time_zone	oracle
+analytic_logical_and/logical_and_current_row_unbounded_following	rows	heldout	dev	agree		agree	
+analytic_logical_and/logical_and_one_preceding_one_following	rows	heldout	dev	agree		agree	
+analytic_logical_and/logical_and_unbounded	rows	heldout	dev	agree		agree	
+analytic_logical_and/logical_and_unbounded_preceding_current_row	rows	heldout	dev	agree		agree	
+analytic_logical_or/logical_or_current_row_unbounded_following	rows	dev	dev	agree		agree	
+analytic_logical_or/logical_or_one_preceding_one_following	rows	dev	dev	agree		agree	
+analytic_logical_or/logical_or_unbounded	rows	dev	dev	agree		agree	
+analytic_logical_or/logical_or_unbounded_preceding_current_row	rows	dev	dev	agree		agree	
+analytic_min_max/analytic_max_bytes	rows	dev	heldout	agree		agree	
+analytic_min_max/analytic_max_date_timestamp	rows	dev	heldout	agree		agree	
+analytic_min_max/analytic_max_distinct_5	rows	dev	heldout	agree		agree	
+analytic_min_max/analytic_min_bytes	rows	dev	heldout	agree		agree	
+analytic_min_max/analytic_min_date_timestamp	rows	dev	heldout	agree		agree	
+analytic_min_max/analytic_min_distinct_5	rows	dev	heldout	agree		agree	
+analytic_nth_value/nth_value_array	rows	dev	dev	agree		agree	
+analytic_nth_value/nth_value_bytes	rows	dev	dev	agree		agree	
+analytic_nth_value/nth_value_date	rows	dev	dev	agree		agree	
+analytic_nth_value/nth_value_timestamp	rows	dev	dev	agree		agree	
+analytic_ntile/ntile_bytes	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_1	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_10	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_11	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_12	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_13	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_14	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_15	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_17	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_2	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_3	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_4	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_5	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_6	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_8	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_9	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_underflow	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_asc_without_special_values_1	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_without_special_values_2	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_without_special_values_3	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_asc_without_special_values_4	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_desc_with_special_values_1	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_desc_with_special_values_2	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/numeric_range_window_desc_with_special_values_3	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_desc_with_special_values_4	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_desc_with_special_values_6	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_numeric_range_window_frames/numeric_range_window_desc_without_special_values_1	rows	dev	dev	agree		agree	
+analytic_numeric_range_window_frames/range_window_asc_with_special_values_7	rows	dev	dev	engine_error	execution	engine_error	execution
+analytic_partitionby_orderby/partitionby_null	rows	dev	dev	agree		agree	
+analytic_percent_rank/percent_rank_bytes	rows	dev	heldout	agree		agree	
+analytic_percent_rank/percent_rank_date_timestamp	rows	dev	heldout	agree		agree	
+analytic_percent_rank/percent_rank_empty	rows	dev	heldout	agree		agree	
+analytic_rank/rank_bytes	rows	dev	dev	agree		agree	
+analytic_rank/rank_date_timestamp	rows	dev	dev	agree		agree	
+analytic_row_number/row_number_flags_nondeterminism_precisely	rows	dev	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_1	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_2	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_3	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_4	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_numeric_1	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_precision_numeric_2	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_bounded_begin	rows	heldout	dev	engine_error	execution	agree	
+analytic_stat_aggregation/analytic_stats_single_column_bounded_begin_numeric	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_bounded_end	rows	heldout	dev	engine_error	execution	agree	
+analytic_stat_aggregation/analytic_stats_single_column_bounded_end_numeric	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_cumulative	rows	heldout	dev	engine_error	execution	agree	
+analytic_stat_aggregation/analytic_stats_single_column_cumulative_numeric	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_default_window	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_moving_window	rows	heldout	dev	engine_error	execution	agree	
+analytic_stat_aggregation/analytic_stats_single_column_moving_window_numeric	rows	heldout	dev	wrong	translation	wrong	translation
+analytic_stat_aggregation/analytic_stats_single_column_range_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_current_row_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_offset_following_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_offset_following_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_offset_preceding_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_offset_preceding_offset_preceding	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_offset_preceding_unbounded_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_partition	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded_current_row_2	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded_offset_preceding	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_range_unbounded_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_current_row_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_current_row_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_following_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_following_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_preceding_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_preceding_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_preceding_offset_preceding	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_offset_preceding_unbounded	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_current_row	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_current_row_null	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_current_row_partition	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_current_row_stddev_samp	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_current_row_var_samp	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_offset_following	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_rows_unbounded_offset_preceding	rows	heldout	dev	agree		agree	
+analytic_stat_aggregation/analytic_stats_single_column_unbounded	rows	heldout	dev	agree		agree	
+analytic_sum/analytic_sum_range_unbounded_and_preceding_single_row_partition_int64_asc	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_range_unbounded_and_preceding_single_row_partition_int64_desc	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_between_preceding_and_current_1	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_between_preceding_and_current_3a	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_between_preceding_and_current_3b	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_between_preceding_and_current_3c	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_following_desc_ordering	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_following_with_different_offsets	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_following_with_partitions	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_preceding_desc_ordering	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_preceding_with_different_offsets	rows	dev	dev	agree		agree	
+analytic_sum/analytic_sum_rows_unbounded_and_preceding_with_partitions	rows	dev	dev	agree		agree	
+analytic_sum_2/analytic_sum_rows_current_and_current	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_current_and_following_with_diff_following_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_following_and_following_with_diff_following_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_following_and_unbounded_with_diff_following_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_current	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_following_with_diff_following_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_following_with_diff_preceding_and_following_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_following_with_diff_preceding_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_preceding_with_diff_preceding_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_preceding_and_unbounded_with_diff_preceding_offset	rows	heldout	heldout	agree		agree	
+analytic_sum_2/analytic_sum_rows_unbounded_and_current_row	rows	heldout	heldout	agree		agree	
+analytic_sum_2/first_partition_has_multi_rows_with_large_last_order_key	rows	heldout	heldout	agree		agree	
+analytic_sum_2/first_partition_has_single_row_with_large_order_key	rows	heldout	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_1	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_10	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_11	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_12	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_13	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_14	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_15	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_16	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_17	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_18	rows	dev	heldout	engine_error	execution	engine_error	execution
+analytic_window_frames/range_window_asc_without_special_values_2	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_3	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_4	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_5	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_6	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_7	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_8	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_asc_without_special_values_9	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_1	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_10	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_11	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_12	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_13	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_14	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_15	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_16	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_17	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_18	rows	dev	heldout	engine_error	execution	engine_error	execution
+analytic_window_frames/range_window_desc_without_special_values_2	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_3	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_4	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_5	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_6	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_7	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_8	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_desc_without_special_values_9	rows	dev	heldout	agree		agree	
+analytic_window_frames/range_window_order_by_duplicate	rows	dev	heldout	agree		agree	
+arithmetic_functions/arithmetic_functions_1	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_10	error	dev	dev	error_raised	execution	error_raised	execution
+arithmetic_functions/arithmetic_functions_10_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_11	error	dev	dev	error_raised	execution	error_raised	execution
+arithmetic_functions/arithmetic_functions_11_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_12	error	dev	dev	error_raised	execution	error_raised	execution
+arithmetic_functions/arithmetic_functions_12_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_13	error	dev	dev	error_raised	execution	error_raised	execution
+arithmetic_functions/arithmetic_functions_13_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_14	error	dev	dev	missed_error	execution	missed_error	execution
+arithmetic_functions/arithmetic_functions_14_safe_divide	rows	dev	dev	wrong	translation	wrong	translation
+arithmetic_functions/arithmetic_functions_15	error	dev	dev	error_raised	execution	error_raised	execution
+arithmetic_functions/arithmetic_functions_15_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_2	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_3	error	dev	dev	missed_error	execution	missed_error	execution
+arithmetic_functions/arithmetic_functions_4	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_5	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_6	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_7	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_8	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_8_safe_divide	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_9	rows	dev	dev	agree		agree	
+arithmetic_functions/arithmetic_functions_9_safe_divide	rows	dev	dev	agree		agree	
+array_constructors/select_cast_null_to_BOOL_array	rows	heldout	heldout	agree		agree	
+array_constructors/select_cast_null_to_BYTES_array	rows	heldout	heldout	agree		agree	
+array_constructors/select_cast_null_to_DATE_array	rows	heldout	heldout	agree		agree	
+array_constructors/select_cast_null_to_INT64_array	rows	heldout	heldout	agree		agree	
+array_constructors/select_cast_null_to_STRING_array	rows	heldout	heldout	agree		agree	
+array_constructors/select_cast_null_to_TIMESTAMP_array	rows	heldout	heldout	agree		agree	
+array_functions/array_length_array_concat_operator	rows	dev	dev	agree		agree	
+bytes/basic	rows	heldout	dev	agree		agree	
+bytes/comparison_1	rows	heldout	dev	agree		agree	
+bytes/comparison_3	rows	heldout	dev	agree		agree	
+bytes/comparison_case_sensitivity_1	rows	heldout	dev	agree		agree	
+bytes/comparison_case_sensitivity_3	rows	heldout	dev	agree		agree	
+bytes/comparison_case_sensitivity_4	rows	heldout	dev	agree		agree	
+bytes/concat_operator	rows	heldout	dev	agree		agree	
+bytes/function_concat	rows	heldout	dev	agree		agree	
+bytes/function_ends_with	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_length	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_lower	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_ltrim	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_replace	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_rtrim	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_starts_with	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_strpos	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_substr	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_substr_error	error	heldout	dev	error_raised	execution	error_raised	execution
+bytes/function_trim	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/function_upper	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/hex_1	rows	heldout	dev	agree		agree	
+bytes/hex_2	rows	heldout	dev	agree		agree	
+bytes/hex_4	rows	heldout	dev	agree		agree	
+bytes/hex_5	rows	heldout	dev	agree		agree	
+bytes/hex_6	rows	heldout	dev	agree		agree	
+bytes/hex_8	rows	heldout	dev	agree		agree	
+bytes/octal_1	rows	heldout	dev	agree		agree	
+bytes/octal_3	rows	heldout	dev	agree		agree	
+bytes/octal_4	rows	heldout	dev	agree		agree	
+bytes/to_bytes_to_string_1	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/to_bytes_to_string_2	rows	heldout	dev	engine_error	execution	engine_error	execution
+bytes/utf8_2	rows	heldout	dev	agree		agree	
+call_sql_objects/reference_constants	rows	dev	heldout	engine_error	execution	engine_error	execution
+case_statement_queries/case_statement_10	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_11	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_2	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_3	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_4	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_5	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_6	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_7	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_8	rows	dev	dev	agree		wrong	translation
+case_statement_queries/case_statement_9	rows	dev	dev	agree		agree	
+case_statement_queries/case_statement_numeric	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_1	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_a_b_b_a	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_coalesce_null_0_1	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_coalesce_null_1	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_is_not_null_null_null	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_null_bytes	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_null_date	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_null_null_false_true	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_null_string	rows	dev	dev	agree		agree	
+case_statement_queries/coalesce_null_timestamp	rows	dev	dev	agree		agree	
+case_statement_queries/literal_null_in_case_and_when	rows	dev	dev	agree		agree	
+case_statement_queries/literal_null_in_case_and_when_with_else	rows	dev	dev	agree		agree	
+case_statement_queries/literal_null_in_when	rows	dev	dev	agree		agree	
+case_statement_queries/literal_null_in_when_with_else	rows	dev	dev	agree		agree	
+case_statement_queries/non_literal_null_in_case_and_when_with_else	rows	dev	dev	agree		agree	
+case_statement_queries/non_literal_null_in_when_with_else	rows	dev	dev	agree		agree	
+case_statement_queries/null_in_then	rows	dev	dev	agree		agree	
+case_statement_queries/type_coercion_in_case_and_when	rows	dev	dev	agree		agree	
+cast_function/boolean_1	rows	heldout	dev	agree		agree	
+cast_function/cast_array_type_parameters_invalid_input	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/cast_array_with_large_floating_point	rows	heldout	dev	conversion_loss	decoding	conversion_loss	decoding
+cast_function/cast_array_with_large_floating_point_with_type_parameters	rows	heldout	dev	agree		agree	
+cast_function/cast_bounds_double_overflows_int64	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_bounds_int64_max	rows	heldout	dev	agree		agree	
+cast_function/cast_bounds_int64_min	rows	heldout	dev	agree		agree	
+cast_function/cast_bounds_int64_too_big	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_date_to_timestamp	rows	heldout	dev	oracle_time_zone	oracle	oracle_time_zone	oracle
+cast_function/cast_function_2	rows	heldout	dev	agree		agree	
+cast_function/cast_function_7	rows	heldout	dev	agree		agree	
+cast_function/cast_function_8	rows	heldout	dev	agree		agree	
+cast_function/cast_hex_string_integers_overflow_int64	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_invalid_literal_to_civil_time	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_invalid_literal_to_datetime_with_civil_time_enabled	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_invalid_string_literal_into_numeric	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_invalid_string_to_int64	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_invalid_utf8_bytes_to_string_1	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/cast_invalid_utf8_bytes_to_string_2	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/cast_large_numeric_succeeds	rows	heldout	dev	wrong	translation	wrong	translation
+cast_function/cast_numeric_max_value_succeeds	rows	heldout	dev	engine_error	execution	engine_error	execution
+cast_function/cast_numeric_max_value_with_type_parameters_invalid_input	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_numeric_type_parameters_invalid_input	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_overflowing_literal_into_int64	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_overflowing_literal_to_civil_time	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/cast_string_as_bool	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_string_as_bool_1	rows	heldout	dev	agree		agree	
+cast_function/cast_string_as_bool_2	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_string_as_bool_3	rows	heldout	dev	agree		agree	
+cast_function/cast_string_as_bool_5	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_string_as_bool_6	rows	heldout	dev	agree		agree	
+cast_function/cast_string_hex_literal_into_int64	rows	heldout	dev	engine_error	execution	engine_error	execution
+cast_function/cast_string_to_datetime_and_back	rows	heldout	dev	agree		agree	
+cast_function/cast_string_to_time_and_back	rows	heldout	dev	agree		agree	
+cast_function/cast_string_type_parameters_invalid_input	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/cast_timestamp_to_datetime_with_civil_time_enabled	error	heldout	dev	error_raised	execution	error_raised	execution
+cast_function/cast_utc_timestamp_to_datetime_with_civil_time_enabled	error	heldout	dev	missed_error	execution	missed_error	execution
+cast_function/false_to_string	rows	heldout	dev	agree		agree	
+cast_function/int0_is_false	rows	heldout	dev	agree		agree	
+cast_function/int1_is_true	rows	heldout	dev	agree		agree	
+cast_function/int_anynon0_is_true	rows	heldout	dev	agree		agree	
+cast_function/int_neg1_is_true	rows	heldout	dev	agree		agree	
+cast_function/null_to_datetime	rows	heldout	dev	agree		agree	
+cast_function/null_to_time	rows	heldout	dev	agree		agree	
+cast_function/safe_cast_invalid_string_to_int64	rows	heldout	dev	agree		agree	
+cast_function/string_FALSE_to_false	rows	heldout	dev	agree		agree	
+cast_function/string_TRUE_to_true	rows	heldout	dev	agree		agree	
+cast_function/string_TrUe_to_true	rows	heldout	dev	agree		agree	
+cast_function/string_fAlSe_to_false	rows	heldout	dev	agree		agree	
+cast_function/string_false_to_false	rows	heldout	dev	agree		agree	
+cast_function/string_to_timestamp	rows	heldout	dev	agree		agree	
+cast_function/string_to_timestamp_2	rows	heldout	dev	agree		agree	
+cast_function/string_true_to_true	rows	heldout	dev	agree		agree	
+cast_function/timestamp_to_string	rows	heldout	dev	oracle_time_zone	oracle	oracle_time_zone	oracle
+cast_function/timestamp_to_string_2	rows	heldout	dev	oracle_time_zone	oracle	oracle_time_zone	oracle
+cast_function/true_to_string	rows	heldout	dev	agree		agree	
+civil_time/cast_from_datetime_to_time	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/cast_from_timestamp_to_time	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/cast_string_to_civil_time_zero_row	rows	dev	heldout	agree		agree	
+civil_time/datetime_timestamp_date_time_casts	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/roundtrip_cast_between_string_and_datetime_common	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/roundtrip_cast_between_string_and_time_common	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/roundtrip_cast_between_string_and_time_nested	rows	dev	heldout	agree		agree	
+civil_time/roundtrip_cast_between_timestamp_and_datetime_common	rows	dev	heldout	engine_error	execution	engine_error	execution
+civil_time/roundtrip_lossy_cast_between_date_and_datetime_common	rows	dev	heldout	engine_error	execution	engine_error	execution
+comparison_functions/between_null_and_number_impossible	rows	heldout	heldout	agree		agree	
+comparison_functions/between_null_and_number_possible	rows	heldout	heldout	agree		agree	
+comparison_functions/between_number_and_null_impossible	rows	heldout	heldout	agree		agree	
+comparison_functions/between_number_and_null_possible	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_1	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_10	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_11	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_12	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_14	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_15	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_16	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_17	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_18	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_19	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_2	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_20	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_21	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_22	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_23	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_24	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_25	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_26	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_27	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_28	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_3	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_4	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_5	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_6	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_7	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_8	rows	heldout	heldout	agree		agree	
+comparison_functions/comparison_functions_9	rows	heldout	heldout	agree		agree	
+comparison_functions/date_between	rows	heldout	heldout	agree		agree	
+comparison_functions/datetime_between	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_bytes	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_integers	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_null_first_arg	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_null_second_arg	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_string_predefined_tables	rows	heldout	heldout	agree		agree	
+comparison_functions/is_distinct_strings	rows	heldout	heldout	agree		agree	
+comparison_functions/null_between_impossible_range	rows	heldout	heldout	agree		agree	
+comparison_functions/null_between_nulls	rows	heldout	heldout	agree		agree	
+comparison_functions/time_between	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_between	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_equal_false	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_equal_true	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_greater_false	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_greater_less_equal	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_greater_true	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_less_false	rows	heldout	heldout	agree		agree	
+comparison_functions/timestamp_less_true	rows	heldout	heldout	agree		agree	
+conditional_evaluation/correlated_subquery_in_false_branch	rows	dev	dev	engine_error	execution	engine_error	execution
+conditional_evaluation/correlated_subquery_with_top1_in_case	rows	dev	dev	engine_error	execution	engine_error	execution
+conditional_evaluation/correlated_subquery_with_top1_in_if	rows	dev	dev	engine_error	execution	engine_error	execution
+conditional_evaluation/scalar_expressions_in_case	rows	dev	dev	agree		agree	
+conditional_evaluation/scalar_expressions_in_if	rows	dev	dev	agree		agree	
+conditional_evaluation/uncorrelated_subquery_in_false_branch	rows	dev	dev	engine_error	execution	engine_error	execution
+conditional_evaluation/uncorrelated_subquery_with_top1_in_case	rows	dev	dev	engine_error	execution	engine_error	execution
+conditional_evaluation/uncorrelated_subquery_with_top1_in_if	rows	dev	dev	engine_error	execution	engine_error	execution
+constant_queries/constant_1	rows	dev	dev	agree		wrong	translation
+constant_queries/constant_2	rows	dev	dev	agree		agree	
+constant_queries/constant_3	rows	dev	dev	agree		agree	
+constant_queries/constant_4	rows	dev	dev	agree		agree	
+constant_queries/constant_5	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit0	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit1	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit2	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit_offset0	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit_offset1	rows	dev	dev	agree		agree	
+constant_queries/constant_no_from_limit_offset2	rows	dev	dev	agree		agree	
+constant_queries/constant_subquery_array	rows	dev	dev	agree		agree	
+date/cast_invalid_string_to_date	error	heldout	dev	error_raised	execution	error_raised	execution
+date/nested_cast_invalid_string_to_date	error	heldout	dev	error_raised	execution	error_raised	execution
+except_intersect_queries/except_intersect_1	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_10	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_11	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_12	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_13	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_14	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_15	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_16	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_17	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_18	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_19	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_2	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_20	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_21	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_22	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_23	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_24	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_25	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_26	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_27	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_28	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_29	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_3	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_30	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_31	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_32	rows	dev	heldout	agree		wrong	translation
+except_intersect_queries/except_intersect_33	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_34	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_35	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_36	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_37	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_38	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_39	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_4	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_40	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_41	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_42	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_43	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_44	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_45	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_46	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_47	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_48	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_49	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_5	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_50	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_51	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_52	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_53	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_54	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_55	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_56	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_57	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_58	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_59	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_6	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_60	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_61	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_62	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_63	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_64	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_65	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_66	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_67	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_68	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_69	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_7	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_70	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_71	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_72	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_73	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_74	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_75	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_76	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_8	rows	dev	heldout	agree		agree	
+except_intersect_queries/except_intersect_9	rows	dev	heldout	agree		agree	
+exists_functions/case_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/case_uncorrelated_constant	rows	dev	heldout	agree		agree	
+exists_functions/case_uncorrelated_table	rows	dev	heldout	agree		agree	
+exists_functions/correlated_filter_table	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_1	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_10	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_11	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_12	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_13	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_2	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_3	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_4	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_5	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_6	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_7	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_8	rows	dev	heldout	agree		agree	
+exists_functions/exists_functions_9	rows	dev	heldout	agree		agree	
+exists_functions/group_by_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/group_by_uncorrelated_constant	rows	dev	heldout	agree		agree	
+exists_functions/group_by_uncorrelated_table	rows	dev	heldout	agree		agree	
+exists_functions/having_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/having_uncorrelated_table	rows	dev	heldout	agree		agree	
+exists_functions/if_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/if_uncorrelated_constant	rows	dev	heldout	agree		agree	
+exists_functions/if_uncorrelated_table	rows	dev	heldout	agree		agree	
+exists_functions/order_by_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/order_by_uncorrelated_constant	rows	dev	heldout	agree		agree	
+exists_functions/order_by_uncorrelated_table	rows	dev	heldout	agree		agree	
+exists_functions/select_correlated_table	rows	dev	heldout	agree		agree	
+exists_functions/select_uncorrelated_constant	rows	dev	heldout	agree		agree	
+exists_functions/select_uncorrelated_table	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_column_ref_as_prefix_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_complex_expression_as_prefix	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_having_aggregate_function	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_no_agg_no_grouping_keys_having_regression_test	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_no_agg_no_grouping_keys_regression_test	rows	dev	heldout	wrong	translation	wrong	translation
+group_by_all/group_by_all_non_correlated_path_expr_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_one_groupable_one_aggregate_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_only_aggregate_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_only_aggregate_2	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_only_aggregate_3	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_only_groupable_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_only_groupable_2	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_path_expression_as_prefix_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_path_expression_as_prefix_2	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_reserved_keyword_column_name_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_reserved_keyword_column_name_2	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_reserved_keyword_column_name_3	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_select_distinct	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_select_except	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_select_replace	rows	dev	heldout	agree		agree	
+group_by_all/group_by_all_window_function_1	rows	dev	heldout	engine_error	execution	engine_error	execution
+group_by_all/group_by_all_window_function_2	rows	dev	heldout	engine_error	execution	engine_error	execution
+group_by_all/group_by_reserved_keyword_column_name_1	rows	dev	heldout	agree		agree	
+group_by_all/group_by_reserved_keyword_column_name_2	rows	dev	heldout	agree		agree	
+groupby_queries/groupby_1	rows	dev	dev	agree		agree	
+groupby_queries/groupby_10	rows	dev	dev	agree		agree	
+groupby_queries/groupby_11	rows	dev	dev	agree		agree	
+groupby_queries/groupby_12	rows	dev	dev	agree		agree	
+groupby_queries/groupby_13	rows	dev	dev	agree		agree	
+groupby_queries/groupby_14	rows	dev	dev	agree		agree	
+groupby_queries/groupby_15	rows	dev	dev	agree		agree	
+groupby_queries/groupby_16	rows	dev	dev	agree		agree	
+groupby_queries/groupby_17	rows	dev	dev	agree		agree	
+groupby_queries/groupby_2	rows	dev	dev	agree		agree	
+groupby_queries/groupby_3	rows	dev	dev	agree		agree	
+groupby_queries/groupby_4	rows	dev	dev	agree		agree	
+groupby_queries/groupby_5	rows	dev	dev	agree		agree	
+groupby_queries/groupby_6	rows	dev	dev	agree		agree	
+groupby_queries/groupby_7	rows	dev	dev	agree		agree	
+groupby_queries/groupby_8	rows	dev	dev	agree		agree	
+groupby_queries/groupby_9	rows	dev	dev	agree		agree	
+groupby_queries_2/countif_empty_input	rows	heldout	dev	agree		agree	
+groupby_queries_2/group_by_subquery_constant	rows	heldout	dev	agree		agree	
+groupby_queries_2/group_by_subquery_correlated	rows	heldout	dev	agree		agree	
+groupby_queries_2/group_by_subquery_with_table	rows	heldout	dev	agree		agree	
+having_queries/aggregation_and_key	rows	dev	dev	agree		agree	
+having_queries/aliased_aggregation_and_key	rows	dev	dev	agree		agree	
+having_queries/aliased_complex_aggregation7	rows	dev	dev	agree		agree	
+having_queries/complex_aggregation	rows	dev	dev	agree		agree	
+having_queries/complex_aggregation3	rows	dev	dev	agree		agree	
+having_queries/complex_aggregation6	rows	dev	dev	agree		agree	
+having_queries/complex_aggregation7	rows	dev	dev	agree		agree	
+having_queries/complex_aggregation8	rows	dev	dev	agree		agree	
+having_queries/constants1	rows	dev	dev	agree		agree	
+having_queries/constants2	rows	dev	dev	agree		agree	
+having_queries/countif_simple	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_aggregation_and_key	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_aliased_aggregation_and_key	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_aliased_complex_aggregation7	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_complex_aggregation	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_complex_aggregation3	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_complex_aggregation6	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_complex_aggregation7	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_complex_aggregation8	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_constants1	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_constants2	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_key_only	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_key_only3	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_no_group_by	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_same_aggregation	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_same_aggregation_and_constant	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_same_aggregation_and_constant2	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_same_aggregation_or_constant	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_simple	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_subquery_and_aggregation	rows	dev	dev	agree		agree	
+having_queries/data_with_nulls_and_with_subquery	rows	dev	dev	agree		agree	
+having_queries/key_only	rows	dev	dev	agree		agree	
+having_queries/key_only3	rows	dev	dev	agree		agree	
+having_queries/no_group_by	rows	dev	dev	agree		agree	
+having_queries/same_aggregation	rows	dev	dev	agree		agree	
+having_queries/same_aggregation_and_constant	rows	dev	dev	agree		agree	
+having_queries/same_aggregation_and_constant2	rows	dev	dev	agree		agree	
+having_queries/same_aggregation_or_constant	rows	dev	dev	agree		agree	
+having_queries/simple	rows	dev	dev	agree		agree	
+having_queries/subquery_and_aggregation	rows	dev	dev	agree		agree	
+having_queries/with_subquery	rows	dev	dev	agree		agree	
+in_queries/in_clause_in_select	rows	heldout	dev	agree		agree	
+in_queries/in_clause_in_select2	rows	heldout	dev	agree		agree	
+in_queries/in_clause_in_select3	rows	heldout	dev	agree		agree	
+in_queries/in_clause_not_in_null_selection_in_select	rows	heldout	dev	agree		agree	
+in_queries/in_clause_not_in_select	rows	heldout	dev	agree		agree	
+in_queries/in_clause_not_in_select2	rows	heldout	dev	agree		agree	
+in_queries/in_clause_not_in_select3	rows	heldout	dev	agree		agree	
+in_queries/in_clause_null_selector_in_select	rows	heldout	dev	agree		agree	
+in_queries/in_clause_simple_in_numeric	rows	heldout	dev	agree		agree	
+in_queries/in_clause_simple_in_select	rows	heldout	dev	agree		agree	
+in_queries/in_clause_simple_not_in_numeric	rows	heldout	dev	agree		agree	
+interval/analytic_moving_avg	rows	dev	dev	wrong	translation	wrong	translation
+interval/analytic_partitionby	rows	dev	dev	agree		agree	
+interval/count_distinct	rows	dev	dev	agree		agree	
+interval/count_distinct_analytic	rows	dev	dev	agree		agree	
+interval/min_max	rows	dev	dev	agree		agree	
+interval/orderby	rows	dev	dev	agree		agree	
+invoke_view/invoke_trival_view	rows	dev	heldout	engine_error	execution	engine_error	execution
+invoke_view/invoke_view_with_udf	rows	dev	heldout	engine_error	execution	engine_error	execution
+is_unknown/is_unknown_1	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_10	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_2	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_3	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_4	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_5	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_6	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_7	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_8	rows	dev	dev	agree		agree	
+is_unknown/is_unknown_9	rows	dev	dev	agree		agree	
+join_queries/date_key_inner_join	rows	dev	dev	agree		agree	
+join_queries/date_key_left_join	rows	dev	dev	agree		agree	
+join_queries/datetime_key_inner_join	rows	dev	dev	agree		agree	
+join_queries/datetime_key_left_join	rows	dev	dev	agree		agree	
+join_queries/double_key_inner_join	rows	dev	dev	wrong	translation	wrong	translation
+join_queries/double_key_left_join	rows	dev	dev	wrong	translation	wrong	translation
+join_queries/empty_inner_join	rows	dev	dev	agree		agree	
+join_queries/full_join_duplicate_column_1	rows	dev	dev	agree		agree	
+join_queries/full_join_duplicate_column_2	rows	dev	dev	agree		agree	
+join_queries/full_join_duplicate_column_3	rows	dev	dev	agree		agree	
+join_queries/join_1	rows	dev	dev	agree		agree	
+join_queries/join_2	rows	dev	dev	agree		agree	
+join_queries/join_3	rows	dev	dev	agree		agree	
+join_queries/join_4	rows	dev	dev	agree		agree	
+join_queries/join_5	rows	dev	dev	agree		agree	
+join_queries/join_6	rows	dev	dev	agree		agree	
+join_queries/join_7	rows	dev	dev	agree		agree	
+join_queries/numeric_key_join	rows	dev	dev	agree		agree	
+join_queries/numeric_key_left_join	rows	dev	dev	agree		agree	
+join_queries/predicate_match_full	rows	dev	dev	agree		agree	
+join_queries/predicate_match_inner	rows	dev	dev	agree		agree	
+join_queries/predicate_match_left	rows	dev	dev	agree		agree	
+join_queries/predicate_match_right	rows	dev	dev	agree		agree	
+join_queries/predicate_nomatch_full	rows	dev	dev	agree		agree	
+join_queries/predicate_nomatch_inner	rows	dev	dev	agree		agree	
+join_queries/predicate_nomatch_left	rows	dev	dev	agree		agree	
+join_queries/predicate_nomatch_left_with_further_conjuncts	rows	dev	dev	agree		agree	
+join_queries/predicate_nomatch_right	rows	dev	dev	agree		agree	
+join_queries/predicate_only_match_full	rows	dev	dev	agree		agree	
+join_queries/predicate_only_match_inner	rows	dev	dev	agree		agree	
+join_queries/predicate_only_match_left	rows	dev	dev	agree		agree	
+join_queries/predicate_only_match_right	rows	dev	dev	agree		agree	
+join_queries/predicate_only_nomatch_full	rows	dev	dev	agree		agree	
+join_queries/predicate_only_nomatch_inner	rows	dev	dev	agree		agree	
+join_queries/predicate_only_nomatch_left	rows	dev	dev	agree		agree	
+join_queries/predicate_only_nomatch_right	rows	dev	dev	agree		agree	
+join_queries/select_star_on	rows	dev	dev	agree		agree	
+join_queries/select_star_using	rows	dev	dev	agree		agree	
+join_queries/select_table_stars	rows	dev	dev	agree		agree	
+join_queries/time_key_inner_join	rows	dev	dev	agree		agree	
+join_queries/time_key_left_join	rows	dev	dev	agree		agree	
+join_queries/timestamp_key_inner_join	rows	dev	dev	agree		agree	
+join_queries/timestamp_key_left_join	rows	dev	dev	agree		agree	
+limit_queries/limit_0	rows	dev	heldout	agree		agree	
+limit_queries/limit_0_offset_0	rows	dev	heldout	agree		agree	
+limit_queries/limit_10_one_element	rows	dev	heldout	agree		agree	
+limit_queries/limit_10_two_element	rows	dev	heldout	agree		agree	
+limit_queries/limit_1_empty_input	rows	dev	heldout	agree		agree	
+limit_queries/limit_1_offset_0	rows	dev	heldout	agree		agree	
+limit_queries/limit_3_offset_3	rows	dev	heldout	agree		agree	
+limit_queries/limit_3_offset_4	rows	dev	heldout	agree		agree	
+limit_queries/limit_in_parethesis	rows	dev	heldout	agree		agree	
+limit_queries/offset_in_parethesis	rows	dev	heldout	agree		agree	
+limit_queries/orderby_desc_limit_1	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_0	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_1	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_1_offset_0	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_1_offset_1	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_1_offset_2	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_1_offset_3	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_2	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_2_offset_0	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_2_offset_1	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_2_offset_2	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_2_offset_3	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_3	rows	dev	heldout	agree		agree	
+limit_queries/orderby_limit_4	rows	dev	heldout	agree		agree	
+limit_queries/type_array_int64	rows	dev	heldout	agree		agree	
+limit_queries/type_bool	rows	dev	heldout	agree		agree	
+limit_queries/type_bytes	rows	dev	heldout	agree		agree	
+limit_queries/type_date	rows	dev	heldout	agree		agree	
+limit_queries/type_int64	rows	dev	heldout	agree		agree	
+limit_queries/type_string	rows	dev	heldout	agree		agree	
+limit_queries/type_struct	rows	dev	heldout	agree		agree	
+limit_queries/type_timestamp	rows	dev	heldout	agree		agree	
+logical_functions/logical_and_false_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_false_null	rows	dev	dev	agree		agree	
+logical_functions/logical_and_false_or_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_null_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_null_null	rows	dev	dev	agree		agree	
+logical_functions/logical_and_null_or_false_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_null_or_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_or_false_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_or_true_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_or_true_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_and_false_null	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_and_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_and_true_null	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_and_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_not_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_null	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_or_null_false	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_or_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_and_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_is_false_false	rows	dev	dev	agree		agree	
+logical_functions/logical_is_false_null	rows	dev	dev	agree		agree	
+logical_functions/logical_is_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_is_null_false	rows	dev	dev	agree		agree	
+logical_functions/logical_is_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_is_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_is_true_null	rows	dev	dev	agree		agree	
+logical_functions/logical_is_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_not_and_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_not_and_true_null	rows	dev	dev	agree		agree	
+logical_functions/logical_not_false	rows	dev	dev	agree		agree	
+logical_functions/logical_not_not_false	rows	dev	dev	agree		agree	
+logical_functions/logical_not_not_null	error	dev	dev	missed_error	execution	missed_error	execution
+logical_functions/logical_not_not_true	rows	dev	dev	agree		agree	
+logical_functions/logical_not_null	error	dev	dev	missed_error	execution	missed_error	execution
+logical_functions/logical_not_or_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_not_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_and_false_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_and_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_not_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_null	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_or_false_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_or_null_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_or_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_or_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_null_and_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_null_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_null_null	rows	dev	dev	agree		agree	
+logical_functions/logical_or_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_and_false_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_and_null_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_and_true_true	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_false	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_null	rows	dev	dev	agree		agree	
+logical_functions/logical_or_true_true	rows	dev	dev	agree		agree	
+nano_timestamp/literal_string_more_than_9_digits	error	dev	heldout	missed_error	execution	missed_error	execution
+numeric/numeric_self_cast	rows	dev	dev	agree		agree	
+numeric/window_sum_numeric	rows	dev	dev	agree		agree	
+numeric/window_sum_numeric_order_by	rows	dev	dev	agree		agree	
+numeric/window_sum_numeric_order_by_with_range	rows	dev	dev	agree		agree	
+numeric/window_sum_numeric_partition_by	rows	dev	dev	agree		agree	
+numeric_aggregation_queries/numeric_avg_all	rows	dev	heldout	wrong	translation	wrong	translation
+numeric_aggregation_queries/numeric_avg_all_filtered_none	rows	dev	heldout	wrong	translation	wrong	translation
+numeric_aggregation_queries/numeric_avg_all_filtered_null	rows	dev	heldout	wrong	translation	wrong	translation
+numeric_aggregation_queries/numeric_avg_large	rows	dev	heldout	engine_error	execution	engine_error	execution
+numeric_aggregation_queries/numeric_avg_null	rows	dev	heldout	wrong	translation	wrong	translation
+numeric_aggregation_queries/numeric_avg_one	rows	dev	heldout	wrong	translation	wrong	translation
+numeric_aggregation_queries/numeric_avg_overflow_1	rows	dev	heldout	wrong	translation	engine_error	execution
+numeric_aggregation_queries/numeric_avg_overflow_2	rows	dev	heldout	wrong	translation	engine_error	execution
+numeric_aggregation_queries/numeric_count_all	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_count_distinct	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_count_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_count_one	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_all	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_all_filtered_none	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_all_filtered_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_empty	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_large_values	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_max_one	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_all	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_all_filtered_none	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_all_filtered_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_empty	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_large_values	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_min_one	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_all	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_all_filtered_none	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_all_filtered_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_large	rows	dev	heldout	engine_error	execution	engine_error	execution
+numeric_aggregation_queries/numeric_sum_null	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_one	rows	dev	heldout	agree		agree	
+numeric_aggregation_queries/numeric_sum_overflow_1	error	dev	heldout	missed_error	execution	error_raised	execution
+numeric_aggregation_queries/numeric_sum_overflow_2	error	dev	heldout	missed_error	execution	error_raised	execution
+orderby_collate_queries/orderby_without_collate	rows	dev	dev	agree		agree	
+orderby_numeric_queries/orderby_multi_base_column_numeric_asc	rows	dev	heldout	agree		agree	
+orderby_numeric_queries/orderby_multi_base_column_numeric_desc	rows	dev	heldout	agree		agree	
+orderby_numeric_queries/orderby_multi_computed_column_numeric_desc	rows	dev	heldout	agree		agree	
+orderby_numeric_queries/orderby_single_base_column_numeric_asc	rows	dev	heldout	agree		agree	
+orderby_numeric_queries/orderby_single_base_column_numeric_desc	rows	dev	heldout	agree		agree	
+orderby_numeric_queries/orderby_single_computed_column_numeric_desc	rows	dev	heldout	agree		agree	
+orderby_queries/order_by_same_column_twice_similar_to_b435003883	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_1	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_2	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_3	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_4	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_5	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_duplicate_columns_in_by	rows	dev	heldout	agree		agree	
+orderby_queries/orderby_duplicate_columns_in_by_desc	rows	dev	heldout	agree		agree	
+qualify/qualify	rows	dev	dev	agree		agree	
+qualify/qualify_aggregate_with_aggregate_filter	rows	dev	dev	agree		agree	
+qualify/qualify_aggregate_with_analytic_filter	rows	dev	dev	agree		agree	
+qualify/qualify_aggregation_and_analytic_in_both_select_and_qualify	rows	dev	dev	agree		agree	
+qualify/qualify_analytic_function_expression_in_select_list	rows	dev	dev	agree		agree	
+qualify/qualify_analytic_function_in_select_list	rows	dev	dev	agree		agree	
+qualify/qualify_group_by	rows	dev	dev	agree		agree	
+qualify/qualify_group_by_and_alias	rows	dev	dev	agree		agree	
+qualify/qualify_reference_post_grouped_column	rows	dev	dev	agree		agree	
+qualify/qualify_reference_pre_grouped_column	rows	dev	dev	agree		agree	
+qualify/qualify_sum_over_unbounded_preceding	rows	dev	dev	agree		agree	
+qualify/qualify_with_analytic_and_column_filter	rows	dev	dev	agree		agree	
+regexp_functions/regexp_functions_1	rows	dev	dev	agree		agree	
+regexp_functions/regexp_functions_2	rows	dev	dev	agree		agree	
+regexp_functions/regexp_functions_case	rows	dev	dev	agree		agree	
+regexp_functions/regexp_functions_newline	rows	dev	dev	agree		agree	
+round/round_numeric_with_no_rounding_mode	rows	dev	dev	agree		agree	
+select_distinct/column_with_multiple_null_and_non_null_values	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_1	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_16	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_1_distinct_4_distinct_16	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_2	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_2B	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_4	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_4B	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_4B_distinct_16	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_4_distinct_4B	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_8	rows	dev	dev	agree		agree	
+select_distinct/count_distinct_8_distinct_2B	rows	dev	dev	agree		agree	
+select_distinct/count_distint_16_distinct_4B	rows	dev	dev	agree		agree	
+select_distinct/distinct_1	rows	dev	dev	agree		agree	
+select_distinct/distinct_16	rows	dev	dev	agree		agree	
+select_distinct/distinct_2	rows	dev	dev	agree		agree	
+select_distinct/distinct_4B	rows	dev	dev	agree		agree	
+select_distinct/distinct_bool	rows	dev	dev	agree		agree	
+select_distinct/distinct_bytes	rows	dev	dev	agree		agree	
+select_distinct/distinct_bytes_case	rows	dev	dev	agree		agree	
+select_distinct/distinct_bytes_null_and_empty	rows	dev	dev	agree		agree	
+select_distinct/distinct_date	rows	dev	dev	agree		agree	
+select_distinct/distinct_distinct	rows	dev	dev	agree		agree	
+select_distinct/distinct_groupby_aggregate	rows	dev	dev	agree		agree	
+select_distinct/distinct_groupby_aggregate_input	rows	dev	dev	agree		agree	
+select_distinct/distinct_having_aggregate	rows	dev	dev	agree		agree	
+select_distinct/distinct_having_aggregate_input	rows	dev	dev	agree		agree	
+select_distinct/distinct_having_aggregate_input_without_having	rows	dev	dev	agree		agree	
+select_distinct/distinct_in_in_subquery	rows	dev	dev	agree		agree	
+select_distinct/distinct_in_scalar_subquery	rows	dev	dev	agree		agree	
+select_distinct/distinct_in_scalar_subquery_2	error	dev	dev	error_raised	execution	error_raised	execution
+select_distinct/distinct_int64	rows	dev	dev	agree		agree	
+select_distinct/distinct_string	rows	dev	dev	agree		agree	
+select_distinct/distinct_string_case	rows	dev	dev	agree		agree	
+select_distinct/distinct_string_null_and_empty	rows	dev	dev	agree		agree	
+select_distinct/distinct_union_all	rows	dev	dev	agree		agree	
+select_distinct/distinct_union_all_input	rows	dev	dev	agree		agree	
+select_distinct/distinct_where	rows	dev	dev	agree		agree	
+select_distinct/groupby_aggregate_distinct	rows	dev	dev	agree		agree	
+select_distinct/limit_on_distinct_3	rows	dev	dev	agree		agree	
+stat_aggregation/stddev_pop_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_different_values	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_high_prec_values	rows	heldout	dev	wrong	translation	wrong	translation
+stat_aggregation/stddev_pop_numeric_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_numeric_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_pop_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_different_values	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_high_prec_values	rows	heldout	dev	wrong	translation	wrong	translation
+stat_aggregation/stddev_samp_numeric_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_numeric_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/stddev_samp_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_different_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_high_prec_values	rows	heldout	dev	wrong	translation	wrong	translation
+stat_aggregation/var_pop_numeric_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_numeric_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_pop_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_different_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_empty_input	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_high_prec_values	rows	heldout	dev	wrong	translation	wrong	translation
+stat_aggregation/var_samp_numeric_nulls	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_numeric_same_values	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_one_non_null_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_one_value	rows	heldout	dev	agree		agree	
+stat_aggregation/var_samp_same_values	rows	heldout	dev	agree		agree	
+strings/diff_strings_and_bytes_0	rows	heldout	dev	wrong	translation	wrong	translation
+strings/diff_strings_and_bytes_1	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/diff_strings_and_bytes_10	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/diff_strings_and_bytes_11	rows	heldout	dev	agree		agree	
+strings/diff_strings_and_bytes_12	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/diff_strings_and_bytes_3	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/diff_strings_and_bytes_4	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/diff_strings_and_bytes_6	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_basic	rows	heldout	dev	agree		agree	
+strings/strings_comparison_1	rows	heldout	dev	agree		agree	
+strings/strings_comparison_3	rows	heldout	dev	agree		agree	
+strings/strings_comparison_case_sensitivity_1	rows	heldout	dev	agree		agree	
+strings/strings_comparison_case_sensitivity_2	rows	heldout	dev	agree		agree	
+strings/strings_comparison_case_sensitivity_3	rows	heldout	dev	agree		agree	
+strings/strings_comparison_case_sensitivity_4	rows	heldout	dev	agree		agree	
+strings/strings_concat_operator	rows	heldout	dev	agree		agree	
+strings/strings_function_concat	rows	heldout	dev	agree		agree	
+strings/strings_function_ends_with	rows	heldout	dev	agree		agree	
+strings/strings_function_lower	rows	heldout	dev	agree		agree	
+strings/strings_function_lpad_char	rows	heldout	dev	agree		agree	
+strings/strings_function_lpad_char_bytes	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_lpad_default	rows	heldout	dev	agree		agree	
+strings/strings_function_lpad_default_bytes	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_lpad_default_expr	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_lpad_error	error	heldout	dev	missed_error	execution	missed_error	execution
+strings/strings_function_lpad_mem_error	error	heldout	dev	error_raised	execution	error_raised	execution
+strings/strings_function_lpad_multi_char	rows	heldout	dev	agree		agree	
+strings/strings_function_lpad_multi_char_utf8	rows	heldout	dev	agree		agree	
+strings/strings_function_lpad_nulls	rows	heldout	dev	agree		agree	
+strings/strings_function_ltrim	rows	heldout	dev	agree		agree	
+strings/strings_function_replace	rows	heldout	dev	agree		agree	
+strings/strings_function_rpad_char	rows	heldout	dev	agree		agree	
+strings/strings_function_rpad_char_bytes	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_rpad_default	rows	heldout	dev	agree		agree	
+strings/strings_function_rpad_default_bytes	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_rpad_default_expr	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_rpad_error	error	heldout	dev	missed_error	execution	missed_error	execution
+strings/strings_function_rpad_mem_error	error	heldout	dev	error_raised	execution	error_raised	execution
+strings/strings_function_rpad_multi_char	rows	heldout	dev	agree		agree	
+strings/strings_function_rpad_multi_char_bytes	rows	heldout	dev	engine_error	execution	engine_error	execution
+strings/strings_function_rpad_multi_char_utf8	rows	heldout	dev	agree		agree	
+strings/strings_function_rpad_nulls	rows	heldout	dev	agree		agree	
+strings/strings_function_rtrim	rows	heldout	dev	agree		agree	
+strings/strings_function_starts_with	rows	heldout	dev	agree		agree	
+strings/strings_function_strpos	rows	heldout	dev	agree		agree	
+strings/strings_function_substr	rows	heldout	dev	agree		agree	
+strings/strings_function_substr_error	error	heldout	dev	missed_error	execution	missed_error	execution
+strings/strings_function_trim	rows	heldout	dev	agree		agree	
+strings/strings_function_upper	rows	heldout	dev	agree		agree	
+strings/strings_hex_1	rows	heldout	dev	agree		agree	
+strings/strings_hex_2	rows	heldout	dev	agree		agree	
+strings/strings_hex_4	rows	heldout	dev	agree		agree	
+strings/strings_hex_5	rows	heldout	dev	agree		agree	
+strings/strings_hex_6	rows	heldout	dev	agree		agree	
+strings/strings_hex_8	rows	heldout	dev	agree		agree	
+strings/strings_octal_1	rows	heldout	dev	agree		agree	
+strings/strings_octal_3	rows	heldout	dev	agree		agree	
+strings/strings_triple_double_quotes_embedded_new_line	rows	heldout	dev	agree		agree	
+strings/strings_triple_single_quotes_1	rows	heldout	dev	agree		agree	
+strings/strings_triple_single_quotes_embedded_new_line	rows	heldout	dev	agree		agree	
+strings/strings_unescaped_quote_types_1	rows	heldout	dev	agree		agree	
+strings/strings_unescaped_quote_types_10	rows	heldout	dev	agree		agree	
+strings/strings_unescaped_quote_types_3	rows	heldout	dev	agree		agree	
+strings/strings_utf8_1	rows	heldout	dev	agree		agree	
+strings/strings_utf8_2	rows	heldout	dev	agree		agree	
+strings/strings_utf8_5	rows	heldout	dev	agree		agree	
+strings/strings_utf8_6	rows	heldout	dev	agree		agree	
+strings/strings_utf8_9	rows	heldout	dev	agree		agree	
+struct_queries/struct_1	rows	heldout	dev	agree		agree	
+struct_queries/struct_2	rows	heldout	dev	agree		agree	
+struct_queries/struct_3	rows	heldout	dev	agree		agree	
+subquery_expression_clause_correlation_matrix_queries/scalar_subquery_expression_in_group_by_correlated_without_from	rows	heldout	dev	agree		agree	
+subquery_expression_clause_correlation_matrix_queries/scalar_subquery_expression_in_select_uncorrelated_without_from	rows	heldout	dev	agree		agree	
+subquery_expression_queries/subquery_expression_11	error	dev	dev	error_raised	execution	error_raised	execution
+subquery_expression_queries/subquery_expression_3	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_8	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_9	error	dev	dev	error_raised	execution	error_raised	execution
+subquery_expression_queries/subquery_expression_correlated_multi_ref	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_correlated_nested_ambiguous_refs	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_correlated_nested_mixed_refs	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_correlated_nested_simple_refs	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_correlated_single_ref	rows	dev	dev	agree		agree	
+subquery_expression_queries/subquery_expression_union_all_inputs_empty	rows	dev	dev	agree		agree	
+type_queries/type_10	rows	dev	dev	agree		agree	
+type_queries/type_13	rows	dev	dev	agree		agree	
+type_queries/type_15	rows	dev	dev	agree		agree	
+type_queries/type_18	rows	dev	dev	agree		agree	
+type_queries/type_2	rows	dev	dev	agree		agree	
+type_queries/type_21	rows	dev	dev	agree		agree	
+type_queries/type_24	rows	dev	dev	agree		agree	
+type_queries/type_25	rows	dev	dev	agree		agree	
+type_queries/type_26	rows	dev	dev	agree		agree	
+type_queries/type_29	rows	dev	dev	agree		agree	
+type_queries/type_31	rows	dev	dev	agree		agree	
+type_queries/type_33	rows	dev	dev	agree		agree	
+type_queries/type_35	rows	dev	dev	agree		agree	
+type_queries/type_38	rows	dev	dev	agree		agree	
+type_queries/type_41	rows	dev	dev	agree		agree	
+type_queries/type_42	rows	dev	dev	conversion_loss	decoding	conversion_loss	decoding
+type_queries/type_43	rows	dev	dev	agree		agree	
+type_queries/type_46	rows	dev	dev	agree		agree	
+type_queries/type_5	rows	dev	dev	agree		agree	
+type_queries/type_8	rows	dev	dev	agree		agree	
+type_queries/type_9	rows	dev	dev	agree		agree	
+union_distinct_queries/union_distinct_constants_complex_distinct	rows	heldout	heldout	agree		agree	
+union_distinct_queries/union_distinct_constants_complex_same	rows	heldout	heldout	agree		agree	
+union_distinct_queries/union_distinct_constants_null	rows	heldout	heldout	agree		agree	
+union_distinct_queries/union_distinct_constants_simple_distinct	rows	heldout	heldout	agree		agree	
+union_distinct_queries/union_distinct_constants_simple_same	rows	heldout	heldout	agree		agree	
+unionall_queries/unionall_computed_columns	rows	dev	dev	agree		agree	
+unionall_queries/unionall_constants_3_inputs	rows	dev	dev	agree		agree	
+unionall_queries/unionall_constants_simple	rows	dev	dev	agree		agree	
+unionall_queries/unionall_datatype_bool	rows	dev	dev	agree		agree	
+unionall_queries/unionall_datatype_double	rows	dev	dev	agree		agree	
+unionall_queries/unionall_datatype_int64	rows	dev	dev	agree		agree	
+unionall_queries/unionall_datatype_string	rows	dev	dev	agree		agree	
+unionall_queries/unionall_datatype_struct	rows	dev	dev	agree		agree	
+unionall_queries/unionall_filters	rows	dev	dev	agree		agree	
+unionall_queries/unionall_multiple_columns	rows	dev	dev	agree		agree	
+unionall_queries/unionall_multiple_columns_multiple_tables	rows	dev	dev	agree		agree	
+unionall_queries/unionall_nulls_struct	rows	dev	dev	agree		agree	
+unionall_queries/unionall_over_unionall	rows	dev	dev	agree		agree	
+unnest_queries/unnest_null_array_via_cross_apply	rows	dev	dev	engine_error	execution	engine_error	execution
+value_table_queries/value_table_source_struct_self	rows	heldout	dev	conversion_loss	decoding	conversion_loss	decoding
+value_table_queries/value_table_source_struct_star	rows	heldout	dev	agree		agree	
+with_queries/bug119901615_a	rows	dev	dev	agree		agree	
+with_queries/bug119901615_b	rows	dev	dev	agree		agree	
+with_queries/bug197119610	rows	dev	dev	engine_error	execution	engine_error	execution
+with_queries/with_1	rows	dev	dev	agree		agree	
+with_queries/with_2	rows	dev	dev	agree		agree	
+with_queries/with_3	rows	dev	dev	agree		agree	
+with_queries/with_5	rows	dev	dev	agree		agree	
+with_queries/with_6	rows	dev	dev	agree		agree	
+with_queries/with_main_query_has_order	rows	dev	dev	agree		agree	
+with_queries/with_on_expr_subquery	rows	dev	dev	agree		agree	
+with_queries/with_on_expr_subquery2	rows	dev	dev	agree		agree	
+with_queries/with_on_multiple_levels	rows	dev	dev	agree		agree	
+with_queries/with_on_set_op	rows	dev	dev	agree		agree	
+with_queries/with_on_table_subquery	rows	dev	dev	agree		agree	
+with_queries/with_subquery_has_order	rows	dev	dev	agree		agree	
