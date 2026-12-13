@@ -21,6 +21,11 @@ For an intentional input error, stay in the fixtures directory and run `kumosql 
 
 ## Check the published guides
 
+Before publishing, run `node docs/check-release.mjs --local` from the repository
+root to check the CLI and compile the examples against the checkout. This builds
+the CLI in the workspace target directory and creates a separate Cargo project
+under `target/release-check`. Cargo may download dependencies.
+
 From the repository root, run `node docs/check-release.mjs` with Node.js and
 Cargo installed. This downloads crates as needed, installs the published CLI under
 `target/release-check` and compares its help with the published command table.
