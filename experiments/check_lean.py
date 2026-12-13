@@ -407,12 +407,25 @@ def containment(tmp):
     examples = re.findall(r"\bCOMPARE (example : differs .+)", result.stdout)
     if len(examples) != 7**2 * 2 * 3:
         sys.exit("Incomplete row comparison replay")
+    checks = []
     for tag in ("SUBSQL", "SUBX"):
         for claim, expected in (("Included", 58), ("Separated", 32)):
             rows = re.findall(rf"\b{tag} (example : {claim} .+)", result.stdout)
             if len(rows) != expected:
                 sys.exit(f"Incomplete containment replay for {tag} {claim}")
             examples.extend(rows)
+            # Reuse the exact mode, query terms and witness data. The proof
+            # is supplied here so the Rust emitter cannot pick a weaker check.
+            for row in rows:
+                args, sep, _ = row.removeprefix(f"example : {claim} ").partition(" := ")
+                if not sep:
+                    sys.exit(f"Malformed containment replay for {tag} {claim}")
+                if claim == "Included":
+                    checks.append(f"example : Included {args} := "
+                                  "Directional.recheck_sound 4 _ _ _ (by decide +kernel)")
+                else:
+                    checks.append(f"example : Directional.Refuted {args} := "
+                                  "Directional.separate_checked (by decide +kernel)")
     for claim in ("Stronger", "allowed"):
         rows = re.findall(rf"\bSTAGE (example : {claim} .+)", result.stdout)
         if len(rows) != 8:
@@ -426,6 +439,11 @@ def containment(tmp):
     )
     compile_module(src, tmp, [tmp])
     print(f"Lean checked {len(examples)} result comparisons and containment decisions")
+    src = tmp / "ContainmentRecheck.lean"
+    src.write_text("import ContainmentSteps\nopen Containment\n" + "\n".join(checks) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean rechecked {len(checks)} SQL and SQLX containment decisions")
 
 
 def arithmetic(tmp):

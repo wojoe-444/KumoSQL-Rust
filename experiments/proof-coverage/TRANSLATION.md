@@ -1,4 +1,4 @@
-# Source translation pilot for rewrite authorization
+# Source translation for rewrite authorization and containment
 
 ## Result
 
@@ -25,6 +25,23 @@ The note exception previously checked only the text and discharge. An assessment
 
 The examples accept removal of the weaker threshold branch of an INTERSECT ALL and reject dropping DISTINCT when membership agrees but multiplicities can differ. This check is confined to Lean. A production correspondence result would also require verifying the lowering of each SQLX section to the query fragment and showing that the actual verifier enforces the check.
 
+## Directional containment
+
+The [containment extractor](src/admission/containment.rs) reads [production Rust](../../crates/kumosql-prover/src/containment.rs) and generates [RustContainment](../sql-foundations/behavior/RustContainment.lean). Its templates check the surrounding control flow and translate the expressions that select a mode, reject a use or narrow a premise. [ContainmentAdmission](../sql-foundations/behavior/ContainmentAdmission.lean) proves the exact conditions for authorization using the shared premise classifier.
+
+| Evidence from the prover | Valid bag use | Valid set use |
+| --- | --- | --- |
+| Bag inclusion | Yes | Yes |
+| Set inclusion | Requires more evidence | Yes |
+| Bag counterexample | Refutes | May be only a duplicate deficit |
+| Set counterexample | Refutes | Refutes |
+
+The table describes multiplicities only. Use requires positional approval, a successful parse and pairing, sufficient determinism and an authorized discharge for every recorded premise. Two executions with identical text still need these checks. A counterexample blocks approval even if it cannot refute the requested mode.
+
+The [set-operation extractor](src/admission/containment/steps.rs) covers the suffix of `prove_contained` and the recursive `branches` helper. [ContainmentSteps](../sql-foundations/behavior/ContainmentSteps.lean) checks the wrapper guard, candidate sides and mode changes for EXCEPT and INTERSECT, and the expansion of nested UNION branches. Its independent checker uses those choices with the existing threshold-filter model for leaves. For all recursion bounds, `checked_use_sound` establishes pointwise inclusion under the requested semantics for a pair accepted by both checks. A checked counterexample excludes acceptance at every bound in each applicable mode.
+
+The [replay runner](../check_lean.py) passes the same query terms and witness rows to both checkers for 116 inclusions and 64 refutations across SQL and SQLX. These are finite checks. The implementation still needs evidence for SQLX binding, query lowering, grouping equality, shape judgments, registry construction and proof metadata. Earlier equality and stronger-filter shortcuts and the DISTINCT root transformation are outside the translated set steps. The additional checker runs only during development.
+
 ## Reproduce
 
 ```sh
@@ -32,7 +49,12 @@ python3 -ISB experiments/proof-coverage/check_admission.py
 python3 -ISB experiments/check_lean.py
 ```
 
-The first command regenerates in memory and compares with the committed file. The second builds the original modules, then translates temporary copies with seven wrong changes. Three restore the old note exception, use infallibility to exclude NaN or reverse the fact-consumption condition. Four authorize an undeclared policy exception, record an external refusal as reliance, invert the output-name check or accept planner-only evidence. Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
+The first command regenerates both modules in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
+
+- Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
+- Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
+
+Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 
 For an intentional Rust change, inspect the extracted guards and matched statement shapes. Run `python3 -ISB experiments/proof-coverage/check_admission.py --regenerate` and review the Lean diff. Follow the [inventory change protocol](README.md#change-protocol) and rerun both commands above. Unsupported syntax needs an explicit extension and control before regeneration.
 

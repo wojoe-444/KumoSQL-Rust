@@ -279,10 +279,11 @@
       "entry": [
         "prover/containment:check_containment_with_ties",
         "prover/containment:prove_contained",
-        "prover/containment:stronger_filter"
+        "prover/containment:stronger_filter",
+        "prover/containment:branches"
       ],
       "rule": "Contained means pointwise inclusion under the chosen bag or set semantics.",
-      "trust": "Rust selects branches, verifies stage guards and supplies equality and filter implications. Witness search checks examples only.",
+      "trust": "Only the set-operation steps of prove_contained and branch expansion are projected. The independent Lean recheck proves inclusion for plain aligned bodies with threshold filters. Production equality, filter inference, distinct-root conversion, lowering and branch metadata remain open.",
       "requires": [
         "proof.identity",
         "proof.predicates"
@@ -290,32 +291,60 @@
       "model": [
         "ContainmentRules.sound",
         "ContainmentFilter.pipeline",
-        "ContainmentCounts.refuted"
+        "ContainmentCounts.refuted",
+        "ContainmentSteps.plain_iff",
+        "ContainmentSteps.alternatives",
+        "ContainmentSteps.expansion",
+        "ContainmentSteps.branch_sound",
+        "ContainmentSteps.recheck_sound",
+          "ContainmentSteps.separate_checked",
+        "ContainmentSteps.checked_use_sound"
       ],
       "replay": [
         "containment"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/containment:prove_contained",
+        "prover/containment:branches"
+      ]
     },
     {
       "id": "containment.use",
       "entry": [
         "prover/containment:assess_containment",
-        "prover/containment:decide_containment"
+        "prover/containment:decide_containment",
+        "prover/containment:implies",
+        "prover/admission:premises"
       ],
       "rule": "The direction, multiplicity and assumptions of a containment claim justify its intended use.",
-      "trust": "The shared classifier forces a refusal for unrecognized text. Direction, observation kind, external facts, structural inputs and the containment-specific caller still need verification.",
+      "trust": "The projection checks mode transfer, status, position, determinism and premise decisions. SQLX pairing, the bound registry, shape inputs, valid witnesses and the translator are trusted. Production does not run the independent recheck.",
       "requires": [
         "containment.rules",
         "proof.authorize"
       ],
       "model": [
-        "AdmissionClassification.unknown_adds_refusal"
+        "AdmissionClassification.unknown_adds_refusal",
+        "ContainmentAdmission.covers_iff",
+        "ContainmentAdmission.witness_iff",
+        "ContainmentAdmission.witness_sound",
+        "ContainmentAdmission.no_identity",
+        "ContainmentAdmission.assessment_scope",
+        "ContainmentAdmission.authorization_iff",
+        "ContainmentAdmission.usable_iff",
+        "ContainmentAdmission.no_pair",
+        "ContainmentAdmission.facts_required"
       ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/containment:assess_containment",
+        "prover/containment:decide_containment",
+        "prover/containment:implies",
+        "prover/admission:premises"
+      ]
     },
     {
       "id": "sqlx.sections",

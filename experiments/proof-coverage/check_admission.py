@@ -10,30 +10,34 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
+CONTAINMENT = BEHAVIOR / "RustContainment.lean"
+COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment"}
+ROUTE = "crates/kumosql-prover/src/containment.rs"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
 CLASSIFIER = BEHAVIOR / "AdmissionClassification.lean"
 ADMISSION = "crates/kumosql-prover/src/admission.rs"
 REWRITE = "crates/kumosql-rewrite/src/rewrite.rs"
 
 
-def translate(root):
+def translate(root, output):
     return subprocess.run(
         ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
-         "--", "--admission"],
+         "--", COMMANDS[output]],
         cwd=root, capture_output=True, encoding="utf-8", timeout=240,
     )
 
 
-def generated():
-    result = translate(ROOT)
+def generated(output):
+    result = translate(ROOT, output)
     if result.returncode:
         raise ValueError(result.stderr)
     return result.stdout
 
 
 def verify():
-    if generated() != OUTPUT.read_text(encoding="utf-8"):
-        raise ValueError("stale RustAdmission.lean, review the Rust change and regenerate")
+    for output in COMMANDS:
+        if generated(output) != output.read_text(encoding="utf-8"):
+            raise ValueError(f"stale {output.name}, review the Rust change and regenerate")
 
 
 def mutate(source, old, new):
@@ -66,9 +70,30 @@ def challenge(lean, compiled):
         (ADMISSION, "if !consumes_fact {", "if consumes_fact {", "kind_agrees"),
     ], CLASSIFIER)
     print("Admission controls rejected seven translated mutations and one unsupported bypass")
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, ROUTE)}
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "self == needed || self == ContainmentSemantics::Bag",
+         "self == needed || self == ContainmentSemantics::Set", "covers_iff"),
+        (ROUTE, "proved == needed || proved == ContainmentSemantics::Set",
+         "proved == needed || proved == ContainmentSemantics::Bag", "witness_iff"),
+        (ROUTE, "Structure::pair(&n, &b, schema, false)",
+         "Structure::pair(&n, &b, schema, true)", "no_identity"),
+        (ROUTE, "Contained => (ProofOutcome::Scoped, None)",
+         "Contained => (ProofOutcome::Unconditional, None)", "assessment_scope"),
+        (ROUTE, "if !full_columns && !policy.columns_by_position {",
+         "if !full_columns && policy.columns_by_position {", "authorization_iff"),
+    ], BEHAVIOR / "ContainmentAdmission.lean", CONTAINMENT)
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "q.limit.is_none() && q.pipes.is_empty()", "q.limit.is_none()", "plain_iff"),
+        (ROUTE, "SetQuantifier::All) => vec![(left, semantics)]",
+         "SetQuantifier::All) => vec![(right, semantics)]", "alternatives"),
+        (ROUTE, "*quantifier == SetQuantifier::All || distinct_ok",
+         "*quantifier == SetQuantifier::All || !distinct_ok", "expansion"),
+    ], BEHAVIOR / "ContainmentSteps.lean", CONTAINMENT)
+    print("Containment controls rejected eight translated mutations")
 
 
-def verify_mutations(lean, compiled, sources, mutations, module):
+def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):
     proof = module.read_text(encoding="utf-8")
     for path, old, new, theorem in mutations:
         with TemporaryDirectory(prefix="kumosql-admission-") as directory:
@@ -77,18 +102,18 @@ def verify_mutations(lean, compiled, sources, mutations, module):
                 dest = tmp / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes((mutate(text, old, new) if name == path else text).encode())
-            result = translate(tmp)
+            result = translate(tmp, output)
             if theorem is None:
                 if not result.returncode or "unsupported Rust in final admission" not in result.stderr:
                     raise ValueError("unsupported premise bypass did not fail closed")
                 continue
-            if result.returncode or result.stdout == OUTPUT.read_text(encoding="utf-8"):
+            if result.returncode or result.stdout == output.read_text(encoding="utf-8"):
                 raise ValueError(f"mutation not translated for {old}: {result.stderr}")
             env = dict(os.environ, LEAN_PATH=os.pathsep.join((directory, str(compiled))))
             env.pop("LEAN_SRC_PATH", None)
-            (tmp / OUTPUT.name).write_bytes(result.stdout.encode())
-            subprocess.run([lean, "-j1", "-DwarningAsError=true", "-o", "RustAdmission.olean",
-                            OUTPUT.name], env=env, cwd=tmp, check=True, timeout=120)
+            (tmp / output.name).write_bytes(result.stdout.encode())
+            subprocess.run([lean, "-j1", "-DwarningAsError=true", "-o", output.stem + ".olean",
+                            output.name], env=env, cwd=tmp, check=True, timeout=120)
             (tmp / module.name).write_bytes(proof.encode())
             rejected = subprocess.run([lean, "-j1", module.name], env=env, cwd=tmp,
                                       capture_output=True, encoding="utf-8", timeout=120)
@@ -102,7 +127,8 @@ def verify_mutations(lean, compiled, sources, mutations, module):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--regenerate"]:
-        OUTPUT.write_bytes(generated().encode())
+        for output in COMMANDS:
+            output.write_bytes(generated(output).encode())
     elif not sys.argv[1:]:
         verify()
     else:
