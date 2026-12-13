@@ -272,14 +272,16 @@ fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) ->
     }
     for review in &intake.reviews {
         for c in &review.candidates {
-            // the focused test that keeps an excluded candidate names it
+            // Only use test sources already scanned. Draft records may supply arbitrary paths.
             if let Some(file) = &c.covered_by {
-                let named = fs::read_to_string(root.join(file))
-                    .map(|text| text.contains(&c.id))
-                    .unwrap_or(false);
+                let named = file.ends_with(".rs")
+                    && file.contains("/tests/")
+                    && index
+                        .iter()
+                        .any(|f| rel(&f.path) == *file && f.text.contains(&scan::normalize(&c.id)));
                 if !named {
                     problems.push(format!(
-                        "{}: covered_by {file} is not a file that names the candidate",
+                        "{}: covered_by {file} must name an indexed Rust test containing the candidate ID",
                         c.id
                     ));
                 }
@@ -600,6 +602,18 @@ fn a_copied_pair_or_held_out_sql_is_refused() {
     let index = scan::index(&scan::corpus_files(&repo_root().join("crates"), &dir));
     let held = protected();
     assert!(cross_problems(&intake, &index, &held).is_empty());
+    // A path that would resolve to a real test via traversal must fail the index check.
+    let coverage = intake
+        .reviews
+        .iter_mut()
+        .flat_map(|r| &mut r.candidates)
+        .find_map(|c| c.covered_by.as_mut())
+        .unwrap();
+    *coverage = format!("crates/../{coverage}");
+    assert!(cross_problems(&intake, &index, &held)
+        .iter()
+        .any(|p| p.contains("must name an indexed Rust test")));
+    intake = load_intake(&dir);
     // the DataFusion duplicate's probe, planted as an accepted case
     let probe = intake
         .reviews

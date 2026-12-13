@@ -65,7 +65,7 @@ Unknown fields are refused in both, so a misspelt field fails the test.
 | `follow_ups` | `{candidate, proposal, issue}`. `issue` stays `null` until a maintainer files one |
 | `summary` | `shortlisted`, `accepted`, `excluded`. These must match the candidates |
 
-A candidate has an `id` (`<upstream>-<issue number>`, or the pull request number when there is no issue), `title`, the fix `commit`, the `issue` and `fix` URLs, a `classification`, a `decision` and a `reason`. An accepted candidate names its `case`. An excluded candidate names its `exclusion`. An excluded candidate may name `covered_by`, the focused offline test that keeps it (a path from the repository root). The test checks that the file names the candidate id.
+A candidate has an `id` (`<upstream>-<issue number>`, or the pull request number when there is no issue), `title`, the fix `commit`, the `issue` and `fix` URLs, a `classification`, a `decision` and a `reason`. An accepted candidate names its `case`. An excluded candidate names its `exclusion`. Use `covered_by` to point to a focused offline test. Give the repository-relative path to a Rust file under a crate's `tests/` directory. The loader checks the existing scan for that path and the candidate ID in the file. It never opens a path supplied by `covered_by`.
 
 | `classification` | Meaning |
 | --- | --- |
@@ -150,7 +150,8 @@ The record is `reviews/sqlglot-v30.35.0-v30.40.0.json`: 171 commits, 52 screened
 
 * **Accepted pairs.** `sqlglot-9349`: `5 >= q AND q < 5` is `q < 5`, not `q <= 5`. `sqlglot-9403`: two one-month additions are not a two-month addition at a month end. `sqlglot-9542`: a NOT NULL column read through a LEFT JOIN can be NULL, so `x OR NOT x` still filters. `sqlglot-9518`: a window moved into a correlated subquery numbers the subquery's rows. `kumosql-eval` confirms all four witnesses. At `1b2ac90` the prover refutes the first and third in every mode it can score, including contracts mode with the NOT NULL fact, and answers `unknown` for the other two.
 * **Focused tests.** The other eleven fixes concern parse acceptance, printing, name resolution, lineage, types or an analysis error, or (for `RAND()`) a property that a fixed witness cannot record. `crates/kumosql/tests/upstream_intake/sqlglot.rs` checks each one through the public parser, printer, formatter, type inference, static checks, lineage tracer, pipeline, evaluator and prover, together with the controls and near misses of the accepted pairs. Lineage checks keep table reads, conditions and value sources apart, so a table that only sorts or filters is never a source of a column.
-* **Findings.** The tracer drops a later table's column named like a `USING` key under `SELECT *`, which is the upstream defect itself (`sqlglot-9426`). KumoSQL also accepts a `SELECT` without `FROM` that filters, groups, sorts, deduplicates or aggregates, which BigQuery refuses (`sqlglot-9501`). Neither type inference nor the static checks report an ungrouped column next to an aggregate, although `kumosql-eval` refuses it (`sqlglot-9314`). NUMERIC arithmetic with a floating-point literal is typed unknown rather than NUMERIC (`sqlglot-9423`). The record keeps these as follow-ups, not filed.
+* **Follow-ups.** The lineage tracer loses a later table's column with the same name as an earlier `USING` key under `SELECT *` (#357). Static analysis misses an ungrouped column beside an aggregate that the evaluator rejects (#358). KumoSQL accepts five forms of `SELECT` without `FROM` that [SQLGlot reports BigQuery rejects](https://github.com/tobymao/sqlglot/pull/9501). We did not run them on live BigQuery (#359). The prover leaves both the month-end example and its day-based control unresolved (#360). NUMERIC division and multiplication by fractional literals return unknown types (#353).
+* **Evidence limits.** The correlated window case uses a hand-derived result and local execution. Live BigQuery acceptance of the outer reference in the window's `ORDER BY` remains unverified.
 * **Checked against #340 to #344.** None repeats those findings. `sqlglot-9450` puts a subquery inside `IN UNNEST(...)`, whereas #342 concerns an array path in `FROM`. The type checks use JSON, NUMERIC and DATETIME, not the typed NULL arrays of #343 or the PIVOT names of #344.
 
 ### Optional SQLGlot comparison
@@ -168,7 +169,7 @@ uv run --isolated --no-project --python 3.12 --with sqlglot==30.35.0 python -I s
 ## Coordination
 
 * #309 owns the broad real-world and engine regression suites. Intake adds single minimized pairs with a decision record. When #309 lands an owner suite for a family, move the intake case there and point `owner_suite` at it.
-* #313 took the first SQLGlot sample (below). Its focused tests live in `crates/kumosql/tests/upstream_intake/sqlglot.rs`, in the same test target.
+* #313 took the first SQLGlot sample (above). Its focused tests live in `crates/kumosql/tests/upstream_intake/sqlglot.rs`, in the same test target.
 * A pair that should count in the four-mode benchmark moves to `bigquery_v1` under that directory's review rules, which also updates its inventory and floors.
 
 ## Limits

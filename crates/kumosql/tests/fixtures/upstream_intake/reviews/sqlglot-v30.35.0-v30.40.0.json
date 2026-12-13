@@ -112,7 +112,7 @@
       "decision": "excluded",
       "exclusion": "not_a_pair",
       "covered_by": "crates/kumosql/tests/upstream_intake/sqlglot.rs",
-      "reason": "BigQuery refuses a SELECT without FROM that filters, groups, sorts, deduplicates or aggregates; other dialects accept it. The observation is an acceptance, not two valid queries. sqlglot.rs records that KumoSQL accepts all five shapes (a follow-up below), that the prover does not prove one equal to its valid spelling, and that the single-row source form returns no rows."
+      "reason": "SQLGlot PR #9501 reports that BigQuery refuses a SELECT without FROM that filters, groups, sorts, deduplicates or aggregates; other dialects accept it. The observation is an acceptance, not two valid queries. sqlglot.rs records that KumoSQL accepts all five shapes (a follow-up below), that the prover does not prove one equal to its valid spelling, and that the single-row source form returns no rows."
     },
     {
       "id": "sqlglot-9483",
@@ -202,28 +202,28 @@
   "follow_ups": [
     {
       "candidate": "sqlglot-9501",
-      "proposal": "KumoSQL's parser, type inference, static checks and kumosql-eval accept a SELECT without FROM that has WHERE, GROUP BY, ORDER BY, DISTINCT or an aggregate, which BigQuery refuses. Report it as an analysis error (a static check, and an evaluator refusal) so these queries are not evaluated or proved.",
-      "issue": null
+      "proposal": "Verify the BigQuery restrictions reported by SQLGlot PR #9501 on SELECT without FROM. KumoSQL accepts all five probes. Diagnose confirmed invalid forms before evaluation or automatic admission.",
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/359"
     },
     {
       "candidate": "sqlglot-9314",
       "proposal": "kumosql-eval refuses a projection that is neither grouped nor aggregated next to an aggregate (here MAX() beside a window function), as BigQuery does, but type inference and the static checks report nothing. Report it there too.",
-      "issue": null
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/358"
     },
     {
       "candidate": "sqlglot-9426",
       "proposal": "Expanding SELECT * after a USING join, the lineage tracer drops a later table's column named like the merged key (the upstream defect), while it keeps other repeated names. Keep one output record per position, or report the repeated name, so the dropped column is not silently missing.",
-      "issue": null
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/357"
     },
     {
       "candidate": "sqlglot-9423",
       "proposal": "Type NUMERIC (and BIGNUMERIC) arithmetic with a floating-point literal by literal coercion, as GoogleSQL documents, instead of leaving it unknown. Confirm against the pinned GoogleSQL analyzer before changing the answer.",
-      "issue": null
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/353"
     },
     {
       "candidate": "sqlglot-9403",
       "proposal": "The prover answers unknown for the MONTH pair and also for the DAY control, which is equivalent. Refute month-end regroupings with a counterexample date and prove day-only regroupings.",
-      "issue": null
+      "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/360"
     }
   ],
   "summary": {"shortlisted": 15, "accepted": 4, "excluded": 11}
