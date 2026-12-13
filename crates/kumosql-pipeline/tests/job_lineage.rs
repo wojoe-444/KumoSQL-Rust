@@ -130,6 +130,30 @@ fn job_models_carry_their_job_and_step_and_keep_only_what_they_need() {
 }
 
 #[test]
+fn scheduled_copy_is_a_value_writing_step_and_qualifies_its_source() {
+    let mut job = JobScript::new(
+        "publish",
+        "SELECT pk, COUNT(*) FROM staging GROUP BY 1 HAVING COUNT(*) > 1;
+         CREATE OR REPLACE TABLE prod COPY staging;
+         DROP TABLE staging;",
+    );
+    job.project = "p".into();
+    job.dataset = "d".into();
+    let (steps, problems) = script_steps(&job);
+    assert!(problems.is_empty(), "{problems:?}");
+    let [step] = steps.as_slice() else {
+        panic!("expected only the table copy: {steps:?}");
+    };
+    assert_eq!(step.statement, 2);
+    assert_eq!(step.destination, ["p", "d", "prod"]);
+    let analysis = kumosql_sql::analyse_script(&step.sql);
+    assert_eq!(analysis.final_target().unwrap().dotted(), "p.d.prod");
+    let reads = analysis.final_query().unwrap().referenced_tables();
+    assert_eq!(reads[0].dotted(), "p.d.staging");
+    assert_eq!(reads.len(), 1);
+}
+
+#[test]
 fn writer_gaps_are_named() {
     let p = joined();
     let two = gap(

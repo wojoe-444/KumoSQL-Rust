@@ -350,6 +350,8 @@ struct Opaque {
     reason: String,
     /// Base tables the unknown columns may come from (empty: from something untraceable).
     tables: Vec<String>,
+    /// A catalog explicitly supplies an incomplete column list.
+    partial_schema: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -375,6 +377,7 @@ impl Relation {
             opaque: Some(Opaque {
                 reason: reason.to_string(),
                 tables,
+                partial_schema: false,
             }),
             ..Relation::default()
         }
@@ -841,6 +844,15 @@ impl<'c> Tracer<'c> {
         right: &Relation,
         op: SetOperator,
     ) -> Relation {
+        // An incomplete source list says nothing about the positions of the known columns.
+        if left.opaque.as_ref().is_some_and(|o| o.partial_schema)
+            || right.opaque.as_ref().is_some_and(|o| o.partial_schema)
+        {
+            if left.opaque.is_some() {
+                left.opaque = merge_opaque(left.opaque, right.opaque.clone());
+            }
+            return left;
+        }
         let width = left.columns.len();
         for (index, column) in left.columns.iter_mut().enumerate() {
             column.transform = Transform::Union;
@@ -1257,6 +1269,7 @@ impl<'c> Tracer<'c> {
                         opaque: Some(Opaque {
                             reason: "unexpanded_star".to_string(),
                             tables: vec![owner.clone()],
+                            partial_schema: true,
                         }),
                         ..Relation::default()
                     },
@@ -1835,6 +1848,7 @@ impl<'c> Tracer<'c> {
                                 Some(Opaque {
                                     reason: "unexpanded_star".to_string(),
                                     tables,
+                                    partial_schema: false,
                                 }),
                             );
                         }
@@ -2179,11 +2193,18 @@ impl<'c> Tracer<'c> {
     // -------------------------------------------------------------- resolution
 
     fn resolve_using(&self, scope: &Scope, using: &UsingCol) -> Resolved {
-        let left: Vec<&RelCol> = using
+        let left: Vec<RelCol> = using
             .left
             .iter()
             .filter_map(|&i| scope.items.get(i))
-            .filter_map(|item| item.relation.column(&using.name))
+            .filter_map(|item| {
+                let relation = &item.relation;
+                if relation.opaque.as_ref().is_some_and(|o| o.partial_schema) {
+                    column_of(relation, &using.name)
+                } else {
+                    relation.column(&using.name).cloned()
+                }
+            })
             .collect();
         let right = scope
             .items
@@ -2317,6 +2338,8 @@ impl<'c> Tracer<'c> {
             return Some(narrow(&column, &parts[1..], None));
         }
         let mut hits: Vec<(&RelCol, Option<NodeId>)> = Vec::new();
+        let mut open = Vec::new();
+        let mut partial_schema = false;
         for item in &scope.items {
             if item.relation.kind != RelationKind::Table {
                 let field = matches!(&item.relation.kind, RelationKind::Unnest(Some(fields))
@@ -2333,30 +2356,36 @@ impl<'c> Tracer<'c> {
                 }
                 continue;
             }
+            let star = item.relation.opaque.as_ref();
+            partial_schema |= star.is_some_and(|star| star.partial_schema);
             if let Some(column) = item.relation.column(first) {
                 hits.push((column, item.relation.node));
+            } else if let Some(star) = star {
+                open.push(star);
             }
         }
-        if hits.len() == 1 {
+        if hits.len() == 1 && (open.is_empty() || !partial_schema) {
             let (column, node) = hits[0];
             return Some(narrow(column, &parts[1..], node));
         }
-        if hits.len() > 1 {
+        if !hits.is_empty() {
             let mut out = Resolved::default();
             for (column, _) in hits {
                 let r = narrow(column, &parts[1..], None);
                 out.sources.extend(r.sources);
                 out.transform = out.transform.max(r.transform);
             }
+            if partial_schema {
+                out.sources.extend(open.iter().flat_map(|star| {
+                    star.tables.iter().map(|table| {
+                        ColumnRef::with_path(table.clone(), first.clone(), parts[1..].to_vec())
+                    })
+                }));
+            }
             out.unknown = Some("ambiguous_column".to_string());
             return Some(out);
         }
-        let opaque: Vec<&Item> = scope
-            .items
-            .iter()
-            .filter(|i| i.relation.opaque.is_some() && i.relation.kind == RelationKind::Table)
-            .collect();
-        if !opaque.is_empty() {
+        if !open.is_empty() {
             // An unknown outer schema cannot confirm a correlated column. Guessing
             // here would turn a missing or unknown element field into an outer read.
             if crossed_unnest {
@@ -2365,8 +2394,7 @@ impl<'c> Tracer<'c> {
             let mut out = Resolved::default();
             let mut tables = 0;
             let mut untraceable = false;
-            for item in &opaque {
-                let star = item.relation.opaque.as_ref().expect("filtered");
+            for star in open {
                 if star.tables.is_empty() {
                     untraceable = true;
                 }
@@ -2383,6 +2411,8 @@ impl<'c> Tracer<'c> {
                 out.unknown = Some("untraceable_source".to_string());
             } else if tables != 1 {
                 out.unknown = Some("unresolved_column".to_string());
+            } else if partial_schema {
+                out.unknown = Some("unexpanded_star".to_string());
             }
             return Some(out);
         }
@@ -2869,6 +2899,8 @@ fn column_of(relation: &Relation, name: &str) -> Option<RelCol> {
         Some("untraceable_source".to_string())
     } else if star.tables.len() > 1 {
         Some("unresolved_column".to_string())
+    } else if star.partial_schema {
+        Some("unexpanded_star".to_string())
     } else {
         None
     };
@@ -2905,6 +2937,7 @@ fn merge_opaque(a: Option<Opaque>, b: Option<Opaque>) -> Option<Opaque> {
         (None, b) => b,
         (a, None) => a,
         (Some(mut a), Some(b)) => {
+            a.partial_schema |= b.partial_schema;
             for t in b.tables {
                 if !a.tables.contains(&t) {
                     a.tables.push(t);

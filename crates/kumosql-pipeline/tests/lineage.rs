@@ -98,6 +98,49 @@ fn unnest_struct_fields_shadow_outer_columns_in_array_subqueries() {
     }
 }
 
+#[test]
+fn dataform_operation_traces_copied_columns_inside_a_staging_script() {
+    let project = files(&[
+        ("workflow_settings.yaml", SETTINGS),
+        (
+            "definitions/staging.sqlx",
+            r#"config { type: "declaration" }"#,
+        ),
+        (
+            "definitions/prod.sqlx",
+            r#"config { type: "operations", hasOutput: true }
+CREATE TEMPORARY FUNCTION CHECK_PK(x INT64) RETURNS INT64 AS (IF(x > 1, ERROR('duplicate'), x));
+SELECT pk, CHECK_PK(COUNT(*)) FROM `p.d.staging` GROUP BY 1 HAVING COUNT(*) > 1 LIMIT 1;
+CREATE OR REPLACE TABLE ${self()} COPY `p.d.staging`;
+DROP TABLE `p.d.staging`;"#,
+        ),
+        (
+            "definitions/consumer.sqlx",
+            r#"config { type: "view" }
+SELECT payload FROM ${ref("prod")}"#,
+        ),
+    ]);
+    let pipeline = load_from_files(
+        &project,
+        Some(schema(&[("p.d.staging", &["pk", "payload"])])),
+    )
+    .unwrap();
+    assert_eq!(pipeline.models["p.d.prod"].kind, ModelKind::Operations);
+    assert_eq!(pipeline.output_columns("p.d.prod"), ["pk", "payload"]);
+    assert_eq!(
+        sources(&pipeline, "p.d.prod", "payload"),
+        ["p.d.staging.payload"]
+    );
+    let trace = pipeline.trace_column(&ColumnRef::new("p.d.consumer", "payload"));
+    assert!(trace
+        .upstream
+        .contains(&ColumnRef::new("p.d.staging", "payload")));
+    assert!(!pipeline
+        .diagnostics
+        .iter()
+        .any(|d| d.model == "p.d.prod" && d.code == "parse_error"));
+}
+
 fn project() -> Pipeline {
     let f = files(&[
         ("workflow_settings.yaml", SETTINGS),
@@ -331,6 +374,107 @@ fn unknown_star_withholds_dead_columns() {
     assert!(!trace.complete());
     assert!(p.dead_columns().is_empty());
     assert!(!p.completeness().view("lineage"));
+}
+
+#[test]
+fn local_partial_source_columns_survive_wildcards_across_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("columns.yaml");
+    std::fs::write(
+        &path,
+        "partner.shared.orders: [order_id, order_date, '*']\n",
+    )
+    .unwrap();
+    let columns = loader::read_source_schema(&path).unwrap();
+    let project = files(&[
+        ("staging.sql", "SELECT * FROM `partner.shared.orders`"),
+        ("bridge.sql", "SELECT s.* FROM staging AS s"),
+        (
+            "report.sql",
+            "SELECT b.order_id, b.other_column FROM bridge AS b",
+        ),
+    ]);
+    let pipeline = load_from_files(&project, Some(columns)).unwrap();
+    assert_eq!(
+        pipeline.output_columns("bridge"),
+        ["order_id", "order_date", "*"]
+    );
+    let order_id = pipeline.trace_column(&ColumnRef::new("report", "order_id"));
+    assert!(order_id.complete(), "{order_id:?}");
+    assert_eq!(
+        order_id.sources,
+        BTreeSet::from([ColumnRef::new("partner.shared.orders", "order_id")])
+    );
+    assert!(!pipeline
+        .trace_column(&ColumnRef::new("report", "other_column"))
+        .complete());
+    assert_eq!(
+        pipeline.explain_lineage()[&ColumnRef::new("staging", "*")]
+            .reason
+            .as_deref(),
+        Some("unexpanded_star")
+    );
+    assert!(!pipeline
+        .all_diagnostics()
+        .iter()
+        .any(|d| d.code == "external_tables"));
+
+    let draft = pipeline
+        .trace_sql("SELECT b.order_date FROM bridge AS b")
+        .unwrap();
+    let column = &draft.traced.columns[0];
+    assert_eq!(column.unknown, None);
+    assert_eq!(
+        column.sources,
+        BTreeSet::from([ColumnRef::new("bridge", "order_date")])
+    );
+}
+
+#[test]
+fn partial_source_columns_do_not_settle_join_ambiguity_or_column_positions() {
+    let pipeline = load_from_files(
+        &files(&[("placeholder.sql", "SELECT 1")]),
+        Some(schema(&[
+            ("partner.shared.orders", &["order_id", "*"]),
+            ("partner.shared.rates", &["rate", "*"]),
+        ])),
+    )
+    .unwrap();
+    let join = pipeline
+        .trace_sql(
+            "SELECT order_id, o.order_id AS qualified
+         FROM `partner.shared.orders` o CROSS JOIN `partner.shared.rates` r",
+        )
+        .unwrap();
+    assert_eq!(
+        join.traced.columns[0].unknown.as_deref(),
+        Some("ambiguous_column")
+    );
+    assert_eq!(join.traced.columns[1].unknown, None);
+    assert_eq!(
+        join.traced.columns[1].sources,
+        BTreeSet::from([ColumnRef::new("partner.shared.orders", "order_id")])
+    );
+
+    let using = pipeline
+        .trace_sql(
+            "SELECT order_id FROM `partner.shared.rates` r
+             LEFT JOIN `partner.shared.orders` o USING (order_id)",
+        )
+        .unwrap();
+    let key = &using.traced.columns[0];
+    assert_eq!(key.unknown.as_deref(), Some("unexpanded_star"));
+    assert_eq!(
+        key.sources,
+        BTreeSet::from([ColumnRef::new("partner.shared.rates", "order_id")])
+    );
+
+    let set = pipeline
+        .trace_sql("SELECT 0 AS out_id UNION ALL SELECT * FROM `partner.shared.orders`")
+        .unwrap();
+    let first = &set.traced.columns[0];
+    assert_eq!(first.unknown.as_deref(), Some("unexpanded_star"));
+    assert!(first.sources.is_empty());
 }
 
 #[test]

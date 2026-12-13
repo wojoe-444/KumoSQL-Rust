@@ -1880,11 +1880,24 @@ fn parse_error_line(sql: &str) -> String {
     }
 }
 
-/// The query a statement reads from, without any `WITH` the statement itself carries.
+/// The data flow a statement reads from. Model a table copy as a star projection for lineage.
 fn query_of(statement: &Statement) -> Option<Query> {
     match statement {
         Statement::Query(q) => Some((**q).clone()),
-        Statement::CreateTable(c) => c.query.as_deref().cloned(),
+        Statement::CreateTable(c) => c.query.as_deref().cloned().or_else(|| {
+            let copy = c.copy.as_ref().filter(|copy| copy.kind == CopyKind::Copy)?;
+            let mut select = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
+            select.from.push(TableWithJoins {
+                relation: TableFactor::Table {
+                    name: copy.source.clone(),
+                    alias: None,
+                    system_time: copy.system_time.clone(),
+                    sample: None,
+                },
+                joins: Vec::new(),
+            });
+            Some(Query::from_select(select))
+        }),
         Statement::CreateView(c) => Some((*c.query).clone()),
         Statement::Insert(i) => match &i.source {
             InsertSource::Query(q) => Some((**q).clone()),
@@ -2901,13 +2914,10 @@ impl Run {
         let mut temps: Vec<usize> = Vec::new();
         let mut late = Vec::new();
         let mut copy = tree.clone();
-        copy.visit_tables_mut(&mut |factor, is_cte| {
+        copy.visit_table_names_mut(|name, is_cte| {
             if is_cte {
                 return;
             }
-            let TableFactor::Table { name, .. } = factor else {
-                return;
-            };
             let table = name.table_name();
             if table.name.is_empty() {
                 return;
@@ -3190,11 +3200,7 @@ impl Run {
             }
             *name = ObjectName(parts.into_iter().map(Ident::new).collect());
         };
-        tree.visit_tables_mut(&mut |factor, is_cte| {
-            if let TableFactor::Table { name, .. } = factor {
-                qualify(name, is_cte);
-            }
-        });
+        tree.visit_table_names_mut(qualify);
         // written targets
         let is_temp_create = temp_re.is_match(text);
         match tree {
@@ -3204,6 +3210,7 @@ impl Run {
             Statement::Update(u) => qualify(&mut u.table, false),
             Statement::Delete(d) => qualify(&mut d.table, false),
             Statement::Merge(m) => qualify(&mut m.target, false),
+            Statement::Drop(d) if d.object_type.is_relation() => qualify(&mut d.name, false),
             _ => {}
         }
     }
@@ -3241,20 +3248,19 @@ impl Run {
             .iter()
             .map(|&id| (self.arena[id].name.to_lowercase(), &self.arena[id]))
             .collect();
-        copy.visit_tables_mut(&mut |factor, is_cte| {
+        copy.visit_table_names_mut(|name, is_cte| {
             if is_cte {
                 return;
             }
-            if let TableFactor::Table { name, .. } = factor {
-                let table = name.table_name();
-                if !is_temp(&table) {
-                    return;
-                }
-                if let Some(version) = by_name.get(&table.name.to_lowercase()) {
-                    if version.alias != table.name || table.dataset.is_some() {
-                        *name = ObjectName(vec![Ident::new(version.alias.clone())]);
-                    }
-                }
+            let table = name.table_name();
+            if !is_temp(&table) {
+                return;
+            }
+            if let Some(version) = by_name
+                .get(&table.name.to_lowercase())
+                .filter(|v| v.alias != table.name || table.dataset.is_some())
+            {
+                *name = ObjectName(vec![Ident::new(version.alias.clone())]);
             }
         });
         copy
@@ -3480,7 +3486,11 @@ impl Run {
         let parsed: Option<CreateParts> = match &tree {
             Some(Statement::CreateTable(c)) => Some((
                 c.name.table_name(),
-                "create_table",
+                if c.query.is_none() && c.copy.as_ref().is_some_and(|c| c.kind == CopyKind::Copy) {
+                    "copy"
+                } else {
+                    "create_table"
+                },
                 c.temporary,
                 c.columns.iter().map(|col| col.name.value.clone()).collect(),
                 c.copy.clone(),
