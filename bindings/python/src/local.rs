@@ -1,7 +1,7 @@
 //! Local asset, change report and MCP requests.
 
 use super::run;
-use kumosql_cli::{AssetKind, Request, ToolArguments};
+use kumosql_api::{AssetKind, Request, ToolArguments};
 use pyo3::prelude::*;
 use std::path::PathBuf;
 

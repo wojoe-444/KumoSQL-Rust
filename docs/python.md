@@ -1,6 +1,6 @@
 # Python bindings
 
-The `kumosql` Python package runs the [`kumosql` command](cli.md)'s analyses in-process and returns each JSON document as a `dict`. It is a thin [PyO3](https://pyo3.rs) wrapper in [`bindings/python`](../bindings/python) over the `kumosql_cli` library functions that the binary calls. It has the same offline guarantee: the package opens no network connection, sends no telemetry, writes no files, and is built without the BigQuery HTTPS transport.
+The `kumosql` Python package runs the [`kumosql` command](cli.md)'s analyses in-process and returns each JSON document as a `dict`. It is a thin [PyO3](https://pyo3.rs) wrapper in [`bindings/python`](../bindings/python) over the `kumosql_api` library functions that the binary calls. It has the same offline guarantee: the package opens no network connection, sends no telemetry, writes no files, and is built without the BigQuery HTTPS transport.
 
 ## Install
 
@@ -128,7 +128,7 @@ schema = kumosql.json_schema("lineage")
 
 ## Same documents as the command
 
-Each function builds the same `kumosql_cli::Request` that the binary builds from its arguments and runs it with `kumosql_cli::run`, the function the binary calls. That returns the exact text the binary prints (compact form). The package parses it with `json.loads`, so each dict has the binary's keys, in the binary's order (`schema` and `kumosql_version` first), with the same values. Integers keep full precision. The [CLI guide](cli.md) describes each document, its JSON Schema, and the determinism and versioning rules. They apply unchanged.
+Each function builds the same `kumosql_api::Request` that the binary builds from its arguments and runs it with `kumosql_api::run`, the function the binary calls. That returns the exact text the binary prints (compact form). The package parses it with `json.loads`, so each dict has the binary's keys, in the binary's order (`schema` and `kumosql_version` first), with the same values. Integers keep full precision. The [CLI guide](cli.md) describes each document, its JSON Schema, and the determinism and versioning rules. They apply unchanged.
 
 The test suite in `bindings/python/tests` checks this. It runs every function and the `kumosql` binary on the CLI fixtures, compares the results (including key order), and also compares the error documents.
 

@@ -1,0 +1,31 @@
+[package]
+name = "kumosql-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../docs/embedding.md"
+description = "Typed offline KumoSQL operations and versioned JSON reports for application hosts"
+
+[features]
+cli = ["dep:clap"]
+
+[dependencies]
+# Offline crates only: kumosql-bq comes in without its HTTPS transport (default features off in
+# the workspace), so this library cannot reach a warehouse.
+kumosql-pipeline.workspace = true
+kumosql-analysis.workspace = true
+kumosql-checks.workspace = true
+kumosql-contracts.workspace = true
+kumosql-facts.workspace = true
+kumosql-prover.workspace = true
+kumosql-rewrite.workspace = true
+kumosql-sql.workspace = true
+kumosql-types.workspace = true
+kumosql-assets.workspace = true
+kumosql-refactor.workspace = true
+kumosql-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { workspace = true, optional = true }
