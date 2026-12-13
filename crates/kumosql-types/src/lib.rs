@@ -39,8 +39,8 @@ pub use operands::{
     check_operands, check_operands_sql, OperandFinding, OperandReport, UnknownOperand,
 };
 pub use qualify::{
-    qualify_query, qualify_sql, qualify_statement, AmbiguousColumn, QualifiedColumn,
-    QualifyOutcome, QualifyReport,
+    qualify_query, qualify_source, qualify_sql, qualify_statement, AmbiguousColumn,
+    QualifiedColumn, QualifyOutcome, QualifyReport,
 };
 pub use schema_snapshot::{
     check_schema_snapshot, load_schema_snapshot, parse_schema_snapshot, SchemaSnapshot,

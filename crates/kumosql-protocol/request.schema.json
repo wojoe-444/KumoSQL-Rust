@@ -60,6 +60,43 @@
             "right"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "fix"
+            },
+            "sql": {
+              "type": "string"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "schema_text": {
+              "type": "string"
+            },
+            "unique_keys": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "op",
+            "sql"
+          ],
+          "additionalProperties": false
         }
       ]
     }

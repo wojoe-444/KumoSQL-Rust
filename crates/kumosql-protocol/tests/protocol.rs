@@ -1,3 +1,17 @@
+#[cfg(feature = "native")]
+#[test]
+fn fix_accepts_inline_schema_only() {
+    let request = serde_json::json!({"version":1,"operation":{"op":"fix","sql":"SELECT * FROM t","rules":["AM04"],"schema_text":"CREATE TABLE t (id INT64)"}});
+    let out = dispatch(request.to_string().as_bytes());
+    assert_eq!(out["report"]["applied"], serde_json::json!(["AM04"]));
+    let mut bad = request;
+    bad["operation"]["schema"] = "private_marker".into();
+    assert_eq!(
+        dispatch(bad.to_string().as_bytes())["code"],
+        "invalid_request"
+    );
+}
+
 use kumosql_protocol::{capabilities, dispatch, MAX_REQUEST_BYTES};
 use serde_json::{json, Value};
 

@@ -40,6 +40,7 @@ fn tools_are_listed_in_order() {
             "list_tables",
             "clean_query",
             "rewrite_query",
+            "fix_query",
             "format_query",
             "convert_to_sqlx",
             "project_checks",

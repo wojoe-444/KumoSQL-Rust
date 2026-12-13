@@ -105,6 +105,11 @@ pub fn qualify_sql(sql: &str, catalog: &TypeCatalog) -> Result<QualifyOutcome, S
     Ok(QualifyOutcome { sql, report })
 }
 
+/// Qualify identifiers with source edits, retaining comments and the input layout for SQL and SQLX.
+pub fn qualify_source(source: &str, catalog: &TypeCatalog) -> Result<QualifyOutcome, SqlError> {
+    qualify_sqlx(source, crate::sqlx::prepare(source)?, catalog)
+}
+
 fn qualify_sqlx(
     source: &str,
     input: crate::sqlx::Input<'_>,

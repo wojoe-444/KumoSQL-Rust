@@ -75,6 +75,8 @@ The default features include every module above except `mcp`. To build only what
 
 ## Use from the command line
 
+[Fix SQLFluff diagnostics in SQL and Dataform SQLX](docs/sqlfluff-fixes.md) with Rust `kumosql::fix_sql`, Python `kumosql.fix_sql`, or `kumosql fix`.
+
 The published `kumosql` CLI prints one offline JSON report per command: Dataform actions and lineage, Malloy models, formatting, verified rewrites, proofs, contract and business checks, and SQLX conversion.
 
 ```sh

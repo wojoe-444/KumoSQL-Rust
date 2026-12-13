@@ -86,6 +86,7 @@ pub enum Command {
     Serve,
     Containment,
     ToSqlx,
+    Fix,
     Format,
     Rewrite,
     Prove,
@@ -104,7 +105,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 21] = [
+    pub const ALL: [Command; 22] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -112,6 +113,7 @@ impl Command {
         Command::Serve,
         Command::Containment,
         Command::ToSqlx,
+        Command::Fix,
         Command::Format,
         Command::Rewrite,
         Command::Prove,
@@ -138,6 +140,7 @@ impl Command {
             Command::Serve => "serve",
             Command::Containment => "containment",
             Command::ToSqlx => "to-sqlx",
+            Command::Fix => "fix",
             Command::Format => "format",
             Command::Rewrite => "rewrite",
             Command::Prove => "prove",
@@ -170,6 +173,7 @@ impl Command {
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
             Command::ToSqlx => "kumosql/to-sqlx/v1",
+            Command::Fix => "kumosql/fix/v1",
             Command::Format => "kumosql/format/v1",
             Command::Rewrite => "kumosql/rewrite/v1",
             Command::Prove => "kumosql/prove/v1",
@@ -197,6 +201,7 @@ impl Command {
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
             Command::ToSqlx => include_str!("../schemas/v1/to-sqlx.schema.json"),
+            Command::Fix => include_str!("../schemas/v1/fix.schema.json"),
             Command::Format => include_str!("../schemas/v1/format.schema.json"),
             Command::Rewrite => include_str!("../schemas/v1/rewrite.schema.json"),
             Command::Prove => include_str!("../schemas/v1/prove.schema.json"),
@@ -880,6 +885,12 @@ pub enum Request {
         json: String,
         schema: Option<PathBuf>,
     },
+    Fix {
+        sql: String,
+        rules: Vec<String>,
+        schema: Option<PathBuf>,
+        unique_keys: kumosql_rewrite::UniqueKeys,
+    },
     Format {
         sql: String,
     },
@@ -1028,6 +1039,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
     let path = match request {
         Request::MalloyText { schema, .. }
         | Request::ServeSql { schema, .. }
+        | Request::Fix { schema, .. }
         | Request::Actions { schema, .. }
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
@@ -1164,6 +1176,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ContainmentValues { json, .. } => {
             Output::document(containment_values(json, None), pretty)
         }
+        Request::Fix {
+            sql,
+            rules,
+            unique_keys,
+            ..
+        } => Output::document(fix_sql(sql, rules, schema, unique_keys), pretty),
         Request::Format { sql } => Output::document(format_sql(sql), pretty),
         Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
         Request::Prove {

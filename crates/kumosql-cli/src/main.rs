@@ -139,6 +139,20 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Fix selected SQLFluff diagnostics on SQL or SQLX (default all supported codes).
+    Fix {
+        #[command(flatten)]
+        query: Query,
+        /// SQLFluff code. Repeat or separate codes with commas.
+        #[arg(long, value_delimiter = ',')]
+        rule: Vec<String>,
+        /// Ordered table schemas, or - for stdin.
+        #[arg(long)]
+        schema: Option<PathBuf>,
+        /// JSON object mapping table names to arrays of unique column sets.
+        #[arg(long)]
+        unique_keys: Option<String>,
+    },
     /// Format SQL or the query body of a SQLX model.
     Format(Query),
     /// Apply verified rewrites in canonical order or specify rules in order.
@@ -343,6 +357,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             common.pretty,
             *values || profiles.as_deref() == Some(std::path::Path::new("-")),
         ),
+        Cmd::Fix { query, schema, .. } => (schema, query.output.pretty, query.sql == "-"),
         Cmd::Prove { pair, schema, .. } => (
             schema,
             pair.output.pretty,
@@ -547,6 +562,25 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, pretty)
         }
+        Cmd::Fix {
+            query,
+            rule,
+            schema,
+            unique_keys,
+        } => (
+            Request::Fix {
+                sql: input(query.sql)?,
+                rules: rule,
+                schema,
+                unique_keys: unique_keys
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|_| bad_args("invalid unique keys"))?
+                    .unwrap_or_default(),
+            },
+            query.output.pretty,
+        ),
         Cmd::Format(q) => (Request::Format { sql: input(q.sql)? }, q.output.pretty),
         Cmd::Rewrite { query, rule } => (
             Request::Rewrite {
@@ -680,7 +714,15 @@ fn main() -> ExitCode {
                     .nth(1)
                     .as_deref()
                     .and_then(|a| a.to_str()),
-                Some("format" | "rewrite" | "prove" | "check" | "lineage" | "query-containment")
+                Some(
+                    "fix"
+                        | "format"
+                        | "rewrite"
+                        | "prove"
+                        | "check"
+                        | "lineage"
+                        | "query-containment"
+                )
             ) {
                 "invalid query arguments".to_string()
             } else if std::env::args_os().any(|arg| {

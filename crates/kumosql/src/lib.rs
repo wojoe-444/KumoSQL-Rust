@@ -103,6 +103,8 @@ pub use kumosql_refactor as refactor;
 #[cfg(feature = "rewrite")]
 #[doc(inline)]
 pub use kumosql_rewrite as rewrite;
+#[cfg(feature = "rewrite")]
+pub use kumosql_rewrite::{fix_sql, FixError, FixOutput, UniqueKeys, FIX_RULES};
 #[cfg(feature = "sql")]
 #[doc(inline)]
 pub use kumosql_sql as sql;

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/fix.schema.json",
+  "title": "kumosql fix",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "sql", "changed", "applied"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/fix/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "sql": {"type": "string"},
+    "applied": {"type": "array", "uniqueItems": true, "items": {"enum": ["RF02", "ST09", "AM04", "AM06", "ST03", "ST11", "AM05", "ST05"]}},
+    "changed": {"type": "boolean"}
+  }
+}

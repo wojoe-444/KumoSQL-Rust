@@ -114,6 +114,11 @@ MODEL = 'config { type: "view" }\nselect id from ${ref("items")} where 1 = 1 and
 TIED = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items"
 
 CASES: list[tuple[str, Call, list[Any]]] = [
+    (
+        "fix",
+        lambda: kumosql.fix_sql("SELECT * FROM orders", ["AM04"], schema=SCHEMA),
+        ["fix", "SELECT * FROM orders", "--rule", "AM04", "--schema", SCHEMA],
+    ),
     ("format", lambda: kumosql.format_sql(MODEL), ["format", MODEL]),
     ("rewrite", lambda: kumosql.rewrite(MODEL), ["rewrite", MODEL]),
     (
@@ -641,6 +646,7 @@ def test_json_schema_returns_dicts() -> None:
         "serve",
         "containment",
         "to-sqlx",
+        "fix",
         "format",
         "rewrite",
         "prove",
@@ -876,3 +882,45 @@ def test_to_sqlx_errors() -> None:
     with pytest.raises(kumosql.KumoSQLError) as caught:
         kumosql.to_sqlx(FIXTURES / "to_sqlx" / "not_utf8.bin")
     assert caught.value.kind == "bad_input"
+
+SCHEMAS = {
+    "orders": {"fields": [{"name": "id", "type": "INT64"}, {"name": "amount", "type": "INT64"}]},
+    "customers": {"fields": [{"name": "id", "type": "INT64"}]},
+}
+
+
+@pytest.mark.parametrize("sqlx", [False, True])
+@pytest.mark.parametrize(("rule", "query"), [
+    ("RF02", "SELECT amount FROM orders o JOIN customers c ON o.id = c.id"),
+    ("ST09", "SELECT o.id FROM orders o JOIN customers c ON c.id = o.id"),
+    ("AM04", "SELECT * FROM orders"),
+    ("AM06", "SELECT id, amount FROM orders GROUP BY id, 2"),
+    ("ST03", "WITH unused AS (SELECT 1 AS x) SELECT id FROM orders"),
+    ("ST11", "SELECT o.id FROM orders o LEFT JOIN customers c ON o.id = c.id"),
+    ("AM05", "SELECT o.id FROM orders o JOIN customers c ON o.id = c.id"),
+    ("ST05", "SELECT o.id FROM orders o JOIN (SELECT id FROM customers) c ON o.id = c.id"),
+])
+def test_fix_sql(rule: str, query: str, sqlx: bool) -> None:
+    prefix = "config { type: 'view' }\n"
+    if sqlx:
+        query = prefix + query.replace("orders", "${ref('orders')}").replace(
+            "customers", "${ref('customers')}"
+        )
+    keys = {"customers": [["id"]]}
+    result = kumosql.fix_sql(query, [rule], schema=SCHEMAS, unique_keys=keys)
+    assert result["applied"] == [rule]
+    assert result["changed"] and result["sql"] != query
+    if sqlx:
+        assert result["sql"].startswith(prefix)
+        assert "${ref('orders')}" in result["sql"]
+        assert "__sqlx" not in result["sql"].lower()
+    assert not kumosql.fix_sql(result["sql"], [rule], schema=SCHEMAS, unique_keys=keys)["changed"]
+
+
+def test_fix_missing_evidence_and_errors() -> None:
+    sql = "SELECT amount FROM orders o LEFT JOIN customers c ON o.id = c.id"
+    assert kumosql.fix_sql(sql, ["RF02", "ST11"])["sql"] == sql
+    assert kumosql.fix_sql(sql, ["ST11"], schema=SCHEMAS)["sql"] == sql
+    assert "o.amount" in kumosql.fix_sql(sql, ["rf02"], schema=SCHEMAS)["sql"]
+    with pytest.raises(kumosql.KumoSQLError, match="unknown SQLFluff rule"):
+        kumosql.fix_sql(sql, ["private_marker"])
