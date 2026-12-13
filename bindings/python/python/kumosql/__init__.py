@@ -513,11 +513,14 @@ def request_json(request: str) -> dict[str, Any]:
     """Return a versioned inline response, including protocol errors as data."""
     if not isinstance(request, str):
         raise TypeError("request must be JSON text")
+    # Even ASCII requires one byte per character. Avoid a large allocation in PyO3.
+    if len(request) > _native.MAX_REQUEST_BYTES:
+        return {"version": 1, "status": "error", "code": "too_large"}
     try:
-        request.encode("utf-8")
+        response = _native.request_json(request)
     except UnicodeEncodeError:
         # Lone surrogates are not UTF-8. Report them as the C and web hosts do, after the size cap.
         size = len(request.encode("utf-8", "surrogatepass"))
         code = "too_large" if size > _native.MAX_REQUEST_BYTES else "invalid_request"
         return {"version": 1, "status": "error", "code": code}
-    return json.loads(_native.request_json(request))
+    return json.loads(response)

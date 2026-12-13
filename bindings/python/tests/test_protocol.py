@@ -35,3 +35,10 @@ def test_lone_surrogates_are_error_data():
     }
     oversized = "\ud800" * (kumosql._native.MAX_REQUEST_BYTES // 3 + 1)
     assert kumosql.request_json(oversized)["code"] == "too_large"
+
+
+def test_size_limit_counts_utf8_bytes():
+    limit = kumosql._native.MAX_REQUEST_BYTES
+    assert kumosql.request_json(" " * limit)["code"] == "invalid_request"
+    for request in (" " * (limit + 1), "é" * (limit // 2 + 1)):
+        assert kumosql.request_json(request)["code"] == "too_large"
