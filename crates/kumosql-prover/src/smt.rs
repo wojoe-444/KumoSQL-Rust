@@ -1786,6 +1786,26 @@ mod tests {
     }
 
     #[test]
+    fn filter_agreement_is_weaker_than_projected_boolean_equality() {
+        // For NULL input the two expressions yield UNKNOWN and FALSE respectively.
+        let filter = prove(
+            "SELECT a FROM t WHERE a > 0",
+            "SELECT a FROM t WHERE a > 0 AND a IS NOT NULL",
+        );
+        assert_eq!(filter.status, SmtStatus::Proven, "{filter:?}");
+        let values = prove(
+            "SELECT a > 0 AS k FROM t",
+            "SELECT a > 0 AND a IS NOT NULL AS k FROM t",
+        );
+        assert_eq!(values.status, SmtStatus::NotEquivalent, "{values:?}");
+        let restricted = prove(
+            "SELECT a > 0 AS k FROM t WHERE a IS NOT NULL",
+            "SELECT a > 0 AND a IS NOT NULL AS k FROM t WHERE a IS NOT NULL",
+        );
+        assert_eq!(restricted.status, SmtStatus::Proven, "{restricted:?}");
+    }
+
+    #[test]
     fn predicate_alignment_proves_filters() {
         let r = prove(
             "SELECT a FROM t WHERE a > 1 AND a > 2",

@@ -1,0 +1,26 @@
+import VerdictInput
+
+/- Generated from the predicate path in smt.rs with --verdict. -/
+namespace PredicateVerdict
+
+def step (s : Slot) : Option Outcome :=
+  let filter := s.kind != .projection
+  if s.identical || (filter && s.free) then some ⟨[], false⟩
+  else if filter && s.plain then some ⟨s.labels, false⟩
+  else match s.row filter with
+    | none => none
+    | some proof => some ⟨s.labels ++ proof.premises ++ proof.notes, true⟩
+
+def loop : List Slot → Option Outcome
+  | [] => some ⟨[], false⟩
+  | s :: ss => do
+    let a ← step s
+    let b ← loop ss
+    return ⟨a.used ++ b.used, a.usesRows || b.usesRows⟩
+
+def verdict (base : List String) (note : String) (ss : List Slot) : Option (List String) :=
+  match loop ss with
+  | none => none
+  | some o => some (dedup (base ++ o.used ++ if o.usesRows then [note] else []))
+
+end PredicateVerdict
