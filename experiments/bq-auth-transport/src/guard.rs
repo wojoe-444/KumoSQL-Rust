@@ -324,55 +324,10 @@ impl<T: BqTransport> BqTransport for GuardedTransport<T> {
     }
 }
 
-/// Strip what a lower layer's message must not carry: URLs, bearer tokens, Google access-token and
-/// refresh-token shapes, OAuth form fields and PEM blocks. The result is at most 200 characters.
-pub fn redact(text: &str) -> String {
-    let mut words = Vec::new();
-    let mut skip_next = false;
-    for word in text.split_whitespace() {
-        if skip_next {
-            skip_next = false;
-            words.push("<redacted>");
-            continue;
-        }
-        let lower = word.to_ascii_lowercase();
-        if lower.contains("-----begin") {
-            // Whatever follows a PEM header may be key material: drop the rest of the message.
-            words.push("<redacted>");
-            break;
-        }
-        if lower == "bearer" {
-            words.push(word);
-            skip_next = true;
-            continue;
-        }
-        let secret = lower.contains("://")
-            || lower.starts_with("ya29.")
-            || lower.starts_with("1//")
-            || lower.contains("-----")
-            || [
-                "access_token",
-                "refresh_token",
-                "client_secret",
-                "assertion",
-                "private_key",
-            ]
-            .iter()
-            .any(|field| lower.contains(field))
-            || word.len() > 48;
-        words.push(if secret { "<redacted>" } else { word });
-    }
-    let joined = words.join(" ");
-    if joined.chars().count() > 200 {
-        joined.chars().take(200).collect::<String>() + "..."
-    } else {
-        joined
-    }
-}
-
+// Free-form text can contain caller data in any format. Keep only the error class.
 fn redact_error(error: TransportError) -> TransportError {
     match error {
-        TransportError::Connect(message) => TransportError::Connect(redact(&message)),
+        TransportError::Connect(_) => TransportError::Connect("transport request failed".into()),
         other => other,
     }
 }
@@ -490,18 +445,15 @@ mod tests {
         let raw = "error sending request for url (https://bigquery.googleapis.com/bigquery/v2/projects/secret-proj/queries): \
                    Authorization: Bearer ya29.a0AfH6SMfake refresh_token=1//0fake-refresh \
                    -----BEGIN PRIVATE KEY----- MIIEfake";
-        let clean = redact(raw);
-        for secret in [
-            "secret-proj",
-            "ya29.",
-            "1//0fake",
-            "PRIVATE KEY",
-            "MIIEfake",
-            "https://",
+        for message in [
+            raw,
+            "client_secret: short",
+            "query failed: SELECT private_field",
         ] {
-            assert!(!clean.contains(secret), "{secret} survived in {clean}");
+            let clean = redact_error(TransportError::Connect(message.into()));
+            assert!(
+                matches!(clean, TransportError::Connect(detail) if detail == "transport request failed")
+            );
         }
-        assert!(clean.starts_with("error sending request"));
-        assert!(redact(&"x ".repeat(500)).len() <= 203);
     }
 }

@@ -193,8 +193,9 @@ library-backed one) can sit under:
   `dryRun` flag on `jobs.query`, which is not trusted).
 * `RetryPolicy`: bounded attempts with capped doubling delays, on 408/429/5xx or no answer, for
   retry-safe kinds only. Billable requests are sent exactly once.
-* `redact`: removes URLs, bearer tokens, `ya29.`/`1//` token shapes, OAuth field names and anything
-  after a PEM header, and cuts to 200 characters.
+* Connection errors carry a fixed message. A lower layer can include SQL or credentials in
+  arbitrary formats, so the wrapper discards the original text. HTTP responses still go to the
+  caller for decoding.
 
 `src/library_token.rs` — `LibraryTokenProvider<C: ExternalCredentials>`, the shape an adapter over
 a maintained auth library would take: a caller-constructed credential (no discovery entry point)
@@ -234,6 +235,11 @@ build): 4 unit tests, 17 boundary tests and 4 local timeout tests passed; the ti
 1.0 s.
 
 ## Limits
+
+* The prototype checks requests handed to the inner transport. Redirects and retries inside that
+  transport are outside its control. Before production use, disable automatic redirects and
+  retries or enforce the same destination and billing rules on every attempt.
+* Follow-ups F1, F2 and F3 are tracked in #373, #374 and #375 respectively.
 
 * Build times are single runs on a loaded machine; several probes were not built (disk space) and
   the C-based stacks could not be built at all here, so their compile cost is unknown rather than
