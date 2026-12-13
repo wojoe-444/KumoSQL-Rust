@@ -15,6 +15,7 @@ SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
 DEADLINE = BEHAVIOR / "RustDeadline.lean"
 CLOSED_UNION = BEHAVIOR / "RustClosedUnion.lean"
+CLOSED_LAYOUT = BEHAVIOR / "RustClosedLayout.lean"
 CLOSED_SOURCES = BEHAVIOR / "RustClosedSources.lean"
 CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
@@ -43,7 +44,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
-            CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources", DEADLINE: "--deadline"}
+            CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
+            CLOSED_LAYOUT: "--closed-layout", DEADLINE: "--deadline"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -147,6 +149,7 @@ def challenge(lean, compiled):
     challenge_closed_types(lean, compiled)
     challenge_closed_union(lean, compiled)
     challenge_closed_sources(lean, compiled)
+    challenge_closed_layout(lean, compiled)
     challenge_deadline(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
@@ -466,6 +469,27 @@ def challenge_deadline(lean, compiled):
     print(f"Deadline controls rejected {len(mutations)} translated mutations and three bypasses")
 
 
+def challenge_closed_layout(lean, compiled):
+    path = "crates/kumosql-prover/src/eval.rs"
+    sources = {path: (ROOT / path).read_text(encoding="utf-8")}
+    copy = "columns: rel.columns.clone(),\n                        offset,"
+    labels = ("for idx in star_indices(sources, using, None, o)? {\n"
+              "                        names.push(column_name(sources, idx));")
+    mutations = [
+        (path, "|s| s.offset + s.columns.len()", "|s| s.columns.len()", "width_pack"),
+        (path, "self.twj(t, env, width(&sources))", "self.twj(t, env, 0)", "attach_pack"),
+        (path, "self.factor(&t.relation, env, offset)", "self.factor(&t.relation, env, offset + 1)",
+         "attach_pack"),
+        (path, copy, copy.replace("clone()", "clone().into_iter().skip(1).collect()"), "attach_pack"),
+        (path, "out.push(s.offset + i);", "out.push(i);", "stars_pack"),
+        (path, "s.columns[idx - s.offset]", "s.columns[idx]", "name_pack"),
+        (path, labels, labels.replace("sources, idx", "sources, idx + 1"), "output_names"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "ClosedLayoutProof.lean",
+                     CLOSED_LAYOUT)
+    print(f"Closed layout controls rejected {len(mutations)} translated mutations")
+
+
 def challenge_closed_sources(lean, compiled):
     path = "crates/kumosql-prover/src/eval.rs"
     sources = {path: (ROOT / path).read_text(encoding="utf-8")}
@@ -476,7 +500,7 @@ def challenge_closed_sources(lean, compiled):
     ]
     proof = BEHAVIOR / "ClosedSourcesProof.lean"
     verify_mutations(lean, compiled, sources, mutations, proof, CLOSED_SOURCES)
-    bypass = [(path, "s.offset + s.columns.len())\n        .max()", "s.columns.len())\n        .max()", None)]
+    bypass = [(path, "s.offset + s.columns.len())\n        .max()", "s.offset + s.columns.len())\n        .min()", None)]
     verify_mutations(lean, compiled, sources, bypass, proof, CLOSED_SOURCES,
                      "unsupported Rust in closed width")
     print(f"Closed source controls rejected {len(mutations)} translated mutations and a width bypass")

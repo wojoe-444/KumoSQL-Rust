@@ -9,8 +9,8 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 207 Lean source files, 127 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,623 functions, 400 have individual links and 9,223 have only a family obligation. Of 17,552 dispatch labels, 431 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 209 Lean source files, 128 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,623 functions, 402 have individual links and 9,221 have only a family obligation. Of 17,552 dispatch labels, 434 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 920 | 258 | 2872 | 357 | 233 | 687 |
+| prover | 39 | 920 | 258 | 2872 | 360 | 235 | 685 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -166,13 +166,25 @@ Supplied AST structure, literal decoding, normalized names, nonaggregate classif
 
 Link inferred column references to typed cells at evaluator offsets. Compose nested derived products, stars, filters and positional unions into typed bag verdicts.
 
-Decoded AST with normalized names, contiguous widths, explicit expression names, plain stars, independent unsampled sources, no joins, no aggregates and sufficient budget. Lookup and product are source projections. The other four functions are pinned for drift only. Scope construction and SELECT projection are reference models. Compiled Rust, name derivation and BigQuery agreement remain open.
+Decoded AST with normalized names, contiguous widths, explicit expression names, plain stars, independent unsampled sources, no joins, no aggregates and sufficient budget. Lookup and product are source projections. The separate layout proof derives offsets and expansion from the other four functions. Scope construction and SELECT projection are reference models. Compiled Rust, name derivation and BigQuery agreement remain open.
 
 - **Open operation rules** `prover/eval:Evaluator < '_ >::from`, `prover/eval:Evaluator < '_ >::factor`
 - **Source projection** `prover/eval:Evaluator < '_ >::from`, `prover/eval:Evaluator < '_ >::column_index`, `prover/eval:Evaluator < '_ >::column`
 - **Model theorems** `ClosedSourcesProof.absent`, `ClosedSourcesProof.singleton`, `ClosedSourcesProof.qualified_position`, `ClosedSourcesProof.index_sound`, `ClosedSourcesProof.lookup_sound`, `ClosedSourcesProof.cross_spec`, `ClosedSourcesProof.cross_count`, `ClosedSourcesProof.append_typed`, `ClosedSourcesProof.extend_valid`, `ClosedDerived.emit_typed`, `ClosedDerived.scan_sound`, `ClosedDerived.scan_typed`, `ClosedDerived.project_typed`, `ClosedDerived.execute_typed`, `ClosedDerived.expand_valid`, `ClosedDerived.check_iff`, `ClosedDerived.projected_success`, `ClosedDerived.verified_pair`, `ClosedProjection.eval_with_fits`
 - **Finite replay** `closed_sources`
 - **Open prerequisites** `proof.closed_union`
+
+### proof.closed_layout
+
+Derive contiguous offsets, lookup, plain star expansion and output names from prior source endpoints. Verify the same typed bag verdict for every modeled closed plan.
+
+Normalized identifiers and expression labels, decoded literals, plain stars, independent unsampled derived tables without joins or aggregates, representable widths and sufficient resources. Trust the source projection and library primitives. Compiled Rust correspondence and BigQuery semantics remain open.
+
+- **Open operation rules** `prover/eval:Evaluator < '_ >::output_names`
+- **Source projection** `prover/eval:Evaluator < '_ >::from`, `prover/eval:Evaluator < '_ >::twj`, `prover/eval:Evaluator < '_ >::factor`, `prover/eval:Evaluator < '_ >::column_index`, `prover/eval:Evaluator < '_ >::column`, `prover/eval:width`, `prover/eval:star_indices`, `prover/eval:column_name`, `prover/eval:Evaluator < '_ >::output_names`
+- **Model theorems** `ClosedLayoutProof.width_pack`, `ClosedLayoutProof.pack_append`, `ClosedLayoutProof.attach_pack`, `ClosedLayoutProof.attach_extend`, `ClosedLayoutProof.stars_pack`, `ClosedLayoutProof.name_pack`, `ClosedLayoutProof.star_names`, `ClosedLayoutProof.star_read`, `ClosedLayoutProof.star_values`, `ClosedLayoutProof.matching_append`, `ClosedLayoutProof.matching_eq`, `ClosedLayoutProof.field_pack`, `ClosedLayoutProof.matching_pack`, `ClosedLayoutProof.index_pack`, `ClosedLayoutProof.read_pack`, `ClosedLayoutProof.resolved_read`, `ClosedLayoutProof.output_names`, `ClosedLayoutProof.render_eq`, `ClosedLayoutProof.scan_eq`, `ClosedLayoutProof.render_frame`, `ClosedLayoutProof.evaluate_eq`, `ClosedLayoutProof.build_eq`, `ClosedLayoutProof.verify_eq`, `ClosedLayoutProof.verdict_iff`, `ClosedLayoutProof.formatted_verdict`, `ClosedLayoutProof.endpoint_bound`, `ClosedLayoutProof.built_layout`
+- **Finite replay** `closed_layout`
+- **Open prerequisites** `proof.closed_sources`
 
 ### proof.closed
 
@@ -184,7 +196,7 @@ Supplied schemas and rectangular evaluator outputs in the closed domain. Closure
 - **Source projection** `prover/closed:prove_closed`, `prover/closed:ClosedType::finalized`, `prover/closed:kinds`, `prover/eval:same_bag`, `prover/eval:bag`, `prover/eval:row_key`, `prover/value:Value::group_key`, `prover/value:Value::is_null`, `prover/value:Value::type_name`
 - **Model theorems** `ClosedProof.split_code`, `ClosedProof.join_unique`, `ClosedProof.string_encoding`, `ClosedProof.key_encoding`, `ClosedProof.group_code`, `ClosedProof.key_unique`, `ClosedProof.lookup_count`, `ClosedProof.mapEq_iff`, `ClosedProof.keyed_count`, `ClosedProof.keyed_perm`, `ClosedProof.bag_iff`, `ClosedProof.finalized_eq`, `ClosedProof.kinds_perm`, `ClosedProof.accepts_iff`, `ClosedProof.prove_iff`, `ClosedProof.valid_iff`, `ClosedProof.recheck_iff`, `ClosedProof.checked_iff`, `ClosedProof.no_forged_bag`, `ClosedProof.recheck_implies_prove`, `ClosedProof.count_bound`, `ClosedProof.collision_refused`, `DeadlineProof.closed_success`
 - **Finite replay** `closed_bags`
-- **Open prerequisites** `proof.input`, `proof.closed_types`, `proof.closed_union`, `proof.deadline`, `proof.closed_sources`
+- **Open prerequisites** `proof.input`, `proof.closed_types`, `proof.closed_union`, `proof.deadline`, `proof.closed_sources`, `proof.closed_layout`
 
 ### proof.canonical
 

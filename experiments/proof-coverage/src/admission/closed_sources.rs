@@ -4,11 +4,18 @@ use quote::quote;
 use std::fs;
 use syn::Block;
 
-pub fn run() -> Result<()> {
+pub fn run(layout: bool) -> Result<()> {
     let eval = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/eval.rs")?)?;
     let signature: syn::Signature =
         syn::parse_quote!(fn from(&self, from: &[TableWithJoins], env: &Env) -> R<FromRows>);
     let actual = function(&eval, "Evaluator < '_ >", "from", &text(signature))?;
+    let (base_src, base) = slot(
+        &actual,
+        quote!(self.twj(t, env, width(&sources))),
+        quote!(self.twj(t, env, 0)),
+        "width slots",
+        "0",
+    );
     let (append_src, append) = slot(
         &actual,
         quote!(row.extend(b.iter().cloned());),
@@ -37,7 +44,7 @@ pub fn run() -> Result<()> {
                 )?;
                 continue;
             }
-            let (s, r, u) = self.twj(t, env, width(&sources))?;
+            let (s, r, u) = #base_src?;
             if i == 0 {
                 sources = s;
                 rows = r;
@@ -63,9 +70,16 @@ pub fn run() -> Result<()> {
 
     let signature: syn::Signature = syn::parse_quote!(fn twj(&self, t: &TableWithJoins, env: &Env, offset: usize) -> R<FromRows>);
     let actual = function(&eval, "Evaluator < '_ >", "twj", &text(signature))?;
+    let (forward_src, forward) = slot(
+        &actual,
+        quote!(self.factor(&t.relation, env, offset)),
+        quote!(self.factor(&t.relation, env, offset + 1)),
+        "offset",
+        "offset + 1",
+    );
     let expected: Block = syn::parse_quote!({
         self.joins(
-            self.factor(&t.relation, env, offset)?,
+            #forward_src?,
             &t.joins,
             env,
             offset,
@@ -75,6 +89,15 @@ pub fn run() -> Result<()> {
 
     let signature: syn::Signature = syn::parse_quote!(fn factor(&self, f: &TableFactor, env: &Env, offset: usize) -> R<FromRows>);
     let actual = function(&eval, "Evaluator < '_ >", "factor", &text(signature))?;
+    let (copy_src, copy) = slot(
+        &actual,
+        quote!(columns: rel.columns.clone(),
+                    offset,),
+        quote!(columns: rel.columns.clone().into_iter().skip(1).collect(),
+                    offset,),
+        "ns",
+        "(ns.drop 1)",
+    );
     let expected: Block = syn::parse_quote!({
         match f {
             TableFactor::Table {
@@ -132,8 +155,7 @@ pub fn run() -> Result<()> {
                 Ok((
                     vec![Src {
                         alias: alias.as_ref().map(|a| lower(&a.value)),
-                        columns: rel.columns.clone(),
-                        offset,
+                        #copy_src
                     }],
                     rel.rows,
                     Vec::new(),
@@ -188,10 +210,17 @@ pub fn run() -> Result<()> {
 
     let signature: syn::Signature = syn::parse_quote!(fn width(sources: &[Src]) -> usize);
     let actual = function(&eval, "", "width", &text(signature))?;
+    let (endpoint_src, endpoint) = slot(
+        &actual,
+        quote!(|s| s.offset + s.columns.len()),
+        quote!(|s| s.columns.len()),
+        "s.offset + s.names.length",
+        "s.names.length",
+    );
     let expected: Block = syn::parse_quote!({
         sources
             .iter()
-            .map(|s| s.offset + s.columns.len())
+            .map(#endpoint_src)
             .max()
             .unwrap_or(0)
     });
@@ -204,6 +233,13 @@ pub fn run() -> Result<()> {
     options: &WildcardOptions,
 ) -> R<Vec<usize>>);
     let actual = function(&eval, "", "star_indices", &text(signature))?;
+    let (star_src, star) = slot(
+        &actual,
+        quote!(out.push(s.offset + i);),
+        quote!(out.push(i);),
+        "s.offset",
+        "0",
+    );
     let expected: Block = syn::parse_quote!({
         if !options.replace.is_empty() {
             return unsupported("SELECT * REPLACE");
@@ -238,7 +274,7 @@ pub fn run() -> Result<()> {
                         if merged.contains(&c) || except.contains(c) {
                             continue;
                         }
-                        out.push(s.offset + i);
+                        #star_src
                     }
                 }
             }
@@ -246,6 +282,68 @@ pub fn run() -> Result<()> {
         Ok(out)
     });
     check(text(&actual) == text(expected), "closed star_indices")?;
+
+    let signature: syn::Signature =
+        syn::parse_quote!(fn column_name(sources: &[Src], idx: usize) -> String);
+    let actual = function(&eval, "", "column_name", &text(signature))?;
+    let (local_src, local) = slot(
+        &actual,
+        quote!(s.columns[idx - s.offset]),
+        quote!(s.columns[idx]),
+        "i - s.offset",
+        "i",
+    );
+    let expected: Block = syn::parse_quote!({
+        for s in sources {
+            if idx >= s.offset && idx < s.offset + s.columns.len() {
+                return #local_src.clone();
+            }
+        }
+        String::new()
+    });
+    check(text(&actual) == text(expected), "closed column_name")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn output_names(
+        &self,
+        s: &Select,
+        sources: &[Src],
+        using: &[(String, usize)],
+    ) -> R<Vec<String>>);
+    let actual = function(&eval, "Evaluator < '_ >", "output_names", &text(signature))?;
+    let (labels_src, labels) = slot(
+        &actual,
+        quote!(for idx in star_indices(sources, using, None, o)? {
+            names.push(column_name(sources, idx));
+        }),
+        quote!(for idx in star_indices(sources, using, None, o)? {
+            names.push(column_name(sources, idx + 1));
+        }),
+        "nameAt slots",
+        "fun i => nameAt slots (i + 1)",
+    );
+    let expected: Block = syn::parse_quote!({
+        let mut names = Vec::new();
+        for item in &s.projection {
+            match item {
+                SelectItem::Expr { .. } => {
+                    names.push(item.output_name().map(|n| lower(&n)).unwrap_or_default())
+                }
+                SelectItem::Wildcard(o) => {
+                    #labels_src
+                }
+                SelectItem::QualifiedWildcard { qualifier, options } => {
+                    let Some(parts) = crate::util::column_parts(qualifier) else {
+                        return unsupported("(expr).*");
+                    };
+                    for idx in star_indices(sources, using, Some(&parts[0]), options)? {
+                        names.push(column_name(sources, idx));
+                    }
+                }
+            }
+        }
+        Ok(names)
+    });
+    check(text(&actual) == text(expected), "closed output_names")?;
 
     let signature: syn::Signature = syn::parse_quote!(fn column_index(
         &self,
@@ -351,6 +449,70 @@ pub fn run() -> Result<()> {
     });
     check(text(&actual) == text(expected), "closed column")?;
 
+    if layout {
+        let shift = relative.replace("base", "s.offset");
+        println!(
+            r#"import ClosedDerived
+
+/- Generated by --closed-layout. Restrict to plain stars and independent
+   unsampled derived tables with no joins, USING or outer environment.
+   Names have been normalized. Natural indices assume representable sums. -/
+namespace ClosedLayout
+open ClosedKeys ClosedSources ClosedDerived
+
+structure Slot where
+  alias : Option String
+  names : List String
+  offset : Nat
+
+def width : List Slot → Nat
+  | [] => 0
+  | s :: rest => max ({endpoint}) (width rest)
+
+def attach (slots : List Slot) (a : Option String) (ns : List String) :=
+  let offset := {base}
+  slots ++ [Slot.mk a {copy} ({forward})]
+
+def stars (slots : List Slot) :=
+  slots.flatMap fun s => List.range' {star} s.names.length
+
+def nameAt : List Slot → Nat → String
+  | [], _ => ""
+  | s :: slots, i =>
+    if s.offset ≤ i ∧ i < s.offset + s.names.length
+    then s.names[{local}]?.getD ""
+    else nameAt slots i
+
+def outputNames (slots : List Slot) (items : List Item) : List String :=
+  items.flatMap fun item => match item with
+    | .expr n _ => [n]
+    | .star => (stars slots).map ({labels})
+
+def matching (c : String) : Nat → List String → List Nat
+  | _, [] => []
+  | n, x :: xs =>
+    let rest := matching c (n+1) xs
+    if x == c then n :: rest else rest
+
+def field (a c : String) : List Slot → Option Nat
+  | [] => none
+  | s :: slots =>
+    if s.alias == some a then
+      (unique (matching c 0 s.names)).map fun i => {shift}
+    else field a c slots
+
+def slotIndex (slots : List Slot) : List String → Option Nat
+  | [a,c] => field a c slots
+  | [c] => unique (slots.flatMap fun s => matching c s.offset s.names)
+  | _ => none
+
+def readCell (slots : List Slot) (r : Row) (ps : List String) :=
+  (slotIndex slots ps).bind fun i => r[{cell}]?
+
+end ClosedLayout"#
+        );
+        return Ok(());
+    }
     println!(
         r#"import ClosedUnionProof
 
