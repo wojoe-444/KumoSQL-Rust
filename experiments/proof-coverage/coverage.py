@@ -27,6 +27,14 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.float": ({"prover/admission:query_has_no_float", "prover/admission:expression_excludes_float",
+                     "prover/admission:may_hold_float", "prover/admission:Structure::pair",
+                     "prover/schema:type_excludes_nan"},
+                    {"FloatGuardProof." + name for name in (
+                        "any_field", "detected", "justified", "typed_event", "immediate_checks",
+                        "reviewed_call", "reviewed_base", "columns", "visits", "both_sides",
+                        "no_hazard", "pair_blocked", "rewrite_refused", "projection_blocked",
+                        "containment_refused")}),
     "proof.predicates": ({"prover/smt:static_proof_with", "prover/util:dedup",
                           "prover/smt:align_impl"},
                          {"VerdictProof." + name for name in (
@@ -449,6 +457,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "",
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
+        "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
