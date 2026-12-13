@@ -27,9 +27,22 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
-    def test_no_translation_credit_for_tokenization(self):
-        self.by_id["readonly.lex"]["translated"].append("bq/sql_validation:lex")
-        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+    def test_warehouse_text_requires_lexer_and_composition(self):
+        claim = self.by_id["readonly.lex"]
+        for key, item in [("translated", "bq/sql_validation:lex"),
+                          ("translated", "bq/sql_validation:scan_until"),
+                          ("model", "WarehouseProof.text_iff"),
+                          ("model", "WarehouseProof.partition_unique"),
+                          ("model", "WarehouseProof.suffix_only")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_warehouse_replay_cannot_count_as_ast_validation(self):
+        self.by_id["readonly.lex"]["replay"].remove("warehouse_text")
+        self.by_id["readonly.ast"]["replay"].append("warehouse_text")
+        with self.assertRaisesRegex(ValueError, "warehouse replay misassigned"):
             ledger.evidence(self.claims)
 
     def test_ast_graph_evidence_required(self):

@@ -12,6 +12,7 @@ BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
+WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
 VERDICT = BEHAVIOR / "RustVerdict.lean"
@@ -32,7 +33,8 @@ UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
-            READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility"}
+            READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
+            WAREHOUSE_LEX: "--warehouse"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -129,6 +131,7 @@ def challenge(lean, compiled):
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
     print("SQLX controls rejected five translated mutations")
     challenge_readonly(lean, compiled)
+    challenge_warehouse(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -338,6 +341,26 @@ def challenge_readonly(lean, compiled):
         (WAREHOUSE, 'n.is_word("UPDATE") || n.is_word("SHARE")', 'n.is_word("UPDATE")', "token_iff"),
     ], BEHAVIOR / "ReadonlyLex.lean", READONLY)
     print("Read-only controls rejected eight translated mutations")
+
+
+def challenge_warehouse(lean, compiled):
+    sources = {WAREHOUSE: (ROOT / WAREHOUSE).read_text(encoding="utf-8")}
+    mutations = [
+        (WAREHOUSE, "byte == b'#'", "byte == b'!'", "action_eq"),
+        (WAREHOUSE, "next == Some(b'-')", "next == Some(b'+')", "action_eq"),
+        (WAREHOUSE, r".position(|&b| b == b'\n')", r".position(|&b| b == b'\r')", "action_eq"),
+        (WAREHOUSE, '.find("*/")?', '.find("*#")?', "action_eq"),
+        (WAREHOUSE, "scan_until(bytes, index + 1, b'`')?",
+         "scan_until(bytes, index + 1, b'!')?", "action_eq"),
+        (WAREHOUSE, "bytes[index] == b'.'", "bytes[index] == b','", "action_eq"),
+        (WAREHOUSE, r"if bytes[index] == b'\\' {", "if bytes[index] == b'!' {", "literal_eq"),
+        (WAREHOUSE, r"b'\\' => index += 2,", "b'!' => index += 2,", "literal_eq"),
+        (WAREHOUSE, "MAX_QUERY_CHARS: usize = 20_000;", "MAX_QUERY_CHARS: usize = 20_001;",
+         "default_iff"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "WarehouseProof.lean",
+                     WAREHOUSE_LEX)
+    print(f"Warehouse lexer controls rejected {len(mutations)} translated mutations")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):

@@ -7,6 +7,7 @@ use syn::{Expr, File, Item, Stmt};
 
 mod graph;
 mod lex;
+pub mod warehouse;
 
 fn condition(stmt: &Stmt) -> Result<&Expr> {
     let Stmt::Expr(Expr::If(i), None) = stmt else {

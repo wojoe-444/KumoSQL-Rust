@@ -1,5 +1,6 @@
 """Check the repository's Lean modules in fresh, isolated import paths."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -100,6 +101,55 @@ def predicates(tmp):
     src.write_text("\n".join(lines) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
+
+
+def warehouse_text(tmp):
+    """Compare exact Rust tokens and both read-only entry points on synthetic SQL."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+         "sql_validation::tests::warehouse_lex_replay", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+
+    def string(points):
+        if not isinstance(points, list) or any(
+                type(n) is not int or not 0 <= n <= 0x10FFFF or 0xD800 <= n <= 0xDFFF
+                for n in points):
+            sys.exit("Invalid warehouse scalar")
+        return "String.mk [" + ",".join(f"Char.ofNat {n}" for n in points) + "]"
+
+    def token(tag, points):
+        if tag not in {"word", "number", "quoted", "str", "symbol"}:
+            sys.exit("Invalid warehouse token kind")
+        return f"({{ kind := .{tag}, text := {string(points)} }} : Token)"
+
+    lines = ["import RustWarehouse", "open WarehouseText RustReadonly"]
+    seen = set()
+    passed = malformed = 0
+    for line in result.stdout.splitlines():
+        if "WAREHOUSE " not in line:
+            continue
+        i, sql, tokens, default, exact, short = json.loads(line.partition("WAREHOUSE ")[2])
+        if type(i) is not int or i != len(seen) or any(
+                type(b) is not bool for b in (default, exact, short)):
+            sys.exit("Invalid warehouse observation")
+        lines.append(f"def sql{i} := {string(sql)}")
+        seen.add(tuple(sql))
+        expected = "none" if tokens is None else (
+            "some [" + ",".join(token(*t) for t in tokens) + "]")
+        lines.append(f"#guard lex sql{i} == {expected}")
+        lines.append(f"#guard validateDefault sql{i} == {str(default).lower()}")
+        lines.append(f"#guard validateText sql{i} {len(sql)} == {str(exact).lower()}")
+        lines.append(f"#guard validateText sql{i} {max(0, len(sql)-1)} == {str(short).lower()}")
+        malformed += tokens is None
+        passed += default
+    if len(seen) != 40 or malformed != 5 or not 0 < passed < len(seen) - malformed:
+        sys.exit("Incomplete warehouse replay")
+    src = tmp / "WarehouseReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(seen)} SQL token streams and three limits each ({passed} accepted)")
 
 
 def dynamic_disclosure(tmp):
@@ -820,6 +870,7 @@ def check(tmp):
     predicates(tmp)
     schema_registry(tmp)
     physical_reads(tmp)
+    warehouse_text(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

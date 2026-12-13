@@ -1136,6 +1136,7 @@
     {
       "id": "readonly.lex",
       "entry": [
+        "bq/sql_validation:validate_readonly_query",
         "bq/sql_validation:validate_readonly_query_with_max",
         "bq/sql_validation:single_query",
         "bq/sql_validation:lex",
@@ -1144,23 +1145,45 @@
         "bq/sql_validation:scan_string",
         "bq/sql_validation:scan_until"
       ],
-      "rule": "The warehouse token gate excludes extra statements, writes and locking clauses.",
-      "trust": "After lexing, the projection checks the query prefix, delimiter suffix, path exceptions and forbidden words and locks at every position. Character counts, blankness, ASCII folding, token boundaries and kinds, GoogleSQL semantics and downstream dry-run enforcement remain open.",
+      "rule": "From raw warehouse SQL, enforce the scalar limit, a single SELECT or WITH token sequence and the exact word and lock restrictions.",
+      "trust": "Lean derives a unique full-text partition including comments and escaped delimiters, then checks the token policy for either bound. Trust the source projection, scalar abstraction of UTF-8 indexing and escape stepping, character classes, trimming and ASCII case, arithmetic and Rust library operations. Replay covers 40 inputs. GoogleSQL syntax and effects, server response and downstream enforcement remain open.",
       "requires": [],
       "model": [
         "ReadonlyLex.single_iff",
         "ReadonlyLex.token_iff",
         "ReadonlyLex.scan_iff",
-        "ReadonlyLex.warehouse_iff"
+        "ReadonlyLex.warehouse_iff",
+        "WarehouseProof.seek_iff",
+        "WarehouseProof.maximal_iff",
+        "WarehouseProof.run_parts",
+        "WarehouseProof.literal_eq",
+        "WarehouseProof.word_eq",
+        "WarehouseProof.action_eq",
+        "WarehouseProof.grammar_fits",
+        "WarehouseProof.width_iff",
+        "WarehouseProof.span_fits",
+        "WarehouseProof.partition_text",
+        "WarehouseProof.loop_iff",
+        "WarehouseProof.lex_iff",
+        "WarehouseProof.partition_unique",
+        "WarehouseProof.text_iff",
+        "WarehouseProof.default_iff",
+        "WarehouseProof.suffix_only"
       ],
-      "replay": [],
+      "replay": [
+        "warehouse_text"
+      ],
       "certificate": [],
       "implementation": [],
       "translated": [
+        "bq/sql_validation:validate_readonly_query",
         "bq/sql_validation:validate_readonly_query_with_max",
         "bq/sql_validation:single_query",
+        "bq/sql_validation:lex",
         "bq/sql_validation:is_word",
-        "bq/sql_validation:is_symbol"
+        "bq/sql_validation:is_symbol",
+        "bq/sql_validation:scan_string",
+        "bq/sql_validation:scan_until"
       ],
       "reviewed_dispatch": [
         "bq/sql_validation:is_symbol",
