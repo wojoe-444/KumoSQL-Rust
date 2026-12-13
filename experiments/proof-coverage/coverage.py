@@ -27,6 +27,24 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "sqlx.pair": ({"prover/sqlx:" + name for name in (
+        "pair", "interpolated", "static_query", "bindings")},
+        {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
+         "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
+    "sqlx.registry": ({"prover/sqlx:restore"},
+                      {"SqlxBinding.restore_step", "SqlxRegistry.same_inputs",
+                       "SqlxRegistry.restored", "SqlxRegistry.collision_refused",
+                       "SqlxRegistry.checked_fact"}),
+    "containment.rules": ({"prover/containment:prove_contained", "prover/containment:branches"},
+                          {"ContainmentSteps." + name for name in (
+                              "plain_iff", "alternatives", "expansion", "branch_sound",
+                              "recheck_sound", "separate_checked", "checked_use_sound")}),
+    "containment.use": ({"prover/containment:implies", "prover/containment:assess_containment",
+                         "prover/containment:decide_containment", "prover/admission:premises"},
+                        {"ContainmentAdmission." + name for name in (
+                            "covers_iff", "witness_iff", "witness_sound", "no_identity",
+                            "assessment_scope", "authorization_iff", "usable_iff", "no_pair",
+                            "facts_required")}),
     "proof.assess": ({"prover/admission:premise", "prover/admission:classify"},
                      {"AdmissionClassification." + name for name in (
                          "discharge_agrees", "dedup_unique", "fact_detection", "unknown_external",
@@ -150,7 +168,7 @@ def evidence(claims):
             f"unmapped replay stages: {sorted((stages & called) - recorded)}")
     tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
-               HERE / "src/admission.rs", HERE / "src/admission/classifier.rs", HERE / "check_admission.py",
+               *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs"}
     for c in claims:
         key = c["id"]
@@ -383,8 +401,9 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "",
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
-        "Compose verdict soundness through rewrite authorization and containment.",
-        "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
+        "Check production equality, stronger-filter and distinct-root containment paths.",
+        "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
+        "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. "
         "Independently establish parser and visitor properties.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",

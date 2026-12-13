@@ -167,7 +167,8 @@
         "proof.predicates",
         "proof.statements",
         "proof.search",
-        "proof.backend"
+        "proof.backend",
+        "sqlx.registry"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
@@ -279,10 +280,11 @@
       "entry": [
         "prover/containment:check_containment_with_ties",
         "prover/containment:prove_contained",
-        "prover/containment:stronger_filter"
+        "prover/containment:stronger_filter",
+        "prover/containment:branches"
       ],
       "rule": "Contained means pointwise inclusion under the chosen bag or set semantics.",
-      "trust": "Rust selects branches, verifies stage guards and supplies equality and filter implications. Witness search checks examples only.",
+      "trust": "Only the set-operation steps of prove_contained and branch expansion are projected. The independent Lean recheck proves inclusion for plain aligned bodies with threshold filters. Production equality, filter inference, distinct-root conversion, lowering and branch metadata remain open.",
       "requires": [
         "proof.identity",
         "proof.predicates"
@@ -290,32 +292,60 @@
       "model": [
         "ContainmentRules.sound",
         "ContainmentFilter.pipeline",
-        "ContainmentCounts.refuted"
+        "ContainmentCounts.refuted",
+        "ContainmentSteps.plain_iff",
+        "ContainmentSteps.alternatives",
+        "ContainmentSteps.expansion",
+        "ContainmentSteps.branch_sound",
+        "ContainmentSteps.recheck_sound",
+        "ContainmentSteps.separate_checked",
+        "ContainmentSteps.checked_use_sound"
       ],
       "replay": [
         "containment"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/containment:prove_contained",
+        "prover/containment:branches"
+      ]
     },
     {
       "id": "containment.use",
       "entry": [
         "prover/containment:assess_containment",
-        "prover/containment:decide_containment"
+        "prover/containment:decide_containment",
+        "prover/containment:implies",
+        "prover/admission:premises"
       ],
       "rule": "The direction, multiplicity and assumptions of a containment claim justify its intended use.",
-      "trust": "The shared classifier forces a refusal for unrecognized text. Direction, observation kind, external facts, structural inputs and the containment-specific caller still need verification.",
+      "trust": "The projection checks mode transfer, status, position, determinism and premise decisions. SQLX pairing, the bound registry, shape inputs, valid witnesses and the translator are trusted. Production does not run the independent recheck.",
       "requires": [
         "containment.rules",
         "proof.authorize"
       ],
       "model": [
-        "AdmissionClassification.unknown_adds_refusal"
+        "AdmissionClassification.unknown_adds_refusal",
+        "ContainmentAdmission.covers_iff",
+        "ContainmentAdmission.witness_iff",
+        "ContainmentAdmission.witness_sound",
+        "ContainmentAdmission.no_identity",
+        "ContainmentAdmission.assessment_scope",
+        "ContainmentAdmission.authorization_iff",
+        "ContainmentAdmission.usable_iff",
+        "ContainmentAdmission.no_pair",
+        "ContainmentAdmission.facts_required"
       ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/containment:assess_containment",
+        "prover/containment:decide_containment",
+        "prover/containment:implies",
+        "prover/admission:premises"
+      ]
     },
     {
       "id": "sqlx.sections",
@@ -343,17 +373,60 @@
       "entry": [
         "prover/sqlx:new",
         "prover/sqlx:physical_reads",
-        "prover/sqlx:concrete"
+        "prover/sqlx:concrete",
+        "prover/sqlx:pair",
+        "prover/sqlx:interpolated",
+        "prover/sqlx:static_query",
+        "prover/sqlx:bindings"
       ],
       "rule": "Bindings are injective, collision-free and uncaptured in both input queries.",
-      "trust": "Physical reads, scope, sentinel construction and external relation identity remain Rust judgments.",
+      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.",
       "requires": [
         "sqlx.sections"
       ],
-      "model": [],
+      "model": [
+        "SqlxBinding.pair_iff",
+        "SqlxBinding.static_iff",
+        "SqlxBinding.binding_lookup",
+        "SqlxTargets.exact_target",
+        "SqlxTargets.separate_targets"
+      ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:pair",
+        "prover/sqlx:interpolated",
+        "prover/sqlx:static_query",
+        "prover/sqlx:bindings"
+      ]
+    },
+    {
+      "id": "sqlx.registry",
+      "entry": [
+        "prover/sqlx:restore",
+        "prover/admission:assess",
+        "prover/sqlx:schema"
+      ],
+      "rule": "Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.",
+      "trust": "Only the replacement loop is projected. The independent check requires agreement with supplied literal and interpolation spans and rejects conflicting kinds. Rust supplies the original registry, labels, structure signals and call path. Registry completeness, span provenance, string and map semantics and enforcement in production remain open.",
+      "requires": [
+        "sqlx.pair",
+        "proof.facts"
+      ],
+      "model": [
+        "SqlxBinding.restore_step",
+        "SqlxRegistry.same_inputs",
+        "SqlxRegistry.restored",
+        "SqlxRegistry.collision_refused",
+        "SqlxRegistry.checked_fact"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:restore"
+      ]
     },
     {
       "id": "sqlx.eval",
