@@ -82,6 +82,7 @@ for result in paths["results"]:
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms <dir> [--table NAME]` |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve <run-file> --target <TABLE> [--project DIR] [--equivalence] [--synthetic]` |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment <profiles> <A> <B>` |
+| `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx [<sql-file>]` (pass either a path or input text; returns files and warnings without writing files) |
 | `scan_tableau(path)` | `kumosql assets tableau <path>` |
 | `scan_notebook(path)` | `kumosql assets notebook <path>` |
 | `change_report(base, head, schema=None)` | `kumosql change-report <base> <head>` |

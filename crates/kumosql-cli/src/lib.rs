@@ -40,6 +40,7 @@ use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
 use kumosql_pipeline::malloy_model::{
     read_malloy_dir, resolve_fields, FieldResolution, MalloyModel, MalloyUnknown,
 };
+use kumosql_pipeline::to_sqlx::Conversion;
 use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTable};
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
@@ -77,6 +78,7 @@ pub enum Command {
     Transforms,
     Serve,
     Containment,
+    ToSqlx,
     Format,
     Rewrite,
     Prove,
@@ -94,13 +96,14 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 19] = [
+    pub const ALL: [Command; 20] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
         Command::Transforms,
         Command::Serve,
         Command::Containment,
+        Command::ToSqlx,
         Command::Format,
         Command::Rewrite,
         Command::Prove,
@@ -125,6 +128,7 @@ impl Command {
             Command::Transforms => "transforms",
             Command::Serve => "serve",
             Command::Containment => "containment",
+            Command::ToSqlx => "to-sqlx",
             Command::Format => "format",
             Command::Rewrite => "rewrite",
             Command::Prove => "prove",
@@ -155,6 +159,7 @@ impl Command {
             Command::Transforms => "kumosql/transforms/v1",
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
+            Command::ToSqlx => "kumosql/to-sqlx/v1",
             Command::Format => "kumosql/format/v1",
             Command::Rewrite => "kumosql/rewrite/v1",
             Command::Prove => "kumosql/prove/v1",
@@ -180,6 +185,7 @@ impl Command {
             Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
+            Command::ToSqlx => include_str!("../schemas/v1/to-sqlx.schema.json"),
             Command::Format => include_str!("../schemas/v1/format.schema.json"),
             Command::Rewrite => include_str!("../schemas/v1/rewrite.schema.json"),
             Command::Prove => include_str!("../schemas/v1/prove.schema.json"),
@@ -743,6 +749,54 @@ fn containment_report(a: &str, b: &str, result: Containment) -> Envelope<Contain
     )
 }
 
+/// Where `kumosql to-sqlx` reads its SQL from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SqlInput {
+    /// A file of SQL (a workbook, a job's script, DDL and DML), read as UTF-8.
+    File(PathBuf),
+    /// SQL text already in hand (standard input, or a string from a binding).
+    Text(String),
+}
+
+/// `kumosql to-sqlx <file>` (or standard input): the SQL converted to Dataform SQLX files.
+///
+/// The files come back in the document (`files[].path` under `definitions/`, `files[].contents`)
+/// with `warnings`; nothing is written to disk. A file that cannot be read is an input error; SQL
+/// the converter rejects is `bad_input`. The converter's message is not passed on, since it could
+/// quote the SQL.
+pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
+    let read;
+    let (text, what) = match input {
+        SqlInput::File(path) => {
+            require_file(path, "SQL file")?;
+            let bytes = std::fs::read(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("the SQL file {} could not be read", display_name(path)),
+                )
+            })?;
+            read = String::from_utf8(bytes).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!("the SQL file {} is not UTF-8 text", display_name(path)),
+                )
+            })?;
+            (
+                read.as_str(),
+                format!("the SQL file {}", display_name(path)),
+            )
+        }
+        SqlInput::Text(text) => (text.as_str(), "the SQL text".to_string()),
+    };
+    let conversion = kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!("{what} could not be converted to SQLX"),
+        )
+    })?;
+    Ok(Envelope::new(Command::ToSqlx, conversion))
+}
+
 /// `kumosql schema <command>`: the JSON Schema of a command's document.
 pub fn json_schema(command: Command) -> &'static str {
     command.json_schema()
@@ -800,6 +854,9 @@ pub enum Request {
         a: String,
         b: String,
         schema: Option<PathBuf>,
+    },
+    ToSqlx {
+        input: SqlInput,
     },
     ContainmentJson {
         profiles: String,
@@ -1000,6 +1057,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::McpTools
+        | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
     };
     let loaded = match load_schema_input(path, text) {
@@ -1071,6 +1129,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::ToSqlx { input } => Output::document(to_sqlx(input), pretty),
         Request::Containment { profiles, a, b, .. } => {
             Output::document(containment(profiles, a, b, None), pretty)
         }

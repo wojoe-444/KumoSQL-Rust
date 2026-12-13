@@ -1441,7 +1441,10 @@ pub fn parse_sqlx_config(config_block: &str) -> Result<SqlxConfig> {
         }
         config.columns = read_columns(columns);
     }
-    match map.get("dependencies") {
+    match map
+        .get("dependencies")
+        .or_else(|| map.get("dependencyTargets"))
+    {
         Some(JsValue::Array(items)) => {
             config.dependencies = items.iter().map(read_dependency).collect()
         }
