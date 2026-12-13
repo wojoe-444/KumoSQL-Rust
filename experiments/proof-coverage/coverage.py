@@ -27,6 +27,20 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.schema": ({"prover/admission:Registry::new", "prover/schema:base_type",
+                      "prover/comparison:Domain::from_base_type", "prover/schema:normalize_table_key",
+                      "prover/schema:resolve_table", "prover/schema:ProverSchema::resolve_key",
+                      "sql/ast:TableName::parse", "sql/ast:TableName::from_parts",
+                      "sql/ast:TableName::dotted"},
+                     {"SchemaProof." + name for name in (
+                         "alias_table", "canonical", "floating_alias", "eligible_iff", "decimal_iff",
+                         "scan_parts", "join_tail", "dotted_parts", "normalize_eq", "resolution",
+                         "parent_source", "scope_text", "foreign_text", "type_rows", "column_row",
+                         "table_rows", "event_iff", "lookup_iff", "declared_iff", "fact_iff",
+                         "fact_event", "requires_authority", "fact_not_note", "containment_authority",
+                         "sqlx_iff", "sqlx_authority")} |
+                     {"SchemaCertificate.source_write", "SchemaCertificate.unique_table",
+                      "SchemaCertificate.represented", "SchemaCertificate.unique_restored_table"}),
     "proof.registry": ({"prover/admission:Registry::new", "prover/schema:column_type_premise",
                         "prover/schema:not_nan_fact", "prover/schema:ScopedUniqueKey::text"},
                        {"RegistryProof." + name for name in (
@@ -251,6 +265,8 @@ def evidence(claims):
                     f"{key}: missing model result {ref}")
         for stage in c["replay"]:
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
+        require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
+                f"{key}: schema replay misassigned")
         require(set(c["certificate"]) == CERTIFICATE_CONTROLS.get(key, set()),
                 f"{key}: certificate controls changed")
         for test in c["certificate"]:
@@ -466,11 +482,11 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "[specific open rules](operations.json). The rest still need operation-level review.",
         "",
         "## Next priorities", "",
-        "1. Derive registry writes from bound schemas and verify premise completeness and structural discharges. "
+        "1. Check catalog binding and verify premise completeness and structural discharges. "
         "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
-        "2. Connect the SQLX registry checker to actual map iteration, mask construction, physical reads, "
+        "2. Connect SQLX table identity checks to actual map iteration, mask construction, physical reads, "
         "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
         "tokenization, visitor traces and the warehouse dry-run checks.",
