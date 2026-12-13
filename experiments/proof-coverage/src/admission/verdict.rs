@@ -56,10 +56,63 @@ fn dedup_guard() -> Result<&'static str> {
     }
 }
 
+fn mismatch(expr: &Expr) -> Result<String> {
+    if let Expr::Binary(bin) = expr {
+        if matches!(bin.op, syn::BinOp::Or(_) | syn::BinOp::And(_)) {
+            let op = text(bin.op);
+            return Ok(format!(
+                "({} {op} {})",
+                mismatch(&bin.left)?,
+                mismatch(&bin.right)?
+            ));
+        }
+    }
+    match text(expr).as_str() {
+        "ls . len () != rs . len ()" => Ok("xs.length != ys.length".into()),
+        "query_to_sql_compact (& lq) != query_to_sql_compact (& rq)" => Ok("lt != rt".into()),
+        "lq != rq" => Ok("left != right".into()),
+        _ => Err("unsupported alignment condition".into()),
+    }
+}
+
+fn alignment(file: &syn::File) -> Result<String> {
+    let f = function(
+        file,
+        "",
+        "align_impl",
+        &text(quote!(
+            fn align_impl(l: &Canonical, r: &Canonical, schema: Option<&ProverSchema>, rows: bool,) -> Option<Alignment>
+        )),
+    )?;
+    let [.., Stmt::Expr(Expr::If(reject), None), _] = f.stmts.as_slice() else {
+        return Err("missing slot alignment".into());
+    };
+    let guard = &reject.cond;
+    let expected: syn::Block = syn::parse_quote!({
+        let mut lq = l.query.clone();
+        let mut rq = r.query.clone();
+        let mut ls = Vec::new();
+        let mut rs = Vec::new();
+        let mut n = 0;
+        slots_query(&mut lq, &l.aliases, schema, &mut ls, &mut n, rows);
+        let mut m = 0;
+        slots_query(&mut rq, &r.aliases, schema, &mut rs, &mut m, rows);
+        if #guard {
+            return None;
+        }
+        Some(Alignment {
+            pairs: ls.into_iter().zip(rs).collect(),
+        })
+    });
+    check(text(&f) == text(expected), "slot alignment")?;
+    mismatch(guard)
+}
+
 pub fn run() -> Result<()> {
     let fresh = dedup_guard()?;
     let file = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/smt.rs")?)?;
     domain(&file, "SlotKind", "Where,Having,Qualify,On,Projection")?;
+    let mismatch = alignment(&file)?;
     let f = function(
         &file,
         "",
@@ -214,6 +267,10 @@ pub fn run() -> Result<()> {
 
 /- Generated from the predicate path in smt.rs and util.rs with --verdict. -/
 namespace PredicateVerdict
+
+def align {{Shape A : Type}} [DecidableEq Shape] (left right : Shape)
+    (lt rt : String) (xs ys : List A) : Option (List (A × A)) :=
+  if {mismatch} then none else some (xs.zip ys)
 
 def insertLabel (acc : List String) (t : String) :=
   if {fresh} then acc ++ [t] else acc

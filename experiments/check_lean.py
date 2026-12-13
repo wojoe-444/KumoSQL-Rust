@@ -112,9 +112,9 @@ def predicate_verdicts(tmp):
     records = re.findall(r"VERDICT (\d+) (.+)", result.stdout)
     if [int(i) for i, _ in records] != list(range(5)):
         sys.exit("Missing, repeated or unexpected predicate verdict")
-    lines = ["import VerdictRecheck", "open PredicateVerdict"]
+    lines = ["import VerdictAlignment", "open PredicateVerdict"]
     for i, term in records:
-        lines.extend([f"theorem observation{i} : replayed {term} = true := by decide",
+        lines.extend([f"theorem observation{i} : alignedReplay {term} = true := by decide",
                       f"#print axioms observation{i}"])
     src = tmp / "VerdictReplay.lean"
     src.write_text("\n".join(lines) + "\n", encoding="utf-8")

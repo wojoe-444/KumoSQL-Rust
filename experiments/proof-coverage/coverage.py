@@ -27,12 +27,16 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
-    "proof.predicates": ({"prover/smt:static_proof_with", "prover/util:dedup"},
+    "proof.predicates": ({"prover/smt:static_proof_with", "prover/util:dedup",
+                          "prover/smt:align_impl"},
                          {"VerdictProof." + name for name in (
+                             "aligned_iff", "aligned_slots",
                              "projection", "filter_step", "loop_success", "labels_mem", "disclosed",
                              "projection_requires_value", "fact_required")} |
                          {"VerdictBoolean.inverted", "VerdictBoolean.lowers", "VerdictBoolean.checked",
-                          "VerdictRecheck.valid_pair", "VerdictRecheck.checked_query"}),
+                          "VerdictRecheck.valid_pair", "VerdictRecheck.checked_query",
+                          "VerdictAlignment.recover", "VerdictAlignment.run_slots",
+                          "VerdictAlignment.checked_select"}),
     "containment.filter": ({"prover/containment:stronger_filter", "prover/containment:filter_stages",
                             "prover/volatile:is_aggregate_call", "prover/volatile:is_aggregate_name"},
                            {"FilterStages.item_calls", "FilterStages.all_clauses",
@@ -432,7 +436,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "",
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
-        "Extend the [predicate recheck](TRANSLATION.md) to slot alignment, shallow call traversal, "
+        "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
         "scope, computed targets and evidence restoration beyond the static assessment path.",

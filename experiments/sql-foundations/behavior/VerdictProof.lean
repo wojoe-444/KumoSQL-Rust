@@ -4,6 +4,20 @@ import AdmissionClassification
 namespace PredicateVerdict
 open RustAdmission ProofAdmission
 
+theorem aligned_iff {Shape A : Type} [DecidableEq Shape] {l r : Shape}
+    {lt rt : String} {xs ys : List A} {pairs : List (A × A)} :
+    align l r lt rt xs ys = some pairs ↔
+      l = r ∧ lt = rt ∧ xs.length = ys.length ∧ xs.zip ys = pairs := by
+  simp [align]
+  grind
+
+theorem aligned_slots {Shape A : Type} [DecidableEq Shape] {l r : Shape}
+    {lt rt : String} {xs ys : List A} {pairs : List (A × A)}
+    (ok : align l r lt rt xs ys = some pairs) :
+    l = r ∧ pairs.map Prod.fst = xs ∧ pairs.map Prod.snd = ys := by
+  obtain ⟨shape,_,len,rfl⟩ := aligned_iff.mp ok
+  exact ⟨shape, List.map_fst_zip (Nat.le_of_eq len), List.map_snd_zip (Nat.le_of_eq len.symm)⟩
+
 def withRows (s : Slot) (filter : Bool) :=
   (s.row filter).map fun p => Outcome.mk (s.labels ++ p.premises ++ p.notes) true
 
@@ -76,6 +90,8 @@ theorem fact_required {ss : List Slot} {base out : List String} {nan note t : St
   cases hb
   exact fact_needs_authority accepted (sub t label) known real diff
 
+#print axioms aligned_iff
+#print axioms aligned_slots
 #print axioms projection
 #print axioms filter_step
 #print axioms loop_success

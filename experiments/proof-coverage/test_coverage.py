@@ -57,6 +57,14 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_alignment_requires_both_streams_and_query_theorem(self):
+        claim = self.by_id["proof.predicates"]
+        for name in ("VerdictProof.aligned_slots", "VerdictAlignment.checked_select"):
+            claim["model"].remove(name)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append(name)
+
     def test_predicate_recheck_required(self):
         self.by_id["proof.predicates"]["model"].remove("VerdictRecheck.checked_query")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):

@@ -1793,6 +1793,35 @@ mod lean {
         }
     }
 
+    // Read each canonical SELECT independently of the slot extractor.
+    // The residual AST must be precisely the one-table fixture.
+    fn select(q: &Query) -> String {
+        let mut rest = q.clone();
+        let SetExpr::Select(s) = &mut rest.body else {
+            panic!("unexpected query shape");
+        };
+        let condition = match s.where_clause.take() {
+            Some(w) => format!("(some {})", expr(&w)),
+            None => "none".into(),
+        };
+        let mut columns = Vec::new();
+        for item in s.projection.drain(..) {
+            let SelectItem::Expr {
+                expr: e,
+                alias: Some(name),
+            } = item
+            else {
+                panic!("unexpected projection");
+            };
+            assert!(matches!(name.value.as_str(), "k" | "j"));
+            columns.push(format!("(\"{}\", {})", name.value, expr(&e)));
+        }
+        s.projection
+            .push(SelectItem::expr(crate::util::bool_lit(true), None));
+        assert!(rest == kumosql_sql::parse_query("SELECT TRUE FROM t AS __t0").unwrap());
+        format!("(Select.mk \"t\" {condition} [{}])", columns.join(", "))
+    }
+
     fn pair((a, b): &(Slot, Slot)) -> String {
         assert_eq!(a.kind, b.kind);
         let kind = match a.kind {
@@ -1873,10 +1902,16 @@ mod lean {
                 _ => panic!("unexpected assumptions"),
             };
             let canon = |q| canonicalize_query(q, &opts).unwrap();
-            let slots = align_with_rows(&canon(&l), &canon(&r), opts.schema).unwrap();
+            let (lc, rc) = (canon(&l), canon(&r));
+            let slots = align_with_rows(&lc, &rc, opts.schema).unwrap();
             let (w, cols) = slots.pairs.split_first().unwrap();
             let columns = cols.iter().map(pair).collect::<Vec<_>>().join(", ");
-            println!("VERDICT {i} {} [{columns}] {result}", pair(w));
+            println!(
+                "VERDICT {i} {} {} {} [{columns}] {result}",
+                select(&lc.query),
+                select(&rc.query),
+                pair(w)
+            );
         }
     }
 }

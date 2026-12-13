@@ -123,6 +123,10 @@ def challenge_verdict(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, UTIL)}
     facts = "used.extend(a.fact_texts.iter().cloned());"
     verify_mutations(lean, compiled, sources, [
+        (SMT, "ls.len() != rs.len() || ", "", "aligned_iff"),
+        (SMT, "rs.len() || query_to_sql_compact(&lq)",
+         "rs.len() && query_to_sql_compact(&lq)", "aligned_iff"),
+        (SMT, " || lq != rq {", " && lq != rq {", "aligned_iff"),
         (SMT, "a.kind != SlotKind::Projection", "true", "projection"),
         (SMT, facts + "\n                            continue;", "continue;", "filter_step"),
         (SMT, facts + "\n                    used.extend(proof.premises);",
@@ -133,7 +137,7 @@ def challenge_verdict(lean, compiled):
         (SMT, "if beyond_solver {", "if false {", "disclosed"),
         (UTIL, "if !out.contains(&item)", "if out.contains(&item)", "labels_mem"),
     ], BEHAVIOR / "VerdictProof.lean", VERDICT)
-    print("Predicate verdict controls rejected eight translated mutations")
+    print("Predicate verdict controls rejected eleven translated mutations")
 
 
 def challenge_filters(lean, compiled):

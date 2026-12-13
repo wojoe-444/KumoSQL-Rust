@@ -3,6 +3,10 @@ import VerdictInput
 /- Generated from the predicate path in smt.rs and util.rs with --verdict. -/
 namespace PredicateVerdict
 
+def align {Shape A : Type} [DecidableEq Shape] (left right : Shape)
+    (lt rt : String) (xs ys : List A) : Option (List (A × A)) :=
+  if ((xs.length != ys.length || lt != rt) || left != right) then none else some (xs.zip ys)
+
 def insertLabel (acc : List String) (t : String) :=
   if !acc.contains t then acc ++ [t] else acc
 

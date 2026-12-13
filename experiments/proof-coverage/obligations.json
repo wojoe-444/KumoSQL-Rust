@@ -125,10 +125,15 @@
         "prover/util:dedup",
         "prover/smt:slots_select",
         "prover/smt:facts_for",
-        "prover/logic:value_equivalent"
+        "prover/logic:value_equivalent",
+        "prover/smt:align_impl",
+        "prover/smt:slots_set_expr",
+        "prover/smt:slots_select::factors",
+        "prover/logic:Solver < 'f >::pred",
+        "prover/logic:Solver < 'f >::valid"
       ],
       "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
-      "trust": "The translated predicate arm starts at a successful alignment. Rust supplies canonicalization, slot positions and kinds, identity, scope, facts, solver decisions and labels. A development-only certificate independently checks nullable Boolean WHERE and projected values over common input rows, including the effect of WHERE on those values. It needs faithful expression and column mapping. Production does not require that certificate. Numeric theories, errors, row contracts, joins and grouping remain open.",
+      "trust": "The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.",
       "requires": [
         "proof.canonical"
       ],
@@ -146,7 +151,12 @@
         "VerdictBoolean.lowers",
         "VerdictBoolean.checked",
         "VerdictRecheck.valid_pair",
-        "VerdictRecheck.checked_query"
+        "VerdictRecheck.checked_query",
+        "VerdictProof.aligned_iff",
+        "VerdictProof.aligned_slots",
+        "VerdictAlignment.recover",
+        "VerdictAlignment.run_slots",
+        "VerdictAlignment.checked_select"
       ],
       "replay": [
         "predicates",
@@ -157,7 +167,8 @@
       "implementation": [],
       "translated": [
         "prover/smt:static_proof_with",
-        "prover/util:dedup"
+        "prover/util:dedup",
+        "prover/smt:align_impl"
       ]
     },
     {
