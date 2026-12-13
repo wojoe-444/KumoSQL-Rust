@@ -91,6 +91,20 @@ A `wrong` result keeps its default verdict. Diagnostic re-runs only add where it
 
 The engine tests show each path on real runs: a deliberately faulty translation (`SELECT DISTINCT` around a result with duplicate rows, and a lost row) is `wrong` at `translation` while the unmutated text still agrees; a decoder fault (a date one day off) is `wrong` at `decoding`; a query whose answer depends on the session zone is `oracle_time_zone` against the driver's answer and `agree` against BigQuery's. They also check that the database file is byte-for-byte unchanged after a run, and that file reads and `COPY` fail even when handed to the engine directly.
 
+## Comparison with native execution
+
+[Issue #345](https://github.com/wojoe-444/KumoSQL-Rust/issues/345) tracks translation errors, missed errors and version differences.
+
+Joining the 1,151 executed case IDs in [the translation results](googlesql-duckdb-translation-cases.tsv) to the native scorer's JSON report (#306, evaluator at `56d8921`) found all 1,151 in the native scoring population. Both comparisons use the same pinned fixture values. The scorers have different allowances and different historical splits.
+
+| DuckDB 1.5.6 result | Cases | Native match | Native disagreement | Native refusal | Other native outcome |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Agrees with expected rows | 999 | 923 | 1 | 65 | 10 |
+| Wrong rows or schema | 20 | 12 | 4 | 4 | 0 |
+| Returned rows for an expected error | 22 | 13 | 3 | 6 | 0 |
+
+The ten other native outcomes in the first row are six NULL-array-element divergences and four undetermined results. The table focuses on these three translation outcomes and omits 110 other executions. To reproduce it, match `case_id` to `cases[].id` in the conformance report. Group by `duckdb_1_5_6` and native `outcome`, counting `exact`, `exact_error` and `exact_ulp` as native matches. A disagreement by both engines does not establish that they made the same error.
+
 ## First Rust measurement (2026-12-12)
 
 The run used google/googlesql at `d82db99a923a46571f543a13899dc791a7b6f743`, with all 285 files verified and `HEAD` at the pin. KumoSQL-Rust was at `fccc096` plus this check. The engine was DuckDB `v1.5.6 (Variegata) 069cc9f9b5` on Windows x86-64 with the backend's own session settings, a 20 s query limit, 10,000 rows and two jobs (two DuckDB processes at most at once). The full run took 131 s. It is the first look at these files by the Rust backend. Under the `expected_results` scheme the held-out files are already tuned on test from the Python work (see the fixture crate's [splits](../crates/kumosql-googlesql-fixtures/README.md#splits-and-exposure)), so the held-out figures below are not an unseen estimate. No backend change was made from them. Only development-split mismatches were examined in detail and minimised. Held-out mismatches are reported by ID and count only.
