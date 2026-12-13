@@ -1,0 +1,47 @@
+{
+  "prover/admission:assess": {
+    "EquivalenceStatus::Proven": "External premises force conditional scope. Otherwise restricted observations or scoped premises prevent unconditional credit.",
+    "EquivalenceStatus::Unknown": "Timeout takes precedence over missing conditions. Neither missing conditions nor unsupported or inconclusive results authorize a change.",
+    "EquivalenceStatus::NotEquivalent": "The witness refutes the requested observation under the declared facts."
+  },
+  "prover/admission:premise": {
+    "PremiseKind::DeclaredType": "Only declared, correctly bound types can count as input evidence.",
+    "PremiseKind::Unrecognized": "Unknown premise text stays external even when the input queries coincide.",
+    "PremiseKind::SuccessfulResultsScope": "Dropping the error restriction requires sound identity or infallibility.",
+    "PremiseKind::ClosedEvaluation": "Closed evaluation can remove the error restriction only with justified identity or infallibility.",
+    "PremiseKind::NoNan": "Discharge requires a sound identity or exclusion of floating-point values, including intermediate computations."
+  },
+  "prover/admission:check_premises": {
+    "Discharge::Input": "The relied-on premise follows from the exact input supplied for this request.",
+    "Discharge::Proved": "The classification is backed by a semantic argument for the actual pair.",
+    "Discharge::Scope": "Every limitation on error behavior is explicitly accepted and reported.",
+    "Discharge::External": "External assumptions block approval except for specifically authorized facts.",
+    "PremiseKind::DeclaredFact": "Authorization covers this fact on these bound tables and is recorded in the reliance list."
+  },
+  "prover/admission:decide": {
+    "ProofOutcome::WitnessedDifference": "Any witnessed difference blocks automatic use.",
+    "ProofOutcome::Unresolved": "No timeout, unsupported input or inconclusive result can authorize use."
+  },
+  "prover/containment:assess_containment": {
+    "ContainmentStatus::Contained": "Keep narrow within broad by position. External premises force conditional status and other successes retain the column restriction.",
+    "ContainmentStatus::NotContained": "The witness is valid under the declared multiplicity semantics.",
+    "ContainmentStatus::Unknown": "Preserve unsupported or inconclusive status without admission."
+  },
+  "prover/containment:decide_containment": {
+    "ProofOutcome::Unresolved": "Refuse use and retain the reason for uncertainty.",
+    "ProofOutcome::WitnessedDifference": "Refuse use even if the witness only refutes bag containment.",
+    "ContainmentSemantics::Bag": "A multiplicity deficit refutes bag containment and can coexist with set containment.",
+    "ContainmentSemantics::Set": "Absence from the broad query refutes both set and bag containment."
+  },
+  "eval/sqlx:table_path": {
+    "RefFunction::SelfRef": "Recover a static name from config and reject computed identity fields.",
+    "RefFunction::Ref": "Resolve the exact static target and reject incomplete qualification or dynamic object fields.",
+    "RefFunction::Resolve": "The resolved physical identity agrees with the static target even without a dependency edge.",
+    "RefFunction::When": "A conditional template cannot yield an unconditional static table path."
+  },
+  "sql/sqlx:mask_recording": {
+    "SqlPart::Interpolation": "Each substitution has a fresh token and correctly paired original and masked spans.",
+    "SqlPart::Comment": "Comments remain byte-preserved and do not extend the last code boundary.",
+    "SqlPart::Code": "Preserve SQL bytes, quoted content and the boundary before trailing whitespace."
+  }
+}

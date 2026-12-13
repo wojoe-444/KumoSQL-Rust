@@ -22,7 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Check production coverage and evidence links
+        run: |
+          cargo fmt --manifest-path experiments/proof-coverage/Cargo.toml --check
+          python3 -ISB experiments/proof-coverage/coverage.py
+          python3 -ISB experiments/proof-coverage/test_coverage.py
+          python3 -ISB experiments/verdict-inventory/test_check_inventory.py
+          cargo test --locked -p kumosql-prover --test certificate
       - name: Install the pinned Lean compiler
         working-directory: ${{ runner.temp }}
         run: |

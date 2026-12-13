@@ -1,0 +1,1100 @@
+{
+  "R-GATE-01": {
+    "obligation": "proof.identity",
+    "entry": [
+      "prover/sqlx:pair",
+      "prover/smt:dynamic_identity"
+    ]
+  },
+  "R-GATE-02": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/equivalence:single_query"
+    ]
+  },
+  "R-GATE-03": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/canonical:precheck"
+    ]
+  },
+  "R-GATE-04": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/volatile:scan_query",
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-GATE-05": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-GATE-06": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-GATE-07": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys",
+      "prover/tie_determinism:check_query_ties_with_keys"
+    ]
+  },
+  "R-GATE-08": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-GATE-09": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-GATE-10": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:checked_forms"
+    ]
+  },
+  "R-GATE-11": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:static_proof_with"
+    ]
+  },
+  "R-GATE-12": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:settle_deadline"
+    ]
+  },
+  "R-ARRAY-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/unnest:check_expansion",
+      "prover/canonical/unnest:membership",
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-RES-01": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:inline_ctes",
+      "prover/canonical:substitute_ctes"
+    ]
+  },
+  "R-RES-02": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_factor"
+    ]
+  },
+  "R-RES-03": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:lookup"
+    ]
+  },
+  "R-RES-04": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_twj"
+    ]
+  },
+  "R-RES-05": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:expand_star"
+    ]
+  },
+  "R-RES-06": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_group_key",
+      "prover/canonical:resolve_alias_refs"
+    ]
+  },
+  "R-RES-07": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "R-EXPR-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_function",
+      "prover/canonical:norm_case"
+    ]
+  },
+  "R-EXPR-02": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_coalesce"
+    ]
+  },
+  "R-EXPR-03": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_expr"
+    ]
+  },
+  "R-EXPR-04": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:push_not"
+    ]
+  },
+  "R-EXPR-05": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_logic"
+    ]
+  },
+  "R-EXPR-06": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_binary",
+      "prover/canonical:fold_comparison"
+    ]
+  },
+  "R-EXPR-07": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:fold_arithmetic",
+      "prover/canonical:norm_literal"
+    ]
+  },
+  "R-EXPR-08": {
+    "obligation": "proof.exact",
+    "entry": [
+      "prover/exact:normalize",
+      "prover/canonical:exact_normalize"
+    ]
+  },
+  "R-EXPR-09": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:reassociate_offsets"
+    ]
+  },
+  "R-EXPR-10": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:drop_implied_not_null"
+    ]
+  },
+  "R-EXPR-11": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:propagate_constants"
+    ]
+  },
+  "R-EXPR-12": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_function",
+      "prover/canonical:count_not_null"
+    ]
+  },
+  "R-EXPR-13": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:canonicalize_query",
+      "prover/canonical:norm_query"
+    ]
+  },
+  "R-REL-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:left_to_inner_by_rejection",
+      "prover/canonical:rejects_null_row"
+    ]
+  },
+  "R-REL-02": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:left_to_inner_by_foreign_key",
+      "prover/canonical:foreign_key_match"
+    ]
+  },
+  "R-REL-03": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:eliminate_joins",
+      "prover/canonical:removable_join"
+    ]
+  },
+  "R-REL-04": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:flatten_inner_joins",
+      "prover/canonical:norm_select"
+    ]
+  },
+  "R-REL-05": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:absorb_one",
+      "prover/canonical:mergeable",
+      "prover/canonical:mergeable_joined"
+    ]
+  },
+  "R-REL-06": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:absorb_join_operand"
+    ]
+  },
+  "R-REL-07": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:merge_limited_projection"
+    ]
+  },
+  "R-REL-08": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:identity_inner",
+      "prover/canonical:norm_query"
+    ]
+  },
+  "R-REL-09": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_query",
+      "prover/canonical:norm_expr",
+      "prover/canonical:provably_empty"
+    ]
+  },
+  "R-REL-10": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:aggregates_over_nothing"
+    ]
+  },
+  "R-REL-11": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:group_by_and_distinct"
+    ]
+  },
+  "R-REL-12": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:group_by_and_distinct"
+    ]
+  },
+  "R-REL-13": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_set_expr",
+      "prover/canonical:canonical_set_op"
+    ]
+  },
+  "R-REL-14": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/join_rules:semi_or_anti",
+      "prover/canonical/join_rules:unique_on"
+    ]
+  },
+  "R-REL-15": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/join_rules:semi_or_anti"
+    ]
+  },
+  "R-REL-16": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/union_rules:pull_up_union_aggregates"
+    ]
+  },
+  "R-REL-17": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/union_rules:prune_union_columns",
+      "prover/canonical/union_rules:droppable"
+    ]
+  },
+  "R-LOGIC-01": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/logic:filter_equivalent"
+    ]
+  },
+  "R-LOGIC-02": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/logic:implies",
+      "prover/logic:never_true",
+      "prover/logic:disjoint",
+      "prover/logic:equivalent_3vl"
+    ]
+  },
+  "R-LOGIC-03": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/smt:facts_for"
+    ]
+  },
+  "R-LOGIC-04": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/logic:konst",
+      "prover/logic:compare_consts"
+    ]
+  },
+  "R-LOGIC-05": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/smt:align_impl",
+      "prover/smt:slots_select"
+    ]
+  },
+  "R-SEARCH-01": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/search:find_counterexample"
+    ]
+  },
+  "R-SEARCH-02": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/smt:candidates"
+    ]
+  },
+  "R-SEARCH-03": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/smt:conditional_proof"
+    ]
+  },
+  "R-SEARCH-04": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/equivalence:consult_oracle"
+    ]
+  },
+  "R-TIE-01": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:check_query_ties_with_keys",
+      "prover/tie_determinism:window_key"
+    ]
+  },
+  "R-TIE-02": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:query"
+    ]
+  },
+  "R-TIE-03": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/volatile:order_decides"
+    ]
+  },
+  "R-TIE-04": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "R-MOD-01": {
+    "obligation": "containment.rules",
+    "entry": [
+      "prover/containment:prove_contained",
+      "prover/containment:stronger_filter"
+    ]
+  },
+  "R-MOD-02": {
+    "obligation": "proof.difference",
+    "entry": [
+      "prover/difference_surface:find_difference_surface"
+    ]
+  },
+  "R-MOD-03": {
+    "obligation": "proof.closed",
+    "entry": [
+      "prover/closed:prove_closed"
+    ]
+  },
+  "R-MOD-04": {
+    "obligation": "proof.lift",
+    "entry": [
+      "prover/lift_subqueries:lift_subqueries",
+      "prover/lift_subqueries:verified"
+    ]
+  },
+  "R-BACK-01": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/sqlsolver:prove_equivalent_sqlsolver",
+      "prover/sqlsolver:translate_query"
+    ]
+  },
+  "R-BACK-02": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/sqlsolver:prove_equivalent_with_backend"
+    ]
+  },
+  "R-BACK-03": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/z3:prove_equivalent_z3"
+    ]
+  },
+  "R-DOWN-01": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "refactor/pipeline_equivalence:prover_schema"
+    ]
+  },
+  "R-DOWN-02": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "mcp/tools/compare:prove_pair",
+      "mcp/tools/compare:find_needed"
+    ]
+  },
+  "R-DOWN-03": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "analysis/model_reuse:prove",
+      "analysis/model_reuse:merge_derived"
+    ]
+  },
+  "U-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "U-02": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "U-03": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:group_by_and_distinct"
+    ]
+  },
+  "U-04": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/join_rules:unique_on"
+    ]
+  },
+  "U-05": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:check_query_ties_with_keys"
+    ]
+  },
+  "U-06": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:derived_facts"
+    ]
+  },
+  "U-07": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/smt:candidates"
+    ]
+  },
+  "U-08": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/search:generate"
+    ]
+  },
+  "U-09": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:classify"
+    ]
+  },
+  "U-10": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical/union_rules:branch_keys"
+    ]
+  },
+  "X-01": {
+    "obligation": "proof.assess",
+    "entry": [
+      "prover/admission:assess"
+    ]
+  },
+  "X-02": {
+    "obligation": "proof.closed",
+    "entry": [
+      "prover/closed:prove_closed"
+    ]
+  },
+  "X-03": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/smt:static_proof_with"
+    ]
+  },
+  "X-04": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:group_by_and_distinct"
+    ]
+  },
+  "X-05": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "X-06": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:checked_forms"
+    ]
+  },
+  "X-07": {
+    "obligation": "proof.closed",
+    "entry": [
+      "prover/closed:closed_expr"
+    ]
+  },
+  "X-08": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:static_proof_with"
+    ]
+  },
+  "F-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "F-02": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "F-03": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "refactor/pipeline_equivalence:prover_schema"
+    ]
+  },
+  "F-04": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/logic:filter_equivalent"
+    ]
+  },
+  "F-05": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "F-06": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/equivalence:prove_parsed"
+    ]
+  },
+  "F-07": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "F-08": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:to_schema"
+    ]
+  },
+  "F-09": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:lookup"
+    ]
+  },
+  "F-10": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/z3:prove_equivalent_z3"
+    ]
+  },
+  "F-11": {
+    "obligation": "containment.use",
+    "entry": [
+      "prover/containment:assess_containment"
+    ]
+  },
+  "F-12": {
+    "obligation": "proof.exact",
+    "entry": [
+      "prover/equivalence:smt"
+    ]
+  },
+  "F-13": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/sqlsolver:prove_equivalent_sqlsolver"
+    ]
+  },
+  "G-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "G-02": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/smt:static_proof_with"
+    ]
+  },
+  "G-03": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "G-04": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_twj"
+    ]
+  },
+  "G-05": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:merge_limited_projection"
+    ]
+  },
+  "G-06": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:nullness"
+    ]
+  },
+  "G-07": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "G-08": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:count_not_null"
+    ]
+  },
+  "G-09": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/canonical:precheck"
+    ]
+  },
+  "G-10": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "G-11": {
+    "obligation": "proof.exact",
+    "entry": [
+      "prover/equivalence:smt"
+    ]
+  },
+  "G-12": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/equivalence:prove_parsed"
+    ]
+  },
+  "G-13": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/sqlsolver:prove_equivalent_sqlsolver"
+    ]
+  },
+  "G-14": {
+    "obligation": "proof.lift",
+    "entry": [
+      "prover/lift_subqueries:verified"
+    ]
+  },
+  "A-01": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:table"
+    ]
+  },
+  "A-02": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:key_within"
+    ]
+  },
+  "A-03": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:with_foreign_key"
+    ]
+  },
+  "A-04": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/canonical:push_not"
+    ]
+  },
+  "A-05": {
+    "obligation": "proof.assess",
+    "entry": [
+      "prover/admission:assess"
+    ]
+  },
+  "A-06": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_twj"
+    ]
+  },
+  "A-07": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:lookup"
+    ]
+  },
+  "A-08": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "A-09": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "A-10": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/smt:nondeterminism_with_keys"
+    ]
+  },
+  "A-11": {
+    "obligation": "proof.exact",
+    "entry": [
+      "prover/exact:normalize"
+    ]
+  },
+  "A-12": {
+    "obligation": "proof.identity",
+    "entry": [
+      "prover/smt:dynamic_identity"
+    ]
+  },
+  "A-13": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:derived_facts"
+    ]
+  },
+  "A-14": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/smt:conditional_proof"
+    ]
+  },
+  "A-15": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/z3:prove_equivalent_z3"
+    ]
+  },
+  "A-16": {
+    "obligation": "proof.search",
+    "entry": [
+      "prover/equivalence:consult_oracle"
+    ]
+  },
+  "A-17": {
+    "obligation": "proof.input",
+    "entry": [
+      "prover/equivalence:statement_parser"
+    ]
+  },
+  "A-18": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "A-19": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "A-20": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:classify"
+    ]
+  },
+  "C-01": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "C-02": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "C-03": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/logic:filter_equivalent"
+    ]
+  },
+  "C-04": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:to_schema"
+    ]
+  },
+  "C-05": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "analysis/model_reuse:merge_derived"
+    ]
+  },
+  "C-06": {
+    "obligation": "proof.ties",
+    "entry": [
+      "prover/tie_determinism:check_query_ties_with_keys"
+    ]
+  },
+  "C-07": {
+    "obligation": "proof.assess",
+    "entry": [
+      "prover/admission:assess"
+    ]
+  },
+  "C-08": {
+    "obligation": "proof.backend",
+    "entry": [
+      "prover/sqlsolver:prove_equivalent_with_backend"
+    ]
+  },
+  "C-09": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:key_within"
+    ]
+  },
+  "N-01": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:inline_ctes"
+    ]
+  },
+  "N-02": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "N-03": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_factor"
+    ]
+  },
+  "N-04": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:lookup"
+    ]
+  },
+  "N-05": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_twj"
+    ]
+  },
+  "N-06": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:expand_star"
+    ]
+  },
+  "N-07": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:resolve_group_key"
+    ]
+  },
+  "N-08": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/canonical:lookup"
+    ]
+  },
+  "N-09": {
+    "obligation": "proof.lift",
+    "entry": [
+      "prover/lift_subqueries:correlated"
+    ]
+  },
+  "N-10": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/smt:slots_select"
+    ]
+  },
+  "N-11": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:base_type"
+    ]
+  },
+  "N-12": {
+    "obligation": "proof.predicates",
+    "entry": [
+      "prover/volatile:is_aggregate_call"
+    ]
+  },
+  "N-13": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "refactor/pipeline_equivalence:prover_schema"
+    ]
+  },
+  "N-14": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:norm_expr"
+    ]
+  },
+  "P-01": {
+    "obligation": "proof.facts",
+    "entry": [
+      "pipeline/loader:read_sqlx"
+    ]
+  },
+  "P-02": {
+    "obligation": "proof.facts",
+    "entry": [
+      "pipeline/loader:load_compiled_graph_value"
+    ]
+  },
+  "P-03": {
+    "obligation": "proof.facts",
+    "entry": [
+      "facts/admission:admit"
+    ]
+  },
+  "P-04": {
+    "obligation": "proof.facts",
+    "entry": [
+      "facts/admission:admit"
+    ]
+  },
+  "P-05": {
+    "obligation": "proof.facts",
+    "entry": [
+      "facts/consistency:check_consistency"
+    ]
+  },
+  "P-06": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:classify"
+    ]
+  },
+  "P-07": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:apply"
+    ]
+  },
+  "P-08": {
+    "obligation": "proof.facts",
+    "entry": [
+      "contracts/bridge:notes"
+    ]
+  },
+  "P-09": {
+    "obligation": "proof.facts",
+    "entry": [
+      "prover/schema:with_foreign_key"
+    ]
+  },
+  "P-10": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "mcp/tools/compare:find_needed"
+    ]
+  },
+  "P-11": {
+    "obligation": "proof.consumer",
+    "entry": [
+      "refactor/pipeline_equivalence:prover_schema"
+    ]
+  },
+  "P-12": {
+    "obligation": "proof.authorize",
+    "entry": [
+      "prover/admission:decide"
+    ]
+  },
+  "I-1": {
+    "obligation": "proof.canonical",
+    "entry": [
+      "prover/canonical:removable_join"
+    ]
+  },
+  "I-2": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "I-3": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  },
+  "I-4": {
+    "obligation": "proof.resolve",
+    "entry": [
+      "prover/schema:resolve_key"
+    ]
+  }
+}

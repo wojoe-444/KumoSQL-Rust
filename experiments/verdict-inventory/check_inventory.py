@@ -32,8 +32,8 @@ What it checks:
 * The set of files excluded as test-only is unchanged.
 * Lean labels are consistent. A path's level is derived from all of its
   obligations, inherited ones included: `exact` only if every obligation is
-  exact, `absent` only if none corresponds. `exact` needs a recorded binding,
-  and `partial` needs a stated gap.
+  exact, `absent` only if none corresponds. `partial` needs a stated gap.
+  Reject `exact` until a checker can validate the implementation binding.
 
 Test scope: inline #[cfg(test)] modules are skipped to their matching brace;
 a file is skipped only if every `mod` declaration reaching it (#[path]
@@ -44,11 +44,10 @@ Limits: this is line-oriented matching after a small lexer removes comments
 and literal contents. It is not parsing or dataflow. Success variants are
 matched by bare name, so Self::, aliases, imports and line splits are seen,
 but a success built by a macro, read from a constant, or carried by a value
-from code outside the route functions is not. A rule change inside an
-unpinned helper (canonical rules, fd_rewrite, row_conditions, logic,
-tie_determinism, eval, schema) is not detected
-(test_known_blind_spot_canonical_rule_change pins this). kumosql-sql (parser,
-AST equality, printer, SQLX masking) is outside the scan: see `trust_base`.
+from code outside the route functions is not. Helper pins cover the named
+source items only. The repository inventory separately fingerprints complete
+source files including kumosql-sql. Parser behavior, AST equality, printing
+and SQLX masking remain in the semantic trust base.
 Enclosing items come from rustfmt-style indentation, and a reflow that adds
 or removes a trailing comma changes a digest (a false positive). Passing
 says the inventory still matches the source text. It does not say any
@@ -428,7 +427,7 @@ def lean_result_exists(lean_dir: Path, ref: dict) -> bool:
     if not path.is_file():
         return False
     body = path.read_text(encoding="utf-8")
-    return re.search(rf"^(?:theorem|lemma|def)\s+{re.escape(ref['name'])}\b", body, re.M) is not None
+    return re.search(rf"^(?:theorem|lemma)\s+{re.escape(ref['name'])}\b", body, re.M) is not None
 
 
 def obligations_of(path: dict, paths: dict[str, dict], seen: tuple = ()) -> list[dict]:
@@ -511,6 +510,8 @@ def check(root: Path, inventory: dict) -> tuple[list[str], dict]:
                 problems.append(f"{where}: unknown Lean level {level}")
             if level == "exact" and not lean.get("binding"):
                 problems.append(f"{where}: exact correspondence needs a recorded binding to the Rust check")
+            if level == "exact":
+                problems.append(f"{where}: no implementation correspondence checker registered")
             if level != "absent" and not lean.get("refs"):
                 problems.append(f"{where}: {level} correspondence names no Lean result")
             if level != "absent" and not lean.get("gap") and level != "exact":
@@ -570,6 +571,8 @@ def check(root: Path, inventory: dict) -> tuple[list[str], dict]:
     digests = {k: digest(v) for k, v in scanned.bodies.items()}
     route_ids = set()
     for rf in inventory["route_functions"]:
+        if rf["id"] in route_ids:
+            problems.append(f"duplicate route id {rf['id']}")
         route_ids.add(rf["id"])
         actual_digest = digests.get((rf["file"], rf["item"]))
         if actual_digest is None:

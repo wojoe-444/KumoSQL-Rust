@@ -1,0 +1,13 @@
+[package]
+name = "sql-proof-inventory"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Development tooling only, outside the library and binding workspaces.
+[workspace]
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }

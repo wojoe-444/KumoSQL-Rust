@@ -1,5 +1,8 @@
 # SQL and SQLX proofs and Rust replay
 
+See the [repository inventory](../../proof-coverage/README.md) for production
+entry points, evidence categories and [remaining obligations](../../proof-coverage/PROGRESS.md).
+
 Run from a Git checkout with Lean 4.24.0 on PATH, Python 3.10 or later,
 and the workspace Rust toolchain.
 
