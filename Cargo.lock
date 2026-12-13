@@ -1344,6 +1344,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-regression-bench"
+version = "0.3.0"
+dependencies = [
+ "kumosql-eval",
+ "kumosql-pipeline",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "kumosql-rewrite"
 version = "0.3.0"
 dependencies = [

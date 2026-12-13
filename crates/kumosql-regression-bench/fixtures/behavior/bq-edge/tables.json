@@ -1,0 +1,156 @@
+{
+ "about": "Synthetic input values transcribed as typed rows for compatibility with local replay of the archived benchmark. NULL arrays are in-memory inputs. No upstream SQL or DDL is included.",
+ "tables": {
+  "t": {
+   "columns": [
+    [
+     "id",
+     "INT64"
+    ],
+    [
+     "a",
+     "INT64"
+    ],
+    [
+     "b",
+     "INT64"
+    ],
+    [
+     "s",
+     "STRING"
+    ],
+    [
+     "f",
+     "FLOAT64"
+    ],
+    [
+     "arr",
+     "ARRAY<INT64>"
+    ],
+    [
+     "st",
+     "STRUCT<x INT64, y STRING>"
+    ]
+   ],
+   "rows": [
+    [
+     1,
+     10,
+     null,
+     "a",
+     1.5,
+     [
+      1,
+      2,
+      3
+     ],
+     {
+      "x": 1,
+      "y": "p"
+     }
+    ],
+    [
+     2,
+     10,
+     20,
+     "A",
+     "-0.0",
+     [],
+     {
+      "x": 2,
+      "y": "q"
+     }
+    ],
+    [
+     3,
+     null,
+     20,
+     null,
+     "NaN",
+     [
+      3
+     ],
+     {
+      "x": null,
+      "y": "p"
+     }
+    ],
+    [
+     4,
+     30,
+     30,
+     "b",
+     0,
+     null,
+     {
+      "x": 4,
+      "y": null
+     }
+    ],
+    [
+     5,
+     30,
+     5,
+     "b",
+     2.5,
+     [
+      5,
+      5
+     ],
+     {
+      "x": 5,
+      "y": "r"
+     }
+    ],
+    [
+     6,
+     10,
+     10,
+     "",
+     null,
+     [
+      1
+     ],
+     {
+      "x": 6,
+      "y": "p"
+     }
+    ]
+   ]
+  },
+  "u": {
+   "columns": [
+    [
+     "id",
+     "INT64"
+    ],
+    [
+     "x",
+     "INT64"
+    ]
+   ],
+   "rows": [
+    [
+     1,
+     100
+    ],
+    [
+     2,
+     200
+    ],
+    [
+     2,
+     201
+    ],
+    [
+     7,
+     700
+    ],
+    [
+     null,
+     0
+    ]
+   ]
+  }
+ }
+}
