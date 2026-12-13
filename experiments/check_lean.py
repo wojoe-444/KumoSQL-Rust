@@ -77,6 +77,40 @@ def observations(tmp):
     print(f"Lean verified {len(examples)} observations from Rust")
 
 
+def predicates(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "logic::lean::replay_boolean_search", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    records = re.findall(r"PRED (\d+) ((?:certified|separated) .+)", result.stdout)
+    if [int(i) for i, _ in records] != list(range(23)):
+        sys.exit("Missing, repeated or unexpected Boolean decision")
+    lines = ["import PredicateReplay", "open PredicateReplay"]
+    for i, term in records:
+        lines.extend([f"def decision{i} := {term}", f"#print axioms decision{i}"])
+    src = tmp / "SearchReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
+
+
+def partitions(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
+         "lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"TLP (example : Ternary\.replay .+)", result.stdout)
+    if len(examples) != 4:
+        sys.exit("Incomplete ternary partition replay")
+    src = tmp / "PartitionReplay.lean"
+    src.write_text("import Ternary\n" + "\n".join(examples) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked three partition variants and eleven rewrites on four inputs")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -97,6 +131,8 @@ def check(tmp):
     build(special, other, [other, tmp])
     print(f"Checked {len(sources)} source files and generated Darwin.lean")
     observations(tmp)
+    predicates(tmp)
+    partitions(tmp)
 
 
 if __name__ == "__main__":

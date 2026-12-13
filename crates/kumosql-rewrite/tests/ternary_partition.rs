@@ -895,3 +895,99 @@ fn extended_ternary_partition_run() {
         unexpected.len()
     );
 }
+
+// Feed the same SQL generators and mutations as the smoke suite to Lean.
+// The output contains group IDs and comparison classes, never SQL text.
+#[test]
+#[ignore = "run with experiments/check_lean.py"]
+fn lean_partition_replay() {
+    use kumosql_eval::{evaluate, group_key, EvalOptions};
+    let mut sample = small_db();
+    for x in [2.0, 3.0] {
+        sample.t.push(t_row(
+            Value::Int64(3),
+            Value::Float64(x),
+            Value::Null,
+            Value::Bool(false),
+        ));
+    }
+    // Duplicate matches coexist with padded rows and a NULL join key.
+    sample.u = vec![vec![Value::Int64(1), Value::str("a")]; 2];
+    for data in [Db::default(), sample] {
+        let db = data.database();
+        let execute = |sql: &str| {
+            let result = evaluate(sql, &db, &EvalOptions::default())
+                .unwrap_or_else(|_| panic!("partition execution failed"));
+            assert!(result.deterministic);
+            result
+        };
+        for source in [Source::Table, Source::LeftJoin] {
+            let original = execute(&original_sql(source, Variant::Where));
+            let key = |row: &[Value]| row.iter().map(group_key).collect::<Vec<_>>();
+            let keys: Vec<_> = original.rows.iter().map(|r| key(r)).collect();
+            let id = |row: &[Value]| {
+                let k = key(row);
+                keys.iter()
+                    .position(|x| *x == k)
+                    .expect("new row in rewrite")
+            };
+            let input = original
+                .rows
+                .iter()
+                .map(|row| {
+                    let class = match row[2] {
+                        Value::Null => "null",
+                        Value::Float64(f) if f.is_nan() => "unordered",
+                        Value::Float64(f) if f < 2.0 => "lt",
+                        Value::Float64(f) if f > 2.0 => "gt",
+                        Value::Float64(_) => "eq",
+                        _ => panic!("unexpected comparison type"),
+                    };
+                    format!("({}, .{class})", id(row))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let bag = |sql: &str| {
+                let result = execute(sql);
+                assert!(original.columns == result.columns);
+                let mut ids = result.rows.iter().map(|row| id(row)).collect::<Vec<_>>();
+                ids.sort_unstable();
+                ids
+            };
+            let partition = |variant| Partition::tlp(source, variant, f_lt(2.0));
+            let start = partition(Variant::Where);
+            let count = execute(&partition(Variant::Count).sql());
+            let [Value::Int64(n)] = count.rows[0].as_slice() else {
+                panic!("invalid count result");
+            };
+            assert_eq!(count.rows.len(), 1);
+            let mut output = vec![
+                bag(&start.sql()),
+                bag(&partition(Variant::Distinct).sql()),
+                vec![usize::try_from(*n).unwrap()],
+            ];
+            for rule in [
+                "drop_null_branch",
+                "lost_duplicates",
+                "negation_error",
+                "duplicate_branch",
+                "nan_blind_negation",
+                "push_not_3vl",
+                "merge_negative_and_null",
+                "is_true_filter",
+                "reorder_branches",
+                "trivial_conjunct",
+                "wrap_cte",
+            ] {
+                let mut p = start.clone();
+                if rule == "push_not_3vl" {
+                    // Make the safe push applicable without changing the truth table.
+                    p = Partition::tlp(source, Variant::Where, not(not(f_lt(2.0))));
+                }
+                let steps = apply_chain(&p, &[rule]).expect("rule did not apply");
+                output.push(bag(&steps[0].after));
+            }
+            println!("TLP example : Ternary.replay [{input}] = {output:?} := by decide");
+        }
+    }
+}

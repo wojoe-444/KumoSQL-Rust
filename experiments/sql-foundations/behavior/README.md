@@ -20,9 +20,10 @@ The runner writes generated Lean and compiled modules to a temporary
 directory. Cargo uses its normal build directory and dependency cache,
 and may fetch locked packages. The Rust integration test reads tracked
 SQL and SQLX files from the checkout. The replay uses synthetic tables
-in memory and emits only counts, flags, offsets and synthetic results.
-No warehouse, network transport, JavaScript runtime or solver is used
-for evaluation. Lean is a development dependency only.
+in memory and emits counts, flags, offsets, synthetic results and Boolean
+proof data. The local predicate prover runs in its own test. Evaluation
+uses no warehouse, network transport, JavaScript runtime or external solver.
+Lean is a development dependency only.
 
 ## What the theorems establish
 
@@ -59,6 +60,29 @@ validated arguments, representable row counts and correctly sorted keys.
   model quantifies over the ordered numeric slice. Classification of
   NULL, NaN and infinite keys, floating-point arithmetic, collation,
   partition construction and tie sensitivity remain outside these proofs.
+
+### Predicates and ternary partitions
+
+* [BoolCertificate](BoolCertificate.lean) proves that a decided partial
+  evaluation agrees with every compatible assignment. A tree that splits
+  on both values of each selected atom and closes every leaf by falsity
+  establishes unsatisfiability for all Boolean assignments.
+* [PredicateReplay](PredicateReplay.lean) proves that two flags for TRUE
+  and FALSE encode SQL three-valued evaluation for arbitrary expressions
+  built from three nullable Boolean columns, constants, AND, OR, NOT, IS
+  tests, conditional branches and COALESCE. It proves negation pushing,
+  characterizes scoped row constraints and connects the flag encoding
+  to filter equivalence, three-valued equivalence, implication, disjointness
+  and predicates that can never be TRUE.
+* [Ternary](Ternary.lean) proves that the TRUE, FALSE and UNKNOWN branches
+  preserve every occurrence of every projected row up to permutation.
+  It covers DISTINCT and the sum of branch counts when the total fits
+  INT64. It characterizes when dropping UNKNOWN, duplicating TRUE or
+  eliminating duplicates changes the bag. It also proves when a covering
+  predicate suffices for filter equality and counts exactly the unordered
+  comparisons lost by replacing `NOT (x < y)` with `x >= y`. These results
+  assume total deterministic predicates, fixed input and grouping keys,
+  and a supplied classification of each comparison.
 
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),
@@ -99,11 +123,26 @@ fixture needs an explicit expectation and corresponding replay count.
   It encodes ordered peer groups as consecutive integers per partition.
   Lean independently computes ranks for all six resulting partitions.
   This covers these four queries only. No external checkout is required.
+* The [predicate test](../../../crates/kumosql-prover/src/logic/lean.rs)
+  captures the counterexample formula passed to search for 23 decisions.
+  For each one, Lean checks the formula against the claim and the paired
+  evaluator outputs against the expressions on all 27 rows. Rust checks
+  plain SQL and SQLX with a literal ref agree. For 14 positive decisions,
+  the test reconstructs trees without theory pruning and Lean verifies
+  them. For the other nine, Lean establishes the existence of an admissible
+  SQL row that violates the claim. The test does not replay the original
+  search path, prove theory pruning or verify a solver-supplied witness.
+* The [partition test](../../../crates/kumosql-rewrite/tests/ternary_partition.rs)
+  compares three partition variants and eleven individual rewrites on
+  empty and populated tables, both directly and after a left join.
+  Rust gives each distinct typed row a group ID and classifies its
+  comparison with 2.0. Lean checks the resulting bags and counts, including
+  the expected losses and extra rows from deliberately faulty rewrites.
 
 A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.
 In particular, SQL embedded in Rust strings, JSON or other assets is outside
 the file inventory. General lexer and grammar correctness, full AST and
 printer equivalence, scripts, JavaScript data extraction, types, all scalar
-functions, remaining window behavior, lineage, rewrite rules and prover verdicts
+functions, remaining window behavior, lineage, other rewrites and prover verdicts
 still need separate proofs and implementation correspondence.
