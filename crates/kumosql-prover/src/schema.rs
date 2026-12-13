@@ -110,10 +110,18 @@ impl ScopedUniqueKey {
             DeterminantMatching::NullSafe => "",
             DeterminantMatching::Sql => ", rows with a NULL key column exempt",
         };
+        let condition = match self.scope.as_slice() {
+            [one] => one.clone(),
+            many => many
+                .iter()
+                .map(|s| format!("({s})"))
+                .collect::<Vec<_>>()
+                .join(" AND "),
+        };
         format!(
             "({}) is unique in {table} among the rows where {} (declared scoped key{matching})",
             self.columns.join(", "),
-            self.scope.join(" AND ")
+            condition
         )
     }
 

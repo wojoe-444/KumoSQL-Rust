@@ -18,6 +18,16 @@ fn active_key() -> ScopedUniqueKey {
     ScopedUniqueKey::new(["customer_id"], ["status = 'active'"]).unwrap()
 }
 
+#[test]
+fn premise_preserves_the_grouping_used_by_the_check() {
+    let key = ScopedUniqueKey::new(["id"], ["active OR pending", "verified"]).unwrap();
+    let different = ScopedUniqueKey::new(["id"], ["active OR pending AND verified"]).unwrap();
+    let condition = "(active OR pending) AND (verified)";
+    assert!(key.text("t").contains(condition));
+    assert!(key.violation_sql("t").contains(condition));
+    assert_ne!(key.text("t"), different.text("t"));
+}
+
 fn schema_with(key: Option<ScopedUniqueKey>) -> ProverSchema {
     let mut customers = TableSchema::new(["customer_id", "status", "region"]).with_types([
         ("customer_id", "INT64"),

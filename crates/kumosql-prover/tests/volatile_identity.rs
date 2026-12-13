@@ -47,6 +47,7 @@ fn randomized_key_and_ciphertext_builtins_block_identity() {
         "KEYS.NEW_WRAPPED_KEYSET",
         "KEYS.ROTATE_KEYSET",
         "KEYS.ROTATE_WRAPPED_KEYSET",
+        "KEYS.REWRAP_KEYSET",
         "AEAD.ENCRYPT",
     ] {
         for spelled in [name.to_string(), format!("SAFE.{name}")] {
@@ -61,6 +62,7 @@ fn randomized_key_and_ciphertext_builtins_block_identity() {
         "SELECT KEYS.ROTATE_KEYSET(k, 'AEAD_AES_GCM_256') AS k FROM t",
         "SELECT KEYS.NEW_WRAPPED_KEYSET(uri, 'AEAD_AES_GCM_256') AS k FROM t",
         "SELECT KEYS.ROTATE_WRAPPED_KEYSET(uri, k) AS k FROM t",
+        "SELECT KEYS.REWRAP_KEYSET(uri, other_uri, k) AS k FROM t",
         "SELECT AEAD.ENCRYPT(k, 'x', 'ad') AS c FROM t",
         "SELECT SAFE.AEAD.ENCRYPT(k, 'x', 'ad') AS c FROM t",
         "SELECT AEAD.ENCRYPT(k, 'x', 'ad') AS c FROM t ${when(flag, 'WHERE true')}",
@@ -71,12 +73,39 @@ fn randomized_key_and_ciphertext_builtins_block_identity() {
                 ..Default::default()
             };
             let result = prove_equivalent(sql, sql, &options);
-            assert_eq!(result.status, EquivalenceStatus::Unknown, "{sql}: {result:?}");
+            assert_eq!(
+                result.status,
+                EquivalenceStatus::Unknown,
+                "{sql}: {result:?}"
+            );
         }
         assert!(!check_containment(sql, sql, None).contained(), "{sql}");
     }
     // the deterministic variants stay ordinary builtins
     for name in ["DETERMINISTIC_ENCRYPT", "AEAD.DECRYPT_STRING"] {
-        assert_ne!(volatile::classify(name), volatile::Volatility::PerRow, "{name}");
+        assert_ne!(
+            volatile::classify(name),
+            volatile::Volatility::PerRow,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn generated_outputs_are_not_stable_across_runs() {
+    for name in [
+        "AI.GENERATE",
+        "AI.GENERATE_BOOL",
+        "AI.GENERATE_DOUBLE",
+        "AI.GENERATE_INT",
+        "AI.IF",
+    ] {
+        let sql = format!("SELECT {name}(prompt) AS result FROM t");
+        assert_eq!(volatile::classify(name), volatile::Volatility::PerRow);
+        assert_eq!(
+            prove_equivalent(&sql, &sql, &ProveOptions::default()).status,
+            EquivalenceStatus::Unknown
+        );
+        assert!(!check_containment(&sql, &sql, None).contained());
     }
 }
