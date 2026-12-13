@@ -318,6 +318,7 @@ machine-readable `AdmissionReason`s.
 
 `AdmissionPolicy::default()` requires a proof that compares output names.
 The observation records bag or sequence semantics from the proof options.
+A bag proof cannot authorize a change to the final `ORDER BY` clause.
 It does not certify an independently inferred output schema. Callers needing
 exact output types must check them separately and request sequence comparison
 when order matters. `authorized_facts` admits the declared facts of
