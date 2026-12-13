@@ -437,6 +437,38 @@ fn selects_rows_by_position(q: &Query) -> bool {
     q.limit.is_some() || q.pipes.iter().any(|p| matches!(p, PipeOperator::Limit(_)))
 }
 
+/// The HAVING slot count must mirror smt::slots_select. Other expressions
+/// can still group or rank the rows even when no HAVING slot was emitted.
+struct FilterStages {
+    having_slot: bool,
+    grouped: bool,
+    windowed: bool,
+}
+
+fn filter_stages(root: &Select) -> FilterStages {
+    use crate::util::{contains_aggregate, contains_window};
+    let having_slot = root.group_by.is_some()
+        || root
+            .projection
+            .iter()
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if contains_aggregate(expr)));
+    let any = |test: fn(&Expr) -> bool| {
+        root.projection.iter().any(|item| match item {
+            SelectItem::Expr { expr, .. } => test(expr),
+            SelectItem::Wildcard(options) => options.replace.iter().any(|r| test(&r.expr)),
+            SelectItem::QualifiedWildcard { qualifier, options } => {
+                test(qualifier) || options.replace.iter().any(|r| test(&r.expr))
+            }
+        }) || root.having.as_ref().is_some_and(test)
+            || root.qualify.as_ref().is_some_and(test)
+    };
+    FilterStages {
+        having_slot,
+        grouped: root.group_by.is_some() || any(contains_aggregate),
+        windowed: any(contains_window),
+    }
+}
+
 fn stronger_filter(
     n: &Query,
     b: &Query,
@@ -475,31 +507,28 @@ fn stronger_filter(
     }
     let alignment = align(&nc, &bc, opts.schema)?;
     let root = root_select(&nc.query)?;
-    let aggregated = root.group_by.is_some()
-        || root.projection.iter().any(
-            |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)),
-        );
-    // A window is computed over the rows the filters before it leave, so a stronger `WHERE` or
-    // `HAVING` changes what it sees: `a > 10 QUALIFY RANK() OVER (ORDER BY a) = 1` keeps 12 from
-    // {8, 12} where `a > 5` keeps only 8. That holds for a window in the projection and for one
-    // only in `QUALIFY`.
-    let windows =
-        root.projection.iter().any(
-            |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_window(expr)),
-        ) || root
-            .qualify
-            .as_ref()
-            .is_some_and(crate::util::contains_window);
+    let broad = root_select(&bc.query)?;
+    let left = filter_stages(root);
+    let right = filter_stages(broad);
+    if left.having_slot != right.having_slot || root.qualify.is_some() != broad.qualify.is_some() {
+        return None;
+    }
+    let aggregated = left.grouped || right.grouped;
+    let windows = left.windowed || right.windowed;
     // which slots belong to the root select: they come last in slot order
-    let root_slots = 1 + usize::from(aggregated) + usize::from(root.qualify.is_some());
+    let root_slots = 1 + usize::from(left.having_slot) + usize::from(root.qualify.is_some());
     let first_root = alignment.pairs.len().checked_sub(root_slots)?;
     let mut narrowed = false;
     for (i, (a, c)) in alignment.pairs.iter().enumerate() {
         if a.expr == c.expr {
             continue;
         }
-        let same = filter_equivalent(&a.expr, &c.expr, &a.facts);
-        if same.holds() {
+        if filter_equivalent(&a.expr, &c.expr, &PredicateFacts::default()).holds() {
+            continue;
+        }
+        // Even a filter that keeps the same rows can rely on a declaration.
+        if filter_equivalent(&a.expr, &c.expr, &a.facts).holds() {
+            assumptions.extend(a.fact_texts.iter().cloned());
             continue;
         }
         let monotone = i >= first_root
