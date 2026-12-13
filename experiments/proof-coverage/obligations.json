@@ -200,6 +200,57 @@
       "implementation": []
     },
     {
+      "id": "proof.float",
+      "entry": [
+        "prover/admission:query_has_no_float",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/admission:Structure::pair",
+        "prover/schema:type_excludes_nan",
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_table_factor",
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_expr"
+      ],
+      "rule": "For distinct queries with a recognized NaN premise, a risky type, disallowed event or incomplete column declaration on either supplied trace precludes rewrite and containment authorization. A successful predicate verdict for a differing projection supplies that premise.",
+      "trust": "The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, premise registration and query identity remain open. Type membership alone does not establish that every evaluated intermediate excludes NaN.",
+      "requires": [
+        "proof.resolve",
+        "proof.predicates"
+      ],
+      "model": [
+        "FloatGuardProof.any_field",
+        "FloatGuardProof.detected",
+        "FloatGuardProof.justified",
+        "FloatGuardProof.typed_event",
+        "FloatGuardProof.immediate_checks",
+        "FloatGuardProof.reviewed_call",
+        "FloatGuardProof.reviewed_base",
+        "FloatGuardProof.columns",
+        "FloatGuardProof.visits",
+        "FloatGuardProof.both_sides",
+        "FloatGuardProof.no_hazard",
+        "FloatGuardProof.pair_blocked",
+        "FloatGuardProof.rewrite_refused",
+        "FloatGuardProof.projection_blocked",
+        "FloatGuardProof.containment_refused"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/admission:query_has_no_float",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/admission:Structure::pair",
+        "prover/schema:type_excludes_nan"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_table_factor",
+        "prover/admission:expression_excludes_float",
+        "prover/admission:may_hold_float",
+        "prover/schema:type_excludes_nan"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -208,11 +259,12 @@
         "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.",
+      "trust": "Source translation covers lookup, discharge, duplicate removal and the declared-facts note exception. The FLOAT64 guard is checked on supplied traces. The premise list, registry construction, same-query, infallibility, determinism and completeness of those traces still come from Rust.",
       "requires": [
         "proof.identity",
         "proof.closed",
         "proof.predicates",
+        "proof.float",
         "proof.statements",
         "proof.search",
         "proof.backend",

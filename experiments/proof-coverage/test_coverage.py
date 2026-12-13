@@ -53,6 +53,16 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_float_requires_predicate_composition(self):
+        self.by_id["proof.float"]["model"].remove("FloatGuardProof.projection_blocked")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_float_trace_does_not_verify_ast_traversal(self):
+        self.by_id["proof.float"]["translated"].append("sql/ast:walk_query")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
     def test_no_translation_credit_for_row_proofs(self):
         self.by_id["proof.predicates"]["translated"].append("prover/row_conditions:prove_pair")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
