@@ -136,6 +136,8 @@ pub struct Observation {
     pub bag: bool,
     /// Output column names were compared (`compare_names`).
     pub names: bool,
+    /// A bag proof would discard a change to the outer ORDER BY clause.
+    pub order_change_ignored: bool,
 }
 
 /// What an [`EquivalenceResult`] establishes, classified once.
@@ -176,11 +178,12 @@ pub fn assess(
     result: &EquivalenceResult,
     options: &ProveOptions,
 ) -> ProofAssessment {
+    let structure = Structure::of(left, right, options.schema.as_ref());
     let observation = Observation {
         bag: options.ignore_row_order,
         names: options.compare_names,
+        order_change_ignored: options.ignore_row_order && structure.order_changed,
     };
-    let structure = Structure::of(left, right, options.schema.as_ref());
     let witness = result.status == EquivalenceStatus::NotEquivalent;
     let premises = structure.premises(
         options.schema.as_ref(),
@@ -208,7 +211,9 @@ pub fn assess(
         EquivalenceStatus::Proven => {
             if premises.iter().any(|p| p.discharge == Discharge::External) {
                 (ProofOutcome::Conditional, None)
-            } else if premises.iter().any(|p| p.discharge == Discharge::Scope) || !observation.names
+            } else if premises.iter().any(|p| p.discharge == Discharge::Scope)
+                || !observation.names
+                || observation.order_change_ignored
             {
                 (ProofOutcome::Scoped, None)
             } else {
@@ -392,6 +397,12 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
         refusals.push(AdmissionReason::new(
             AdmissionCode::OutOfScope,
             "output names were not compared",
+        ));
+    }
+    if assessment.observation.order_change_ignored {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "a bag comparison cannot establish a change to the final ORDER BY",
         ));
     }
     check_premises(&assessment.premises, policy, &mut refusals, &mut relied);
@@ -591,6 +602,7 @@ pub(crate) struct Structure {
     /// The two queries parse to the same tree once grouping parentheses are removed, so they
     /// are the same computation: no premise and no tie can tell them apart.
     same_query: bool,
+    order_changed: bool,
     /// No SQL operation of either query can raise an error.
     cannot_fail: bool,
     /// Neither query reads or computes a FLOAT64 value.
@@ -630,6 +642,7 @@ impl Structure {
     ) -> Self {
         Self {
             same_query,
+            order_changed: l.order_by != r.order_by,
             cannot_fail: query_cannot_fail(l) && query_cannot_fail(r),
             no_float: query_has_no_float(l, schema) && query_has_no_float(r, schema),
             deterministic: same_query
