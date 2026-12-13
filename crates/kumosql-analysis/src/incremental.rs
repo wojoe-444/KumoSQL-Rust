@@ -2647,7 +2647,113 @@ pub struct ScanRow {
     pub verdicts: BTreeMap<String, Verdict>,
 }
 
+/// Whether a loaded statement still holds a Dataform expression the loader could not resolve.
+fn masked_interpolation(text: &str) -> bool {
+    text.contains("__sqlx_token_") || text.contains("${")
+}
+
+/// The [`IncrementalModel`] a loaded incremental table executes, read from
+/// [`kumosql_pipeline::Model::incremental_execution`]: the full query and full-refresh operations,
+/// the separate incremental query and operations, the merge `uniqueKey` (never an assertion key)
+/// and `updatePartitionFilter`. SQLX projects and compiled graphs give the same model for the same
+/// definition.
+///
+/// Settings the loader could not read become [`IncrementalModel::unmodelled`], so
+/// [`check_incremental`] answers `unsupported` for them. A model with an unresolved Dataform
+/// expression, or one built without an incremental execution and without a SQLX config to read
+/// it from, is an error rather than a guess.
+pub fn incremental_model_from_pipeline(
+    model: &kumosql_pipeline::Model,
+) -> Result<IncrementalModel, IncrementalError> {
+    let key = model.key();
+    if model.kind != kumosql_pipeline::ModelKind::Incremental {
+        return Err(unsupported("not an incremental table"));
+    }
+    let Some(run) = &model.incremental_execution else {
+        // A model built by hand: only its SQLX config says which key the merge matches on.
+        let has_config = split_sqlx_sections(&model.raw_text).is_ok_and(|sections| {
+            sections
+                .iter()
+                .any(|s| s.kind == SqlxSectionKind::Config && !s.text.trim().is_empty())
+        });
+        if has_config {
+            return parse_incremental_sqlx(&model.raw_text, &key);
+        }
+        return Err(unsupported(
+            "the model carries no incremental execution (incremental query, operations and merge key), so its incremental runs cannot be modelled",
+        ));
+    };
+    let texts = std::iter::once(&model.sql)
+        .chain(std::iter::once(&run.query))
+        .chain(&model.pre_operations)
+        .chain(&model.post_operations)
+        .chain(&run.pre_operations)
+        .chain(&run.post_operations);
+    if texts.clone().any(|t| masked_interpolation(t)) {
+        return Err(unsupported(
+            "an interpolation that is not self(), ref(), when(incremental(), ...) or incremental() ? a : b",
+        ));
+    }
+    let mut unmodelled: Vec<String> = run.unread.clone();
+    let mut pre = Vec::new();
+    for block in &run.pre_operations {
+        pre.extend(
+            split_statements(block)
+                .into_iter()
+                .filter(|s| !neutral_statement(s)),
+        );
+    }
+    let mut full_pre = Vec::new();
+    for block in &model.pre_operations {
+        for statement in split_statements(block) {
+            if neutral_statement(&statement) {
+                continue;
+            }
+            if variable_statement(&statement).is_none() {
+                unmodelled.push("pre_operations that change data on full builds".into());
+                break;
+            }
+            full_pre.push(statement);
+        }
+    }
+    if model
+        .post_operations
+        .iter()
+        .chain(&run.post_operations)
+        .flat_map(|block| split_statements(block))
+        .any(|s| !neutral_statement(&s) && variable_statement(&s).is_none())
+    {
+        unmodelled.push("post_operations that change data".into());
+    }
+    let mut seen = BTreeSet::new();
+    unmodelled.retain(|u| seen.insert(u.clone()));
+    let strip = |s: &str| s.trim().trim_end_matches(';').trim().to_string();
+    let keyed = !run.merge_key.is_empty();
+    Ok(IncrementalModel {
+        target: key,
+        full_sql: strip(&model.sql),
+        incremental_sql: strip(&run.query),
+        unique_key: run.merge_key.clone(),
+        pre_operations: pre,
+        ignore_columns: Vec::new(),
+        update_partition_filter: run
+            .update_partition_filter
+            .as_deref()
+            .filter(|_| keyed)
+            .map(|f| f.trim().to_string())
+            .unwrap_or_default(),
+        unmodelled,
+        full_pre_operations: full_pre,
+    })
+}
+
 /// Check every incremental model of a pipeline under the three contracts.
+///
+/// Each model is read with [`incremental_model_from_pipeline`], so the scan analyses the same
+/// full query, incremental query, operations, merge key and update partition filter Dataform
+/// runs, from a SQLX project or a compiled graph alike. A model whose execution cannot be read
+/// gets an `unsupported` verdict under every contract (rule `execution`), never a verdict about a
+/// substitute model.
 pub fn scan_pipeline(
     pipeline: &kumosql_pipeline::Pipeline,
     search: &SearchOptions,
@@ -2657,26 +2763,29 @@ pub fn scan_pipeline(
         if m.kind != kumosql_pipeline::ModelKind::Incremental {
             continue;
         }
-        let model = match parse_incremental_sqlx(&m.raw_text, key) {
-            Ok(model) => model,
-            Err(_) => IncrementalModel {
-                target: key.clone(),
-                full_sql: m.sql.clone(),
-                incremental_sql: m.incremental_query.clone().unwrap_or_else(|| m.sql.clone()),
-                unique_key: m.unique_keys.first().cloned().unwrap_or_default(),
-                ..IncrementalModel::default()
-            },
+        let verdicts = match incremental_model_from_pipeline(m) {
+            Ok(model) => {
+                let sources = infer_sources(&model, &BTreeMap::new());
+                CONTRACTS
+                    .iter()
+                    .map(|(name, kinds)| {
+                        (
+                            name.to_string(),
+                            check_incremental(&model, &sources, kinds, search),
+                        )
+                    })
+                    .collect()
+            }
+            Err(error) => CONTRACTS
+                .iter()
+                .map(|(name, _)| {
+                    (
+                        name.to_string(),
+                        Verdict::new("unsupported", "execution", error.to_string()),
+                    )
+                })
+                .collect(),
         };
-        let sources = infer_sources(&model, &BTreeMap::new());
-        let verdicts = CONTRACTS
-            .iter()
-            .map(|(name, kinds)| {
-                (
-                    name.to_string(),
-                    check_incremental(&model, &sources, kinds, search),
-                )
-            })
-            .collect();
         rows.push(ScanRow {
             model: key.clone(),
             verdicts,
