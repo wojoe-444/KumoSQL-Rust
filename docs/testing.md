@@ -10,6 +10,10 @@ cargo test --locked --workspace --all-features
 
 To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
 
+## Lean SQL and SQLX checks
+
+Run `python3 -ISB experiments/check_lean.py` with Lean 4.24.0 on PATH to check the Lean modules and replay Rust observations from tracked SQL and SQLX files and synthetic tables. See the [proof coverage and assumptions](../experiments/sql-foundations/behavior/README.md). Cargo users do not need Lean.
+
 ## Shared prover canary
 
 ```sh

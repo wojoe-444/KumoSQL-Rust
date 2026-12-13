@@ -1,0 +1,140 @@
+"""Check the repository's Lean modules in fresh, isolated import paths."""
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+LEAN = shutil.which("lean")
+PIN = (HERE / "lean-joins/lean-toolchain").read_text().strip().split(":v")[1]
+
+
+def compile_module(source, out, paths):
+    env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)))
+    env.pop("LEAN_SRC_PATH", None)
+    result = subprocess.run(
+        [LEAN, "-j1", "-DwarningAsError=true", "-o", out / (source.stem + ".olean"), source.name],
+        cwd=source.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
+    )
+    if result.returncode:
+        sys.exit(result.stdout + result.stderr)
+    for report in re.findall(r"depends on axioms: \[([^\]]*)\]", result.stdout):
+        if {item.strip() for item in report.split(",")} - {"propext", "Classical.choice", "Quot.sound"}:
+            sys.exit(f"Unexpected axiom in {source.name}: {report}")
+    print("Checked", source.name, flush=True)
+
+
+def build(sources, out, paths):
+    # Local imports use flat module names. Never resolve an import to a stale
+    # .olean in a developer's working directory.
+    pending = {src.stem: src for src in sources}
+    if len(pending) != len(sources):
+        sys.exit("Duplicate Lean module name in one import path")
+    while pending:
+        for name, src in list(pending.items()):
+            text = src.read_text(encoding="utf-8")
+            if re.search(r"\b(sorry|admit|axiom|native_decide)\b", text):
+                sys.exit(f"Unsupported declaration or tactic in {src.name}")
+            if pending.keys().isdisjoint(re.findall(r"^import (\w+)", text, re.M)):
+                compile_module(src, out, paths)
+                del pending[name]
+                break
+        else:
+            sys.exit(f"Cycle in Lean modules: {list(pending)}")
+
+
+def observations(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_behavior",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    lines = result.stdout.splitlines()
+    summary = next(line for line in lines if line.startswith("COVERAGE "))
+    print(summary, flush=True)
+    files = int(summary.split()[1])
+    examples = [line.partition("LEAN ")[2] for line in lines if "LEAN example :" in line]
+    counts = {
+        "Front.allow": 3 * files,
+        "Front.partition": files - 1,  # one deliberately malformed SQLX file
+        "Bags.combine": 64,
+        "Aggregates.sum64": 32,
+        "Numbering.ranks": 6,  # four reference cases, one with three partitions
+        "WindowReplay.observed": 18,
+        "WindowReplay.ranges": 2,
+    }
+    if any(sum(name in line for line in examples) != count for name, count in counts.items()):
+        sys.exit("Incomplete Rust observation stream")
+    src = tmp / "FixtureReplay.lean"
+    imports = "import Front\nimport Bags\nimport Aggregates\nimport WindowReplay\n"
+    src.write_text(imports + "\n".join(examples) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean verified {len(examples)} observations from Rust")
+
+
+def predicates(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "logic::lean::replay_boolean_search", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    records = re.findall(r"PRED (\d+) ((?:certified|separated) .+)", result.stdout)
+    if [int(i) for i, _ in records] != list(range(23)):
+        sys.exit("Missing, repeated or unexpected Boolean decision")
+    lines = ["import PredicateReplay", "open PredicateReplay"]
+    for i, term in records:
+        lines.extend([f"def decision{i} := {term}", f"#print axioms decision{i}"])
+    src = tmp / "SearchReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
+
+
+def partitions(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
+         "lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"TLP (example : Ternary\.replay .+)", result.stdout)
+    if len(examples) != 4:
+        sys.exit("Incomplete ternary partition replay")
+    src = tmp / "PartitionReplay.lean"
+    src.write_text("import Ternary\n" + "\n".join(examples) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked three partition variants and eleven rewrites on four inputs")
+
+
+def check(tmp):
+    if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
+        f"Lean (version {PIN},"
+    ):
+        sys.exit(f"Expected Lean {PIN} on PATH")
+    # DarwinBridge imports a generated module. Use the experiment's pinned
+    # generator, including its proof checks and premise deletion controls.
+    sys.path.insert(0, str(HERE / "lean-foundation"))
+    from replay import regenerate
+
+    regenerate(Path(LEAN), tmp)
+    sources = sorted(HERE.rglob("*.lean"))
+    special = [p for p in sources if p.parent.name == "prometheus" or p.stem == "PrometheusBridge"]
+    build([p for p in sources if p not in special] + [tmp / "Darwin.lean"], tmp, [tmp])
+    # Prometheus and JoinTrial both define a module named Replay.
+    other = tmp / "prometheus"
+    other.mkdir()
+    build(special, other, [other, tmp])
+    print(f"Checked {len(sources)} source files and generated Darwin.lean")
+    observations(tmp)
+    predicates(tmp)
+    partitions(tmp)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="kumosql-lean-") as directory:
+        check(Path(directory))

@@ -26,4 +26,5 @@ hex.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+kumosql-googlesql-fixtures = { path = "../kumosql-googlesql-fixtures" }
 tempfile.workspace = true
