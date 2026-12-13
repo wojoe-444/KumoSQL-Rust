@@ -242,7 +242,9 @@ pub fn trace_query(
 }
 
 /// Trace a SQL query, script or Dataform SQLX body against `catalog`. Incremental SQLX
-/// uses the incremental branch, including reads of the configured target via `self()`.
+/// uses the incremental branch, including reads of the configured target via `self()`. Calls of
+/// the scalar SQL functions the script defines are traced through their bodies
+/// ([`kumosql_sql::udf`]).
 pub fn trace_query_sql(
     sql: &str,
     catalog: &dyn Catalog,
@@ -251,12 +253,15 @@ pub fn trace_query_sql(
     let input = crate::lineage_input::query_sql(sql, None)?;
     let sql = input.as_ref();
     let analysis = kumosql_sql::scripts::analyse_script(sql);
-    let query = match analysis.final_query_with_temps() {
+    let mut query = match analysis.final_query_with_temps() {
         Some(q) => q,
         None => kumosql_sql::parse_query(sql).map_err(|e| {
             crate::error::PipelineError::Invalid(format!("the query does not parse: {e}"))
         })?,
     };
+    let mut udfs = kumosql_sql::udf::UdfRegistry::new();
+    udfs.add_sql(sql, true);
+    kumosql_sql::udf::inline_query(&mut query, &udfs);
     trace_query(&query, catalog, deadline).map_err(|_| {
         crate::error::PipelineError::Invalid(
             "tracing the query took longer than the time limit".into(),

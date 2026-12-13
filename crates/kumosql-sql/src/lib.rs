@@ -10,6 +10,7 @@
 //! * [`scripts`]: BigQuery script splitting and data-flow analysis (temp tables, variables, MERGE, procedures).
 //! * [`source_map`]: opt-in sidecar from AST expressions back to their exact source byte spans.
 //! * [`js`]: plain data read out of Dataform JavaScript without running it.
+//! * [`udf`]: scalar SQL user-defined functions: definitions and safe inlining of their calls.
 
 pub mod ast;
 pub mod error;
@@ -22,6 +23,7 @@ pub mod source_map;
 pub mod splice;
 pub mod sqlx;
 pub mod token;
+pub mod udf;
 pub mod validation;
 
 pub use ast::*;
