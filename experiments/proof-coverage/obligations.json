@@ -14,6 +14,7 @@
     "checks": "Generated assertion queries detect exactly the declared violation. Check quoting, NULL policy, predicates and row scope.",
     "duckdb": "Translated queries preserve the stated dialect fragment. Check type mapping, unsupported syntax and SQLX rewriting.",
     "protocol": "Only bounded inline requests are authorized. Preserve refusal and incomplete results across host language boundaries. Check version, capabilities, input validation and diagnostic redaction.",
+    "web": "Browser callers get only portable operations. Verify buffer lengths, complete responses, per-instance state and explicit refusals.",
     "api": "Host requests preserve engine decisions, assumptions and gaps. Check schema selection, offline dispatch, redaction and refusal to return unapproved edits.",
     "cli": "Command inputs and outputs preserve the library request and verdict, including refusal and limitations. Check argument decoding and serialization.",
     "python": "Python calls and errors preserve library behavior. Check Python conversion, dispatch and exception mapping.",
