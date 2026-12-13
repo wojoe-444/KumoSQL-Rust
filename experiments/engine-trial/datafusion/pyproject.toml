@@ -1,0 +1,21 @@
+# Development experiment for #314. Not part of KumoSQL and not published.
+[project]
+name = "engine-trial-datafusion"
+version = "0.0.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "datafusion==55.0.0",
+    "pyarrow==26.0.1",
+]
+
+[tool.uv]
+package = false
+# Wheels at least two weeks old when the lock was made; nothing is built from source.
+exclude-newer = "2026-11-28T00:00:00Z"
+no-build = true
+
+[tool.ruff]
+line-length = 130
+
+[tool.ruff.lint]
+extend-select = ["E402"]

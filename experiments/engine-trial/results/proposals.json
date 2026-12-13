@@ -1,0 +1,240 @@
+{
+  "proposals": [
+    {
+      "admission": {
+        "permitted": true,
+        "reasons": [
+          {
+            "code": "proven",
+            "detail": "statement 0: an unconditional proof"
+          }
+        ]
+      },
+      "candidate": "SELECT t.k, t.v, u.w FROM (SELECT k, v FROM t WHERE v > 5) AS t LEFT JOIN u ON t.k = u.k",
+      "datafusion_same": true,
+      "kumosql_eval_separates": false,
+      "original": "SELECT t.k, t.v, u.w FROM t LEFT JOIN u ON t.k = u.k WHERE t.v > 5",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "filter_below_left_join",
+      "source": "a WHERE conjunct on the preserved side moves below the LEFT JOIN (DataFusion push_down_filter; DuckDB filter pushdown)",
+      "verification": "proven"
+    },
+    {
+      "admission": {
+        "permitted": true,
+        "reasons": [
+          {
+            "code": "proven",
+            "detail": "statement 0: an unconditional proof"
+          }
+        ]
+      },
+      "candidate": "SELECT t.k, u.w FROM t JOIN u ON t.k = u.k WHERE u.w > 0",
+      "datafusion_same": true,
+      "kumosql_eval_separates": false,
+      "original": "SELECT t.k, u.w FROM t LEFT JOIN u ON t.k = u.k WHERE u.w > 0",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "outer_join_to_inner",
+      "source": "a null-rejecting WHERE conjunct on the NULL-supplying side turns the LEFT JOIN into an inner join (DataFusion eliminate_outer_join; DuckDB)",
+      "verification": "proven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "unmet_condition",
+            "detail": "statement 0: f.x is not NaN"
+          }
+        ]
+      },
+      "candidate": "SELECT id FROM f WHERE x >= 1.0",
+      "datafusion_same": true,
+      "kumosql_eval_separates": true,
+      "original": "SELECT id FROM f WHERE NOT (x < 1.0)",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "negated_less_than",
+      "source": "NOT (x < 1.0) becomes x >= 1.0 (DataFusion simplify_expressions; DuckDB's optimizer). Sound where NaN is the greatest value, not in BigQuery",
+      "verification": "unproven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "external_premise",
+            "detail": "statement 0: f.x is not NaN (declared)"
+          },
+          {
+            "code": "external_premise",
+            "detail": "statement 0: declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)"
+          }
+        ]
+      },
+      "candidate": "SELECT id FROM f WHERE x >= 1.0",
+      "datafusion_same": true,
+      "kumosql_eval_separates": true,
+      "original": "SELECT id FROM f WHERE NOT (x < 1.0)",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "negated_less_than_declared_not_nan",
+      "source": "the same change with f.x declared never NaN, but the declaration not authorized",
+      "verification": "unproven"
+    },
+    {
+      "admission": {
+        "permitted": true,
+        "reasons": [
+          {
+            "code": "proven",
+            "detail": "statement 0: a conditional proof whose premises the policy authorizes"
+          },
+          {
+            "code": "authorized_premise",
+            "detail": "statement 0: f.x is not NaN (declared)"
+          },
+          {
+            "code": "authorized_premise",
+            "detail": "statement 0: declared keys and NOT NULL columns hold in the data (BigQuery does not enforce primary or foreign keys; Dataform assertions are checked when they run)"
+          }
+        ]
+      },
+      "candidate": "SELECT id FROM f WHERE x >= 1.0",
+      "datafusion_same": true,
+      "kumosql_eval_separates": true,
+      "original": "SELECT id FROM f WHERE NOT (x < 1.0)",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": true
+      },
+      "proposal": "negated_less_than_authorized_not_nan",
+      "source": "the same change with the no-NaN declaration authorized: permitted, and only as true as the declaration (the corpus data breaks it)",
+      "verification": "proven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "out_of_scope",
+            "detail": "statement 0: only inputs on which both queries succeed: runtime errors (division by zero, overflow, failed casts) are not modeled"
+          }
+        ]
+      },
+      "candidate": "SELECT r.k, r.v, z.w FROM r LEFT JOIN (SELECT k, w FROM z WHERE 10 / w = 5) AS z ON r.k = z.k",
+      "datafusion_same": true,
+      "kumosql_eval_separates": true,
+      "original": "SELECT r.k, r.v, z.w FROM r LEFT JOIN z ON r.k = z.k AND 10 / z.w = 5",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "on_conjunct_below_left_join",
+      "source": "an ON conjunct on the NULL-supplying side moves into that input (DataFusion push_down_filter; DuckDB). The #302 FJ-5 shape",
+      "verification": "unproven"
+    },
+    {
+      "admission": {
+        "permitted": true,
+        "reasons": [
+          {
+            "code": "proven",
+            "detail": "statement 0: a scoped proof whose premises the policy authorizes"
+          },
+          {
+            "code": "authorized_premise",
+            "detail": "statement 0: runtime errors (division by zero, overflow, failed casts) are not modeled"
+          }
+        ]
+      },
+      "candidate": "SELECT r.k, r.v, z.w FROM r LEFT JOIN (SELECT k, w FROM z WHERE 10 / w = 5) AS z ON r.k = z.k",
+      "datafusion_same": true,
+      "kumosql_eval_separates": true,
+      "original": "SELECT r.k, r.v, z.w FROM r LEFT JOIN z ON r.k = z.k AND 10 / z.w = 5",
+      "policy": {
+        "accept_error_scope": true,
+        "authorized_facts": false
+      },
+      "proposal": "on_conjunct_below_left_join_error_scope",
+      "source": "the same change with the successful-results scope accepted: permitted, although it adds an error",
+      "verification": "proven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "out_of_scope",
+            "detail": "statement 0: only inputs on which both queries succeed: runtime errors (division by zero, overflow, failed casts) are not modeled"
+          }
+        ]
+      },
+      "candidate": "SELECT k, a, a * 2 AS b FROM (SELECT k, v + v AS a FROM t)",
+      "datafusion_same": true,
+      "kumosql_eval_separates": false,
+      "original": "SELECT k, v + v AS a, (v + v) * 2 AS b FROM t",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "common_subexpression",
+      "source": "v + v is computed once (DataFusion common_sub_expression_eliminate, `__common_expr_1`; DuckDB), restated with the fresh name a",
+      "verification": "unproven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "inconclusive",
+            "detail": "statement 0: neither proved nor refuted"
+          }
+        ]
+      },
+      "candidate": "SELECT k FROM t WHERE k IN (SELECT k FROM u)",
+      "datafusion_same": true,
+      "kumosql_eval_separates": false,
+      "original": "SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k)",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "exists_to_in",
+      "source": "a correlated EXISTS becomes a semi join (DataFusion decorrelate_predicate_subquery; DuckDB SEMI join), restated as IN",
+      "verification": "unproven"
+    },
+    {
+      "admission": {
+        "permitted": false,
+        "reasons": [
+          {
+            "code": "witness",
+            "detail": "statement 0: a checked input separates the two queries"
+          }
+        ]
+      },
+      "candidate": "SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k AND u.k <= 3)",
+      "datafusion_same": true,
+      "kumosql_eval_separates": false,
+      "original": "SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k)",
+      "policy": {
+        "accept_error_scope": false,
+        "authorized_facts": false
+      },
+      "proposal": "statistics_filter",
+      "source": "DuckDB 2.0.1 adds u.k <= 3 from the current maximum of t.k (join statistics; 1.5.6 does not), restated in the subquery. True of this data only",
+      "verification": "unproven"
+    }
+  ]
+}

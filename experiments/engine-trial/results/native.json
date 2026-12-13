@@ -1,0 +1,1938 @@
+{
+  "cases": [
+    {
+      "case": "select_bag",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "distinct",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "union_all",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            3
+          ],
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "case": "except_distinct",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "intersect_distinct",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "count_distinct",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "bags",
+      "native": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "group_nulls",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "nv",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2,
+            2,
+            20
+          ],
+          [
+            2,
+            1,
+            0,
+            null
+          ],
+          [
+            null,
+            2,
+            1,
+            7
+          ],
+          [
+            3,
+            1,
+            1,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "inner_join_nulls",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "left_join",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ],
+          [
+            null,
+            7,
+            null
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -4,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "full_join",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "tk",
+            "type": "INT64"
+          },
+          {
+            "name": "uk",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "case": "not_in_null",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": []
+      }
+    },
+    {
+      "case": "in_list_null",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "hit",
+            "type": "BOOL"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "three_valued_not",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "empty_aggregate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            0,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "having",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            20
+          ],
+          [
+            null,
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "case": "coalesce",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "nulls",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            -1
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            -1
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "exists_correlated",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "subqueries",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "case": "scalar_subquery",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "subqueries",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "m",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "window_sum",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "windows",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            7,
+            7
+          ],
+          [
+            null,
+            null,
+            7
+          ],
+          [
+            3,
+            -4,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "qualify_first",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "countif",
+      "datafusion": "agree",
+      "datafusion_literal": "unsupported",
+      "group": "functions",
+      "native": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "if_function",
+      "datafusion": "agree",
+      "datafusion_literal": "unsupported",
+      "group": "functions",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            "hi"
+          ],
+          [
+            1,
+            "hi"
+          ],
+          [
+            2,
+            "lo"
+          ],
+          [
+            null,
+            "hi"
+          ],
+          [
+            null,
+            "lo"
+          ],
+          [
+            3,
+            "lo"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "avg_int",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "5.75"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "sum_type",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            23
+          ]
+        ]
+      }
+    },
+    {
+      "case": "add_overflow",
+      "datafusion": "missed_error",
+      "datafusion_literal": "missed_error",
+      "group": "numeric",
+      "native": {
+        "message": "int64 overflow",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "sum_overflow",
+      "datafusion": "missed_error",
+      "datafusion_literal": "missed_error",
+      "group": "numeric",
+      "native": {
+        "message": "int64 overflow",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "negate_min",
+      "datafusion": "missed_error",
+      "datafusion_literal": "missed_error",
+      "group": "numeric",
+      "native": {
+        "message": "int64 overflow",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "min_max_bounds",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "lo",
+            "type": "INT64"
+          },
+          {
+            "name": "hi",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            -9223372036854775808,
+            9223372036854775807
+          ]
+        ]
+      }
+    },
+    {
+      "case": "int_division",
+      "datafusion": "agree",
+      "datafusion_literal": "unsupported",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -3,
+            -1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "slash_division",
+      "datafusion": "agree",
+      "datafusion_literal": "wrong_result",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "3.5"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "divide_by_zero",
+      "datafusion": "both_error",
+      "datafusion_literal": "both_error",
+      "group": "numeric",
+      "native": {
+        "message": "division by zero: 10 / 0",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "float_divide_by_zero",
+      "datafusion": "missed_error",
+      "datafusion_literal": "missed_error",
+      "group": "numeric",
+      "native": {
+        "message": "division by zero: nan / 0",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "cast_round",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "unsupported",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "cast_string_fails",
+      "datafusion": "both_error",
+      "datafusion_literal": "unsupported",
+      "group": "numeric",
+      "native": {
+        "message": "Bad int64 value: x",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "safe_cast",
+      "datafusion": "agree",
+      "datafusion_literal": "unsupported",
+      "group": "numeric",
+      "native": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "nan_greater_equal",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "float",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      }
+    },
+    {
+      "case": "nan_not_less",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "float",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      }
+    },
+    {
+      "case": "nan_self_equal",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "float",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "same",
+            "type": "BOOL"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            false
+          ],
+          [
+            2,
+            true
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            null
+          ],
+          [
+            6,
+            true
+          ],
+          [
+            7,
+            true
+          ],
+          [
+            8,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "case": "signed_zero_group",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "float",
+      "native": {
+        "columns": [
+          {
+            "name": "x",
+            "type": "FLOAT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "NaN",
+            1
+          ],
+          [
+            "-0.0",
+            2
+          ],
+          [
+            "1.0",
+            1
+          ],
+          [
+            null,
+            1
+          ],
+          [
+            "Infinity",
+            1
+          ],
+          [
+            "-Infinity",
+            1
+          ],
+          [
+            "2.5",
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "float_min_max",
+      "datafusion": "native_unsupported",
+      "datafusion_literal": "native_unsupported",
+      "group": "float",
+      "native": {
+        "message": "unsupported: MIN/MAX of FLOAT64 values mixing NaN and numbers",
+        "outcome": "unsupported"
+      }
+    },
+    {
+      "case": "float_order",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            5
+          ],
+          [
+            1
+          ],
+          [
+            7
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ],
+          [
+            4
+          ],
+          [
+            8
+          ],
+          [
+            6
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_nulls_asc",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_nulls_desc",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -4
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_strings",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "name",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            ""
+          ],
+          [
+            2,
+            "B"
+          ],
+          [
+            1,
+            "a"
+          ],
+          [
+            3,
+            "b"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "limit_offset",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "order",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ]
+        ]
+      }
+    },
+    {
+      "case": "concat_null",
+      "datafusion": "wrong_result",
+      "datafusion_literal": "wrong_result",
+      "group": "strings",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            "ax"
+          ],
+          [
+            2,
+            "Bx"
+          ],
+          [
+            3,
+            "bx"
+          ],
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            "x"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "string_length",
+      "datafusion": "type_difference",
+      "datafusion_literal": "type_difference",
+      "group": "strings",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "case": "string_compare",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "strings",
+      "native": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            2
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "case": "unnest_array",
+      "datafusion": "agree",
+      "datafusion_literal": "unsupported",
+      "group": "arrays",
+      "native": {
+        "columns": [
+          {
+            "name": "x",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_push_original",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_push_candidate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_outer_original",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_outer_candidate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_error_original",
+      "datafusion": "engine_error",
+      "datafusion_literal": "engine_error",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            20,
+            null
+          ],
+          [
+            3,
+            30,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_error_candidate",
+      "datafusion": "both_error",
+      "datafusion_literal": "both_error",
+      "group": "proposals",
+      "native": {
+        "message": "division by zero: 10 / 0",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "p_cse_original",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_cse_candidate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_semi_candidate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_stats_candidate",
+      "datafusion": "agree",
+      "datafusion_literal": "agree",
+      "group": "proposals",
+      "native": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    }
+  ],
+  "engine": "kumosql-eval"
+}
