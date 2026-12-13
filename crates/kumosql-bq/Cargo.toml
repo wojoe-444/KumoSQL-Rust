@@ -8,11 +8,16 @@ repository.workspace = true
 description = "Read-only BigQuery access for KumoSQL-Rust: authentication, dry runs, bounded queries, catalog browsing, opt-in schema lookup, and a per-account cost and access cache"
 
 [features]
-default = ["reqwest-transport"]
+default = ["reqwest-transport", "rs256"]
 # `ReqwestTransport`, the real HTTP transport over reqwest's blocking client. Everything else
 # works through the `BqTransport` trait, so the library, its tests and `MockTransport` build
-# without it.
-reqwest-transport = ["dep:reqwest"]
+# without it. A real transport keeps service-account keys working, so it turns on `rs256`.
+reqwest-transport = ["dep:reqwest", "rs256"]
+# `rs256::RsaJwtSigner`, the built-in pure-Rust signer for service-account keys and the default
+# signer of `auth::Authenticator`. Without it the offline types (catalog, dry-run results,
+# settings, caches) build without the RSA stack, and a service-account key is refused unless the
+# caller supplies a signer with `Authenticator::with_signer`.
+rs256 = ["dep:rsa", "dep:rand"]
 
 [dependencies]
 kumosql-core.workspace = true
@@ -26,8 +31,8 @@ uuid.workspace = true
 reqwest = { workspace = true, optional = true }
 url.workspace = true
 indexmap.workspace = true
-rsa.workspace = true
-rand.workspace = true
+rsa = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

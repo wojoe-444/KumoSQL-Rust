@@ -41,6 +41,8 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Dry-run or submit bounded queries to your own BigQuery project | `bq`, with the optional `bigquery` feature for the built-in HTTPS transport |
 | Embed the MCP protocol on streams you provide | `mcp`, with the optional `mcp` feature |
 
+The default features include every module above except `mcp`. To build only what an application uses, turn them off and name a profile, for example `default-features = false, features = ["parser", "formatter"]`, `["proof"]` or `["dataform", "lineage"]`. See [feature profiles](docs/feature-profiles.md) for the modules each feature exposes, dependency counts and migration notes.
+
 ## Use from the command line
 
 The published `kumosql` CLI prints offline JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment.

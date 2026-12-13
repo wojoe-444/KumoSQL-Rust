@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Each module of the `kumosql` crate has a Cargo feature, with profiles for applications that only parse and format SQL (`parser`, `formatter`), prove queries (`proof`), or read Dataform projects and lineage (`dataform`, `lineage`). The default `local` feature keeps every module except `mcp`. See [feature profiles](docs/feature-profiles.md).
+
+### Migrating
+
+- `kumosql` with `default-features = false` now exposes only `kumosql::core`. Add the features you use, or `local` for every module.
+- `kumosql-bq` builds its RS256 signer with the new `rs256` feature, which its defaults and `reqwest-transport` turn on. With `default-features = false` and without `rs256`, `Authenticator::new` refuses service-account keys unless a signer is supplied with `with_signer`.
+
 ## 0.3.2
 
 - The [offline CLI](docs/cli.md) now supports formatting, verified rewrites, proof and containment decisions, lineage, asset inspection, project comparisons, local MCP tools and contract checks.
