@@ -217,6 +217,15 @@ enum Cmd {
         #[arg(long)]
         pretty: bool,
     },
+    /// Generate join match, disjoint key, period overlap and invoice reconciliation checks from
+    /// one kumosql/business-checks-request/v1 file. Nothing is run.
+    BusinessChecks {
+        /// The request JSON file, or - for stdin (up to 1 MiB).
+        #[arg(value_name = "REQUEST", default_value = "-")]
+        request: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -351,6 +360,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Check(_)
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
+        | Cmd::BusinessChecks { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -620,6 +630,16 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 )?),
             };
             (Request::ToSqlx { input }, pretty)
+        }
+        Cmd::BusinessChecks { request, output } => {
+            let request = if request.as_os_str() == "-" {
+                Request::BusinessChecksJson {
+                    json: kumosql_cli::read_business_checks_json(std::io::stdin().lock())?,
+                }
+            } else {
+                Request::BusinessChecks { request }
+            };
+            (request, output.pretty)
         }
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })

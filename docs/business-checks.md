@@ -14,7 +14,7 @@ cargo run -p kumosql-checks --example business_checks
 
 Both return `Result<BusinessCheckSql, TypedCheckError>`. `BusinessCheckSql { kind, description, sql, columns }` has `.standalone()` for a commented script ending in a semicolon. Each returned row is one violation, named in its `violation` column. `TypedCheckError::InvalidInput { field, reason }` names the input field and the rule it breaks. It never includes table names, column names or values.
 
-Both inputs are strict when serialized with serde: every field except the ones documented as optional is required (neither has optional fields today), unknown fields are rejected, and enums are `snake_case` strings. The JSON below is what a caller supplies. There is no CLI or Python entry point yet; that is tracked in #407.
+Both inputs are strict when serialized with serde: every field except the ones documented as optional is required (neither has optional fields today), unknown fields are rejected, and enums are `snake_case` strings. The JSON below is what a caller supplies. To run these and the [relational checks](relational-checks.md) from the command line, Python or another host, put them in [one request](#one-request-from-the-cli-python-or-a-rust-host).
 
 ## Effective periods do not overlap (`periods`)
 
@@ -166,6 +166,49 @@ With header `10.00` and lines `6.00` and `3.99`, the difference is exactly the t
 **Where it withholds a conclusion.** For an invoice with duplicate headers or a `NULL` amount, the totals are **not compared**: the duplicate or the `NULL` is reported instead of a `total_mismatch`, because no single comparison would be honest. `NULL` is never read as zero.
 
 `tolerance` is a non-negative decimal **string** with no sign, exponent or spaces, at most 29 integer digits and at most 9 significant fractional digits, so it fits BigQuery `NUMERIC` without rounding. A JSON number is rejected. It is rendered as `CAST('0.01' AS NUMERIC)`. Amounts are summed and compared in the column's own type: the result is exact for `NUMERIC`, `BIGNUMERIC` and `INT64` columns and not for `FLOAT64`, which the check cannot correct.
+
+## One request from the CLI, Python or a Rust host
+
+`kumosql business-checks` takes the four typed checks (`join_match` and `disjoint_keys` from [relational checks](relational-checks.md), `period_overlap` and `invoice_reconciliation` above) in one strict, versioned request, and returns one query per check. [docs/examples/business-checks-request.json](examples/business-checks-request.json) is a complete request for a small shop:
+
+```json
+{
+  "request": "kumosql/business-checks-request/v1",
+  "checks": [
+    {"id": "orders_have_one_current_customer", "check": "join_match", "child": {...}, "parent": {...}, "matching": "sql", "bounds": {"min": 1, "max": 1}},
+    {"id": "live_orders_are_not_archived", "check": "disjoint_keys", "left": {...}, "right": {...}, "matching": "sql"},
+    {"id": "one_price_at_a_time", "check": "period_overlap", "table": "shop.pricing.product_prices", ...},
+    {"id": "invoices_match_their_lines", "check": "invoice_reconciliation", "headers": {...}, "lines": {...}, "tolerance": "0.01"}
+  ]
+}
+```
+
+Each entry is the check's own JSON input (as above and in [relational checks](relational-checks.md#json-input)) plus a `check` kind and a unique `id`. The same request gives the same document from every host:
+
+```sh
+kumosql business-checks docs/examples/business-checks-request.json --offline --pretty
+cat request.json | kumosql business-checks -
+```
+
+```python
+import kumosql
+
+doc = kumosql.business_checks("docs/examples/business-checks-request.json")  # or a dict
+for check in doc["checks"]:
+    print(check["id"], check["columns"])
+    # check["script"] is a commented script; check["sql"] the bare query
+```
+
+```rust
+let doc = kumosql_api::business_checks_json(&std::fs::read_to_string("request.json")?)?;
+print!("{}", kumosql_api::render(&doc, false));
+```
+
+The answer is a `kumosql/business-checks/v1` document (`kumosql schema business-checks`). Each entry of `checks` has the request's `id`, the `kind`, a `description`, the bare `sql`, its output `columns`, and a `script` with a comment header. The `sql`, `columns` and `script` are exactly what the library function of that check returns. `executed` is always `false`: **nothing is run**. KumoSQL opens no connection, and the document is not evidence that any rule holds. Run the queries on your own warehouse when you choose; zero rows means the rule holds on the data the query read.
+
+**Strict requests.** The request schema ships in `crates/kumosql-api/schemas/v1/requests/business-checks.schema.json` (`kumosql_api::BUSINESS_CHECKS_REQUEST_SCHEMA`). `request` must be exactly `kumosql/business-checks-request/v1`: a future incompatible format will have a new version, and this one is never guessed. The parser rejects unknown fields at any depth (including inside filter predicates), duplicate keys, arrays in place of objects, a JSON number for `tolerance`, unknown kinds, missing required fields (`matching`, `null_start`, `null_end`, ...), repeated or empty ids, and more than 256 checks or 1 MiB. The whole request is refused when any check is invalid, so a document always answers every check.
+
+**Errors do not repeat the request.** A refused request is a `kumosql/error/v1` document of kind `bad_input` (exit status 2; `KumoSQLError` in Python). The message locates the problem by position and schema field only, for example ``checks[0]: the join_match check is missing field `matching` `` or ``checks[2]: invalid `entity`: columns must be distinct``. It never quotes table or column names, ids, filter literals or other values from the request.
 
 ## Limits on trust
 
