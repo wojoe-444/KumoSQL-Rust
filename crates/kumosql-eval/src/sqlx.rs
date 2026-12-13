@@ -159,3 +159,6 @@ fn table_path(call: &RefCall, config: Option<&str>) -> Option<String> {
     }
     Some(path)
 }
+
+#[cfg(test)]
+mod lean;

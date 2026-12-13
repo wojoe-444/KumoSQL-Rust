@@ -20,8 +20,8 @@ The runner writes generated Lean and compiled modules to a temporary
 directory. Cargo uses its normal build directory and dependency cache,
 and may fetch locked packages. The Rust integration test reads tracked
 SQL and SQLX files from the checkout. The replay uses synthetic tables
-in memory and emits counts, flags, offsets, synthetic results and Boolean
-proof data. The local predicate prover runs in its own test. Evaluation
+in memory and emits counts, flags, offsets, synthetic names and results,
+and Boolean proof data. The local predicate prover runs in its own test. Evaluation
 uses no warehouse, network transport, JavaScript runtime or external solver.
 Lean is a development dependency only.
 
@@ -34,6 +34,35 @@ Lean is a development dependency only.
 | [Binding](Binding.lean) | Exactly one nontrivial SQL body and at most one config survive collection. Pairing requires ordered token agreement and resolved paths for every call. With unique keys, all keys are consumed exactly when every key has an eligible occurrence. Equal CTE read counts exclude capture if existing CTE reads stay local. | [SQLX evaluator](../../../crates/kumosql-eval/src/sqlx.rs) provides triviality, literal resolution, table positions and CTE classification. The model starts after the plain SQL fast path. |
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
+
+### SQLX targets and table lookup
+
+[Resolution](Resolution.lean) models the steps between a parsed standalone
+call and the ordered token check in Binding. It proves the accepted
+positional forms for `ref` and `resolve`, how object fields and config
+aliases select a target, and when a target becomes a path. For example,
+a literal `schema` in a `self()` config skips a computed `dataset` alias.
+The same two fields in a ref object cause rejection. A target with a
+database requires a schema. Splitting the joined path must yield one to
+three nonempty components with no backticks or surrounding whitespace.
+The pairing theorem gives those guarantees for every accepted token.
+
+[Qualified](Qualified.lean) proves that splitting and joining recover the
+input and that path normalization on an accepted name only changes case.
+For normalized keys, exact matches win. Otherwise the registered key or
+the query must be a dotted suffix of the other. The theorems characterize
+success, absence and ambiguity, and show that registration order cannot
+change the selected key. The model starts after any replacement of
+duplicate normalized keys in the database.
+
+The resolution proofs assume the standalone call, parsed field values,
+strict literal syntax and simple argument text classifications. They
+model the target-related config fields only. JavaScript scanning, parsing,
+Unicode decoding and the correctness of the whitespace and case tables
+remain outside these proofs. The general normalization theorem takes a
+lowercasing function as a parameter. The synthetic query model uses ASCII
+case conversion and a single complete table factor without CTEs. Its
+tables have distinct normalized keys and one integer marker row each.
 
 ### Analytic windows
 
@@ -138,6 +167,16 @@ fixture needs an explicit expectation and corresponding replay count.
   Rust gives each distinct typed row a group ID and classifies its
   comparison with 2.0. Lean checks the resulting bags and counts, including
   the expected losses and extra rows from deliberately faulty rewrites.
+* The [target test](../../../crates/kumosql-eval/src/sqlx/lean.rs) generates
+  154 cases from synthetic field descriptions. Lean compares the strict
+  and general reference decisions, raw target, accepted path and evaluator
+  outcome with the model. Rust also checks the bound table factor,
+  database lookup and equivalent plain SQL using the quoted path. This
+  distinguishes a binding failure from an ambiguous lookup even though
+  both produce the same error category. The cases include computed fields,
+  alias precedence, empty path components, exact matches, shorter and
+  longer names, and ambiguous suffixes. A missing table produces an
+  analysis error. Invalid calls and ambiguous matches are unsupported.
 
 A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.
