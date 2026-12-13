@@ -2,11 +2,11 @@
 
 An analyst wants to remove an unused `LEFT JOIN` to `customers` from an orders
 model. Nothing reads a customer column, but the join can still repeat orders.
-It is safe to remove **exactly when `customer_id` is unique in `customers`**.
+The join is safe to remove if each order matches at most one customer.
+A unique `customer_id` in `customers` guarantees that condition.
 
-This walkthrough follows one passing Dataform assertion through every layer
-of KumoSQL: assertion facts, checks, contracts, proof and the rewrite
-decision. The [runnable example](../crates/kumosql/examples/dataform_to_proof.rs)
+This walkthrough shows how KumoSQL turns a declared Dataform assertion
+into a check and uses it as a premise for a conditional proof. The [runnable example](../crates/kumosql/examples/dataform_to_proof.rs)
 holds the project as file text in memory. It reads and writes no files, needs
 no credentials and makes no network call.
 
@@ -14,8 +14,8 @@ no credentials and makes no network call.
 cargo run --offline -p kumosql --example dataform_to_proof
 ```
 
-The example needs the `local` feature, which is on by default. Without it the
-example prints a notice and exits.
+Run this from the repository root with the default `local` feature. If this is
+your first build, run `cargo fetch --locked` to cache the dependencies first.
 
 ## 1. The Dataform project
 
@@ -94,7 +94,7 @@ holds only while the data satisfies them.
 
 ## 6. Is the rewrite safe?
 
-`verify_rewrite_admitting` makes the one decision whether the edited model
+`verify_rewrite_admitting` decides whether the edited model
 may replace the original.
 
 | Policy | Decision |

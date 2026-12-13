@@ -132,3 +132,7 @@ required-features = ["rewrite"]
 [[example]]
 name = "editor_batch"
 required-features = ["rewrite"]
+
+[[example]]
+name = "dataform_to_proof"
+required-features = ["local"]

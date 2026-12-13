@@ -14,6 +14,8 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 
 Upgrading from 0.3.2 with `default-features = false`? Add the features you use. See the [changelog](CHANGELOG.md#migrating-from-032).
 
+Try the [offline Dataform walkthrough](docs/dataform-to-proof.md) to see how one assertion changes the decision to remove a join.
+
 ## Choose an interface
 
 | Interface | Install | Use it for |
