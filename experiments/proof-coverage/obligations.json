@@ -1113,6 +1113,33 @@
       "replay": [],
       "certificate": [],
       "implementation": []
+    },
+    {
+      "id": "sqlx.convert",
+      "entry": [
+        "pipeline/to_sqlx/mod:convert",
+        "pipeline/to_sqlx/mod:plan",
+        "pipeline/to_sqlx/mod:statements",
+        "pipeline/to_sqlx/mod:guard",
+        "pipeline/to_sqlx/mod:references",
+        "pipeline/to_sqlx/mod:reads_self",
+        "pipeline/to_sqlx/mod:dependency",
+        "pipeline/to_sqlx/mod:render",
+        "pipeline/to_sqlx/input:decode",
+        "pipeline/to_sqlx/ddl:model",
+        "api/lib:to_sqlx",
+        "python/lib:to_sqlx",
+        "mcp/tools/to_sqlx:convert"
+      ],
+      "rule": "Conversion preserves action order, scopes references to prior targets, keeps model identities unique and refuses unsafe or ambiguous outputs atomically.",
+      "trust": "Decoding, statement spans, DDL recognition, destination normalization, generated names, dependency ordering, SQLX escaping and host dispatch remain open. Conversion warnings and output require review.",
+      "requires": [
+        "sqlx.sections"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
     }
   ],
   "verdict_routes": {
