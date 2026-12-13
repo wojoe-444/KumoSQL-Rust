@@ -22,6 +22,25 @@ fn round_trip(sql: &str) -> MaskedSqlx {
 }
 
 #[test]
+fn a_token_cannot_borrow_underscores_from_a_neighbor() {
+    for sql in [
+        "SELECT '__sqlx_token_000${x}'",
+        "SELECT '__sqlx_token_000_${x}'",
+        "SELECT '${x}sqlx_token_001__', ${y}",
+        "SELECT '${x}_sqlx_token_001__', ${y}",
+        "SELECT '${x}sqlx_token_002${y}', ${z}",
+        "SELECT '${x}_sqlx_token_002_${y}', ${z}",
+        "SELECT '${x}sqlx_token_000${y}'",
+    ] {
+        let masked = round_trip(sql);
+        assert_eq!(
+            restore_sqlx_after_rewrite(&masked, &masked.masked).unwrap(),
+            sql
+        );
+    }
+}
+
+#[test]
 fn sections_ignore_decoy_headers_and_preserve_exact_bytes() {
     let decoys = "/*\nconfig {\njs {\npre_operations {\npost_operations {\ninput 'a' {\n*/\nSELECT r'''é\nconfig {\n''', \"\"\"\njs {\n\"\"\"";
     assert!(!looks_like_sqlx(decoys));

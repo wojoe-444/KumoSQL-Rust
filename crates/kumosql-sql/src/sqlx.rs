@@ -576,12 +576,16 @@ pub(crate) fn mask_recording(sql: &str, mut record: impl FnMut(Span, Span)) -> R
         }
         output.push_str(&sql[cursor..opening]);
         let original = &sql[opening..scanner.pos];
-        let mut token = format!("__sqlx_token_{ordinal:03}__");
-        while sql.contains(&token) {
+        // Adjacent replacements can supply either pair of underscores.
+        // Reserve the interior even when the source lacks those delimiters,
+        // or a leftmost match could consume part of a neighboring token.
+        let token = loop {
+            let core = format!("sqlx_token_{ordinal:03}");
             ordinal += 1;
-            token = format!("__sqlx_token_{ordinal:03}__");
-        }
-        ordinal += 1;
+            if !sql.contains(&core) {
+                break format!("__{core}__");
+            }
+        };
 
         let body = &original[2..original.len() - 1];
         // A printer can quote a bare identifier. Preserve quotes already in
