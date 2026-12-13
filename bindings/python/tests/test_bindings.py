@@ -291,7 +291,7 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ),
     (
         "to-sqlx-text",
-        lambda: kumosql.to_sqlx(sql=WORKBOOK.read_text(encoding="utf-8")),
+        lambda: kumosql.to_sqlx(sql=WORKBOOK.read_bytes().decode("utf-8")),
         ["to-sqlx", WORKBOOK],
     ),
 ]
@@ -779,7 +779,7 @@ def test_to_sqlx_returns_sqlx_files_with_config_blocks() -> None:
     for file in doc["files"]:
         assert file["path"].startswith("definitions/") and file["path"].endswith(".sqlx")
         assert "config" in file["contents"]
-    assert kumosql.to_sqlx(sql=WORKBOOK.read_text(encoding="utf-8")) == doc
+    assert kumosql.to_sqlx(sql=WORKBOOK.read_bytes().decode("utf-8")) == doc
 
 
 def test_to_sqlx_writes_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

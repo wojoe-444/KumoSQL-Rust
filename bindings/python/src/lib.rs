@@ -350,7 +350,7 @@ fn to_sqlx(py: Python<'_>, path: Option<PathBuf>, sql: Option<String>) -> (i32, 
             return (output.exit_code, output.stdout);
         }
     };
-    run(py, Request::ToSqlx { input })
+    run(py, Request::ToSqlx { input }, None)
 }
 
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a

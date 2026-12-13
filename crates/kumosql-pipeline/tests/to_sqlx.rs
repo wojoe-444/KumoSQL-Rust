@@ -16,7 +16,7 @@ fn large_workbook_keeps_every_model_and_write_in_order() {
     }
     let result = convert(&workbook).unwrap();
     assert_eq!(result.files.len(), 2000);
-    for (index, pair) in result.files.chunks_exact(2).enumerate() {
+    for (index, pair) in result.files.as_chunks::<2>().0.iter().enumerate() {
         assert!(pair[0].contents.starts_with("config {\n  type: \"table\""));
         assert!(pair[0].contents.contains(&format!("name: \"t{index}\"")));
         assert!(pair[1]
