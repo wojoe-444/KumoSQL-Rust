@@ -386,10 +386,13 @@ and [guarded errors](../errors/).
 ## What the finite replay checks
 
 The [Rust producer](../../../crates/kumosql-eval/tests/lean_behavior.rs)
-enumerates tracked `.sql` and `.sqlx` files with Git. The initial corpus
-has 8 SQL and 128 SQLX files. The deliberately malformed
+enumerates tracked `.sql` and `.sqlx` files with Git. The corpus with the
+regression benchmark has 11 SQL and 169 SQLX files. The deliberately malformed
 [broken.sqlx](../../../crates/kumosql-cli/tests/fixtures/dataform/definitions/broken.sqlx)
-must fail splitting, parsing and formatting. The other files must succeed.
+must fail splitting, parsing and formatting. Six [MovieLens load operations](../../../crates/kumosql-regression-bench/fixtures/dataform/wintermi-movielens/definitions/LOAD/)
+must split and parse. Their formatter must refuse the change because the
+proposed layout would alter the parse. All six contribute observations to
+Lean. The other 173 files must split, parse and format successfully.
 New fixtures enter the run automatically. A new intentionally negative
 fixture needs an explicit expectation and corresponding replay count.
 
@@ -477,8 +480,8 @@ fixture needs an explicit expectation and corresponding replay count.
   checks 480 script string values across four quote styles, four prefixes,
   fifteen bodies and both complete and truncated inputs. Given the Rust
   script tree, Lean checks statement spans, line numbers, conditional
-  flags and procedure IDs for 52 synthetic scripts, 136 tracked files
-  and 209 masked non-block SQLX sections in this checkout. The raw file
+  flags and procedure IDs for 52 synthetic scripts, 180 tracked files
+  and 251 masked non-block SQLX sections in this checkout. The raw file
   run exercises the tolerant script splitter even on malformed input.
   Rust checks exact source slices and the expected statements in nested
   examples. File contents and procedure names stay out of generated Lean.
