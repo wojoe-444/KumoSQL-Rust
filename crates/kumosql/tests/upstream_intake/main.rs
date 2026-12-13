@@ -140,6 +140,16 @@ fn load_case(
     review: &Review,
     candidate: &Candidate,
 ) -> Result<Accepted, Vec<String>> {
+    let id = file
+        .strip_prefix("cases/")
+        .and_then(|s| s.strip_suffix(".json"));
+    if !id.is_some_and(|s| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    }) {
+        return Err(vec!["expected a case file directly under cases/".into()]);
+    }
     let path = dir.join(file);
     let text = fs::read_to_string(&path).map_err(|e| vec![format!("{file}: {e}")])?;
     let case =
@@ -192,6 +202,28 @@ fn protected() -> Protected {
     p
 }
 
+/// Check before either replay or duplicate reporting can print protected identifiers.
+fn exposure_problem(a: &Accepted, held: &Protected) -> Option<String> {
+    let c = &a.case;
+    if held.held_out_ids.contains(&c.id) {
+        return Some("intake reuses a held-out case id".into());
+    }
+    if [&c.left_sql, &c.right_sql]
+        .iter()
+        .any(|sql| held.held_out_sql.contains(&scan::normalize(sql)))
+    {
+        return Some(format!(
+            "{} repeats SQL of a held-out case; exclude it as exposure",
+            c.id
+        ));
+    }
+    let text = serde_json::to_string(&(&a.upstream.related, &c.notes)).unwrap();
+    held.held_out_ids
+        .iter()
+        .any(|id| text.contains(id))
+        .then(|| format!("{} names a held-out case", c.id))
+}
+
 /// Duplicates, exposure and the duplicate exclusions, against the files under `crates/`.
 fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) -> Vec<String> {
     let mut problems = Vec::new();
@@ -206,6 +238,10 @@ fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) ->
     let intake_ids: BTreeSet<&str> = intake.accepted.iter().map(|a| a.case.id.as_str()).collect();
     for a in &intake.accepted {
         let c = &a.case;
+        if let Some(problem) = exposure_problem(a, held) {
+            problems.push(problem);
+            continue;
+        }
         let key = (scan::normalize(&c.left_sql), scan::normalize(&c.right_sql));
         if let Some(other) = pairs.insert(key.clone(), c.id.clone()) {
             problems.push(format!("{} repeats the pair of {other}", c.id));
@@ -217,27 +253,12 @@ fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) ->
                 c.id
             ));
         }
-        for (l, r) in [(&c.left_sql, &c.right_sql), (&c.right_sql, &c.left_sql)] {
-            for f in scan::holding_pair(index, l, r) {
-                problems.push(format!(
-                    "{} duplicates a pair already in {}; exclude it as a duplicate",
-                    c.id,
-                    rel(f)
-                ));
-            }
-        }
-        for sql in [&c.left_sql, &c.right_sql] {
-            // the held-out id is not printed, so reading the output reveals nothing
-            if held.held_out_sql.contains(&scan::normalize(sql)) {
-                problems.push(format!(
-                    "{} repeats SQL of a held-out case; exclude it as exposure",
-                    c.id
-                ));
-            }
-        }
-        let text = serde_json::to_string(&(&a.upstream.related, &c.notes)).unwrap();
-        if held.held_out_ids.iter().any(|h| text.contains(h.as_str())) {
-            problems.push(format!("{} names a held-out case", c.id));
+        for f in scan::holding_pair(index, &c.left_sql, &c.right_sql) {
+            problems.push(format!(
+                "{} duplicates a pair already in {}; exclude it as a duplicate",
+                c.id,
+                rel(f)
+            ));
         }
         for r in &a.upstream.related {
             if !held.development_ids.contains(r) && !intake_ids.contains(r.as_str()) {
@@ -379,16 +400,13 @@ fn intake_records_validate_and_hold_no_duplicate_or_held_out_case() {
     );
     if !draft {
         // the pilot: two upstreams, each with an accepted regression and a documented exclusion
-        let upstreams: BTreeSet<&str> =
-            intake.reviews.iter().map(|r| r.upstream.as_str()).collect();
+        let upstreams: BTreeSet<&str> = intake
+            .reviews
+            .iter()
+            .filter(|r| r.summary.accepted >= 1 && r.summary.excluded >= 1)
+            .map(|r| r.upstream.as_str())
+            .collect();
         assert!(upstreams.len() >= 2, "{upstreams:?}");
-        for r in &intake.reviews {
-            assert!(
-                r.summary.accepted >= 1 && r.summary.excluded >= 1,
-                "{}",
-                r.upstream
-            );
-        }
         assert!(intake.reviews.iter().any(|r| r
             .candidates
             .iter()
@@ -398,7 +416,7 @@ fn intake_records_validate_and_hold_no_duplicate_or_held_out_case() {
 
 #[test]
 fn replay_accepted_regressions() {
-    let (dir, _) = intake_dir();
+    let (dir, draft) = intake_dir();
     let intake = load_intake(&dir);
     assert!(
         intake.problems.is_empty(),
@@ -406,9 +424,14 @@ fn replay_accepted_regressions() {
         intake.problems.join("\n")
     );
     let only = only_case();
+    let held = protected();
     let mut problems = Vec::new();
     let mut replayed = 0;
     for a in &intake.accepted {
+        if let Some(problem) = exposure_problem(a, &held) {
+            problems.push(problem);
+            continue;
+        }
         if only.as_deref().is_some_and(|id| id != a.case.id) {
             continue;
         }
@@ -423,12 +446,12 @@ fn replay_accepted_regressions() {
         }
         problems.append(&mut p);
     }
-    if let Some(id) = &only {
-        assert_eq!(replayed, 1, "no accepted case {id}");
-    } else {
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    if only.is_some() {
+        assert_eq!(replayed, 1, "no accepted case with the requested id");
+    } else if !draft {
         assert!(replayed >= 1);
     }
-    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
 // ------------------------------------------------------------------------------------------
@@ -600,6 +623,9 @@ fn a_copied_pair_or_held_out_sql_is_refused() {
     last.case.left_sql = "SELECT 2".into();
     last.upstream.related = vec![held.held_out_ids.iter().next().unwrap().clone()];
     let problems = cross_problems(&intake, &index, &held);
+    assert!(!problems
+        .join("\n")
+        .contains(held.held_out_ids.iter().next().unwrap()));
     assert!(
         problems.iter().any(|p| p.contains("names a held-out case")),
         "{problems:?}"

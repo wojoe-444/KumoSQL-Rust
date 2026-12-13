@@ -37,20 +37,25 @@ pub fn corpus_files(crates: &Path, skip: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![crates.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        let entries =
+            fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot scan {}: {e}", dir.display()));
+        for entry in entries {
+            let entry =
+                entry.unwrap_or_else(|e| panic!("cannot read entry in {}: {e}", dir.display()));
             let path = entry.path();
-            if path.is_dir() {
+            let kind = entry
+                .file_type()
+                .unwrap_or_else(|e| panic!("cannot inspect {}: {e}", path.display()));
+            if kind.is_dir() {
                 let name = entry.file_name();
                 if name != "target" && !same(&path, skip) {
                     stack.push(path);
                 }
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| EXTENSIONS.contains(&e))
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| EXTENSIONS.contains(&e))
             {
                 out.push(path);
             }
@@ -76,11 +81,13 @@ pub struct Indexed {
 pub fn index(files: &[PathBuf]) -> Vec<Indexed> {
     files
         .iter()
-        .filter_map(|p| {
-            fs::read_to_string(p).ok().map(|t| Indexed {
+        .map(|p| {
+            let t = fs::read_to_string(p)
+                .unwrap_or_else(|e| panic!("cannot index {}: {e}", p.display()));
+            Indexed {
                 path: p.clone(),
                 text: normalize(&t),
-            })
+            }
         })
         .collect()
 }
@@ -173,7 +180,10 @@ fn json(v: &Value) -> Result<Json, String> {
         Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
         Value::Int64(i) => Json::from(*i),
-        Value::Float64(f) => Json::from(*f),
+        Value::Float64(f) if f.is_finite() => Json::from(*f),
+        Value::Float64(_) => {
+            return Err("a nonfinite FLOAT64 cannot be recorded as JSON NULL".into())
+        }
         Value::String(s) => Json::String(s.clone()),
         Value::Date(d) => Json::String(d.to_string()),
         other => return Err(format!("no JSON form for {other:?}")),

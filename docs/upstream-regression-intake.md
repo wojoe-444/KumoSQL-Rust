@@ -141,7 +141,7 @@ Replay reuses the [four-mode harness](four-mode-harness.md) modules unchanged. I
 | KumoSQL at `321cb9b` | `kumosql-eval` confirms the witness. The prover answers `unknown` in all four modes, including contracts mode with a declared NOT NULL key | `kumosql-eval` confirms the witness. The prover answers `unknown` in three modes, and contracts mode is `unsupported` because the key's NULLs are distinct |
 | Follow-ups | One proposal: a window-aware counterexample search, so the prover can refute the pair. Not filed | Two proposals: refute window pairs with NULL peers, and score key-based simplifications under a unique key whose NULLs are distinct. Not filed |
 
-Neither accepted pair is a KumoSQL defect. The prover does not claim either equivalence. It also cannot refute either one, which is a completeness gap and is recorded as a follow-up. Both pairs fail the run if a future rule proves them equal. No pilot record copies upstream text.
+The evaluator confirms both witnesses. The prover leaves both pairs unresolved. These examples can guide the existing work on [window semantics](https://github.com/wojoe-444/KumoSQL-Rust/issues/110) and [benchmark input modes](https://github.com/wojoe-444/KumoSQL-Rust/issues/92). Both pairs fail the run if a future rule proves them equal. No pilot record copies upstream text.
 
 ## Coordination
 
