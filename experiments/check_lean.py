@@ -246,6 +246,38 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
+def conditionals(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_conditionals",
+         "replay_conditionals", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cases = re.findall(r"\bCHOICE (example : observed .+)", result.stdout)
+    if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
+        sys.exit("Incomplete conditional evaluation replay")
+    zeros = re.findall(r"\bZERO (example : zeroResults .+)", result.stdout)
+    if len(zeros) != 4 + 4 + 6:
+        sys.exit("Incomplete zero conversion replay")
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "logic::lean::replay_choices", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    pairs = re.findall(r"\bBOOLCASE (example : Checked .+)", result.stdout)
+    if len(pairs) != 7 or len({c.split()[3] for c in pairs}) != len(pairs):
+        sys.exit("Incomplete conditional formula replay")
+    src = tmp / "ConditionalExamples.lean"
+    src.write_text(
+        "import ConditionalFormula\nopen ConditionalEval ConditionalFormula\n"
+        + "\n".join(cases + zeros + pairs) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cases)} SQL and SQLX conditional triples, {len(zeros)} zero cases and "
+          f"{len(pairs)} pairs of solver formulas")
+
+
 def search_predicates(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
@@ -452,6 +484,7 @@ def check(tmp):
     containment(tmp)
     ordered(tmp)
     search_predicates(tmp)
+    conditionals(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
