@@ -1,0 +1,24 @@
+This directory contains material derived from GoogleSQL (formerly ZetaSQL),
+https://github.com/google/googlesql. Copyright Google LLC. Licensed under the Apache
+License, Version 2.0; a copy is in LICENSE-googlesql, taken unmodified from the upstream
+repository at commit 2222014a4f44d99f2e2029f7fc315329ba451efd (release 2026.12.2). The
+upstream repository has no NOTICE file at either pinned commit.
+
+Derived files:
+
+- generated/googlesql-2026.12.2.json: type, cast and function-signature data extracted
+  from googlesql/public/types/type.cc, googlesql/public/types/simple_type.cc,
+  googlesql/public/cast.cc and googlesql/common/builtin_function_{internal_1,internal_2,
+  internal_3,array}.cc at commit 2222014a4f44d99f2e2029f7fc315329ba451efd.
+- generated/drift-control-d82db99.json: the same extraction at commit
+  d82db99a923a46571f543a13899dc791a7b6f743.
+- corpus/fixture-calls.json: SQL statements and expected result types copied from
+  googlesql/compliance/testdata/*.test at commit d82db99a923a46571f543a13899dc791a7b6f743.
+- src/resolve.rs: a re-implementation, in Rust, of overload-resolution and supertype rules
+  described by googlesql/public/coercer.cc, googlesql/analyzer/function_resolver.cc and
+  googlesql/analyzer/function_signature_matcher.cc at the primary commit.
+- report/: outputs computed from the files above.
+
+The extraction changes the form of the upstream data (C++ to JSON); it does not change
+its meaning. These files are development material for a feasibility study and are not
+part of any published crate.

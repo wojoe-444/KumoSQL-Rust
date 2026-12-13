@@ -28,6 +28,10 @@
 | [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
 | [Testing KumoSQL 0.3](testing-0.3.md) | Review release-specific checks |
 | [GoogleSQL evaluator conformance](googlesql-conformance.md) | Replay typed results and inspect the native evaluator baseline |
+| [GoogleSQL output types](googlesql-types-benchmark.md) | Compare Rust and SQLGlot against typed fixtures |
+| [DuckDB translation](googlesql-duckdb-translation.md) | Check translated queries against GoogleSQL results |
+| [GoogleSQL analyzer](../experiments/googlesql-analyzer/README.md) | Compare name resolution, types and query acceptance |
+| [GoogleSQL signatures](../experiments/googlesql-signatures/README.md) | Regenerate sample type rules and inspect differences between upstream versions |
 | [Ternary logic partitioning](ternary-partition-testing.md) | Generate, shrink and replay seeded evaluator and rewrite tests |
 | [Testing and benchmarks](testing.md) | Run the Rust workspace checks and prover canary |
 | [Challenging successful proofs](proof-challenge.md) | Try to falsify proofs offline with an independent evaluator and checked premises |

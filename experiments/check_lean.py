@@ -152,6 +152,26 @@ def literals(tmp):
     print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
 
 
+def sentinels(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
+    # Three ordinals, three choices on either side, three positions and six controls.
+    if len(examples) != 3**4 + 6 or len(set(examples)) != len(examples):
+        sys.exit("Incomplete SQLX sentinel replay")
+    rewrites = re.findall(r"REWRITTEN (example : undo .+)", result.stdout)
+    if len(rewrites) != 12 or len(set(rewrites)) != 12:
+        sys.exit("Incomplete SQLX rewrite replay")
+    src = tmp / "SentinelReplay.lean"
+    src.write_text("import SentinelRestore\nopen Sentinel\n" + "\n".join(examples + rewrites) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -176,6 +196,7 @@ def check(tmp):
     partitions(tmp)
     targets(tmp)
     literals(tmp)
+    sentinels(tmp)
 
 
 if __name__ == "__main__":
