@@ -16,10 +16,7 @@ fn binary_and_application_hosts_share_the_wire_format() {
         assert_eq!(app.stderr, old.stderr);
         assert_eq!(app.exit_code, old.exit_code);
         assert_eq!(cli.status.code(), Some(app.exit_code));
-        assert_eq!(
-            String::from_utf8(cli.stdout).unwrap().trim_end(),
-            app.stdout
-        );
+        assert_eq!(cli.stdout, app.stdout.as_bytes());
         assert!(!app.stdout.contains("private_marker"));
         assert!(!String::from_utf8(cli.stderr)
             .unwrap()
