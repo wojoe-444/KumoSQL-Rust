@@ -32,7 +32,7 @@ KUMOSQL_GOOGLESQL_CHECKOUT=/path/to/googlesql KUMOSQL_CONFORMANCE_CASES='rand/di
 | `KUMOSQL_CONFORMANCE_BLESS=1` | For `full_checkout`, rewrites `crates/kumosql-eval/tests/conformance/baseline.tsv` instead of checking it. Review the diff before you commit it. |
 | `KUMOSQL_CONFORMANCE_TIMEOUT_MS` | The per-case time limit. The default is 10,000 ms. |
 
-The full run takes about 2 seconds in a debug build. The code is in `crates/kumosql-eval/tests/googlesql_conformance.rs` and `crates/kumosql-eval/tests/conformance/`. Its only new dependency is the `publish = false` fixture crate, added as a path dev-dependency. Cargo strips that dev-dependency when it publishes `kumosql-eval`.
+The full run takes a few seconds in a debug build. The code is in `crates/kumosql-eval/tests/googlesql_conformance.rs` and `crates/kumosql-eval/tests/conformance/`. It uses the existing path dev-dependency on the unpublished fixture crate. The published evaluator excludes the scorer and its baseline.
 
 ## Source, scope and splits
 
@@ -64,7 +64,7 @@ This scored subset is not the archived "claimed" subset of 4,748 cases. The two 
 
 ### Exposure
 
-The held-out files are public and the Python work examined them, so `Scheme::Conformance` is marked tuned on test (`Scheme::exposure()`). On 2026-12-12 the Rust evaluator was run once on every file, held-out files included, to record the baseline. No evaluator change was made then or since. The held-out figures below are therefore the Rust first run. They are not an unseen estimate.
+The Python work examined the public held-out files, so `Scheme::Conformance` is marked tuned on test (`Scheme::exposure()`). The first Rust run at `ac3c4c6` included those files. A rerun at `56d8921` after #332 changed only one development case. The held-out figures describe this corpus and cannot estimate performance on unseen queries.
 
 The report gives the held-out score with and without overlap labels. `shared_sql` marks a held-out case whose SQL, with whitespace collapsed, also appears in a development file. `related_file_split` marks the files `analytic_sum` (development) and `analytic_sum_2` (held-out).
 
@@ -116,11 +116,11 @@ These rules apply only to compliance scoring. The stricter [equivalence contract
 
 ## Baseline (2026-12-12)
 
-The Rust evaluator was run at the workspace version 0.3.0, base commit `ac3c4c6`, on the pinned checkout.
+The baseline uses the Rust evaluator from `56d8921` (workspace version 0.3.0) on the pinned checkout.
 
 | Split | Scored | Exact | Disagreement | Unexpected error | Crash | Divergence | Refusal | Undetermined | Skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Development | 3,563 | 1,738 (48.8%) | 23 | 62 | 1 | 38 | 913 | 85 | 703 |
+| Development | 3,563 | 1,739 (48.8%) | 23 | 62 | 0 | 38 | 913 | 85 | 703 |
 | Held-out (first Rust run) | 1,375 | 603 (43.9%) | 0 | 0 | 0 | 14 | 382 | 12 | 364 |
 | Held-out, no overlap labels | 1,357 | 589 (43.4%) | 0 | 0 | 0 | 14 | 382 | 12 | 360 |
 | Offline sample (development) | 77 | 67 (87.0%) | 0 | 0 | 0 | 0 | 5 | 0 | 5 |
@@ -137,9 +137,11 @@ The file [`baseline.tsv`](../crates/kumosql-eval/tests/conformance/baseline.tsv)
 
 The offline test applies the same check to the sample's files, so a default `cargo test` already catches regressions there.
 
-## Wrong answers (unresolved, tracked)
+## Open disagreements with the reference
 
-All 86 wrong answers are in development files. Each group has a minimized synthetic regression in `tests/conformance/regressions.rs`, scored through the same pipeline. Each regression records the evaluator's outcome today. When a fix changes an outcome, the test fails, and the regression, the baseline and this table must be updated together. No evaluator code was changed for this work.
+The follow-up issues cover [statistical precision and overflow](https://github.com/wojoe-444/KumoSQL-Rust/issues/333) (9 cases), [BIGNUMERIC signatures](https://github.com/wojoe-444/KumoSQL-Rust/issues/334) (56), [volatile function evaluation](https://github.com/wojoe-444/KumoSQL-Rust/issues/335) (9), [pipe results and windows](https://github.com/wojoe-444/KumoSQL-Rust/issues/336) (8) and [literal NULL operands](https://github.com/wojoe-444/KumoSQL-Rust/issues/337) (3).
+
+All 85 disagreements with the GoogleSQL reference are in development files. Each group has a minimized synthetic regression in `tests/conformance/regressions.rs`, scored through the same pipeline. Each regression records the evaluator's outcome today. When a fix changes an outcome, update the regression, the baseline and this table together.
 
 | Group | Cases | Outcome | Example | Regression |
 | --- | ---: | --- | --- | --- |
@@ -154,9 +156,8 @@ All 86 wrong answers are in development files. Each group has a minimized synthe
 | STDDEV of FLOAT64 overflows to `inf` at 2.2e304 | 2 | disagreement | `stat_aggregation/stddev_pop_double_extreme` | `stddev_pop_double_does_not_overflow` |
 | `NOT NULL`, `1 + NULL` with a literal NULL operand return NULL; the reference reports `invalid_argument` | 3 | disagreement | `logical_functions/logical_not_null` | `not_of_a_literal_null` |
 | Pipe `FROM UNNEST(...)` and a scalar value-table subquery are not value tables | 2 | disagreement | `pipe_syntax/from_unnest` | `pipe_from_unnest_is_a_value_table` |
-| NUMERIC RANGE frame with offsets at the type's limits panics (`windows.rs`, subtraction overflow) | 1 | crash | `analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_17` | `numeric_range_frame_at_the_limits` |
 
-Without overflow checks, as in a release build, the last case does not panic and could return a wrong answer. Its regression accepts any outcome there.
+The first run also found a subtraction overflow in `analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_17`. After #332, all 27 cases in that file match. The minimized regression `numeric_range_frame_at_the_limits` requires the expected rows in every build profile.
 
 The literal-NULL operand rule is checked by GoogleSQL's analyzer. No live BigQuery run confirms whether BigQuery applies it, so that group stays a disagreement and is not reclassified as a divergence.
 
@@ -187,5 +188,4 @@ Detailed diagnostics come only from public fixture text (the upstream compliance
 - Skipped and refused cases show where the evaluator or the independent input path stops. They are not counted as passes, and the large `skipped` count is mostly INT32 and UINT64 tables, which BigQuery lacks.
 - The `COLLATE` and prepared-object checks are word scans of the preparation SQL and the case SQL. They err toward skipping. In the baseline, 36 cases are skipped because a table they read mentions `COLLATE`. Eight of them, in `like` and `grouping` files, were exact before the check was added.
 - Undetermined results are never exact. A different but permitted choice of the evaluator is not distinguished from a wrong one unless the rows still match with order ignored.
-- The held-out figures are a first Rust look, but the split was already tuned on test in the Python work.
-- `kumosql-eval` is published, so the test sources and the 229 KB `baseline.tsv` are part of its package contents. They are not compiled into the library.
+- The Python work used the held-out split for tuning. Subsequent Rust runs reuse the same public cases.

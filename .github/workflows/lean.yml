@@ -1,0 +1,33 @@
+name: Lean SQL and SQLX
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned Lean compiler
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fLsS --retry 3 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst
+          echo 'b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  lean.tar.zst' | sha256sum --check
+          tar --zstd -xf lean.tar.zst
+          echo "$PWD/lean-4.24.0-linux/bin" >> "$GITHUB_PATH"
+      - run: python3 -ISB experiments/check_lean.py

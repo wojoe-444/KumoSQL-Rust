@@ -105,7 +105,7 @@ const REGRESSIONS: &[Regression] = &[
     Regression {
         name: "numeric_range_frame_at_the_limits",
         from: "analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_17",
-        tracked: "crash",
+        tracked: "exact",
         text: "[prepare_database]\n\
                CREATE TABLE T AS\n\
                SELECT 3 AS row_id, NUMERIC '-99999999999999999999999999999.999999999' AS v UNION ALL\n\
@@ -232,9 +232,7 @@ fn minimized_regressions_keep_their_tracked_outcomes() {
             .find(|c| c.id == id)
             .unwrap_or_else(|| panic!("{id} is not in the synthetic block"));
         let label = result.outcome.label();
-        // Overflow checks are off in release builds, so the crash there is some other outcome.
-        let release_overflow = r.tracked == "crash" && !cfg!(debug_assertions);
-        if label != r.tracked && !release_overflow {
+        if label != r.tracked {
             changed.push(format!(
                 "{id} (from {}): tracked {}, now {label}: {}",
                 r.from, r.tracked, result.detail

@@ -43,7 +43,7 @@ file	analytic_min_max	heldout	54	18	4
 file	analytic_nth_value	dev	20	10	4
 file	analytic_ntile	dev	22	10	1
 file	analytic_null_handling_modifier_queries	dev	6	0	0
-file	analytic_numeric_range_window_frames	dev	27	27	26
+file	analytic_numeric_range_window_frames	dev	27	27	27
 file	analytic_partitionby_orderby	dev	36	15	2
 file	analytic_percent_rank	heldout	14	8	3
 file	analytic_percentile_cont	dev	16	16	8
@@ -711,7 +711,6 @@ case	analytic_ntile/ntile_str_int64	skipped:input_unconvertible
 case	analytic_ntile/ntile_ten_buckets	skipped:input_unconvertible
 case	analytic_ntile/ntile_three_buckets	skipped:input_unconvertible
 case	analytic_ntile/ntile_two_buckets	skipped:input_unconvertible
-case	analytic_numeric_range_window_frames/numeric_range_window_asc_with_special_values_17	crash
 case	analytic_partitionby_orderby/orderby_collate_binary_us	refusal
 case	analytic_partitionby_orderby/orderby_collate_und_ci	refusal
 case	analytic_partitionby_orderby/orderby_collate_unknown	skipped:input_unconvertible

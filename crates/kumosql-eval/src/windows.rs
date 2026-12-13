@@ -170,7 +170,7 @@ fn frame_bounds(frame: &Frame, layout: &Layout) -> R<Vec<(usize, usize)>> {
                 Bound::Foll(k) => ii + off_i(k) + 1,
                 Bound::UnbPrec => 0,
             };
-            let lo = lo.max(0) as usize;
+            let lo = lo.clamp(0, n as i128) as usize;
             let hi = hi.min(n as i128).max(0) as usize;
             out.push(if hi > lo { (lo, hi) } else { (0, 0) });
         }
@@ -276,10 +276,13 @@ fn frame_bounds(frame: &Frame, layout: &Layout) -> R<Vec<(usize, usize)>> {
                         }
                     } else {
                         let off = off_i(o);
+                        // Scaled NUMERIC endpoints can exceed i128. Every key is
+                        // strictly inside its limits, so both searches give the
+                        // same cut as comparison with the mathematical endpoint.
                         let target = if preceding {
-                            ikeys[i] - off
+                            ikeys[i].saturating_sub(off)
                         } else {
-                            ikeys[i] + off
+                            ikeys[i].saturating_add(off)
                         };
                         let slice = &ikeys[a..b];
                         a + if is_start {
@@ -944,7 +947,8 @@ impl WindowFn {
                     .map(|i| Value::Float64(layout.peer_end[i] as f64 / n as f64))
                     .collect(),
                 NumKind::Ntile => {
-                    let buckets = *buckets as usize;
+                    // More buckets than rows always gives one row per used bucket.
+                    let buckets = usize::try_from(*buckets).unwrap_or(usize::MAX);
                     let base = n / buckets;
                     let extra = n % buckets;
                     let cut = extra * (base + 1);
@@ -972,8 +976,9 @@ impl WindowFn {
                 for i in 0..n {
                     let fallback = || defaults.as_ref().map_or(Value::Null, |d| d[idx[i]].clone());
                     if !ignore {
-                        let j = i as i64 + sign * offset;
-                        if j >= 0 && (j as usize) < n {
+                        // The row and the offset each fit i64, but their sum may not.
+                        let j = i as i128 + i128::from(*sign) * i128::from(*offset);
+                        if j >= 0 && j < n as i128 {
                             out.push(values[idx[j as usize]].clone());
                         } else {
                             out.push(fallback());
