@@ -1,9 +1,12 @@
 # KumoSQL-Rust documentation
 
+Start with the [application embedding guide](embedding-guide.md) for Rust, Python, JavaScript, C, editors and Arrow.
+
 [Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.3.2) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |
+| [Feature profiles](feature-profiles.md) | Build only the parser, formatter, proof, Dataform or rewrite modules an application uses |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
 | [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
 | [Local proof replay](proof-certificates.md) | Check a supported certificate against independently supplied queries and options |
@@ -19,6 +22,7 @@
 | [Row conditions in proofs](row-conditions.md) | Ranges, enums, cross-column inequalities and guarded nullability in predicate and expression proofs, with exact premises |
 | [Analyzing one query](query-api.md) | Get tables, columns, lineage, checks, types, formatting and verified rewrites for one SQL or SQLX string |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
+| [Project sessions](project-session.md) | Keep a Dataform project open in memory across edits, with incremental analysis |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |

@@ -30,6 +30,10 @@ const expected = corpus.map(({input, expect}) => {
   assert.ok(!JSON.stringify(out).includes("private_marker"));
   return out;
 });
+const golden = JSON.parse(read("../../crates/kumosql-protocol/tests/portable-v1.json"));
+assert.deepEqual(corpus.map(({input}, i) => ({input, output: expected[i]}))
+  .filter(c => ["analyze", "format"].includes(c.input.operation.op)), golden);
+assert.equal(engine.request({version: 2, operation: {op: "format", sql: "select 1"}}).code, "unsupported_version");
 assert.equal(engine.analyze("x".repeat(1048577)).code, "too_large");
 assert.equal(engine.format("select 1 as n").report.sql, "SELECT 1 AS n");
 assert.equal(engine.analyze("select 1 from a join b on a.id=b.id").report.complexity.metrics.joins, 1);

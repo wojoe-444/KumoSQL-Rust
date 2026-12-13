@@ -74,6 +74,7 @@ pub mod project_checks;
 pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;
+pub mod session;
 pub mod sqlutil;
 pub mod sqlx_config;
 pub mod table_profile;
@@ -125,6 +126,11 @@ pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
 pub use schema_file::{parse_ddl_schema, DdlSchema, PathMiss, SchemaField, SchemaFile};
+pub use session::{
+    AffectedNode, BuildMode, BuildReport, DocumentId, DocumentInfo, NodeId, NodeKind,
+    ProjectSession, ProjectSnapshot, RebuildReason, SessionError, SessionGraph, SessionLimits,
+    SessionNode, SessionOptions, SessionStats,
+};
 pub use transforms::{
     transform_summary, transform_summary_sql, BreakingColumn, ColumnClass, ColumnTransform,
     RowCondition, RowFilters, SourceColumn, TableTransforms, TransformInputs, TransformsReport,
