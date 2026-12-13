@@ -21,7 +21,7 @@ Upgrading from 0.3.2 with `default-features = false`? Add the features you use. 
 | Rust library | `cargo add kumosql@=0.3.5` | Typed results, project state, custom admission policies and every module below |
 | Command line | `cargo install kumosql-cli --version '=0.3.5' --locked` | Versioned JSON reports from a shell or CI job |
 | Report API | `cargo add kumosql-api@=0.3.5` | The CLI's JSON reports as typed Rust values, without a process or argument parser. See [embedding reports](docs/embedding.md). |
-| Inline protocol and bindings | Python wheels from GitHub releases; other hosts build from a checkout | One JSON request per SQL string from Python, JavaScript (WebAssembly), C or another host. See [inline requests](docs/inline-protocol.md). |
+| Inline protocol and bindings | `cargo add kumosql-protocol@=0.3.5` or [Python wheels](https://github.com/wojoe-444/KumoSQL-Rust/releases/tag/v0.3.5). Other bindings build from a checkout. | One JSON request per SQL string from Python, JavaScript (WebAssembly), C or another host. See [inline requests](docs/inline-protocol.md). |
 
 All of them run offline on your machine. Only the library's optional `bigquery` feature contains an HTTPS client.
 
