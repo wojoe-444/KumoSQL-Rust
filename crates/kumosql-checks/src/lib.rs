@@ -46,7 +46,11 @@
 //! (effective periods per entity do not overlap) and [`reconciliation`] (invoice totals equal
 //! their line items within a tolerance). They return a [`BusinessCheckSql`] with the same
 //! zero-rows-means-holds contract. See `docs/business-checks.md`.
+//!
+//! [`asof`] uses a recorded passing run of the period check to bound an as-of join's matches per
+//! probe row by one. It never concludes coverage (exactly one match).
 
+pub mod asof;
 mod dataform;
 mod error;
 mod generate;
