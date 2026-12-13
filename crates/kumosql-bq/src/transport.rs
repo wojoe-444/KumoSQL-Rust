@@ -81,6 +81,7 @@ pub trait BqTransport: Send + Sync {
 
     /// POST an `application/x-www-form-urlencoded` body (OAuth token exchanges). The default
     /// sends the fields as a JSON object, which Google's token endpoint also accepts.
+    /// Custom transports used for OAuth must reject redirects for these requests.
     fn post_form(
         &self,
         url: &str,
@@ -118,6 +119,7 @@ pub fn decode_body(status: u16, bytes: &[u8]) -> Result<Value, TransportError> {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
+    oauth_enabled: bool,
 }
 
 #[cfg(feature = "reqwest-transport")]
@@ -128,17 +130,35 @@ impl ReqwestTransport {
     }
 
     pub fn with_timeout(timeout: Duration) -> Result<Self, TransportError> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .user_agent(concat!("kumosql-bq/", env!("CARGO_PKG_VERSION")))
+        Self::with_client_builder(
+            reqwest::blocking::Client::builder()
+                .timeout(timeout)
+                .user_agent(concat!("kumosql-bq/", env!("CARGO_PKG_VERSION"))),
+        )
+    }
+
+    /// Use caller-configured HTTP settings with redirects disabled.
+    pub fn with_client_builder(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<Self, TransportError> {
+        let client = builder
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| TransportError::Connect(error.without_url().to_string()))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            oauth_enabled: true,
+        })
     }
 
     /// Use a client configured elsewhere (proxies, certificates, ...).
+    /// OAuth exchanges require [`Self::with_client_builder`] so the transport can disable
+    /// redirects. A prebuilt client can still use an existing access token.
     pub fn with_client(client: reqwest::blocking::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            oauth_enabled: false,
+        }
     }
 
     fn headers(headers: &[(String, String)]) -> reqwest::header::HeaderMap {
@@ -202,6 +222,12 @@ impl BqTransport for ReqwestTransport {
         headers: &[(String, String)],
         form: &[(String, String)],
     ) -> Result<HttpResponse, TransportError> {
+        if url == OAUTH_TOKEN_URL && !self.oauth_enabled {
+            return Err(TransportError::Connect(
+                "OAuth exchanges require ReqwestTransport::with_client_builder to disable redirects"
+                    .to_string(),
+            ));
+        }
         let mut map = Self::headers(headers);
         map.remove(reqwest::header::CONTENT_TYPE);
         Self::send(self.client.post(url).headers(map).form(form))
@@ -563,6 +589,7 @@ mod tests {
         /// Serve one canned HTTP answer on 127.0.0.1 and return the URL and the raw request.
         fn serve_once(
             status: &str,
+            extra_headers: &'static str,
             body: &'static str,
         ) -> (String, std::thread::JoinHandle<String>) {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -591,7 +618,7 @@ mod tests {
                 reader.read_exact(&mut payload).unwrap();
                 head.push_str(&String::from_utf8_lossy(&payload));
                 let reply = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
                 body.len()
             );
                 stream.write_all(reply.as_bytes()).unwrap();
@@ -611,7 +638,7 @@ mod tests {
 
         #[test]
         fn reqwest_transport_posts_json_to_a_local_server() {
-            let (url, server) = serve_once("200 OK", r#"{"ok": true}"#);
+            let (url, server) = serve_once("200 OK", "", r#"{"ok": true}"#);
             let response = local_transport()
                 .post_json(
                     &url,
@@ -632,6 +659,7 @@ mod tests {
         fn reqwest_transport_returns_http_errors_as_answers() {
             let (url, server) = serve_once(
                 "403 Forbidden",
+                "",
                 r#"{"error": {"message": "Access Denied"}}"#,
             );
             let response = local_transport().get_json(&url, &headers()).unwrap();
@@ -642,7 +670,7 @@ mod tests {
 
         #[test]
         fn reqwest_transport_posts_forms() {
-            let (url, server) = serve_once("200 OK", r#"{"access_token": "a"}"#);
+            let (url, server) = serve_once("200 OK", "", r#"{"access_token": "a"}"#);
             let form = vec![("grant_type".to_string(), "refresh_token".to_string())];
             let response = local_transport().post_form(&url, &[], &form).unwrap();
             assert_eq!(response.body["access_token"], "a");
@@ -651,6 +679,38 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("application/x-www-form-urlencoded"));
             assert!(raw.ends_with("grant_type=refresh_token"));
+        }
+
+        #[test]
+        fn reqwest_transport_does_not_follow_form_redirects() {
+            let (url, server) =
+                serve_once("307 Temporary Redirect", "Location: /redirected\r\n", "{}");
+            let transport = ReqwestTransport::with_client_builder(
+                reqwest::blocking::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::default()),
+            )
+            .unwrap();
+            let form = [("grant_type".to_string(), "refresh_token".to_string())];
+            let response = transport.post_form(&url, &[], &form);
+            assert!(server.join().unwrap().ends_with("grant_type=refresh_token"));
+            assert_eq!(response.unwrap().status, 307);
+        }
+
+        #[test]
+        fn reqwest_transport_refuses_oauth_with_a_prebuilt_client() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+            let client = reqwest::blocking::Client::builder()
+                .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+                .timeout(Duration::from_secs(1))
+                .build()
+                .unwrap();
+            let error = ReqwestTransport::with_client(client)
+                .post_form(OAUTH_TOKEN_URL, &[], &[])
+                .unwrap_err();
+            assert!(error.to_string().contains("with_client_builder"));
         }
 
         #[test]

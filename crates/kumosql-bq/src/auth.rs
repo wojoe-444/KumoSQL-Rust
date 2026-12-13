@@ -19,6 +19,8 @@
 //! replaces the signer (an HSM, a KMS), and [`Authenticator::without_signer`] refuses
 //! service-account keys altogether with a message naming the alternatives, rather than quietly
 //! using some other account's gcloud login.
+//! Both credential types use Google's OAuth token endpoint. If the credentials specify a
+//! `token_uri`, it must match that endpoint.
 //!
 //! [`ExecutionContext`] hashes the project, the configured location and the principal (a service
 //! account's e-mail, or the `account` of a user credential) into a cache namespace. Tokens and
@@ -511,14 +513,14 @@ impl Authenticator {
                         .to_string(),
             });
         };
-        let token_uri = token_uri(info, source)?;
+        validate_token_uri(info, source)?;
         let form = [
             ("grant_type", "refresh_token"),
             ("client_id", client_id),
             ("client_secret", client_secret),
             ("refresh_token", refresh_token),
         ];
-        self.exchange(&token_uri, &form, source)
+        self.exchange(&form, source)
     }
 
     fn service_account_token(
@@ -542,7 +544,7 @@ impl Authenticator {
                 reason: "service account keys need client_email and private_key".to_string(),
             });
         };
-        let token_uri = token_uri(info, source)?;
+        validate_token_uri(info, source)?;
         let now = self.now().floor() as u64;
         let mut header = json!({"alg": "RS256", "typ": "JWT"});
         if let Some(key_id) = field("private_key_id") {
@@ -551,7 +553,7 @@ impl Authenticator {
         let claims = json!({
             "iss": email,
             "scope": self.scope,
-            "aud": token_uri,
+            "aud": OAUTH_TOKEN_URL,
             "iat": now,
             "exp": now + 3600,
         });
@@ -571,12 +573,11 @@ impl Authenticator {
             ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
             ("assertion", assertion.as_str()),
         ];
-        self.exchange(&token_uri, &form, source)
+        self.exchange(&form, source)
     }
 
     fn exchange(
         &self,
-        url: &str,
         form: &[(&str, &str)],
         source: CredentialSource,
     ) -> Result<AccessToken, AuthError> {
@@ -594,7 +595,7 @@ impl Authenticator {
         )];
         let response = self
             .transport
-            .post_form(url, &headers, &form)
+            .post_form(OAUTH_TOKEN_URL, &headers, &form)
             .map_err(|error| refresh_error(error.to_string()))?;
         let token = response
             .body
@@ -602,7 +603,7 @@ impl Authenticator {
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty());
         let token = match token {
-            Some(token) if response.status < 400 => token,
+            Some(token) if (200..300).contains(&response.status) => token,
             _ => {
                 // The OAuth error code (`invalid_grant`, ...) is safe to show; nothing else is.
                 let code = response
@@ -682,23 +683,18 @@ impl TokenProvider for Authenticator {
     }
 }
 
-/// The token endpoint of a credentials file: its `token_uri` if it is HTTPS, else Google's.
-fn token_uri(info: &Value, source: CredentialSource) -> Result<String, AuthError> {
+/// Check the endpoint recorded in the credentials before exchanging or signing them.
+fn validate_token_uri(info: &Value, source: CredentialSource) -> Result<(), AuthError> {
     match info
         .get("token_uri")
         .and_then(Value::as_str)
         .filter(|uri| !uri.is_empty())
     {
-        None => Ok(OAUTH_TOKEN_URL.to_string()),
-        Some(uri) => match url::Url::parse(uri) {
-            Ok(parsed) if parsed.scheme() == "https" && parsed.host_str().is_some() => {
-                Ok(uri.to_string())
-            }
-            _ => Err(AuthError::Invalid {
-                origin: source,
-                reason: "token_uri must be an https URL".to_string(),
-            }),
-        },
+        None | Some(OAUTH_TOKEN_URL) => Ok(()),
+        Some(_) => Err(AuthError::Invalid {
+            origin: source,
+            reason: format!("token_uri must be {OAUTH_TOKEN_URL}"),
+        }),
     }
 }
 
@@ -1145,6 +1141,23 @@ mod tests {
     }
 
     #[test]
+    fn redirect_response_cannot_supply_an_access_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockTransport::new());
+        mock.on(
+            HttpMethod::Post,
+            "/token",
+            307,
+            json!({"access_token": "unexpected"}),
+        );
+        let auth = auth(
+            empty_env(&dir).with(ENV_CREDENTIALS_JSON, authorized_user()),
+            mock,
+        );
+        assert!(matches!(auth.resolve(), Err(AuthError::Refresh { .. })));
+    }
+
+    #[test]
     fn malformed_and_unsupported_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let mock = Arc::new(MockTransport::new());
@@ -1158,7 +1171,15 @@ mod tests {
             ),
             (
                 r#"{"type": "authorized_user", "client_id": "a", "client_secret": "b", "refresh_token": "c", "token_uri": "http://evil.example/token"}"#,
-                "https",
+                OAUTH_TOKEN_URL,
+            ),
+            (
+                r#"{"type": "authorized_user", "client_id": "a", "client_secret": "b", "refresh_token": "c", "token_uri": "https://other.example/token"}"#,
+                OAUTH_TOKEN_URL,
+            ),
+            (
+                r#"{"type": "service_account", "client_email": "sa@example.test", "private_key": "k", "token_uri": "https://oauth2.googleapis.com/other"}"#,
+                OAUTH_TOKEN_URL,
             ),
         ];
         for (raw, expected) in cases {
