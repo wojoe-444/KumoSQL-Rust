@@ -304,7 +304,8 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                     && (pipeline.models.contains_key(k) || pipeline.sources.contains_key(k))
                     && partitioning(k).is_some()
             });
-            if !any {
+            // An unreadable incremental branch may be missing from the read graph.
+            if !any && model.kind != ModelKind::Incremental {
                 continue;
             }
         }
@@ -324,7 +325,8 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
             .iter_mut()
             .find(|(w, _)| *w == what)
         {
-            Some((_, kinds)) => kinds.push(kind),
+            Some((_, kinds)) if !kinds.contains(&kind) => kinds.push(kind),
+            Some(_) => {}
             None => list.push((what, vec![kind])),
         };
         for path in &paths {
@@ -392,18 +394,18 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 .as_deref()
                 .map(|f| clip(f, 70))
                 .unwrap_or_else(|| "no filter".into());
+            let suffix = on(&kinds);
             let line = format!(
-                "{} reads {} (partitioned on {}): {shown} ({}){}",
+                "{} reads {} (partitioned on {}): {shown} ({})",
                 short(key),
                 issue.table,
                 issue.partitioning.column,
                 issue.rule,
-                on(&kinds)
             );
             found.push(Finding {
                 check: code.into(),
                 table: key.clone(),
-                line: clip(&line, 150),
+                line: clip(&line, 150 - suffix.len()) + &suffix,
                 related: vec![issue.table.clone()],
             });
         }

@@ -767,3 +767,25 @@ fn an_unreadable_run_is_reported_as_unchecked() {
         "{lines:?}"
     );
 }
+#[test]
+fn missing_incremental_query_is_reported_even_without_known_reads() {
+    let p = partitioned_graph(json!({
+        "query": "SELECT 1 AS id",
+        "dependencyTargets": [],
+        "incrementalQuery": null
+    }));
+    let lines = partition_lines(&p, "partition_check_incomplete");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("no incrementalQuery"), "{lines:?}");
+}
+
+#[test]
+fn long_partition_findings_keep_the_affected_run() {
+    let p = partitioned_graph(json!({
+        "incrementalQuery": format!("SELECT id FROM `p.d.events` WHERE id IN ({})", (1..60).map(|n| n.to_string()).collect::<Vec<_>>().join(","))
+    }));
+    let lines = partition_lines(&p, "partition_filter_required");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("on incremental runs"), "{lines:?}");
+    assert!(lines[0].chars().count() <= 150);
+}
