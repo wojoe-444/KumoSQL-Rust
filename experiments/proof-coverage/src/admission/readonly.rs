@@ -5,6 +5,7 @@ use quote::quote;
 use std::fs;
 use syn::{Expr, File, Item, Stmt};
 
+pub mod bounded;
 mod graph;
 mod lex;
 pub mod warehouse;

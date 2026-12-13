@@ -114,6 +114,14 @@ TRANSLATED = {
                      {"ReadonlyAst." + name for name in (
                          "no_statement_edge", "no_nested_statement", "shaped_all",
                          "detectors", "front_agrees", "accepted_iff")}),
+    "readonly.bounded": ({"bq/dryrun:" + name for name in (
+        "run_bounded_query", "valid_label", "project_base", "bearer", "dry_run",
+        "DryRunResult::from_response", "parse_count")} | {"bq/transport:HttpResponse::is_error"},
+        {"BoundedProof." + name for name in (
+            "count_eq", "success_iff", "nested_field", "estimate_iff", "kind_iff", "permit_iff",
+            "local_iff", "plan_eq", "execute_eq", "starts_iff", "trace_shape", "posts_iff",
+            "execution_iff", "over_cap_refused", "missing_fields", "page_saturation",
+            "wrong_type_refused", "execution_suffix")}),
     "readonly.lex": ({"bq/sql_validation:" + name for name in (
         "validate_readonly_query", "lex", "scan_string", "scan_until",
         "validate_readonly_query_with_max", "single_query", "is_word", "is_symbol")},
@@ -273,6 +281,8 @@ def evidence(claims):
     require("sqlx.reads" in dependencies.get("proof.assess", set()) and
             "sqlx.binding" in dependencies.get("sqlx.reads", set()),
             "disconnected SQLX read proof")
+    require("readonly.lex" in dependencies.get("readonly.bounded", set()),
+            "disconnected warehouse text gate")
     reviewed = set()
     require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
@@ -326,6 +336,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("bounded_posts" in c["replay"]) == (key == "readonly.bounded"),
+                "bounded replay misassigned")
         require(("warehouse_text" in c["replay"]) == (key == "readonly.lex"),
                 "warehouse replay misassigned")
         require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
@@ -555,9 +567,9 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
         "Verify mask construction, scope traversal, map iteration, computed targets "
         "and restoration beyond the static assessment path.",
-        "3. Derive strict parser results and visitor traces for AST validation. Connect the "
-        "[warehouse text gate](TRANSLATION.md#bigquery-token-path) to UTF-8 byte scanning, "
-        "dry-run checks and the execution request.",
+        "3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 "
+        "byte scanning, URL and JSON correspondence and the [bounded query](TRANSLATION.md#bounded-query-posts) "
+        "continuation through polling, paging and row limits.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
         "",
         "## Remaining work by family", "",

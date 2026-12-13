@@ -12,6 +12,7 @@ BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
+BOUNDED = BEHAVIOR / "RustBounded.lean"
 WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
@@ -34,7 +35,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
-            WAREHOUSE_LEX: "--warehouse"}
+            WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -132,6 +133,7 @@ def challenge(lean, compiled):
     print("SQLX controls rejected five translated mutations")
     challenge_readonly(lean, compiled)
     challenge_warehouse(lean, compiled)
+    challenge_bounded(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -363,7 +365,39 @@ def challenge_warehouse(lean, compiled):
     print(f"Warehouse lexer controls rejected {len(mutations)} translated mutations")
 
 
-def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):
+def challenge_bounded(lean, compiled):
+    dry = "crates/kumosql-bq/src/dryrun.rs"
+    transport = "crates/kumosql-bq/src/transport.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (dry, transport)}
+    mutations = [
+        (transport, "self.status >= 400", "self.status > 400", "success_iff"),
+        (transport, 'self.body.get("error").is_some()', 'self.body.get("error").is_none()',
+         "success_iff"),
+        (dry, "text.trim().parse().ok()", "text.parse().ok()", "count_eq"),
+        (dry, 'parse_count(statistics.get("totalBytesProcessed"))\n'
+         '            .or_else(|| parse_count(query_stats.get("totalBytesProcessed")))',
+         'parse_count(query_stats.get("totalBytesProcessed"))'
+         '.or_else(|| parse_count(statistics.get("totalBytesProcessed")))', "estimate_iff"),
+        (dry, 'if !plan.ok {', 'if plan.ok == true {', "permit_iff"),
+        (dry, '*kind != "SELECT"', '*kind != "SCRIPT"', "permit_iff"),
+        (dry, '*estimate > options.byte_cap', '*estimate >= options.byte_cap', "permit_iff"),
+        (dry, "options.byte_cap == 0", "options.byte_cap == 1", "local_iff"),
+        (dry, "label.chars().count() <= 63", "label.chars().count() <= 64", "local_iff"),
+        (dry, '"dryRun": true,', '"dryRun": false,', "plan_eq"),
+        (dry, '"useLegacySql": false,\n        "useQueryCache"',
+         '"useLegacySql": true,\n        "useQueryCache"', "execute_eq"),
+        (dry, '"maximumBytesBilled": options.byte_cap.to_string()',
+         '"maximumBytesBilled": options.max_rows.to_string()', "execute_eq"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "BoundedProof.lean", BOUNDED)
+    bypass = [(dry, "validate_readonly_query(sql)?;", "", None)]
+    verify_mutations(lean, compiled, sources, bypass, BEHAVIOR / "BoundedProof.lean", BOUNDED,
+                     "unsupported Rust in bounded run_bounded_query")
+    print(f"Bounded query controls rejected {len(mutations)} translated mutations and a bypass")
+
+
+def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,
+                     unsupported="unsupported Rust in final admission"):
     proof = module.read_text(encoding="utf-8")
     for path, old, new, theorem in mutations:
         with TemporaryDirectory(prefix="kumosql-admission-") as directory:
@@ -374,8 +408,8 @@ def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):
                 dest.write_bytes((mutate(text, old, new) if name == path else text).encode())
             result = translate(tmp, output)
             if theorem is None:
-                if not result.returncode or "unsupported Rust in final admission" not in result.stderr:
-                    raise ValueError("unsupported premise bypass did not fail closed")
+                if not result.returncode or unsupported not in result.stderr:
+                    raise ValueError(f"unsupported bypass did not fail closed for {old}")
                 continue
             if result.returncode or result.stdout == output.read_text(encoding="utf-8"):
                 raise ValueError(f"mutation not translated for {old}: {result.stderr}")

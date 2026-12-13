@@ -103,6 +103,104 @@ def predicates(tmp):
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
 
 
+def warehouse_string(points):
+    if not isinstance(points, list) or any(
+            type(n) is not int or not 0 <= n <= 0x10FFFF or 0xD800 <= n <= 0xDFFF
+            for n in points):
+        sys.exit("Invalid warehouse scalar")
+    return "String.mk [" + ",".join(f"Char.ofNat {n}" for n in points) + "]"
+
+def bounded_posts(tmp):
+    """Check production POST order and bodies with synthetic transport replies."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+         "dryrun::tests::bounded_post_replay", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+
+    def string(s):
+        if not isinstance(s, str):
+            sys.exit("Expected a warehouse string")
+        return "(" + warehouse_string(list(map(ord, s))) + ")"
+
+    def option(s):
+        return "none" if s is None else f"(some {string(s)})"
+
+    def boolean(b):
+        if type(b) is not bool:
+            sys.exit("Expected a warehouse Boolean")
+        return str(b).lower()
+
+    def number(n):
+        if type(n) is not int or n < 0:
+            sys.exit("Expected an unsigned warehouse integer")
+        return str(n)
+
+    def value(v):
+        if isinstance(v, dict):
+            pairs = ",".join(f"({string(k)}, {value(w)})" for k, w in v.items())
+            return f".obj [{pairs}]"
+        if isinstance(v, str):
+            return f".str {string(v)}"
+        if type(v) is int and 0 <= v < 2**64:
+            return f".uint {v}"
+        return ".other"
+
+    def post(url, body):
+        # Only this fixed synthetic project may have received a request.
+        base = "https://bigquery.googleapis.com/bigquery/v2/projects/bill/"
+        if url == base + "jobs":
+            config = body.pop("configuration")
+            query = config.pop("query")
+            region = body.pop("jobReference") if "jobReference" in body else None
+            location = f"(some {string(region.pop('location'))})" if region is not None else "none"
+            term = (f'.jobs "bill" {string(query.pop("query"))} {location} '
+                    f'{boolean(config.pop("dryRun"))} {boolean(query.pop("useLegacySql"))}')
+            if body or config or region or query:
+                sys.exit("Unexpected dry-run request fields")
+            return term
+        if url != base + "queries":
+            sys.exit("Unexpected warehouse URL")
+        location = f"(some {string(body.pop('location'))})" if "location" in body else "none"
+        labels = body.pop("labels")
+        term = (f'.queries "bill" {string(body.pop("query"))} {location} '
+                f'{boolean(body.pop("useLegacySql"))} {boolean(body.pop("useQueryCache"))} '
+                f'{string(body.pop("maximumBytesBilled"))} {number(body.pop("maxResults"))} '
+                f'{number(body.pop("timeoutMs"))} {string(labels.pop("kumosql"))}')
+        if labels or body:
+            sys.exit("Unexpected execution request fields")
+        return term
+
+    lines = ["import RustBounded", "open Bounded"]
+    sizes = [0, 0, 0]
+    for line in result.stdout.splitlines():
+        if "BOUNDED " not in line:
+            continue
+        (i, sql, project, region, cap, rows, label, cache, tokens, reply,
+         posts) = json.loads(line.partition("BOUNDED ")[2])
+        if (type(i) is not int or i != sum(sizes) or type(tokens) is not int
+                or not 0 <= tokens <= 2 or not isinstance(posts, list) or len(posts) > 2):
+            sys.exit("Invalid bounded-query observation")
+        sizes[len(posts)] += 1
+        answer = "none"
+        if reply is not None:
+            status, payload = reply
+            answer = f"some ⟨{number(status)}, {value(payload)}⟩"
+        lines.append(f"def input{i} : Input := ⟨{string(sql)}, {string(project)}, {option(region)}, "
+                     f"{number(cap)}, {number(rows)}, {string(label)}, {boolean(cache)}⟩")
+        lines.append(f"def env{i} : Env := ⟨{boolean(tokens >= 1)}, {answer}, {boolean(tokens >= 2)}⟩")
+        expected = ", ".join(post(*p) for p in posts)
+        lines.append(f"#guard trace input{i} env{i} == [{expected}]")
+    if sizes != [13, 12, 17]:
+        sys.exit("Incomplete bounded-query replay")
+    src = tmp / "BoundedReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked bounded requests ({sizes[0]} stopped locally, "
+          f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
+
+
 def warehouse_text(tmp):
     """Compare exact Rust tokens and both read-only entry points on synthetic SQL."""
     result = subprocess.run(
@@ -112,17 +210,10 @@ def warehouse_text(tmp):
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
 
-    def string(points):
-        if not isinstance(points, list) or any(
-                type(n) is not int or not 0 <= n <= 0x10FFFF or 0xD800 <= n <= 0xDFFF
-                for n in points):
-            sys.exit("Invalid warehouse scalar")
-        return "String.mk [" + ",".join(f"Char.ofNat {n}" for n in points) + "]"
-
     def token(tag, points):
         if tag not in {"word", "number", "quoted", "str", "symbol"}:
             sys.exit("Invalid warehouse token kind")
-        return f"({{ kind := .{tag}, text := {string(points)} }} : Token)"
+        return f"({{ kind := .{tag}, text := {warehouse_string(points)} }} : Token)"
 
     lines = ["import RustWarehouse", "open WarehouseText RustReadonly"]
     seen = set()
@@ -134,7 +225,7 @@ def warehouse_text(tmp):
         if type(i) is not int or i != len(seen) or any(
                 type(b) is not bool for b in (default, exact, short)):
             sys.exit("Invalid warehouse observation")
-        lines.append(f"def sql{i} := {string(sql)}")
+        lines.append(f"def sql{i} := {warehouse_string(sql)}")
         seen.add(tuple(sql))
         expected = "none" if tokens is None else (
             "some [" + ",".join(token(*t) for t in tokens) + "]")
@@ -871,6 +962,7 @@ def check(tmp):
     schema_registry(tmp)
     physical_reads(tmp)
     warehouse_text(tmp)
+    bounded_posts(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

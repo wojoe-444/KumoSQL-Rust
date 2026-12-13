@@ -1246,6 +1246,184 @@ mod tests {
 
     // ------------------------------------------------------------------- bounded queries
 
+    /// Synthetic inputs and recorded request bodies only. No live transport,
+    /// credentials, headers or response diagnostics enter this stream.
+    #[test]
+    #[ignore = "used by experiments/check_lean.py"]
+    fn bounded_post_replay() {
+        use crate::auth::AuthError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Tokens(usize, AtomicUsize);
+        impl TokenProvider for Tokens {
+            fn token(&self) -> Result<String, AuthError> {
+                if self.1.fetch_add(1, Ordering::Relaxed) < self.0 {
+                    Ok("synthetic".to_owned())
+                } else {
+                    Err(AuthError::NoCredentials)
+                }
+            }
+        }
+
+        let replies = [
+            (200, json!({})),
+            (399, json!({})),
+            (400, json!({})),
+            (200, json!({"error": null})),
+            (200, json!({"error": {"message": "refused"}})),
+            (200, json!({"statistics": null})),
+            (
+                200,
+                json!({"statistics": {"query": {"statementType": "SCRIPT"}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"query": {"statementType": "select"}}}),
+            ),
+            (200, json!({"statistics": {"query": {"statementType": ""}}})),
+            (200, json!({"statistics": {"query": {"statementType": 1}}})),
+            (
+                200,
+                json!({"statistics": {"query": {"statementType": "SELECT", "totalBytesProcessed": "11"}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "10", "query": {"totalBytesProcessed": "11"}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": 11, "query": {"totalBytesProcessed": "10"}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": 0, "query": {"totalBytesProcessed": 11}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "\u{2003}+0011 "}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "18446744073709551615"}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "18446744073709551616"}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "-1", "query": {"totalBytesProcessed": 11}}}),
+            ),
+            (
+                200,
+                json!({"statistics": {"totalBytesProcessed": "bad", "query": {"totalBytesProcessed": 10}}}),
+            ),
+            (200, json!({"statistics": {"totalBytesProcessed": 11.5}})),
+            (200, json!({"statistics": {"totalBytesProcessed": 10}})),
+            (200, json!({"statistics": {"totalBytesProcessed": -1}})),
+        ];
+        let mut id = 0;
+        let mut observe = |sql: &str,
+                           project: &str,
+                           region: Option<&str>,
+                           opts: BoundedQueryOptions,
+                           tokens: usize,
+                           reply: Option<&(u16, Value)>| {
+            let mock = MockTransport::new();
+            if let Some((status, value)) = reply {
+                mock.on(HttpMethod::Post, "/jobs", *status, value.clone());
+            } else {
+                mock.fail(
+                    HttpMethod::Post,
+                    "/jobs",
+                    TransportError::Connect("offline".into()),
+                );
+            }
+            // Stop at the execution boundary, independently of the final result.
+            mock.fail(
+                HttpMethod::Post,
+                "/queries",
+                TransportError::Connect("offline".into()),
+            );
+            let _ = run_bounded_query(
+                sql,
+                project,
+                region,
+                &mock,
+                &Tokens(tokens, AtomicUsize::new(0)),
+                &opts,
+            );
+            let posts: Vec<_> = mock
+                .requests()
+                .into_iter()
+                .map(|r| {
+                    assert_eq!(r.method, HttpMethod::Post);
+                    (r.url, r.body.unwrap())
+                })
+                .collect();
+            let row = (
+                id,
+                sql,
+                project,
+                region,
+                opts.byte_cap,
+                opts.max_rows,
+                opts.label,
+                opts.use_query_cache,
+                tokens,
+                reply,
+                posts,
+            );
+            println!("BOUNDED {}", serde_json::to_string(&row).unwrap());
+            id += 1;
+        };
+        for reply in &replies {
+            observe(
+                "SELECT ';' /* ok */",
+                "bill",
+                Some(" EU "),
+                options(10, 2),
+                2,
+                Some(reply),
+            );
+        }
+        let ok = Some(&replies[0]);
+        for sql in [
+            "",
+            "DELETE FROM x",
+            "SELECT 1; SELECT 2",
+            "SELECT '",
+            "SELECT a.set",
+            "SELECT a FOR UPDATE",
+        ] {
+            observe(sql, "bill", None, options(10, 2), 2, ok);
+        }
+        for project in ["", " \t"] {
+            observe("SELECT 1", project, None, options(10, 2), 2, ok);
+        }
+        for (cap, rows) in [(0, 2), (10, 0), (10, 9999), (u64::MAX, usize::MAX)] {
+            observe("SELECT 1", "bill", Some(" "), options(cap, rows), 2, ok);
+        }
+        for label in ["", "A", "a-9_", &"a".repeat(63), &"a".repeat(64)] {
+            observe(
+                "SELECT 1",
+                "bill",
+                None,
+                BoundedQueryOptions {
+                    label: label.into(),
+                    use_query_cache: false,
+                    ..options(10, 2)
+                },
+                2,
+                ok,
+            );
+        }
+        for tokens in [0, 1] {
+            observe("SELECT 1", "bill", None, options(10, 2), tokens, ok);
+        }
+        observe("SELECT 1", "bill", None, options(10, 2), 2, None);
+    }
+
     fn options(cap: u64, rows: usize) -> BoundedQueryOptions {
         BoundedQueryOptions {
             byte_cap: cap,

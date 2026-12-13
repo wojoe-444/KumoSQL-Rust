@@ -27,6 +27,29 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_bounded_query_requires_response_decoding_and_request_guards(self):
+        claim = self.by_id["readonly.bounded"]
+        for key, item in [("translated", "bq/dryrun:DryRunResult::from_response"),
+                          ("translated", "bq/transport:HttpResponse::is_error"),
+                          ("model", "BoundedProof.estimate_iff"),
+                          ("model", "BoundedProof.execution_iff"),
+                          ("model", "BoundedProof.execution_suffix")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_bounded_query_requires_warehouse_gate(self):
+        self.by_id["readonly.bounded"]["requires"].remove("readonly.lex")
+        with self.assertRaisesRegex(ValueError, "disconnected warehouse text gate"):
+            ledger.evidence(self.claims)
+
+    def test_execution_replay_cannot_count_as_lexing(self):
+        self.by_id["readonly.bounded"]["replay"].remove("bounded_posts")
+        self.by_id["readonly.lex"]["replay"].append("bounded_posts")
+        with self.assertRaisesRegex(ValueError, "bounded replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_warehouse_text_requires_lexer_and_composition(self):
         claim = self.by_id["readonly.lex"]
         for key, item in [("translated", "bq/sql_validation:lex"),

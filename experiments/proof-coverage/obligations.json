@@ -1146,7 +1146,7 @@
         "bq/sql_validation:scan_until"
       ],
       "rule": "From raw warehouse SQL, enforce the scalar limit, a single SELECT or WITH token sequence and the exact word and lock restrictions.",
-      "trust": "Lean derives a unique full-text partition including comments and escaped delimiters, then checks the token policy for either bound. Trust the source projection, scalar abstraction of UTF-8 indexing and escape stepping, character classes, trimming and ASCII case, arithmetic and Rust library operations. Replay covers 40 inputs. GoogleSQL syntax and effects, server response and downstream enforcement remain open.",
+      "trust": "Lean derives a unique full-text partition including comments and escaped delimiters, then checks the token policy for either bound. Trust the source projection, scalar abstraction of UTF-8 indexing and escape stepping, character classes, trimming and ASCII case, arithmetic and Rust library operations. Replay covers 40 inputs. See readonly.bounded for the local request decision. GoogleSQL syntax, effects and server enforcement remain open.",
       "requires": [],
       "model": [
         "ReadonlyLex.single_iff",
@@ -1191,6 +1191,63 @@
         "bq/sql_validation:single_query",
         "bq/sql_validation:validate_readonly_query_with_max",
         "bq/sql_validation:lex"
+      ]
+    },
+    {
+      "id": "readonly.bounded",
+      "entry": [
+        "bq/dryrun:run_bounded_query",
+        "bq/dryrun:valid_label",
+        "bq/dryrun:project_base",
+        "bq/dryrun:bearer",
+        "bq/dryrun:dry_run",
+        "bq/dryrun:DryRunResult::from_response",
+        "bq/dryrun:parse_count",
+        "bq/transport:HttpResponse::is_error"
+      ],
+      "rule": "Only post a bounded query after the local gate and an acceptable dry run of that SQL. Preserve project, region, GoogleSQL mode, cache, label, page size and billed cap.",
+      "trust": "The model reaches the first execution POST. Missing type and estimate are allowed. Trust the translator, lexer assumptions, decoded JSON fields and u64 conversion, strings, URL and JSON encoding, token and transport effects and normal completion of omitted computations. The 42 mocked traces are finite replay. Actual server classification, enforcement, errors, paging, timeouts, row limits and returned data remain open.",
+      "requires": [
+        "readonly.lex"
+      ],
+      "model": [
+        "BoundedProof.count_eq",
+        "BoundedProof.success_iff",
+        "BoundedProof.nested_field",
+        "BoundedProof.estimate_iff",
+        "BoundedProof.kind_iff",
+        "BoundedProof.permit_iff",
+        "BoundedProof.local_iff",
+        "BoundedProof.plan_eq",
+        "BoundedProof.execute_eq",
+        "BoundedProof.starts_iff",
+        "BoundedProof.trace_shape",
+        "BoundedProof.posts_iff",
+        "BoundedProof.execution_iff",
+        "BoundedProof.over_cap_refused",
+        "BoundedProof.missing_fields",
+        "BoundedProof.page_saturation",
+        "BoundedProof.wrong_type_refused",
+        "BoundedProof.execution_suffix"
+      ],
+      "replay": [
+        "bounded_posts"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "bq/dryrun:run_bounded_query",
+        "bq/dryrun:valid_label",
+        "bq/dryrun:project_base",
+        "bq/dryrun:bearer",
+        "bq/dryrun:dry_run",
+        "bq/dryrun:DryRunResult::from_response",
+        "bq/dryrun:parse_count",
+        "bq/transport:HttpResponse::is_error"
+      ],
+      "reviewed_dispatch": [
+        "bq/dryrun:run_bounded_query",
+        "bq/dryrun:parse_count"
       ]
     },
     {
