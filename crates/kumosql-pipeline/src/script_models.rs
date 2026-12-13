@@ -19,6 +19,7 @@ use kumosql_sql::scripts::{analyse_script, split_script, MAX_PROCEDURE_DEPTH};
 use crate::procedures::{call_parts, ProcedureSet};
 
 pub(crate) enum Entry {
+    Function(String),
     Ddl(Box<CreateTable>),
     Table(Box<CreateTable>, String),
     View(bool, String, String),
@@ -181,6 +182,7 @@ fn read(
                 let sql = ctx.with_context(&text);
                 entries.push(Entry::Table(ct, sql));
             }
+            Ok(Statement::CreateFunction(_)) => entries.push(Entry::Function(text)),
             Ok(Statement::CreateView(cv)) => {
                 let sql = ctx.with_context(&text);
                 entries.push(Entry::View(cv.materialized, cv.name.dotted(), sql));
@@ -192,7 +194,6 @@ fn read(
                 Statement::CreateSchema(_)
                 | Statement::Drop(_)
                 | Statement::AlterTable(_)
-                | Statement::CreateFunction(_)
                 | Statement::CreateTableFunction(_)
                 | Statement::CreateProcedure(_),
             ) => {}

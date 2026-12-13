@@ -73,6 +73,10 @@ pub struct Pipeline {
     /// Manually supplied column lineage (table key -> records).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub manual_lineage: BTreeMap<String, Vec<ColumnLineage>>,
+    /// `CREATE [TEMP] FUNCTION` SQL the caller supplied: scalar SQL functions every model's
+    /// lineage may resolve calls to (see [`crate::udf_model`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub function_definitions: Vec<String>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -99,6 +103,7 @@ impl Clone for Pipeline {
             limits: self.limits,
             table_types: self.table_types.clone(),
             manual_lineage: self.manual_lineage.clone(),
+            function_definitions: self.function_definitions.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -306,9 +311,11 @@ impl Pipeline {
         }
 
         let mut entries: Vec<Entry> = Vec::new();
+        let mut functions = Vec::new();
         let mut unnamed_count = 0usize;
         for read in crate::script_models::script_entries(sql, procedures) {
             match read {
+                Read::Function(text) => functions.push(text),
                 Read::Ddl(ct) => entries.push(Entry::Ddl(ct)),
                 Read::Table(ct, sql_text) => {
                     let target = Target::from_key(&ct.name.dotted());
@@ -392,6 +399,7 @@ impl Pipeline {
             sources,
             source_schema,
             source_unique_keys,
+            function_definitions: functions,
             limits: LineageLimits::from_env(),
             ..Pipeline::default()
         };
@@ -575,6 +583,29 @@ impl Pipeline {
         self.manual_lineage.insert(target_key, records);
         self.invalidate();
         self
+    }
+
+    /// Builder form of [`Self::add_function_definitions`].
+    pub fn with_function_definitions(mut self, sql: impl Into<String>) -> Self {
+        self.add_function_definitions(sql);
+        self
+    }
+
+    /// Supply scalar SQL function definitions (one or more `CREATE [TEMP] FUNCTION` statements)
+    /// that calls in any model may resolve to, for example persistent UDFs defined outside the
+    /// project, and invalidate the cached analysis. Only the definitions are read: nothing runs.
+    /// See [`crate::udf_model`].
+    pub fn add_function_definitions(&mut self, sql: impl Into<String>) -> &mut Self {
+        self.function_definitions.push(sql.into());
+        self.invalidate();
+        self
+    }
+
+    /// For one model, the scalar SQL functions its lineage modeled and the calls it left as
+    /// written (each also an `udf_not_modeled` diagnostic). `None` when the model calls no known
+    /// function.
+    pub fn modeled_functions(&self, model: &str) -> Option<&kumosql_sql::udf::UdfExpansion> {
+        self.analysis().udfs.get(model)
     }
 
     fn resolve_existing_key(&self, table: &str) -> Option<String> {

@@ -42,6 +42,7 @@
 //!   records.
 //! * [`transforms`]: whether each table only reshapes its inputs (copies, casts, pivots, unpivots,
 //!   unnests and label lookups) or computes new values, column by column.
+//! * [`udf_model`]: calls of scalar SQL user-defined functions traced through their bodies.
 //!
 //! Everything is offline and read-only, except [`sqlx_config::apply_plan`], which writes the
 //! files a plan names, and [`view_definitions::attach`], which asks BigQuery only when told to.
@@ -87,6 +88,7 @@ pub mod templates;
 pub mod to_sqlx;
 pub mod transforms;
 pub mod types;
+pub mod udf_model;
 pub mod view_definitions;
 pub mod workflow_configs;
 

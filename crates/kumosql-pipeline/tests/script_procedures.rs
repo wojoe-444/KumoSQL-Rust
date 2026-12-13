@@ -443,3 +443,21 @@ fn scripts_without_procedures_read_as_before() {
         (steps, problems)
     );
 }
+
+#[test]
+fn a_supplied_procedure_can_use_the_calling_scripts_scalar_function() {
+    let definitions = ProcedureSet::from_sql([
+        "CREATE PROCEDURE ops.load() BEGIN CREATE TABLE d.cleaned AS SELECT normalize_name(name) AS name FROM raw.names; END;",
+    ]);
+    let sql = "CREATE TEMP FUNCTION normalize_name(x STRING) AS (UPPER(TRIM(x))); CALL ops.load();";
+    let inline = Pipeline::from_sql_with_procedures(sql, None, &definitions);
+    let loaded = with_jobs_and_procedures(
+        &Pipeline::default(),
+        &[jobs(vec![job("clean", sql)])],
+        &definitions,
+    );
+    for (pipeline, key) in [(&inline, "d.cleaned"), (&loaded, "p.d.cleaned")] {
+        let expansion = pipeline.modeled_functions(key).unwrap();
+        assert_eq!(expansion.modeled.get("normalize_name"), Some(&1));
+    }
+}
