@@ -111,6 +111,24 @@ def partitions(tmp):
     print("Lean checked three partition variants and eleven rewrites on four inputs")
 
 
+def targets(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--lib",
+         "sqlx::lean::replay_targets", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"TARGET (example : replay .+)", result.stdout)
+    # 25 positional lists with two functions, 18 objects with three
+    # functions, two special calls and 8 databases with 3 paths and 2 functions.
+    if len(examples) != 25 * 2 + 18 * 3 + 2 + 8 * 3 * 2:
+        sys.exit("Incomplete SQLX target replay")
+    src = tmp / "TargetReplay.lean"
+    src.write_text("import Resolution\nopen Resolution\n" + "\n".join(examples) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
+
+
 def check(tmp):
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
@@ -133,6 +151,7 @@ def check(tmp):
     observations(tmp)
     predicates(tmp)
     partitions(tmp)
+    targets(tmp)
 
 
 if __name__ == "__main__":
