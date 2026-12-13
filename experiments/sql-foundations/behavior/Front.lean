@@ -83,6 +83,26 @@ theorem fixed {α : Type} [DecidableEq α] (pass : α → Option α) {x y : α}
           simp [stabilize, ha]
         · simp [stabilize, hx, he, ha, hb] at ok
 
+-- Observable text and changed flag of format_with_diagnostics. Whitespace
+-- alone is canonicalized to empty without marking the input as changed.
+def report {α : Type} [DecidableEq α] (original empty : α) (blank : Bool)
+    (result : Option α) : α × Bool :=
+  if blank then (empty, false) else
+    match result with
+    | none => (original, false)
+    | some text => (text, decide (text ≠ original))
+
+theorem refusal {α : Type} [DecidableEq α] (original empty : α) :
+    report original empty false none = (original, false) := rfl
+
+theorem report_change {α : Type} [DecidableEq α] {original empty : α}
+    {blank : Bool} {result : Option α}
+    (h : (report original empty blank result).2 = true) :
+    blank = false ∧ result = some (report original empty blank result).1 ∧
+      (report original empty blank result).1 ≠ original := by
+  cases blank <;> cases result <;> simp [report] at *
+  exact h
+
 structure Restoration where
   copies : Nat
   matchesFound : Nat
@@ -110,5 +130,7 @@ example : accepts true ⟨2, 1, false, true⟩ = false := by decide
 #print axioms exact_size
 #print axioms permit_iff
 #print axioms fixed
+#print axioms refusal
+#print axioms report_change
 #print axioms restoration_safety
 end Front

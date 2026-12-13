@@ -61,6 +61,7 @@ def observations(tmp):
     examples = [line.partition("LEAN ")[2] for line in lines if "LEAN example :" in line]
     counts = {
         "Front.allow": 3 * files,
+        "Front.report": files,
         "Front.partition": files - 1,  # one deliberately malformed SQLX file
         "Bags.combine": 64,
         "Aggregates.sum64": 32,

@@ -19,7 +19,25 @@ fn observe(file: usize, sql: &str, load_operation: bool) -> [usize; 5] {
     let sections = split_sqlx_sections(sql);
     let script = parse_script(sql);
     let formatted = format_sql(sql, &FormatPreferences::default());
+    let report =
+        kumosql_sql::formatting::format_with_diagnostics(sql, &FormatPreferences::default());
+    // Preserve text equality without putting any fixture text into the proof.
+    let texts = [sql, "", formatted.as_deref().unwrap_or(sql), &report.sql];
+    let id = |text: &str| texts.iter().position(|s| *s == text).unwrap();
+    let result = formatted
+        .as_ref()
+        .map_or_else(|_| "none".to_owned(), |s| format!("(some {})", id(s)));
+    println!(
+        "LEAN example : Front.report {} {} {} {result} = ({}, {}) := by decide",
+        id(sql),
+        id(""),
+        sql.trim().is_empty(),
+        id(&report.sql),
+        report.changed
+    );
     if load_operation {
+        assert!(matches!(report.diagnostics.as_slice(), [d] if d.code == "format_changed_meaning"));
+        assert!(report.sql == sql && !report.changed && report.kept_statements == 0);
         assert!(
             matches!(&formatted, Err(kumosql_sql::SqlError::Format(reason))
                 if reason.starts_with("formatting would change how the SQL parses")),
