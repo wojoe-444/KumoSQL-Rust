@@ -27,6 +27,14 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "sqlx.pair": ({"prover/sqlx:" + name for name in (
+        "pair", "interpolated", "static_query", "bindings")},
+        {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
+         "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
+    "sqlx.registry": ({"prover/sqlx:restore"},
+                      {"SqlxBinding.restore_step", "SqlxRegistry.same_inputs",
+                       "SqlxRegistry.restored", "SqlxRegistry.collision_refused",
+                       "SqlxRegistry.checked_fact"}),
     "containment.rules": ({"prover/containment:prove_contained", "prover/containment:branches"},
                           {"ContainmentSteps." + name for name in (
                               "plain_iff", "alternatives", "expansion", "branch_sound",
@@ -394,7 +402,8 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
         "Check production equality, stronger-filter and distinct-root containment paths.",
-        "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
+        "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
+        "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. "
         "Independently establish parser and visitor properties.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
