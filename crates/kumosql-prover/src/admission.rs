@@ -566,6 +566,9 @@ impl Registry {
                         PremiseKind::DeclaredFact,
                     );
                 }
+                for k in &table.scoped_unique_keys {
+                    texts.insert(k.text(key), PremiseKind::DeclaredFact);
+                }
                 for fk in &table.foreign_keys {
                     let parent = schema
                         .resolve_key(&fk.parent)

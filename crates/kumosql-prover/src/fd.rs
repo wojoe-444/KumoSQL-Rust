@@ -815,9 +815,32 @@ pub fn canonical_conjunct(e: &Expr) -> Option<String> {
     Some(expr_to_sql(&e))
 }
 
-fn canonical_scope_text(text: &str) -> Option<String> {
+/// The canonical text of a declared scope conjunct (SQL over a table's unqualified columns).
+pub(crate) fn canonical_scope_text(text: &str) -> Option<String> {
     let e = kumosql_sql::parse_expr(text).ok()?;
     canonical_conjunct(&e)
+}
+
+/// The canonical text of `conjunct` with its `alias.` qualifiers stripped, when it filters
+/// `alias` alone: it reads at least one column, every column it reads is `alias.column`, and it
+/// has no subquery. An unqualified column could belong to another table, so it disqualifies the
+/// conjunct. The text is comparable with [`canonical_scope_text`].
+pub(crate) fn own_conjunct_text(conjunct: &Expr, alias: &str) -> Option<String> {
+    let refs = column_refs(conjunct)?;
+    let own =
+        |r: &Expr| matches!(r, Expr::CompoundIdentifier(p) if p.len() == 2 && p[0].value == alias);
+    if refs.is_empty() || !refs.iter().all(own) {
+        return None;
+    }
+    let mut stripped = conjunct.clone();
+    walk_expr_mut(&mut stripped, false, &mut |x| {
+        if let Expr::CompoundIdentifier(p) = x {
+            if p.len() == 2 {
+                *x = Expr::Identifier(Ident::new(p[1].value.to_lowercase()));
+            }
+        }
+    });
+    canonical_conjunct(&stripped)
 }
 
 /// The columns of `e`: every identifier it mentions, or `None` for an expression with a subquery.
