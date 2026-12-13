@@ -1,4 +1,4 @@
-# Stubs for the native extension module. Each function returns the `kumosql` binary's exit status
+# Stubs for the native extension module. Command functions return the `kumosql` binary's exit status
 # and its exact stdout (one compact JSON document); use the typed wrappers in `kumosql` instead.
 
 import os
@@ -12,6 +12,7 @@ VERSION: str
 MAX_CONTAINMENT_BYTES: int
 MAX_SCHEMA_BYTES: int
 
+def request_json(request: str) -> str: ...
 def scan_tableau(path: _Path) -> tuple[int, str]: ...
 def scan_notebook(path: _Path) -> tuple[int, str]: ...
 def change_report(
