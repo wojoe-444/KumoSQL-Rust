@@ -151,6 +151,34 @@ impl Catalog for SchemaCatalog<'_> {
     fn columns(&self, key: &str) -> Option<Vec<String>> {
         self.schema.get(&key.to_lowercase()).cloned()
     }
+
+    /// Declared source columns only: model outputs have no declared types here.
+    fn column_type(&self, key: &str, column: &str) -> Option<String> {
+        let key = key.to_lowercase();
+        let mut found = None;
+        for (name, columns) in &self.pipeline.source_schema {
+            let resolved = self
+                .pipeline
+                .resolve(name)
+                .unwrap_or_else(|| name.clone())
+                .to_lowercase();
+            if resolved != key && name.to_lowercase() != key {
+                continue;
+            }
+            let hits: Vec<&String> = columns
+                .iter()
+                .filter(|(c, _)| c.eq_ignore_ascii_case(column))
+                .map(|(_, t)| t)
+                .collect();
+            // Two declarations of one column must agree, or the type is uncertain.
+            match (hits.as_slice(), &found) {
+                ([one], None) => found = Some((*one).clone()),
+                ([one], Some(prev)) if prev == *one => {}
+                _ => return None,
+            }
+        }
+        found
+    }
 }
 
 fn prepare(analysis: &ScriptAnalysis) -> Option<Prepared> {

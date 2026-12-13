@@ -21,17 +21,120 @@ use serde::{Deserialize, Serialize};
 use crate::ident::{Column, Relation};
 use crate::predicate::Predicate;
 
+/// The status of one guarantee of a [`ValueTransform`], as the loader established it.
+///
+/// Only [`Established`](TransferGuarantee::Established) lets a fact cross. Reasons are static,
+/// structure-only explanations, never data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TransferGuarantee {
+    /// Proved for every value of the input domain.
+    Established {
+        /// Why.
+        reason: String,
+    },
+    /// Refuted: a counterexample exists in the input domain.
+    Violated {
+        /// The counterexample, in words.
+        reason: String,
+    },
+    /// Not known (an unresolved type, an unsupported function).
+    Unknown {
+        /// Why.
+        reason: String,
+    },
+}
+
+impl TransferGuarantee {
+    /// An established guarantee.
+    pub fn established(reason: impl Into<String>) -> Self {
+        Self::Established {
+            reason: reason.into(),
+        }
+    }
+
+    /// A refuted guarantee.
+    pub fn violated(reason: impl Into<String>) -> Self {
+        Self::Violated {
+            reason: reason.into(),
+        }
+    }
+
+    /// A guarantee that is not known.
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Self::Unknown {
+            reason: reason.into(),
+        }
+    }
+
+    /// True only for [`Established`](TransferGuarantee::Established).
+    pub fn is_established(&self) -> bool {
+        matches!(self, Self::Established { .. })
+    }
+
+    /// The explanation.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Established { reason } | Self::Violated { reason } | Self::Unknown { reason } => {
+                reason
+            }
+        }
+    }
+}
+
+/// A deterministic scalar function `f` of **one** input column, evaluated per row, with what the
+/// loader proved about it on the column's full domain. Only successful evaluations count: a row
+/// whose evaluation fails makes the query fail.
+///
+/// The propagation rules read only the three guarantees, never `function`:
+///
+/// | Fact about the input column | Crosses to the output when |
+/// | --- | --- |
+/// | non-null | `null_faithful` |
+/// | part of a null-safe key or determinant | `reflects` |
+/// | part of a SQL-matching key or determinant | `reflects` and `null_faithful` |
+/// | a dependent of a functional dependency | `preserves` |
+/// | anything else (row predicates, scopes, inclusions) | never: values change |
+///
+/// `kumosql-pipeline` fills the guarantees from `kumosql_prover::comparison::Transform`. This
+/// crate does not check them. A loader must mark a guarantee established only when it proved it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueTransform {
+    /// What the function is, for diagnostics (structure only: `CAST(INT64 AS NUMERIC)`).
+    pub function: String,
+    /// Equal inputs give equal outputs, comparing null-safely (`NULL` with `NULL`).
+    pub preserves: TransferGuarantee,
+    /// Equal outputs imply equal inputs, comparing null-safely (injectivity).
+    pub reflects: TransferGuarantee,
+    /// The output is `NULL` exactly when the input is.
+    pub null_faithful: TransferGuarantee,
+}
+
 /// Where one output column of a step gets its value.
+///
+/// `#[non_exhaustive]`: later releases may add sources. A rule that does not know one must treat
+/// it as opaque.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ColumnSource {
     /// The input column's value, unchanged: a direct projection or a rename. Nothing else
-    /// qualifies: a cast, arithmetic, `COALESCE` or a struct field read is [`Opaque`].
+    /// qualifies. A cast, arithmetic, `COALESCE` or a struct field read is [`Transformed`] when
+    /// the loader proved what the function guarantees, and [`Opaque`] otherwise.
     ///
     /// [`Opaque`]: ColumnSource::Opaque
+    /// [`Transformed`]: ColumnSource::Transformed
     Column {
         /// The input column.
         name: Column,
+    },
+    /// A deterministic function of one input column whose guarantees the loader proved. Only the
+    /// facts that [`ValueTransform`] lists cross it, renamed.
+    Transformed {
+        /// The input column.
+        name: Column,
+        /// The function and its guarantees.
+        transform: ValueTransform,
     },
     /// A value computed by an expression the rules do not model. No fact about it flows.
     Opaque {
@@ -64,6 +167,21 @@ impl ColumnBinding {
         }
     }
 
+    /// An output column that is `transform` applied to the input column `source`.
+    pub fn transformed(
+        output: impl Into<Column>,
+        source: impl Into<Column>,
+        transform: ValueTransform,
+    ) -> Self {
+        Self {
+            output: output.into(),
+            source: ColumnSource::Transformed {
+                name: source.into(),
+                transform,
+            },
+        }
+    }
+
     /// An output column computed by an unmodeled expression reading `reads`.
     pub fn opaque<C: Into<Column>>(
         output: impl Into<Column>,
@@ -82,8 +200,9 @@ impl ColumnBinding {
 
 /// `SELECT` list over one relation, one output row per input row, no other effect.
 ///
-/// Facts whose columns are all available unchanged flow through (renamed). Dropping a column
-/// can only lose facts, never invent them.
+/// Facts whose columns are all available unchanged flow through (renamed). Keys, non-null
+/// columns and dependencies can also cross a [`ColumnSource::Transformed`] column, as far as its
+/// proved guarantees allow. Dropping a column can only lose facts, never invent them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectStep {
     /// The relation read.
@@ -108,6 +227,19 @@ impl ProjectStep {
     #[must_use]
     pub fn column(mut self, output: impl Into<Column>, source: impl Into<Column>) -> Self {
         self.columns.push(ColumnBinding::direct(output, source));
+        self
+    }
+
+    /// Adds an output column that is `transform` applied to the input column `source`.
+    #[must_use]
+    pub fn transformed_column(
+        mut self,
+        output: impl Into<Column>,
+        source: impl Into<Column>,
+        transform: ValueTransform,
+    ) -> Self {
+        self.columns
+            .push(ColumnBinding::transformed(output, source, transform));
         self
     }
 
