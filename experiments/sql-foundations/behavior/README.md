@@ -75,6 +75,39 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### STRING and BYTES operations
+
+The [text evaluator](../../../crates/kumosql-eval/src/functions/string.rs)
+indexes STRING by Unicode scalar and BYTES by octet. [TextSlice](TextSlice.lean)
+proves the offset rules for positive, zero and negative positions and
+the index and length of each substring. Saturating the end position
+before clipping to a representable length preserves the cut. Lean relates
+`LEFT` to a substring starting at one and `RIGHT` to a reversed prefix.
+
+[TextSearch](TextSearch.lean) characterizes matching starts, their order
+and the first hit. Forward `INSTR` can count overlapping occurrences.
+For negative positions the evaluator considers two bounds on the last
+start and two distances between matches. Lean proves the distance
+constraint, that a one-unit step keeps all eligible starts, and that
+the four answers must agree for a value to be returned. For single-unit
+patterns this gives exactly the reversed list of eligible matches.
+
+[TextSplit](TextSplit.lean) proves that joining the fields with the
+original delimiter recovers the input, including for empty text or an
+empty delimiter. With a nonempty delimiter, joining with another value
+implements non-overlapping `REPLACE`. The proof also gives the change
+in length from the field count and relates suffix checks to prefixes
+of the reversed inputs.
+
+[TextSize](TextSize.lean) proves the unit and encoded lengths of repeated
+text, byte counts under reversal and concatenation, cyclic padding and
+truncation. Successful padding has the requested length and at most
+1,000,000 bytes. Requests above 1,048,576 units fail at runtime. Saturating
+counts and products at a machine maximum above those thresholds preserves
+the decision. These models begin with typed and evaluated inputs. They
+assume valid Unicode scalars or octets and leave UTF-8 decoding, regex
+matching, allocation and SQLX expansion outside the proofs.
+
 ### Array operations
 
 [ArrayAccess](ArrayAccess.lean) proves that checked subtraction and
@@ -703,6 +736,13 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [text replay](../../../crates/kumosql-eval/tests/lean_text.rs)
+  checks 1,970 cases through SQL and SQLX. It covers 630 slices, 1,080
+  searches, 24 length and concatenation cases, 48 split and replacement
+  cases, 168 padding and repetition cases and 20 output limits. Inputs
+  include combining marks, NUL, non-BMP scalars and raw non-UTF-8 bytes.
+  [Boundary regressions](../../../crates/kumosql-eval/tests/text_boundaries.rs)
+  exercise truncated multibyte outputs and counts beyond 32 bits.
 * The [array replay](../../../crates/kumosql-eval/tests/lean_arrays.rs)
   compares SQL with SQLX using a table reference and checks 1,050 cases
   in Lean. It covers 6 arrays for length and ends, 36 concatenation and

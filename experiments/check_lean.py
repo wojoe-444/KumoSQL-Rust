@@ -246,12 +246,27 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
-def arrays(tmp):
+def grouped_replay(tmp, suite, groups, imports):
     result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_arrays",
-         "replay_arrays", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", f"lean_{suite}",
+         f"replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
+    examples = []
+    for tag, function, count in groups:
+        cases = re.findall(rf"\b{tag} (example : {re.escape(function)} .+)", result.stdout)
+        if len(cases) != count or len({c.partition(" = ")[0] for c in cases}) != count:
+            sys.exit(f"Incomplete {suite} replay for {tag}")
+        examples.extend(cases)
+    header = "".join(f"import {name}\n" for name in imports)
+    for i in range(0, len(examples), 200):
+        src = tmp / f"{suite.title()}Examples{i}.lean"
+        src.write_text(header + "\n".join(examples[i:i+200]) + "\n", encoding="utf-8")
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQL and SQLX cases for {suite}")
+
+
+def arrays(tmp):
     groups = [
         ("ENDS", "ArrayAccess.ends", 6),
         ("CONCAT", "ArrayAccess.arrays", 6**2),
@@ -267,20 +282,21 @@ def arrays(tmp):
     ]
     for kind in ("INT", "NUM", "FLOAT"):
         groups.append((kind + "SEQLIMIT", "ArrayRange.plan", 4))
-    examples = []
-    for tag, function, count in groups:
-        cases = re.findall(rf"\b{tag} (example : {re.escape(function)} .+)", result.stdout)
-        if len(cases) != count or len({c.partition(" = ")[0] for c in cases}) != count:
-            sys.exit(f"Incomplete array replay for {tag}")
-        examples.extend(cases)
-    for i in range(0, len(examples), 200):
-        src = tmp / f"ArrayExamples{i}.lean"
-        src.write_text(
-            "import ArrayText\nimport ArrayPredicates\nimport ArrayRange\n"
-            + "\n".join(examples[i:i+200]) + "\n", encoding="utf-8",
-        )
-        compile_module(src, tmp, [tmp])
-    print(f"Lean checked {len(examples)} SQL and SQLX array cases")
+    grouped_replay(tmp, "arrays", groups, ["ArrayText", "ArrayPredicates", "ArrayRange"])
+
+
+def text_operations(tmp):
+    groups = []
+    for kind in ("STR", "BYTE"):
+        groups.extend([
+            (kind + "SLICE", "TextSlice.observe", 5 * 9 * 7),
+            (kind + "BASIC", "TextSize.basics", 12),
+            (kind + "SPLIT", "TextSplit.observe", 12 * 2),
+            (kind + "PAD", "TextSize.observe", 12 * 7),
+            (kind + "LIMIT", "TextSize.limits", 16 if kind == "STR" else 4),
+            (kind + "SEARCH", "TextSearch.observe", 12 * 9 * 5),
+        ])
+    grouped_replay(tmp, "text", groups, ["TextSlice", "TextSize", "TextSplit", "TextSearch"])
 
 
 def safe_boundaries(tmp):
@@ -553,6 +569,7 @@ def check(tmp):
     conditionals(tmp)
     safe_boundaries(tmp)
     arrays(tmp)
+    text_operations(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)

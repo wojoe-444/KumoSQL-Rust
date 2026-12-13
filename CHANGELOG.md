@@ -12,6 +12,7 @@ Try the [offline smoke tests](docs/testing-0.3.md) with the candidate checkout.
 
 ### Migrating from 0.2.1
 
+- The local evaluator now applies the same output limits when `LPAD` or `RPAD` shortens a value as when it extends one. A result over 1,000,000 bytes is unsupported unless the requested length exceeds 1,048,576 units, which raises a runtime error. Large positive INT64 sizes and search positions no longer wrap on 32-bit targets.
 - Extreme array positions now follow the usual out-of-bounds rules, including `ORDINAL` at the minimum INT64. `GENERATE_ARRAY` handles NUMERIC endpoints across the full range without overflowing and reports unsupported results above 16,000 elements.
 - The local evaluator now propagates failures in interval count expressions passed to `SAFE.` date, time and array functions. It also preserves leading NUL characters in `ERROR` messages, including text that matches the internal argument marker.
 - New fields can break exhaustive Rust struct literals and patterns. Use `..Default::default()` for options where available, initialize new fields explicitly on types such as `pipeline::Model`, and use `..` in patterns. Strict JSON consumers should allow additional output fields.

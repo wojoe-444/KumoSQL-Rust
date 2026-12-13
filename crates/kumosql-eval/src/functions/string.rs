@@ -307,14 +307,12 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                 if pattern.len() == 0 {
                     return Err(unsup("LPAD/RPAD with an empty pattern"));
                 }
-                let n = n as usize;
+                let n = usize::try_from(n).unwrap_or(usize::MAX);
                 check_output(n, None)?;
-                if n <= original.len() {
-                    return Ok(original.slice(0, n));
-                }
-                let need = n - original.len();
+                let need = n.saturating_sub(original.len());
                 let out = match (&original, &pattern) {
                     (Text::S(o), Text::S(p)) => {
+                        let o = &o[..n.min(o.len())];
                         let fill: Vec<char> = p.iter().cycle().take(need).copied().collect();
                         let s: String = if left {
                             fill.iter().chain(o.iter()).collect()
@@ -325,6 +323,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                         Value::String(s)
                     }
                     (Text::B(o), Text::B(p)) => {
+                        let o = &o[..n.min(o.len())];
                         let fill: Vec<u8> = p.iter().cycle().take(need).copied().collect();
                         let b: Vec<u8> = if left {
                             fill.iter().chain(o.iter()).copied().collect()
@@ -374,7 +373,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                         "Second argument (repeat count) for REPEAT cannot be negative",
                     ));
                 }
-                let n = n as usize;
+                let n = usize::try_from(n).unwrap_or(usize::MAX);
                 Ok(match &values[0] {
                     Value::String(s) => {
                         let units = s.chars().count().saturating_mul(n);
@@ -459,7 +458,7 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
                     )));
                 }
                 let size = text.len();
-                let n = (n as usize).min(size);
+                let n = usize::try_from(n).unwrap_or(usize::MAX).min(size);
                 Ok(if left {
                     text.slice(0, n)
                 } else {
@@ -926,6 +925,9 @@ fn instr(hay: &Text, needle: &Text, position: i64, occurrence: i64) -> R<i64> {
         ));
     }
     let size = hay.len() as i64;
+    if position > size {
+        return Ok(0);
+    }
     if position > 0 {
         let mut start = (position - 1) as usize;
         let mut found = 0;
@@ -952,7 +954,7 @@ fn instr(hay: &Text, needle: &Text, position: i64, occurrence: i64) -> R<i64> {
         let mut at = max_start;
         let mut found = 0;
         while at >= 0 {
-            let end = ((at + n) as usize).min(hay.len());
+            let end = (at as usize).saturating_add(needle.len()).min(hay.len());
             let Some(hit) = rfind_before(hay, needle, end) else {
                 return 0;
             };
@@ -1591,7 +1593,7 @@ fn search_from(
             "{what} with a non-positive position or occurrence"
         )));
     }
-    if position as usize > len && !(position == 1 && len == 0) {
+    if position > len as i64 && !(position == 1 && len == 0) {
         return Err(unsup(format!("{what} with a position beyond the value")));
     }
     if (position > 1 || occurrence > 1) && c.context {
