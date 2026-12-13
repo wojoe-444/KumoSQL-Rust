@@ -7,7 +7,7 @@
 //! ```
 
 use kumosql_checks::periods::{NullBound, PeriodOverlap};
-use kumosql_checks::reconciliation::{AmountSource, InvoiceReconciliation};
+use kumosql_checks::reconciliation::{AmountSource, AmountType, InvoiceReconciliation};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One price per product and region at any moment; `valid_to` is exclusive and NULL while the
@@ -37,6 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "0.01".parse()?,
     );
     println!("{}", invoices.violation_sql()?.standalone());
+
+    // What zero rows would establish about the totals: withheld, because a cent of tolerance is
+    // not equality.
+    let reading = invoices.exact_totals(AmountType::Numeric, AmountType::Numeric)?;
+    println!("{}", serde_json::to_string_pretty(&reading)?);
 
     // The same rules as strict JSON requests.
     println!("{}", serde_json::to_string_pretty(&prices)?);
