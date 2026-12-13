@@ -105,7 +105,7 @@ pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnost
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
 pub use row_conditions::{RowCondition, RowConditionError};
-pub use schema::{ForeignKey, ProverSchema, TableSchema, DECLARED_FACTS_NOTE};
+pub use schema::{ForeignKey, ProverSchema, ScopedUniqueKey, TableSchema, DECLARED_FACTS_NOTE};
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{
     prove_equivalent_smt, prove_equivalent_smt_extended, Condition, ConditionKind, Counterexample,

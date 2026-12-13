@@ -295,7 +295,7 @@ fn a_check_of_another_scope_or_snapshot_does_not_verify() {
 fn scoped_facts_are_carried_never_widened() {
     let open = Predicate::eq(col("status"), lit("open"));
     let set = declared([
-        // unique among open orders only
+        // unique among open orders only: a scoped key, never a key of the table
         Fact::unique("orders")
             .columns(["id"])
             .filter(open.clone())
@@ -335,15 +335,24 @@ fn scoped_facts_are_carried_never_widened() {
         Fact::custom("acme/x").build().unwrap(),
     ]);
     let b = bridge(&set, SelectionPolicy::contractual());
-    assert!(b.converted().is_empty(), "{:?}", b.converted());
-    assert_eq!(b.carried().len(), 8);
+    assert_eq!(b.converted().len(), 1, "{:?}", b.converted());
+    assert_eq!(
+        b.converted()[0].target,
+        ProverFact::ScopedUniqueKey {
+            table: "orders".into(),
+            columns: vec!["id".into()],
+            scope: vec!["`status` = 'open'".into()],
+            null_safe: true,
+        }
+    );
+    assert_eq!(b.carried().len(), 7);
     let reasons: Vec<CarryReason> = b.carried().iter().map(|c| c.reason).collect();
     assert_eq!(
         reasons
             .iter()
             .filter(|r| **r == CarryReason::Scoped)
             .count(),
-        4
+        3
     );
     for r in [
         CarryReason::SqlMatchingUnique,
@@ -356,9 +365,16 @@ fn scoped_facts_are_carried_never_widened() {
     // carried facts stay admitted facts, with their conditions, for later rules
     assert!(b.carried().iter().all(|c| !c.conditions.is_empty()));
     let (schema, _) = b.to_schema();
-    assert!(schema.is_empty(), "nothing was written: {schema:?}");
+    assert_eq!(
+        schema.tables.len(),
+        1,
+        "only the scoped key was written: {schema:?}"
+    );
+    let orders = schema.table("orders").unwrap();
+    assert!(orders.unique_keys.is_empty() && orders.not_null.is_empty());
+    assert_eq!(orders.scoped_unique_keys.len(), 1);
     let notes = b.notes(&b.apply(&mut ProverSchema::new()));
-    assert_eq!(notes.exclusions.len(), 8);
+    assert_eq!(notes.exclusions.len(), 7);
     assert!(notes
         .exclusions
         .iter()

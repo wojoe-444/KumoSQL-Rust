@@ -7,8 +7,8 @@
 //!   (a `NOT NULL` column, a unique key, a foreign key, a functional dependency with its scope). [`ProverBridge::apply`] writes these
 //!   into a schema; this one function is the conversion both `compare_queries` and the
 //!   pipeline prover use.
-//! * **carried**: admitted, but the schema cannot say it without changing its meaning (a scoped
-//!   fact, a row predicate, a custom fact). The fact stays available,
+//! * **carried**: admitted, but the schema cannot say it without changing its meaning (most
+//!   scoped facts, a row predicate the prover cannot read, a custom fact). The fact stays available,
 //!   with its conditions, in [`ProverBridge::carried`] for rules that can use it. It is never
 //!   rounded up to something the schema can express.
 //! * **excluded**: not admitted under the policy, with the reasons admission gave (a hypothesis,
@@ -20,6 +20,7 @@
 //! | --- | --- | --- |
 //! | non-null | `not_null` | the scope is every row |
 //! | unique | `unique_keys` | the scope is every row **and** matching is null-safe (the schema's unique key treats `NULL`s as equal; SQL `UNIQUE` lets `NULL` keys repeat) |
+//! | unique | `scoped_unique_keys` | the scope is a filter with exact SQL conjuncts; either matching is kept. Only `LEFT JOIN` removal reads it, when the `ON` applies every conjunct to the joined table (see [`ScopedUniqueKey`]). Never written as a table key |
 //! | inclusion | `foreign_keys` | child **and** parent scope are every row; `sql` matching (the schema's key is `MATCH SIMPLE`) or the stronger `null_safe` |
 //! | functional dependency | `functional_dependencies` | always: the scope filter becomes SQL conjuncts and the determinant matching is kept; carried only when the filter has no exact SQL text |
 //!
@@ -73,7 +74,9 @@ use kumosql_facts::{
     Status, Term, UnknownHandling, Value,
 };
 use kumosql_prover::schema::normalize_table_key;
-use kumosql_prover::{FunctionalDependency, ProverSchema, RowCondition, TableSchema};
+use kumosql_prover::{
+    FunctionalDependency, ProverSchema, RowCondition, ScopedUniqueKey, TableSchema,
+};
 
 /// A fact in the prover's own vocabulary: table names dotted as the prover keys them (letter
 /// case kept), column names lower case.
@@ -92,6 +95,18 @@ pub enum ProverFact {
         table: String,
         /// The key columns (lower case).
         columns: Vec<String>,
+    },
+    /// `TableSchema::scoped_unique_keys`: no two rows where every `scope` conjunct is TRUE agree
+    /// on the key columns. Never a key of the whole table.
+    ScopedUniqueKey {
+        /// The table.
+        table: String,
+        /// The key columns (lower case).
+        columns: Vec<String>,
+        /// The rows it is about, as SQL conjuncts over the table's own columns (never empty).
+        scope: Vec<String>,
+        /// Whether a key tuple containing `NULL` still agrees with another one.
+        null_safe: bool,
     },
     /// `TableSchema::functional_dependencies`: rows that agree on the determinant agree on the
     /// dependent columns (never a key: duplicate identical rows stay legal).
@@ -272,6 +287,59 @@ pub struct AppliedFact {
     pub target: ProverFact,
 }
 
+impl AppliedFact {
+    /// The exact premise text a proof records when it relies on this fact, so a proof's
+    /// assumption can be traced back to the contract fact that wrote it. `None` for a functional
+    /// dependency, whose premise also names its position in the table's list.
+    pub fn premise(&self) -> Option<String> {
+        Some(match &self.target {
+            ProverFact::NotNull { table, column } => {
+                format!("{table}.{column} is NOT NULL (declared)")
+            }
+            ProverFact::UniqueKey { table, columns } => {
+                format!(
+                    "({}) is unique in {table} (declared key)",
+                    columns.join(", ")
+                )
+            }
+            ProverFact::ScopedUniqueKey {
+                table,
+                columns,
+                scope,
+                null_safe,
+            } => {
+                let key = ScopedUniqueKey::new(columns, scope.iter().cloned())?;
+                let key = if *null_safe { key } else { key.sql_matching() };
+                key.text(table)
+            }
+            ProverFact::RowCondition {
+                table,
+                label,
+                scope,
+                predicate,
+                unknown_permitted,
+            } => RowCondition {
+                label: label.clone(),
+                scope: scope.clone(),
+                predicate: predicate.clone(),
+                unknown_permitted: *unknown_permitted,
+            }
+            .describe(table),
+            ProverFact::ForeignKey {
+                table,
+                columns,
+                parent,
+                parent_columns,
+            } => format!(
+                "{table}({}) references {parent}({}) (declared foreign key)",
+                columns.join(", "),
+                parent_columns.join(", ")
+            ),
+            ProverFact::FunctionalDependency { .. } => return None,
+        })
+    }
+}
+
 /// What [`ProverBridge::apply`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
@@ -281,6 +349,18 @@ pub struct ApplyReport {
     /// the facts spell in more than one way, or every converted fact when the policy is
     /// exploratory (it authorizes nothing).
     pub unresolved: Vec<UnresolvedFact>,
+}
+
+impl ApplyReport {
+    /// The facts written by this apply whose [premise](AppliedFact::premise) is exactly
+    /// `premise`, a line of a proof's assumptions. Empty when the premise did not come from a
+    /// contract fact (a type, a model's own key, a rule's note) or names a functional dependency.
+    pub fn sources_of(&self, premise: &str) -> Vec<&AppliedFact> {
+        self.applied
+            .iter()
+            .filter(|a| a.premise().as_deref() == Some(premise))
+            .collect()
+    }
 }
 
 /// Text for a proof: what it still assumes, and what was left out and why.
@@ -528,6 +608,17 @@ impl ProverBridge {
                         columns: columns.clone(),
                     })
                 }
+                ProverFact::ScopedUniqueKey {
+                    table,
+                    columns,
+                    scope,
+                    null_safe,
+                } => resolve(table).map(|table| ProverFact::ScopedUniqueKey {
+                    table,
+                    columns: columns.clone(),
+                    scope: scope.clone(),
+                    null_safe: *null_safe,
+                }),
                 ProverFact::FunctionalDependency {
                     table,
                     determinant,
@@ -912,7 +1003,16 @@ fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, 
         }
         Fact::Unique(u) => {
             if !u.scope.filter.is_always() {
-                return Err(scoped("the unique key"));
+                // a key of the in-scope rows only, kept with its exact scope and matching
+                let scope = predicate_conjuncts(&u.scope.filter)
+                    .filter(|conjuncts| !conjuncts.is_empty())
+                    .ok_or_else(|| scoped("the unique key"))?;
+                return Ok(ProverFact::ScopedUniqueKey {
+                    table: normalize_table_key(u.scope.relation.as_str()),
+                    columns: lower(&u.columns).ok_or_else(case)?,
+                    scope,
+                    null_safe: u.matching == Matching::NullSafe,
+                });
             }
             if u.matching != Matching::NullSafe {
                 return Err((
@@ -1317,6 +1417,21 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
             table,
             TableSchema::default().with_unique_key(columns.iter().map(String::as_str)),
         ),
+        ProverFact::ScopedUniqueKey {
+            table,
+            columns,
+            scope,
+            null_safe,
+        } => {
+            let mut fragment = TableSchema::default();
+            if let Some(mut key) = ScopedUniqueKey::new(columns, scope.iter().cloned()) {
+                if !null_safe {
+                    key = key.sql_matching();
+                }
+                fragment = fragment.with_scoped_unique_key(key);
+            }
+            (table, fragment)
+        }
         ProverFact::FunctionalDependency {
             table,
             determinant,

@@ -98,6 +98,8 @@ pub struct TableSpec {
     pub columns: Vec<(String, ColType)>,
     pub not_null: Vec<String>,
     pub unique_keys: Vec<Vec<String>>,
+    /// Keys unique within a scope: a generated database that breaks one is not a counterexample.
+    pub scoped_unique_keys: Vec<crate::schema::ScopedUniqueKey>,
     pub foreign_keys: Vec<ForeignKey>,
     /// Declared functional dependencies: a generated database never violates one.
     pub functional_dependencies: Vec<FunctionalDependency>,
@@ -739,6 +741,7 @@ pub fn infer_specs(
                     columns,
                     not_null: t.not_null.clone(),
                     unique_keys: t.unique_keys.clone(),
+                    scoped_unique_keys: t.scoped_unique_keys.clone(),
                     foreign_keys: t.foreign_keys.clone(),
                     functional_dependencies: t.functional_dependencies.clone(),
                     row_conditions: t.row_conditions.clone(),
@@ -765,6 +768,9 @@ pub fn infer_specs(
                     columns,
                     not_null: other.map(|t| t.not_null.clone()).unwrap_or_default(),
                     unique_keys: other.map(|t| t.unique_keys.clone()).unwrap_or_default(),
+                    scoped_unique_keys: other
+                        .map(|t| t.scoped_unique_keys.clone())
+                        .unwrap_or_default(),
                     foreign_keys: other.map(|t| t.foreign_keys.clone()).unwrap_or_default(),
                     functional_dependencies: other
                         .map(|t| t.functional_dependencies.clone())
@@ -1051,7 +1057,9 @@ pub fn search(
     let lits = Literals::of(&[left, right]);
     let domains = Domains::new(&lits);
     let mut rng = StdRng::seed_from_u64(cfg.seed);
-    let has_dependencies = specs.iter().any(|s| !s.functional_dependencies.is_empty());
+    let has_dependencies = specs
+        .iter()
+        .any(|s| !s.functional_dependencies.is_empty() || !s.scoped_unique_keys.is_empty());
     for trial in 0..cfg.trials.max(1) {
         if crate::deadline::expired() {
             return None;
@@ -1147,8 +1155,8 @@ pub fn find_counterexample(
     search(left, right, &specs, inferred, cfg, cmp)
 }
 
-/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, foreign keys,
-/// functional dependencies).
+/// Whether a database meets the declared constraints of `specs` (NOT NULL, keys, scoped keys,
+/// foreign keys, functional dependencies).
 pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
     for spec in specs {
         let Some(t) = db.tables.get(&spec.name) else {
@@ -1170,6 +1178,13 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
             let mut seen = HashSet::new();
             if !t.rows.iter().all(|r| seen.insert(key_of(r, &idx))) {
                 return false;
+            }
+        }
+        for key in &spec.scoped_unique_keys {
+            // as for dependencies: a key that cannot be checked here counts as broken
+            match crate::eval::evaluate_sql(&key.violation_sql(&spec.name), db) {
+                Ok(violations) if violations.rows.is_empty() => {}
+                _ => return false,
             }
         }
         for fd in &spec.functional_dependencies {
