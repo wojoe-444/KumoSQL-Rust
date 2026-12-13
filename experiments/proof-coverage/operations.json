@@ -125,6 +125,30 @@
   "prover/sqlx:physical_reads": {
     "kumosql_sql::ast::TableFactor::Table": "Count actual base table reads with their dotted paths and multiplicities, excluding shadowing CTE references."
   },
+  "sql/ast:visit_query_tables_mut": {
+    "JoinConstraint::On": "Visit all subqueries in the ON condition in the current WITH scope.",
+    "PipeOperator::Aggregate": "Traverse aggregate items and group keys, including nested subqueries.",
+    "PipeOperator::Call": "Visit table references in the arguments of the called function.",
+    "PipeOperator::Extend": "Traverse expressions introduced by EXTEND without changing the surrounding scope.",
+    "PipeOperator::Join": "Visit the joined relation and the join predicate exactly once.",
+    "PipeOperator::Select": "Visit SELECT expressions and account for subqueries in star modifiers.",
+    "PipeOperator::Set": "Traverse every assignment value under the current WITH bindings.",
+    "PipeOperator::SetOperation": "Visit each operand with the surrounding scope and restore it on return.",
+    "PipeOperator::Where": "Include every subquery in the filter condition.",
+    "PipeOperator::Window": "Include all table reads in window expressions.",
+    "SelectItem::Expr": "Visit each expression once and establish completeness for other select item forms."
+  },
+  "sql/ast:visit_factor_tables_mut": {
+    "TableFactor::Align": "Traverse the input relation and account for any reads in alignment expressions.",
+    "TableFactor::Derived": "Traverse the derived query with inherited scope and its own WITH visibility.",
+    "TableFactor::MatchRecognize": "Include the wrapped relation and account for pattern expression subqueries.",
+    "TableFactor::NestedJoin": "Traverse each nested join relation and condition without duplicate callbacks.",
+    "TableFactor::Pivot": "Include the pivot input and account for any subqueries in pivot expressions.",
+    "TableFactor::Table": "Report a table once with its name bound only when an unqualified identifier matches a visible CTE.",
+    "TableFactor::TableFunction": "Traverse function arguments and distinguish the function callback from physical reads.",
+    "TableFactor::Unnest": "Traverse the array expression while excluding UNNEST itself from physical reads.",
+    "TableFactor::Unpivot": "Include the unpivot input and account for any subqueries in unpivot expressions."
+  },
   "prover/smt:facts_for": {
     "INT64": "Use integrality and exactness only under a bound INT64 declaration and report its use.",
     "NUMERIC": "Exact comparison must respect the declared NUMERIC domain, scale and overflow behavior.",

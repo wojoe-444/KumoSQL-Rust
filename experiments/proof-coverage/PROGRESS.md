@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 168 Lean source files, 104 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,568 functions, 321 have individual links and 9,247 have only a family obligation. Of 17,452 dispatch labels, 254 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 172 Lean source files, 107 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,568 functions, 328 have individual links and 9,240 have only a family obligation. Of 17,452 dispatch labels, 274 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Verify premise completeness and structural discharges from successful proof producers. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
-2. Connect the [caller catalog proof](TRANSLATION.md#sqlx-binding-and-premise-restoration) to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
+2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. Verify mask construction, scope traversal, map iteration, computed targets and restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -48,7 +48,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | refactor | 36 | 984 | 560 | 664 | 0 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
 | rewrite | 14 | 374 | 91 | 635 | 8 | 28 | 346 |
-| sql | 14 | 808 | 255 | 2558 | 10 | 26 | 782 |
+| sql | 14 | 808 | 255 | 2558 | 30 | 33 | 775 |
 | types | 11 | 609 | 158 | 1903 | 0 | 1 | 608 |
 | web | 1 | 3 | 3 | 0 | 0 | 0 | 3 |
 
@@ -189,7 +189,7 @@ Source translation covers registry construction from a supplied bound catalog, l
 - **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`, `sqlx.binding`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`, `sqlx.binding`, `sqlx.reads`
 
 ### proof.authorize
 
@@ -283,9 +283,8 @@ Rust supplies context, token and relation kinds and the correspondence between b
 
 Bindings are injective, collision-free and uncaptured in both input queries.
 
-Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.
+Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. Concrete substitution and computed targets remain open.
 
-- **Open operation rules** `prover/sqlx:physical_reads`
 - **Source projection** `prover/sqlx:pair`, `prover/sqlx:interpolated`, `prover/sqlx:static_query`, `prover/sqlx:bindings`
 - **Model theorems** `SqlxBinding.pair_iff`, `SqlxBinding.static_iff`, `SqlxBinding.binding_lookup`, `SqlxTargets.exact_target`, `SqlxTargets.separate_targets`
 - **Open prerequisites** `sqlx.sections`
@@ -309,6 +308,18 @@ Projection covers the optional clone loop, schema wrapper and static schema sele
 - **Source projection** `prover/sqlx:bindings`, `prover/sqlx:schema`, `prover/admission:assess`
 - **Model theorems** `SchemaBinding.ordered`, `SchemaBinding.selected`, `SchemaBinding.effective`, `SchemaBinding.checked_iff`, `SchemaBinding.caller_binding`, `SchemaBinding.caller_authority`, `SchemaBinding.supplied`, `SchemaBinding.provenance`, `SchemaBinding.admitted_source`
 - **Open prerequisites** `proof.schema`, `sqlx.pair`, `sqlx.registry`
+
+### sqlx.reads
+
+Derive local names from WITH paths and count every nonlocal table callback. For checked static SQLX pairs every alias supplying an admitted premise has positive, uncaptured reads on both sides with the expected multiplicities. Direct caller declarations need no read.
+
+The projection covers the final dynamic guard in Input::new and selected scope and visitor branches. Parsing, trace paths and completeness, ObjectName parts, masked text, preexisting dynamic and literal flags, map and string semantics and absence of counter overflow remain assumptions. Extra presence and total-count checks run in development only. Eight map comparisons and five dynamic decisions are finite replay.
+
+- **Open operation rules** `prover/sqlx:physical_reads`, `sql/ast:visit_query_tables_mut`, `sql/ast:visit_factor_tables_mut`
+- **Source projection** `prover/sqlx:new`, `prover/sqlx:physical_reads`, `sql/ast:bound`, `sql/ast:visit_query_tables_mut`, `sql/ast:visit_factor_tables_mut`, `sql/ast:ObjectName::table_name`, `sql/ast:ObjectName::dotted`
+- **Model theorems** `ReadProof.visible_iff`, `ReadProof.local_iff`, `ReadProof.read_count`, `ReadProof.dynamic_iff`, `ReadProof.witnessed`, `ReadProof.partition`, `ReadProof.single`, `ReadProof.uncaptured`, `ReadProof.checked_read`, `ReadProof.admitted_read`
+- **Finite replay** `physical_reads`
+- **Open prerequisites** `sqlx.binding`, `sqlx.sections`
 
 ### sqlx.eval
 

@@ -19,6 +19,7 @@ FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
 BINDING = BEHAVIOR / "RustSchemaBinding.lean"
+READS = BEHAVIOR / "RustReads.lean"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
@@ -27,7 +28,8 @@ SMT = "crates/kumosql-prover/src/smt.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
-            REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding"}
+            REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
+            READS: "--physical-reads"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -130,6 +132,24 @@ def challenge(lean, compiled):
     challenge_registry(lean, compiled)
     challenge_schema(lean, compiled)
     challenge_binding(lean, compiled)
+    challenge_reads(lean, compiled)
+
+
+def challenge_reads(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (INPUT, AST)}
+    verify_mutations(lean, compiled, sources, [
+        (AST, "let visible = if with.recursive", "let visible = if !with.recursive", "visible_iff"),
+        (AST, "name.project.is_none()\n        && name.dataset.is_none()",
+         "name.project.is_none()", "local_iff"),
+        (AST, "n.eq_ignore_ascii_case(&name.name)", "n == &name.name", "local_iff"),
+        (INPUT, "if !cte {", "if cte {", "read_count"),
+        (INPUT, "*reads.entry(name.dotted()).or_default() += 1;",
+         "*reads.entry(name.dotted()).or_default() += 2;", "read_count"),
+        (INPUT, "!input.targets.contains_key(key)", "input.targets.contains_key(key)", "dynamic_iff"),
+        (INPUT, "!= input.sql.matches(key).count()", "== input.sql.matches(key).count()", "dynamic_iff"),
+        (INPUT, "if input.interpolated() && !input.dynamic", "if input.interpolated()", "dynamic_iff"),
+    ], BEHAVIOR / "ReadProof.lean", READS)
+    print("SQLX read controls rejected eight translated mutations")
 
 
 def challenge_binding(lean, compiled):
