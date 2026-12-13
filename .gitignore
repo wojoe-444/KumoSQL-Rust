@@ -6,3 +6,5 @@ Thumbs.db
 .env
 .vscode/
 .idea/
+/examples/*/target
+/examples/*/Cargo.lock
