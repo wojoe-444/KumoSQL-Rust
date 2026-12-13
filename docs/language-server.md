@@ -1,6 +1,9 @@
 # Local SQL and SQLX language server
 
-Build the optional command from a checkout. The smoke test uses Python 3.10+
+The language server is an optional feature of the CLI and is not in the default
+install. With Rust 1.90 or newer, install it from crates.io with
+`cargo install kumosql-cli --version '=0.3.5' --locked --features lsp`, or build
+it from a checkout as below. The smoke test uses Python 3.10+
 and the actual executable. On Windows append `.exe` to the executable path.
 
 ```sh

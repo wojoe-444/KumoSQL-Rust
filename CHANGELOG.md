@@ -1,24 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.3.5
 
-- `workflow_configs::scheduled_models` no longer lists disabled actions, and `resolve_schedules` applies each schedule's release compilation overrides and reports unresolved cases. See [production schedules](docs/pipeline-analysis.md#production-schedules).
-- `Model::policy_tags` keeps the BigQuery policy tags declared on columns and nested fields, and `diff_pipelines` reports tag-only changes. See [policy tags](docs/pipeline-analysis.md#policy-tags).
-- A unique contract limited to some rows (say, active customers) now reaches the prover as a [scoped key](docs/contracts.md#keys-unique-within-a-scope) (#401). A `LEFT JOIN` whose `ON` pins the key and applies exactly the contract's filter can be removed; the proof names the scoped key, and `ApplyReport::sources_of` traces it to the contract. The key is never used as a table key. Counterexample search and the synthetic oracle discard databases that break it.
-- The prover now treats `KEYS.NEW_KEYSET` as volatile. Queries that generate fresh keys could previously receive equivalence and containment proofs even when independent runs could return different keys.
-- `contracts::compare_withdrawal` shows [what a rule changes](docs/contracts.md#what-a-rule-changes) (#411): it proves up to 16 supplied query pairs with and without one contract under the same policy, context, options and admission policy, and reports each pair as changed, unchanged, unsupported, excluded or inconclusive. Full proof results stay with the caller; the summaries and report lines carry no SQL or literals.
+Changes since 0.3.2.
+
+### Highlights
+
+- **One entry point for Rust applications.** `kumosql::Kumo` analyzes one SQL or SQLX string through a cached [`Query`](docs/query-api.md): tables, columns, lineage, checks, types, formatting and admitted rewrites. [Project sessions](docs/project-session.md) keep a Dataform project open across edits, and the [editor API](docs/editor.md) inspects buffers and batches with byte budgets and cancellation. Start with the [embedding guide](docs/embedding-guide.md).
+- **Smaller builds.** Each `kumosql` module has a Cargo feature, with profiles for applications that only parse and format SQL (`parser`, `formatter`), prove queries (`proof`), or read Dataform projects and lineage (`dataform`, `lineage`). The default `local` feature keeps every module except `mcp`. See [feature profiles](docs/feature-profiles.md).
+- **Reports for other hosts.** [`kumosql-api`](docs/embedding.md) returns the CLI's versioned JSON reports as typed Rust values. The [inline JSON protocol](docs/inline-protocol.md) accepts SQL and SQLX strings without file or tool access. Only the Rust crates are published to crates.io. Python wheels are attached to GitHub releases, and the WebAssembly, C and Arrow bindings build from a checkout.
+- **New checks.** [Relational checks](docs/relational-checks.md) cover join match counts and disjoint keys. [Typed business checks](docs/business-checks.md) cover non-overlapping effective periods and invoice-to-line reconciliation, including when a passing reconciliation establishes exact totals. `kumosql business-checks` and Python run all four from one request. KumoSQL generates the SQL and never runs it.
+- **New CLI commands.** `kumosql to-sqlx` converts GoogleSQL scripts, workbooks and BigQuery job exports to proposed Dataform SQLX files and writes none of them. `kumosql business-checks` is described above. A build with the optional `lsp` feature adds `kumosql lsp`, a local [language server](docs/language-server.md) for SQL and SQLX.
+- **Pipelines.** `workflow_configs::scheduled_models` no longer lists disabled actions, and `resolve_schedules` applies each schedule's release compilation overrides and reports unresolved cases. See [production schedules](docs/pipeline-analysis.md#production-schedules). `Model::policy_tags` keeps BigQuery [policy tags](docs/pipeline-analysis.md#policy-tags) on columns and nested fields, and `diff_pipelines` reports tag-only changes. `Model::incremental_execution` records how an incremental table runs after its first build, and change reports name changed execution settings.
+- **Contracts.** A unique contract limited to some rows, such as active customers, reaches the prover as a [scoped key](docs/contracts.md#keys-unique-within-a-scope) (#401). A `LEFT JOIN` whose `ON` pins the key and applies exactly the contract's filter can be removed. The key is never used as a table key. `contracts::compare_withdrawal` shows [what a rule changes](docs/contracts.md#what-a-rule-changes) (#411) across up to 16 query pairs. Its summaries carry no SQL or literals.
+
+### Proof behavior
+
+- The prover treats `KEYS.NEW_KEYSET` as volatile. Queries that generate fresh keys could previously receive equivalence and containment proofs even when independent runs could return different keys.
+- SQLX proofs are stricter. Targets bind only from complete literal `ref` and `resolve` calls, colliding bindings are rejected, and dynamic SQLX proofs stop at their deadline.
+- A NaN-sensitive rewrite is admitted only when every table read has known non-floating declarations. Floating literals, parameters, division and unreviewed functions block admission.
+- The [proof inventory](experiments/proof-coverage/README.md) maps Rust decision paths to Lean models and lists [open assumptions](experiments/proof-coverage/PROGRESS.md). CI fails when it drifts from the code. Lean is not a dependency of any published crate. The models cover the listed fragments only. They check KumoSQL's reasoning against a model of GoogleSQL, not BigQuery itself, and they say nothing about whether your declared facts and contracts hold in your data. A proof remains evidence under its stated assumptions. Check the [admission decision](docs/equivalence-contract.md#admission-in-rust) before applying a change.
 
 ### Migrating from 0.3.2
 
-- `ProverBridge` converts an admitted scoped unique fact with an exact SQL filter instead of carrying it. `ProverFact::ScopedUniqueKey`, `TableSchema::scoped_unique_keys` and `search::TableSpec::scoped_unique_keys` are new: exhaustive matches and struct literals need updating.
-- Rust struct literals of `pipeline::Model`, `TableDiff` and `ReleaseConfig` need the new fields; use `..Default::default()` where available.
-
-- Each module of the `kumosql` crate has a Cargo feature, with profiles for applications that only parse and format SQL (`parser`, `formatter`), prove queries (`proof`), or read Dataform projects and lineage (`dataform`, `lineage`). The default `local` feature keeps every module except `mcp`. See [feature profiles](docs/feature-profiles.md).
-
-### Migrating
-
-- `kumosql` with `default-features = false` now exposes only `kumosql::core`. Add the features you use, or `local` for every module.
-- `kumosql-bq` builds its RS256 signer with the new `rs256` feature, which its defaults and `reqwest-transport` turn on. With `default-features = false` and without `rs256`, `Authenticator::new` refuses service-account keys unless a signer is supplied with `with_signer`.
+- **Features:** `kumosql` with default features exposes the same modules as before. With `default-features = false` it now exposes only `kumosql::core`. Add the features you use, or `local` for every module. `bigquery` and `mcp` remain explicit opt-ins, and the default build still has no HTTPS transport. See [migrating](docs/feature-profiles.md#migrating).
+- **`kumosql-bq`:** the built-in RS256 signer needs the new `rs256` feature, which the crate's defaults and `reqwest-transport` turn on. With `default-features = false` and without `rs256`, `Authenticator::new` refuses service-account keys unless you supply a signer with `with_signer`.
+- **Scoped keys:** `ProverBridge` converts an admitted scoped unique fact with an exact SQL filter instead of carrying it. `ProverFact::ScopedUniqueKey`, `TableSchema::scoped_unique_keys` and `search::TableSpec::scoped_unique_keys` are new, so exhaustive matches and struct literals need updating.
+- **Struct literals:** `pipeline::Model`, `TableDiff` and `ReleaseConfig` have new fields. Use `..Default::default()` where available.
+- **Proof results:** some SQLX, FLOAT64 and key-generating queries proven by 0.3.2 now return unknown or are refused at admission. Treat these results as inconclusive, not as evidence that the queries differ.
+- **JSON reports:** existing report schemas keep their versions. Strict consumers should allow additional fields.
 
 ## 0.3.2
 

@@ -2,14 +2,35 @@
 
 KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can trace where a column comes from, assess what a change would affect, prove two queries equivalent, and verify SQL rewrites. It also provides a local SQL evaluator, profiling and reconciliation, and tools for inspecting Tableau workbooks and Jupyter notebooks.
 
-[Embed KumoSQL in an application](docs/embedding-guide.md) ? [Language server](docs/language-server.md) ? [Arrow exchange](bindings/arrow/README.md)
+[Embed KumoSQL in an application](docs/embedding-guide.md) · [Language server](docs/language-server.md) · [Arrow exchange](bindings/arrow/README.md)
+
+## New in 0.3.5
+
+- `kumosql::Kumo` analyzes one SQL or SQLX string through a cached [`Query`](docs/query-api.md), keeps a Dataform project open across edits in a [project session](docs/project-session.md), and inspects editor buffers within byte budgets.
+- [Feature profiles](docs/feature-profiles.md) build only the parser and formatter, the prover, or the Dataform and lineage modules.
+- [Relational and business checks](docs/business-checks.md) generate zero-row SQL for join match counts, disjoint keys, overlapping periods and invoice reconciliation.
+- `kumosql to-sqlx` proposes Dataform SQLX files from GoogleSQL scripts, workbooks and BigQuery job exports.
+- Proofs that depend on generated keys, ambiguous SQLX bindings or possible FLOAT64 NaN values now return unknown or are refused at admission.
+
+Upgrading from 0.3.2 with `default-features = false`? Add the features you use. See the [changelog](CHANGELOG.md#migrating-from-032).
+
+## Choose an interface
+
+| Interface | Install | Use it for |
+| --- | --- | --- |
+| Rust library | `cargo add kumosql@=0.3.5` | Typed results, project state, custom admission policies and every module below |
+| Command line | `cargo install kumosql-cli --version '=0.3.5' --locked` | Versioned JSON reports from a shell or CI job |
+| Report API | `cargo add kumosql-api@=0.3.5` | The CLI's JSON reports as typed Rust values, without a process or argument parser. See [embedding reports](docs/embedding.md). |
+| Inline protocol and bindings | Python wheels from GitHub releases; other hosts build from a checkout | One JSON request per SQL string from Python, JavaScript (WebAssembly), C or another host. See [inline requests](docs/inline-protocol.md). |
+
+All of them run offline on your machine. Only the library's optional `bigquery` feature contains an HTTPS client.
 
 ## Use in a Rust project
 
 Add the library from crates.io with Rust 1.90 or newer.
 
 ```sh
-cargo add kumosql@0.3.2
+cargo add kumosql@=0.3.5
 ```
 
 ```rust
@@ -22,9 +43,11 @@ fn main() {
 }
 ```
 
-By default, the prover compares column names and counts duplicate rows, but ignores row order. Review the assumptions behind a proof before changing production SQL. `Unknown` means the prover could not decide, not that the queries differ.
+By default, the prover compares column names and counts duplicate rows, but ignores row order. `Unknown` means the prover could not decide, not that the queries differ.
 
-See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.3.2), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
+A proof holds for KumoSQL's model of GoogleSQL under the assumptions it lists, such as declared keys, non-null columns and contracts. It does not check that those assumptions hold in your data, and it is not a statement about BigQuery's execution. Lean models cover only the decision paths listed in the [proof inventory](experiments/proof-coverage/README.md), which also lists open assumptions. Before applying a change automatically, require the separate [admission decision](docs/equivalence-contract.md#admission-in-rust). See [what a verdict guarantees](docs/equivalence-contract.md).
+
+See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.3.5), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
 
 | Task | Rust module |
 | --- | --- |
@@ -44,20 +67,20 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Embed the MCP protocol on streams you provide | `mcp`, with the optional `mcp` feature |
 | Convert GoogleSQL scripts, workbooks and job exports to Dataform SQLX | `pipeline::to_sqlx::convert` |
 
-In builds from this source, use `kumosql to-sqlx workbook.sql` or `kumosql.to_sqlx(sql="CREATE TABLE ds.t AS SELECT 1 AS id")` in Python. Both return proposed files and warnings without writing files. Review [conversion limits](docs/cli.md#kumosql-to-sqlx-sql-file) before deploying.
+Use `kumosql to-sqlx workbook.sql` or `kumosql.to_sqlx(sql="CREATE TABLE ds.t AS SELECT 1 AS id")` in Python. Both return proposed files and warnings without writing files. Review [conversion limits](docs/cli.md#kumosql-to-sqlx-sql-file) before deploying.
 
 The default features include every module above except `mcp`. To build only what an application uses, turn them off and name a profile, for example `default-features = false, features = ["parser", "formatter"]`, `["proof"]` or `["dataform", "lineage"]`. See [feature profiles](docs/feature-profiles.md) for the modules each feature exposes, dependency counts and migration notes.
 
 ## Use from the command line
 
-The published `kumosql` CLI prints offline JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment.
+The published `kumosql` CLI prints one offline JSON report per command: Dataform actions and lineage, Malloy models, formatting, verified rewrites, proofs, contract and business checks, and SQLX conversion.
 
 ```sh
-cargo install kumosql-cli --version '=0.3.2' --locked
+cargo install kumosql-cli --version '=0.3.5' --locked
 kumosql actions my_dataform_project --pretty
 ```
 
-Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). Try the [0.3.2 examples](docs/testing-0.3.md). See the [CLI guide](docs/cli.md) for lineage, proof admission and contract checks.
+Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). Try the [offline examples](docs/testing-0.3.md). See the [CLI guide](docs/cli.md) for lineage, proof admission and contract checks.
 
 ## Use from Python
 

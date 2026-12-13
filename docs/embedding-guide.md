@@ -2,14 +2,14 @@
 
 Use the Rust facade for typed results and project state. Choose the inline
 protocol when a host already has SQL text and wants one JSON report.
-The interfaces described here are in source. A version number in a manifest
-does not establish that a registry has the corresponding build.
+The Rust facade and `kumosql-api` are published to crates.io from 0.3.5. The
+Python package ships as wheels on GitHub releases, and the WebAssembly, C and
+Arrow bindings build from a checkout.
 
 ## Rust application
 
-Add `kumosql = { path = "/path/to/KumoSQL-Rust/crates/kumosql" }` under
-`[dependencies]` while developing. After a release containing these APIs,
-replace the path with the matching registry version. The independent
+Add `kumosql = "=0.3.5"` under `[dependencies]`. To try unreleased changes,
+use `kumosql = { path = "/path/to/KumoSQL-Rust/crates/kumosql" }`. The independent
 [example](../examples/kumo-query/src/main.rs) uses both SQL and SQLX.
 
 ```rust
