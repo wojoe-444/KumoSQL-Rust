@@ -2,9 +2,9 @@
   "format_version": 1,
   "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
   "baseline": {
-    "commit": "84fcfdc",
+    "commit": "80a9d86",
     "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
-    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. The volatility review moves KEYS.NEW_KEYSET from deterministic to per-row. For supplied scanner callbacks and tie reports the development checker derives blocker presence. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
+    "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. The volatility review moves KEYS.NEW_KEYSET from deterministic to per-row. From supplied scanner visits and tie reports the development checker derives blocker presence, ordered volatility labels and their public restoration. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
   },
   "scope": {
     "in": "Every place in non-test kumosql-prover source that sets a successful equivalence status a public entry point returns: EquivalenceStatus::Proven, or SmtStatus::Proven from smt::prove_equivalent_smt, smt::prove_equivalent_smt_extended, smt::prove_queries, sqlsolver::prove_equivalent_with_backend, sqlsolver::prove_equivalent_sqlsolver or z3::prove_equivalent_z3.",
@@ -258,8 +258,13 @@
         {"id": "VP-01.O2", "statement": "A query equals itself only when it is deterministic: the nondeterminism gate must block every volatile, approximate, sampled or tie-dependent construct, as it does for an unmasked pair.", "audit_refs": ["R-GATE-04", "R-GATE-07", "R-GATE-09"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "clear_iff"},
           {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "checked_calls"},
-          {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "no_fresh_key"}
-        ], "gap": "The dynamic checker excludes fresh draws and approximation prefixes on ordinary call visits, sampling and unresolved required tie checks from supplied evidence. Tie assumptions can still excuse reported ties. Missing callbacks, window diversion, name resolution, report correctness, undisclosed dependencies and actual SQL determinism remain open."}}
+          {"file": "../sql-foundations/behavior/VolatilityProof.lean", "name": "no_fresh_key"},
+          {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "premise_iff"},
+          {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "labels_iff"},
+          {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "tie_disclosed"},
+          {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "context_disclosed"},
+          {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "routine_disclosed"}
+        ], "gap": "The dynamic checker excludes fresh draws and approximation prefixes on ordinary call visits, sampling and unresolved required tie checks from supplied evidence. The checker reconstructs volatility labels on both sides. A relevant tie site requires opt-in and its restored label. Missing callbacks, window diversion, name resolution, expression equality, report correctness, assumption truth and actual SQL determinism remain open. Twelve public API cases give finite replay only."}}
       ],
       "high_risk_boundaries": ["Compilation depends on external variables, config and includes. Neither SQL determinism nor JavaScript behavior follows from source identity."],
       "lean_path_level": "partial",

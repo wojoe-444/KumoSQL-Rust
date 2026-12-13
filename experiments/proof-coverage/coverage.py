@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.disclosure": ({"prover/volatile:" + name for name in (
+                             "order_decides", "count_inner_limits", "classify",
+                             "count_inner_limits::<Limits as Visitor>::visit_query")} |
+                         {"prover/smt:<ArrayUse as Visitor>::visit_expr",
+                          "prover/smt:<ArrayUse as Visitor>::visit_table_factor",
+                          "prover/smt:nondeterminism_with_keys"},
+                         {"Disclosure." + name for name in (
+                             "order_iff", "call_mem", "inner_mem", "limit_iff", "array_mem", "window_mem",
+                             "array_iff", "site_iff", "tie_opt_in", "premise_iff", "project_iff", "clear_sides",
+                             "labels_iff", "tie_disclosed", "refusal", "contextual_iff", "routine_iff",
+                             "context_disclosed", "routine_disclosed", "dedup_twice", "direct_iff")}),
     "proof.volatility": ({"prover/volatile:" + name for name in (
                              "base_name", "classify", "scan_query", "hard_blocking", "tie_dependent")} |
                          {"prover/volatile:<Scanner < '_ > as Visitor>::visit_" + name for name in (
@@ -245,6 +256,8 @@ def model_index(claims, vi):
 def evidence(claims):
     verify_graph(claims)
     dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require({"proof.volatility", "proof.identity"} <= dependencies.get("proof.disclosure", set()),
+            "disconnected dynamic disclosure")
     require("proof.volatility" in dependencies.get("proof.input", set()) and
             "proof.ties" in dependencies.get("proof.volatility", set()), "disconnected volatility gate")
     require({"proof.input", "proof.registry", "sqlx.pair", "sqlx.restore"} <=
@@ -308,6 +321,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
+                "dynamic replay misassigned")
         require(("physical_reads" in c["replay"]) == (key == "sqlx.reads"),
                 f"{key}: physical read replay misassigned")
         require(set(c["certificate"]) == CERTIFICATE_CONTROLS.get(key, set()),

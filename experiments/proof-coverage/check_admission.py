@@ -138,6 +138,18 @@ def challenge(lean, compiled):
     challenge_reads(lean, compiled)
     challenge_identity(lean, compiled)
     challenge_volatility(lean, compiled)
+    challenge_disclosure(lean, compiled)
+
+
+def challenge_disclosure(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, VOLATILE)}
+    verify_mutations(lean, compiled, sources, [
+        (VOLATILE, "o.expr.unnested() == first", "o.expr.unnested() != first", "order_iff"),
+        (SMT, "if !scan.stable.is_empty() {", "if false {", "premise_iff"),
+        (SMT, "if !scan.routines.is_empty() {", "if false {", "premise_iff"),
+        (VOLATILE, '    "SESSION_USER",', '    "SESSION_VALUE",', "contextual_iff"),
+    ], BEHAVIOR / "Disclosure.lean", VOLATILITY)
+    print("Disclosure controls rejected four translated mutations")
 
 
 def challenge_volatility(lean, compiled):
