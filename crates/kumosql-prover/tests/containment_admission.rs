@@ -64,6 +64,79 @@ const NARROW: &str = "SELECT a, b FROM t WHERE a > 10";
 const BROAD: &str = "SELECT a, b FROM t WHERE a > 5";
 
 #[test]
+fn stronger_filter_cannot_change_an_implicit_group_in_having() {
+    use kumosql_prover::{evaluate_sql, Database, Table, Value};
+    // For a = 8 and a = 12, only the narrower filter gives a count of one.
+    let narrow = "SELECT 1 FROM t WHERE a > 10 HAVING COUNT(*) = 1";
+    let broad = "SELECT 1 FROM t WHERE a > 5 HAVING COUNT(*) = 1";
+    let mut db = Database::new();
+    db.insert(
+        "t",
+        Table {
+            columns: vec!["a".into()],
+            rows: vec![vec![Value::Int(8)], vec![Value::Int(12)]],
+        },
+    );
+    assert_eq!(evaluate_sql(narrow, &db).unwrap().rows.len(), 1);
+    assert!(evaluate_sql(broad, &db).unwrap().rows.is_empty());
+    for mode in [BAG, SET] {
+        let r = check(narrow, broad, None, mode);
+        assert!(!r.contained(), "{r:?}");
+    }
+}
+
+#[test]
+fn stronger_filter_cannot_change_a_window_in_star_replace() {
+    for star in ["*", "t.*"] {
+        let query =
+            |cut| format!("SELECT {star} REPLACE (SUM(a) OVER () AS a) FROM t WHERE a > {cut}");
+        for mode in [BAG, SET] {
+            let r = check(&query(10), &query(5), None, mode);
+            assert!(!r.contained(), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn stronger_filter_discloses_facts_used_to_align_another_slot() {
+    let schema = typed().with_table(
+        "u",
+        TableSchema::new(["a", "b"])
+            .with_types([("a", "INT64"), ("b", "INT64")])
+            .with_not_null(["b"]),
+    );
+    let narrow = "SELECT t.a, u.a FROM t LEFT JOIN u ON t.a = u.a OR u.b IS NULL WHERE t.b > 10";
+    let broad = "SELECT t.a, u.a FROM t LEFT JOIN u ON t.a = u.a WHERE t.b > 5";
+    for mode in [BAG, SET] {
+        let r = check(narrow, broad, Some(&schema), mode);
+        assert!(r.contained(), "{r:?}");
+        assert!(
+            r.assumptions
+                .iter()
+                .any(|t| t == "u.b is NOT NULL (declared)"),
+            "{r:?}"
+        );
+        let d = r.decision(narrow, broad, Some(&schema), &positional(mode));
+        assert!(!d.admission.permitted, "{d:?}");
+        assert!(
+            has_reason(&d, AdmissionCode::ExternalPremise, "u.b is NOT NULL"),
+            "{d:?}"
+        );
+        let policy = ContainmentPolicy {
+            admission: AdmissionPolicy {
+                authorized_facts: true,
+                accept_error_scope: true,
+                ..AdmissionPolicy::default()
+            },
+            ..positional(mode)
+        };
+        let authorized = r.decision(narrow, broad, Some(&schema), &policy);
+        assert!(authorized.admission.permitted, "{authorized:?}");
+        assert!(!check(narrow, broad, Some(&typed()), mode).contained());
+    }
+}
+
+#[test]
 fn a_stronger_filter_is_admitted_by_position_with_its_premises_discharged() {
     let schema = typed();
     let r = check(NARROW, BROAD, Some(&schema), BAG);
