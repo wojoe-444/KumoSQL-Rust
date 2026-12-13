@@ -309,6 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--schema") => return admission::registry::schema::run(),
         Some("--filters") => return admission::containment::filter::run(),
         Some("--containment") => return admission::containment::run(),
+        Some("--bounded") => return admission::readonly::bounded::run(),
         Some("--warehouse") => return admission::readonly::warehouse::run(),
         Some("--readonly") => return admission::readonly::run(),
         Some("--sqlx") => return admission::sqlx::run(),

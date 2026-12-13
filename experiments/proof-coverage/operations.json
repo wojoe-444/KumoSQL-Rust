@@ -419,5 +419,12 @@
     "TIME": "Associate time-of-day declarations with their own comparison domain.",
     "TIMESTAMP": "Keep instant comparison separate from local datetime comparison.",
     "FLOAT64": "Identify the floating domain but never issue a NaN-free type premise from it."
+  },
+  "bq/dryrun:run_bounded_query": {
+    "SELECT": "Accept an absent or empty type. A reported nonempty statement type must match SELECT exactly before posting the bounded query."
+  },
+  "bq/dryrun:parse_count": {
+    "Value::Number": "Use only a JSON number representable as an unsigned 64-bit integer. A rejected top-level count permits query-level fallback.",
+    "Value::String": "Trim and parse an unsigned decimal count. Zero is a valid estimate and suppresses fallback."
   }
 }
