@@ -6,17 +6,65 @@ import SubstitutionInput
 namespace Substitution
 open RustSqlx PhysicalRead ReadTree
 
-def literalCall : Arguments → Bool
-  | .invalid => false
-  | .selfRef => true
-  | .positional args =>
-    decide (1 ≤ args.length ∧ args.length ≤ 3) && args.all Option.isSome
-  | .object fields =>
-    (fields.map Prod.fst).contains "name" && fields.all fun (key,v) =>
-      ["database","project","schema","dataset","name"].contains key && v.isSome
+/-- The input distinguishes an absent property from a non-string value.
+    Decode a recognized field even when a higher-priority spelling is set. -/
+def optional (fs : List (String × Option String)) (k : String) : Option (Option String) :=
+  match fs.lookup k with
+  | none => some none
+  | some (some s) => some (some s)
+  | some none => none
 
-def candidate (a : Arguments) (discovered : Option String) :=
-  discovered.filter (fun _ => literalCall a)
+def fromArgs : Arguments → Option Resolution.Target
+  | .positional [some n] => some ⟨none, none, n⟩
+  | .positional [some _s, some n] => some ⟨none, some _s, n⟩
+  | .positional [some d, some _s, some n] => some ⟨some d, some _s, n⟩
+  | .object fs => do
+    let n ← (fs.lookup "name").join
+    let db ← optional fs "database"
+    let project ← optional fs "project"
+    let schema ← optional fs "schema"
+    let dataset ← optional fs "dataset"
+    return ⟨db.or project, schema.or dataset, n⟩
+  | _ => none
+
+inductive Kind where
+  | ref | resolve | selfRef | when
+
+/-- Discovery may have received leniently parsed arguments. This step
+    alone does not authorize substituting the resulting name. -/
+def discovered (kind : Kind) (a : Arguments) :=
+  match kind with
+  | .ref | .resolve => fromArgs a
+  | _ => none
+
+def externalTarget (a : Arguments) : Option Resolution.Target :=
+  match a with
+  | .object fs =>
+    if fs.all (fun p => ["database","project","schema","dataset","name"].contains p.1) then fromArgs a else none
+  | _ => fromArgs a
+
+def literalCall (a : Arguments) : Bool :=
+  match a with
+  | .selfRef => true
+  | _ => (externalTarget a).isSome
+
+def explicitPath (t : Resolution.Target) : Option String :=
+  if t.db.isSome && t.schema.isNone then none else
+  let parts := t.db.toList ++ t.schema.toList ++ [t.name]
+  let s := Qualified.join (parts.map String.toList)
+  let ps := Qualified.split s
+  if ps.length > 3 || ps.any (fun p =>
+      p.isEmpty || Qualified.trim Qualified.space p != p || p.contains '`')
+  then none else some (String.mk s)
+
+def path (a : Arguments) := (externalTarget a).bind explicitPath
+
+def malformed (a : Arguments) := (externalTarget a).isSome && (path a).isNone && true
+
+def evalPath (a : Arguments) (config : Option Resolution.Target) :=
+  match a with
+  | .selfRef => config.bind explicitPath
+  | _ => path a
 
 def simple (t : String) :=
   (t.splitOn ".").all fun part =>

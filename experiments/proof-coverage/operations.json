@@ -251,12 +251,8 @@
     "UnresolvedCause::Unsupported": "Refuse unsupported inputs and keep the reason distinct from a timeout."
   },
   "eval/sqlx:table_path": {
-    "RefFunction::SelfRef": "Recover a static name from config and reject computed identity fields.",
-    "RefFunction::Ref": "Resolve the exact static target and reject incomplete qualification or dynamic object fields.",
-    "RefFunction::Resolve": "The resolved physical identity agrees with the static target even without a dependency edge.",
-    "RefFunction::When": "A conditional template cannot yield an unconditional static table path.",
-    "JsValue::Object": "A one-object target cannot hide dynamic identity fields in the argument map.",
-    "JsValue::String": "All fields in an accepted object argument are literal strings.",
+    "TableReference::SelfRef": "Recover a static name from config and reject computed identity fields.",
+    "TableReference::Target": "Use the strictly decoded ref or resolve and require a valid explicit path.",
     "database": "A computed database cannot identify a static self reference.",
     "project": "Treat a computed project as a potential change to the database component.",
     "dataset": "Reject a computed dataset even if a literal schema is present.",
@@ -849,7 +845,7 @@
     "LikePatterns::Unnest": "Include the unnest expression.",
     "Literal::Interval": "Include the interval value."
   },
-  "sql/sqlx:is_table_reference": {
+  "sql/sqlx:literal_table_reference": {
     "JsValue::Object": "Require a name and only the permitted fields with string values.",
     "RefFunction::SelfRef": "Recognize a whole zero-argument self call. Discovery supplies no literal path.",
     "database": "Accept a string database component only.",
@@ -857,5 +853,16 @@
     "name": "Require the name property, with a string value.",
     "project": "Accept a string project component only.",
     "schema": "Accept a string schema component only."
+  },
+  "sql/sqlx:RefCall::target": {
+    "RefFunction::Ref": "Discover literal target fields. Discovery alone cannot authorize binding.",
+    "RefFunction::Resolve": "Apply the same discovery rules as ref without inferring a dependency."
+  },
+  "sql/sqlx:RefTarget::from_args": {
+    "JsValue::Object": "Require a string name and read both aliases even when the primary spelling wins.",
+    "JsValue::String": "Accept one to three positional strings in database, schema, name suffix order."
+  },
+  "prover/sqlx:new": {
+    "TableReference::Target": "Insert only explicitly qualified valid paths and flag malformed targets as dynamic."
   }
 }

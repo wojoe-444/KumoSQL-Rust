@@ -556,6 +556,14 @@ database requires a schema. Splitting the joined path must yield one to
 three nonempty components with no backticks or surrounding whitespace.
 The pairing theorem gives those guarantees for every accepted token.
 
+[SubstitutionProof](SubstitutionProof.lean) connects the projected Rust
+path builder to Resolution. A discovery result alone cannot select a
+table. The evaluator requires a strict whole call. For an external
+reference, the prover derives the same path from decoded arguments.
+The theorem `decoded_read` connects a successful edit to its physical
+read count, the caller's schema binding and the registered table selected
+by exact lookup. Parsing the original interpolation remains open.
+
 [Qualified](Qualified.lean) proves that splitting and joining recover the
 input and that path normalization on an accepted name only changes case.
 For normalized keys, exact matches win. Otherwise the registered key or

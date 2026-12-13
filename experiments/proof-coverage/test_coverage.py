@@ -453,6 +453,28 @@ class Controls(unittest.TestCase):
                 ledger.evidence(self.claims)
             claim[key].append(item)
 
+    def test_target_selection_requires_shared_builders(self):
+        claim = self.by_id["sqlx.substitution"]
+        for key, item in [
+                ("translated", "sql/sqlx:RefTarget::from_args"),
+                ("translated", "sql/sqlx:RefTarget::explicit_path"),
+                ("translated", "eval/sqlx:table_path"),
+                ("model", "SubstitutionProof.decoded_read"),
+                ("model", "SubstitutionProof.literal_fields")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+        self.by_id["sqlx.eval"]["requires"].remove("sqlx.substitution")
+        with self.assertRaisesRegex(ValueError, "disconnected SQLX substitution proof"):
+            ledger.evidence(self.claims)
+
+    def test_target_replay_link(self):
+        self.by_id["sqlx.eval"]["replay"].remove("targets")
+        self.by_id["sqlx.substitution"]["replay"].append("targets")
+        with self.assertRaisesRegex(ValueError, "SQLX target replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_substitution_replay_link(self):
         self.by_id["sqlx.substitution"]["replay"].remove("substitution")
         self.by_id["sqlx.read_tree"]["replay"].append("substitution")

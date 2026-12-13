@@ -363,7 +363,36 @@ impl RefCall {
         if !matches!(self.function, RefFunction::Ref | RefFunction::Resolve) {
             return None;
         }
-        match self.args.as_slice() {
+        RefTarget::from_args(&self.args)
+    }
+}
+
+impl RefTarget {
+    /// A path suitable for a quoted table identifier. Never shift a database
+    /// into the schema position when the schema is missing.
+    pub fn explicit_path(self) -> Option<String> {
+        if self.database.is_some() && self.schema.is_none() {
+            return None;
+        }
+        let path = self
+            .database
+            .into_iter()
+            .chain(self.schema)
+            .chain([self.name])
+            .collect::<Vec<_>>()
+            .join(".");
+        if path.split('.').count() > 3
+            || path
+                .split('.')
+                .any(|part| part.is_empty() || part.trim() != part || part.contains('`'))
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn from_args(args: &[JsValue]) -> Option<Self> {
+        match args {
             [JsValue::String(name)] => Some(RefTarget {
                 name: name.clone(),
                 ..RefTarget::default()
@@ -835,34 +864,42 @@ fn relation_call(interpolation: &str) -> Option<(RefFunction, &str)> {
 /// A standalone self() or ref/resolve with one to three literal names or a
 /// literal target object. Only these can safely disappear or repeat in a rewrite.
 pub fn is_table_reference(original: &str) -> bool {
-    let Some((kind, args)) = relation_call(original) else {
-        return false;
-    };
+    literal_table_reference(original).is_some()
+}
+
+/// A standalone relation with no computed arguments. A self reference
+/// needs a caller-provided identity or a separate config lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableReference {
+    SelfRef,
+    Target(RefTarget),
+}
+
+/// Decode the whole interpolation strictly. Unlike discovery via
+/// [`RefCall::target`], this rejects computed and unknown object properties.
+pub fn literal_table_reference(original: &str) -> Option<TableReference> {
+    let (kind, args) = relation_call(original)?;
     if kind == RefFunction::SelfRef {
-        return true;
+        return Some(TableReference::SelfRef);
     }
-    let Some(values) = arguments(args)
+    let values = arguments(args)
         .into_iter()
         .map(|arg| {
             let (value, end) = parse_literal(arg, 0)?;
             (end == arg.len()).then_some(value)
         })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
-    match values.as_slice() {
-        [JsValue::Object(map)] => {
-            map.contains_key("name")
-                && map.iter().all(|(key, value)| {
-                    matches!(
-                        key.as_str(),
-                        "database" | "project" | "schema" | "dataset" | "name"
-                    ) && value.as_str().is_some()
-                })
+        .collect::<Option<Vec<_>>>()?;
+    if let [JsValue::Object(map)] = values.as_slice() {
+        if !map.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "database" | "project" | "schema" | "dataset" | "name"
+            )
+        }) {
+            return None;
         }
-        names => (1..=3).contains(&names.len()) && names.iter().all(|v| v.as_str().is_some()),
     }
+    RefTarget::from_args(&values).map(TableReference::Target)
 }
 
 /// The verifier also recognizes computed arguments to one relation call. Keep
