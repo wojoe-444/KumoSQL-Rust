@@ -57,11 +57,7 @@ fn observe(call: &str, config: &str, request: &str, literal: bool, simple: bool,
             )
         },
     );
-    let path = if relation {
-        table_path(parsed, (!config.is_empty()).then_some(config))
-    } else {
-        None
-    };
+    let path = table_path(&interpolation, (!config.is_empty()).then_some(config));
     let db = Database::with_tables(names.iter().enumerate().map(|(i, name)| {
         let table =
             Table::with_types(&[("id", "INT64")], vec![vec![Value::Int64(i as i64)]]).unwrap();

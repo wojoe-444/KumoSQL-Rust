@@ -970,35 +970,42 @@ def substitution(tmp):
     def entries(mapping):
         return "[" + ",".join(f"({string(k)},{string(v)})" for k, v in mapping.items()) + "]"
 
-    # Independent strict shapes and lenient path discoveries for these exact
-    # fixtures. A computed extra property still permits lenient discovery.
+    # Supply decoded arguments only. Lean computes the target, including
+    # object alias precedence and validation of the rendered path.
     def arguments(raw):
-        match = re.fullmatch(r"\${(?:ref|resolve)\('([a-z./-]+)'\)}", raw)
+        match = re.fullmatch(r"\${(?:ref|resolve)\(('[-a-z./ ]+'(?:,'[-a-z./ ]+')*)\)\}", raw)
         if match:
-            return f".positional [{option(match[1])}]", match[1]
+            values = [option(x[1:-1]) for x in match[1].split(",")]
+            return ".positional [" + ",".join(values) + "]"
+        obj = re.fullmatch(r"\${(?:ref|resolve)\(\{([a-z0-9:',]+)\}\)\}", raw)
+        if obj:
+            fields = []
+            for pair in obj[1].split(","):
+                k, v = pair.split(":")
+                value = option(v[1:-1]) if v.startswith("'") else "none"
+                fields.append(f"({string(k)},{value})")
+            return ".object [" + ",".join(fields) + "]"
         return {
-            "${self()}": (".selfRef", None),
-            "${ref('s','orders')}": ('.positional [some "s",some "orders"]', "s.orders"),
-            "${ref({name:'orders'})}": ('.object [("name",some "orders")]', "orders"),
-            "${resolve({name:'orders', extra: 'x'})}": (
-                '.object [("name",some "orders"),("extra",some "x")]', "orders"),
-            "${ref({name:'orders', extra: f()})}": (".invalid", "orders"),
-            "${ref('orders' + suffix)}": (".invalid", None),
+            "${self()}": ".selfRef",
+            "${resolve({name:'orders', extra: 'x'})}":
+                '.object [("name",some "orders"),("extra",some "x")]',
+            "${ref({name:'orders', extra: f()})}": ".invalid",
+            "${ref('orders' + suffix)}": ".invalid",
         }[raw]
 
     rows = [json.loads(s.removeprefix("SUBSTITUTION ")) for s in result.stdout.splitlines()
             if s.startswith("SUBSTITUTION ")]
-    if len(rows) != 21 or sum(x[-1] is not None for x in rows) != 9 or sum(x[-2] for x in rows) != 4:
+    if len(rows) != 30 or sum(x[-1] is not None for x in rows) != 12 or sum(x[-2] for x in rows) != 11:
         sys.exit("Incomplete substitution replay")
     lines = ["""import SubstitutionProof
 open Substitution RustSqlx PhysicalRead ReadTree
 
 def compareCase (sql : String) (names targets : Entries) (catalog : List String)
-    (args : String → Arguments) (found : String → Option String)
+    (args : String → Arguments)
     (old new : Parsed) (attempt : Option String) (dyn : Bool) (result : Option String) :=
   let parse : Parser := fun text =>
     if text == units sql then old else if some text == attempt.map units then new else none
-  let doc := document parse ⟨"",[],false,names,[]⟩ sql args found
+  let doc := document parse ⟨"",[],false,names,[]⟩ sql args
   let p := finish (before doc)
   let proposed := if p.dynamic then none else
     (loop sql catalog.contains p.targets (p.names.map Prod.fst) ⟨units sql, []⟩).map State.sql
@@ -1006,24 +1013,23 @@ def compareCase (sql : String) (names targets : Entries) (catalog : List String)
     run parse catalog.contains p sql == result.map units
 """]
     for i, (sql, names, targets, known, old, attempt, new, dyn, value) in enumerate(rows):
-        args, found = ".invalid", "none"
+        args = ".invalid"
         for raw in names.values():
-            shape, path = arguments(raw)
+            shape = arguments(raw)
             args = f"if x == {string(raw)} then {shape} else {args}"
-            found = f"if x == {string(raw)} then {option(path)} else {found}"
         var = "x" if names else "_"
         catalog = "[" + ",".join(map(string, known)) + "]"
         old_tree = f"(some {project_read_trees(old)})"
         new_tree = "none" if new is None else f"(some {project_read_trees(new)})"
         lines.append(f"def check{i} := compareCase {string(sql)} {entries(names)} {entries(targets)} "
-                     f"{catalog} (fun {var} => {args}) (fun {var} => {found}) {old_tree} {new_tree} "
+                     f"{catalog} (fun {var} => {args}) {old_tree} {new_tree} "
                      f"{option(attempt)} {boolean(dyn)}")
         lines.append(f"#guard check{i} {option(value)}")
         lines.append(f'#guard !check{i} (some "incorrect")')
     src = tmp / "SubstitutionReplay.lean"
     src.write_text("\n".join(lines) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
-    print("Lean checked 21 SQLX substitutions, including nine successes and 12 refusals")
+    print("Lean checked 30 SQLX substitutions, including 12 successes and 18 refusals")
 
 
 def physical_reads(tmp):

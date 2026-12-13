@@ -27,8 +27,14 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
-    "sqlx.substitution": ({"sql/sqlx:is_table_reference", "prover/sqlx:new", "prover/sqlx:concrete"},
+    "sqlx.substitution": ({"sql/sqlx:is_table_reference", "prover/sqlx:new", "prover/sqlx:concrete",
+                           "sql/sqlx:RefCall::target", "sql/sqlx:RefTarget::from_args",
+                           "sql/sqlx:RefTarget::explicit_path", "sql/sqlx:literal_table_reference",
+                           "eval/sqlx:table_path"},
                           {"SubstitutionProof." + name for name in (
+                              "optional_eq", "object_eq", "positional_eq", "discovery_eq",
+                              "external_eq", "explicit_eq", "eval_agrees", "malformed_iff",
+                              "strict_eq", "literal_fields", "path_literal", "collected_keys", "decoded_read",
                               "literal_iff", "candidate_iff", "simple_iff", "splice_eq", "write_eq",
                               "loop_spec", "run_spec", "plans", "reverse_unique", "concrete_iff",
                               "collected", "prepared_iff", "planned", "reference", "registered_read")}),
@@ -397,7 +403,8 @@ def evidence(claims):
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
             {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
             "disconnected SQLX catalog proof")
-    require("sqlx.substitution" in dependencies.get("proof.assess", set()) and
+    require("sqlx.substitution" in dependencies.get("sqlx.eval", set()) and
+            "sqlx.substitution" in dependencies.get("proof.assess", set()) and
             {"sqlx.pair", "sqlx.read_tree"} <= dependencies.get("sqlx.substitution", set()),
             "disconnected SQLX substitution proof")
     require("sqlx.read_tree" in dependencies.get("proof.assess", set()) and
@@ -449,6 +456,7 @@ def evidence(claims):
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
                ROOT / "crates/kumosql-prover/tests/sqlx_inputs.rs",
+               ROOT / "crates/kumosql-eval/tests/sqlx.rs",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
                ROOT / "crates/kumosql-prover/tests/closed_bags.rs",
                ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs",
@@ -513,6 +521,8 @@ def evidence(claims):
                 "warehouse replay misassigned")
         require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
                 "dynamic replay misassigned")
+        require(("targets" in c["replay"]) == (key == "sqlx.eval"),
+                "SQLX target replay misassigned")
         require(("substitution" in c["replay"]) == (key == "sqlx.substitution"),
                 "SQLX substitution replay misassigned")
         require(("read_tree" in c["replay"]) == (key == "sqlx.read_tree"),
@@ -741,7 +751,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
-        "Verify mask construction, projection from parser nodes, target discovery, edit boundaries "
+        "Verify mask construction, projection from parser nodes, JS argument decoding, self config, edit boundaries "
         "and restoration beyond the static assessment path.",
         "3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 "
         "byte scanning, URL and JSON correspondence, cell rendering and the termination "

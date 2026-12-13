@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 
-use kumosql_sql::js::JsValue;
-use kumosql_sql::sqlx::{is_relation_reference, RefFunction, RefTarget, SqlxSectionKind};
+use kumosql_sql::sqlx::{literal_table_reference, RefTarget, SqlxSectionKind, TableReference};
 use kumosql_sql::{
-    looks_like_sqlx, mask_sqlx, parse_sqlx_config, split_sqlx_sections, tokenize, Ident, RefCall,
-    Statement, TableFactor,
+    looks_like_sqlx, mask_sqlx, parse_sqlx_config, split_sqlx_sections, tokenize, Ident, Statement,
+    TableFactor,
 };
 
 use crate::error::{unsup, EvalFailure};
@@ -57,11 +56,11 @@ pub(crate) fn parse_statement(text: &str, what: &str) -> Result<Statement, EvalF
     let mut targets = HashMap::new();
     let mut calls = body.refs.iter();
     for item in &body.restorations {
-        let call = calls
+        calls
             .next()
-            .filter(|call| call.token == item.token && is_relation_reference(&item.original))
+            .filter(|call| call.token == item.token && !call.nested)
             .ok_or_else(|| unsup("SQLX requires a literal ref, resolve or self table reference"))?;
-        let path = table_path(call, config)
+        let path = table_path(&item.original, config)
             .ok_or_else(|| unsup("SQLX table target is not explicit and literal"))?;
         targets.insert(item.token.as_str(), path);
     }
@@ -109,9 +108,9 @@ pub(crate) fn parse_statement(text: &str, what: &str) -> Result<Statement, EvalF
     Ok(statement)
 }
 
-fn table_path(call: &RefCall, config: Option<&str>) -> Option<String> {
-    let target = match call.function {
-        RefFunction::SelfRef => {
+fn table_path(original: &str, config: Option<&str>) -> Option<String> {
+    let target = match literal_table_reference(original)? {
+        TableReference::SelfRef => {
             let config = parse_sqlx_config(config?).ok()?;
             if config.computed.iter().any(|key| {
                 matches!(
@@ -127,37 +126,9 @@ fn table_path(call: &RefCall, config: Option<&str>) -> Option<String> {
                 name: config.name?,
             }
         }
-        RefFunction::Ref | RefFunction::Resolve => {
-            if let [JsValue::Object(fields)] = call.args.as_slice() {
-                if fields
-                    .values()
-                    .any(|value| !matches!(value, JsValue::String(_)))
-                {
-                    return None;
-                }
-            }
-            call.target()?
-        }
-        RefFunction::When => return None,
+        TableReference::Target(target) => target,
     };
-    if target.database.is_some() && target.schema.is_none() {
-        return None;
-    }
-    let path = target
-        .database
-        .into_iter()
-        .chain(target.schema)
-        .chain([target.name])
-        .collect::<Vec<_>>()
-        .join(".");
-    if path.split('.').count() > 3
-        || path
-            .split('.')
-            .any(|part| part.is_empty() || part.trim() != part || part.contains('`'))
-    {
-        return None;
-    }
-    Some(path)
+    target.explicit_path()
 }
 
 #[cfg(test)]

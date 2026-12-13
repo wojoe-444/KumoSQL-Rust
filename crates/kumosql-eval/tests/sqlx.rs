@@ -144,3 +144,21 @@ fn table_function_definitions_use_the_same_rules() {
         .unwrap_err()
         .is_unsupported());
 }
+
+#[test]
+fn explicit_paths_require_the_entire_literal_call() {
+    let db = Database::with_tables([("orders", table(7)), ("p.orders", table(8))]);
+    for call in [
+        "${ref({name:'orders',extra:'ignored'})}",
+        "${resolve({name: variable, name:'orders'})}",
+        "${ref({database:'p',name:'orders'})}",
+    ] {
+        let sql = format!("SELECT id FROM {call}");
+        assert!(
+            evaluate(&sql, &db, &EvalOptions::default())
+                .unwrap_err()
+                .is_unsupported(),
+            "{call}"
+        );
+    }
+}
