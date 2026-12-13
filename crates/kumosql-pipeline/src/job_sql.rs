@@ -26,7 +26,9 @@
 //! script (the temporary tables it reads, `DECLARE` / `SET`, procedure definitions, the scalar
 //! functions it calls, statements that cannot be read), with lines kept; a called SQL function is
 //! traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
-//! dataset first, so an old bare name never resolves to a new model.
+//! dataset first, so an old bare name never resolves to a new model. An `EXECUTE IMMEDIATE` whose
+//! text is known before the script runs (a literal, or script values built from literals) is read
+//! as the statement it runs, and that statement takes its place in the step's SQL.
 //!
 //! A `CALL` of a procedure defined in the script, in another loaded job script, or supplied by the
 //! caller ([`with_jobs_and_procedures`]) is read as the procedure body ([`crate::procedures`]):
@@ -44,8 +46,8 @@ use std::path::{Path, PathBuf};
 
 use kumosql_sql::ast::{CopyKind, ObjectName, Statement, TableFactor, TableName};
 use kumosql_sql::scripts::{
-    analyse_script, lex, script_tree, token_reads, Disposition, NodeKind, ScriptNode, TokKind,
-    MAX_PROCEDURE_DEPTH,
+    analyse_script, lex, script_tree, split_script, token_reads, Disposition, NodeKind, ScriptNode,
+    TokKind, MAX_PROCEDURE_DEPTH,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -81,7 +83,7 @@ const VALUE_WRITES: [&str; 7] = [
     "copy",
 ];
 const CONTEXT: [&str; 2] = ["declare", "set"];
-const OPAQUE: [&str; 3] = ["call", "execute", "other"];
+const OPAQUE: [&str; 4] = ["call", "execute", "execute_immediate", "other"];
 
 /// The job folder or job history cannot be used; the message names what is wrong and where.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1207,6 +1209,9 @@ struct Leaf {
     call: Option<Box<CallBody>>,
     /// Why a `CALL` was not inlined.
     call_gap: Option<String>,
+    /// The one statement an `EXECUTE IMMEDIATE` runs, when its text is known before the script
+    /// runs (see [`kumosql_sql::scripts::DynamicSql`]) and it binds nothing.
+    dynamic: Option<String>,
 }
 
 /// The steps of an inlined procedure body, and what in it was not inlined.
@@ -1475,7 +1480,14 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             leaf.kind = "procedure".into();
             continue;
         }
-        let alone = analyse_script(&leaf.text);
+        // an EXECUTE IMMEDIATE whose text is known is read as the statement it runs
+        leaf.dynamic = whole
+            .dynamic_sql
+            .iter()
+            .find(|d| d.start < leaf.end && leaf.start < d.end)
+            .filter(|d| !d.binds && split_script(&d.sql).len() == 1)
+            .map(|d| d.sql.clone());
+        let alone = analyse_script(leaf.dynamic.as_deref().unwrap_or(&leaf.text));
         let first = alone.statements.first();
         leaf.kind = first
             .map(|s| s.kind.clone())
@@ -1509,7 +1521,11 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             .filter(|t| is_temp_table(t, &temps))
             .map(|t| t.name.to_lowercase())
             .collect();
-        leaf.query = leaf.kind == "select" && leaf.writes.is_empty() && leaf.touches.is_empty();
+        // a dynamic SELECT's result is not where a scheduled query's destination is written
+        leaf.query = leaf.kind == "select"
+            && leaf.dynamic.is_none()
+            && leaf.writes.is_empty()
+            && leaf.touches.is_empty();
         if leaf.kind == "call" {
             inline_call(leaf, script, scope, &temps);
         }
@@ -1833,7 +1849,9 @@ fn called_by_kept(
                 .leaves
                 .iter()
                 .filter(|l| l.number != leaf.number && keep.contains(&l.number))
-                .any(|l| call.is_match(&l.text))
+                .any(|l| {
+                    call.is_match(&l.text) || l.dynamic.as_deref().is_some_and(|d| call.is_match(d))
+                })
     })
 }
 
@@ -1943,10 +1961,21 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
                 crate::procedures::fit_lines(&block, original),
             ));
         } else if keep.contains(&leaf.number) {
+            let inlined = leaf.dynamic.as_deref().and_then(|sql| {
+                inline_statement(
+                    sql,
+                    original,
+                    &script.project,
+                    &script.dataset,
+                    &parsed.temps,
+                )
+            });
             edits.push((
                 leaf.start,
                 leaf.end,
-                qualify_statement(original, &script.project, &script.dataset, &parsed.temps),
+                inlined.unwrap_or_else(|| {
+                    qualify_statement(original, &script.project, &script.dataset, &parsed.temps)
+                }),
             ));
         } else {
             edits.push((leaf.start, leaf.end, blank(original)));
@@ -1965,6 +1994,28 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
     }
     out.push_str(slice(position, text.len()));
     out
+}
+
+/// The statement an `EXECUTE IMMEDIATE` runs, in place of `original`: names qualified, on one
+/// line, followed by as many line breaks as `original` has so later lines keep their numbers.
+/// `None` when it does not parse or does not print back to a statement that parses.
+fn inline_statement(
+    sql: &str,
+    original: &str,
+    project: &str,
+    dataset: &str,
+    temps: &BTreeSet<String>,
+) -> Option<String> {
+    let mut parsed = kumosql_sql::parse_statement(sql).ok()?;
+    qualify_parsed(&mut parsed, project, dataset, temps);
+    let printed = kumosql_sql::to_sql_compact(&parsed);
+    if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+        return None;
+    }
+    Some(format!(
+        "{printed}{}",
+        "\n".repeat(original.matches('\n').count())
+    ))
 }
 
 fn qualify_name(name: &mut ObjectName, project: &str, dataset: &str) -> bool {
@@ -2017,6 +2068,27 @@ pub fn qualify_statement(
     let Ok(mut parsed) = kumosql_sql::parse_statement(statement) else {
         return statement.to_string();
     };
+    if !qualify_parsed(&mut parsed, project, dataset, temps) {
+        return statement.to_string();
+    }
+    let rewritten = kumosql_sql::to_sql_compact(&parsed);
+    if kumosql_sql::parse_statement(&rewritten).is_err() {
+        return statement.to_string(); // keep what the job wrote rather than a text that might not parse
+    }
+    let lines = statement.matches('\n').count();
+    format!("{rewritten}{}", "\n".repeat(lines))
+}
+
+/// Completes partial table names in `parsed`; whether any changed.
+fn qualify_parsed(
+    parsed: &mut Statement,
+    project: &str,
+    dataset: &str,
+    temps: &BTreeSet<String>,
+) -> bool {
+    if project.is_empty() && dataset.is_empty() {
+        return false;
+    }
     let mut changed = false;
     parsed.visit_tables_mut(&mut |factor, is_cte| {
         if is_cte {
@@ -2034,7 +2106,7 @@ pub fn qualify_statement(
             changed |= qualify_name(name, project, dataset);
         }
     };
-    match &mut parsed {
+    match parsed {
         Statement::CreateTable(c) => {
             target(&mut c.name);
             if let Some(copy) = c.copy.as_mut().filter(|copy| copy.kind == CopyKind::Copy) {
@@ -2049,15 +2121,7 @@ pub fn qualify_statement(
         Statement::Truncate { name } => target(name),
         _ => {}
     }
-    if !changed {
-        return statement.to_string();
-    }
-    let rewritten = kumosql_sql::to_sql_compact(&parsed);
-    if kumosql_sql::parse_statement(&rewritten).is_err() {
-        return statement.to_string(); // keep what the job wrote rather than a text that might not parse
-    }
-    let lines = statement.matches('\n').count();
-    format!("{rewritten}{}", "\n".repeat(lines))
+    changed
 }
 
 // ------------------------------------------------------------------ joining the jobs to a project

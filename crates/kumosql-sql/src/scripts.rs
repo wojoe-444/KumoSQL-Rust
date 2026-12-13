@@ -13,6 +13,9 @@
 //!    a script variable remembers the tables its value came from, a statement inside an `IF`, loop
 //!    or exception handler is a *possible* edge, and a temporary table one query defines is spliced
 //!    into the final query as a CTE so column lineage reaches the real sources.
+//! 4. `EXECUTE IMMEDIATE` is read as the statement it runs when its text is known without running
+//!    anything: literals, and script variables that hold a constant on every path, joined by `||`,
+//!    `CONCAT`, `REPLACE` or a plain `FORMAT` (see [`ScriptAnalysis::dynamic_sql`]).
 //!
 //! Nothing here echoes SQL text: [`ScriptAnalysis::report`] carries counts, kinds and line numbers.
 
@@ -35,6 +38,9 @@ mod lean;
 pub const MAX_PROCEDURE_DEPTH: usize = 8;
 /// Deepest nesting of `EXECUTE IMMEDIATE` followed.
 pub const MAX_NESTED_SQL_DEPTH: usize = 3;
+/// Longest text (in bytes) a script value may hold and still be read as `EXECUTE IMMEDIATE` SQL; a
+/// longer value is unknown, so repeated concatenation cannot grow without bound.
+pub const MAX_DYNAMIC_SQL_BYTES: usize = 1_000_000;
 /// Trial runs of a loop body before its variables are called unsettled.
 pub const MAX_LOOP_PASSES: usize = 12;
 /// Deepest nesting of loops followed.
@@ -1357,6 +1363,24 @@ pub struct ScriptWrite {
     pub via_variable: bool,
 }
 
+/// The SQL text an `EXECUTE IMMEDIATE` runs, read without running anything: a literal or a value
+/// built only from literals and script variables that hold one on every path (see
+/// [`ScriptAnalysis::dynamic_sql`]). Holds SQL text; keep it out of logs and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicSql {
+    /// Index of the `execute_immediate` statement in [`ScriptAnalysis::statements`].
+    pub statement: usize,
+    /// Byte range of the `EXECUTE IMMEDIATE` statement in the script text.
+    pub start: usize,
+    pub end: usize,
+    /// The text it runs.
+    pub sql: String,
+    /// The text came through script variables, not only from literals in the statement.
+    pub from_variables: bool,
+    /// The statement has `USING` or `INTO`: the text is not the whole of what it does.
+    pub binds: bool,
+}
+
 /// A stored procedure with a SQL body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Procedure {
@@ -1411,6 +1435,10 @@ pub struct ScriptAnalysis {
     /// Permanent tables a `CREATE TABLE` defines with a column list, and those columns
     /// in order (`CREATE TABLE IF NOT EXISTS t (a INT64, b STRING)`), as written.
     pub declared_columns: Vec<(TableName, Vec<String>)>,
+    /// The SQL text each `EXECUTE IMMEDIATE` of the script itself (not of a procedure body or of
+    /// other dynamic SQL) was read as, when that text is known before the script runs. Holds SQL
+    /// text: [`ScriptAnalysis::report`] and [`ScriptAnalysis::summary`] never include it.
+    pub dynamic_sql: Vec<DynamicSql>,
     outputs: Vec<Output>,
     final_output: Option<usize>,
     ctes: Vec<(String, Query)>,
@@ -2251,62 +2279,236 @@ pub fn insert_values_query(insert: &Insert) -> Option<Query> {
     union_all(selects, false)
 }
 
-/// The text a constant string expression stands for (literals joined by `||` or `CONCAT`).
-fn literal_text(tokens: &[Tok]) -> Option<String> {
-    struct P<'t> {
+/// A value a script expression is known to hold before the script runs: only what literals and
+/// deterministic string functions of literals give. Anything read from tables, parameters, the
+/// clock or the session is not a constant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Constant {
+    Str(String),
+    Int(i64),
+}
+
+impl Constant {
+    fn text(&self) -> String {
+        match self {
+            Constant::Str(s) => s.clone(),
+            Constant::Int(i) => i.to_string(),
+        }
+    }
+
+    /// Whether a variable declared with `declared` (upper case) can hold it.
+    fn fits(&self, declared: &str) -> bool {
+        match self {
+            Constant::Str(_) => declared == "STRING",
+            Constant::Int(_) => matches!(
+                declared,
+                "INT64" | "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TINYINT" | "BYTEINT"
+            ),
+        }
+    }
+
+    /// The type a `DECLARE` without a type takes from this default.
+    fn inferred_type(&self) -> &'static str {
+        match self {
+            Constant::Str(_) => "STRING",
+            Constant::Int(_) => "INT64",
+        }
+    }
+}
+
+fn bounded(text: String) -> Option<Constant> {
+    (text.len() <= MAX_DYNAMIC_SQL_BYTES).then_some(Constant::Str(text))
+}
+
+fn integer(text: &str, negative: bool) -> Option<Constant> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None; // decimals, exponents and hex are left alone
+    }
+    let digits = if negative {
+        format!("-{text}")
+    } else {
+        text.to_string()
+    };
+    digits.parse::<i64>().ok().map(Constant::Int)
+}
+
+/// `FORMAT` with only `%s`, `%d`, `%i` and `%%`, and exactly as many values as it uses.
+fn format_constant(args: &[Constant]) -> Option<Constant> {
+    let (Constant::Str(pattern), values) = args.split_first()? else {
+        return None;
+    };
+    let mut out = String::new();
+    let mut values = values.iter();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            '%' => out.push('%'),
+            's' => out.push_str(&values.next()?.text()),
+            'd' | 'i' => match values.next()? {
+                Constant::Int(i) => out.push_str(&i.to_string()),
+                Constant::Str(_) => return None,
+            },
+            _ => return None, // flags, widths, precisions and other types are not read
+        }
+        if out.len() > MAX_DYNAMIC_SQL_BYTES {
+            return None;
+        }
+    }
+    if values.next().is_some() {
+        return None;
+    }
+    Some(Constant::Str(out))
+}
+
+/// `REPLACE(text, from, to)` of strings.
+fn replace_constant(args: &[Constant]) -> Option<Constant> {
+    let [Constant::Str(text), Constant::Str(from), Constant::Str(to)] = args else {
+        return None;
+    };
+    if from.is_empty() {
+        return Some(Constant::Str(text.clone()));
+    }
+    let grows = to.len().saturating_sub(from.len());
+    if grows > 0
+        && text
+            .len()
+            .saturating_add(text.matches(from.as_str()).count().saturating_mul(grows))
+            > MAX_DYNAMIC_SQL_BYTES
+    {
+        return None;
+    }
+    bounded(text.replace(from.as_str(), to))
+}
+
+/// The value of a constant expression: string and integer literals, script variables known to hold
+/// one (`lookup`), `||`, `CONCAT`, `FORMAT` with `%s`/`%d`/`%i`/`%%`, and `REPLACE`. `None` for
+/// anything else (a query, a parameter, `NULL`, a system variable, another function, a value over
+/// [`MAX_DYNAMIC_SQL_BYTES`]), so a value is never guessed.
+fn constant_of(tokens: &[Tok], lookup: &dyn Fn(&str) -> Option<Constant>) -> Option<Constant> {
+    struct P<'t, 'l> {
         tokens: &'t [Tok],
         pos: usize,
+        lookup: &'l dyn Fn(&str) -> Option<Constant>,
     }
-    impl P<'_> {
-        fn expression(&mut self) -> Option<String> {
+    impl P<'_, '_> {
+        fn punct(&self, offset: usize, text: &str) -> bool {
+            self.tokens
+                .get(self.pos + offset)
+                .is_some_and(|t| t.kind == TokKind::Punct && t.text == text)
+        }
+        fn expression(&mut self) -> Option<Constant> {
             let mut value = self.term()?;
-            while self.pos + 1 < self.tokens.len()
-                && self.tokens[self.pos].text == "|"
-                && self.tokens[self.pos + 1].text == "|"
-            {
+            while self.punct(0, "|") && self.punct(1, "|") {
                 self.pos += 2;
-                value.push_str(&self.term()?);
+                let (Constant::Str(left), Constant::Str(right)) = (value, self.term()?) else {
+                    return None; // `||` with a number is not read
+                };
+                value = bounded(left + &right)?;
             }
             Some(value)
         }
-        fn term(&mut self) -> Option<String> {
+        /// The arguments after `name (`, through the closing parenthesis.
+        fn arguments(&mut self) -> Option<Vec<Constant>> {
+            let mut values = vec![self.expression()?];
+            while self.punct(0, ",") {
+                self.pos += 1;
+                values.push(self.expression()?);
+            }
+            if !self.punct(0, ")") {
+                return None;
+            }
+            self.pos += 1;
+            Some(values)
+        }
+        fn term(&mut self) -> Option<Constant> {
             let t = self.tokens.get(self.pos)?;
-            if t.kind == TokKind::String {
-                self.pos += 1;
-                return string_value(&t.text);
-            }
-            if t.kind == TokKind::Punct && t.text == "(" {
-                self.pos += 1;
-                let value = self.expression()?;
-                if self.tokens.get(self.pos)?.text != ")" {
-                    return None;
+            match t.kind {
+                TokKind::String => {
+                    self.pos += 1;
+                    return bounded(string_value(&t.text)?);
                 }
-                self.pos += 1;
-                return Some(value);
-            }
-            if t.up() == "CONCAT" && self.tokens.get(self.pos + 1).is_some_and(|n| n.text == "(") {
-                self.pos += 2;
-                let mut parts = String::new();
-                loop {
-                    parts.push_str(&self.expression()?);
-                    if self.tokens.get(self.pos).is_some_and(|t| t.text == ",") {
-                        self.pos += 1;
-                        continue;
+                TokKind::Number => {
+                    self.pos += 1;
+                    return integer(&t.text, false);
+                }
+                TokKind::Quoted => {
+                    self.pos += 1;
+                    return (self.lookup)(t.text.trim_matches('`'));
+                }
+                TokKind::Punct if t.text == "-" => {
+                    let n = self
+                        .tokens
+                        .get(self.pos + 1)
+                        .filter(|n| n.kind == TokKind::Number)?;
+                    self.pos += 2;
+                    return integer(&n.text, true);
+                }
+                TokKind::Punct if t.text == "(" => {
+                    self.pos += 1;
+                    let value = self.expression()?;
+                    if !self.punct(0, ")") {
+                        return None;
                     }
-                    break;
+                    self.pos += 1;
+                    return Some(value);
                 }
-                if self.tokens.get(self.pos)?.text != ")" {
-                    return None;
-                }
-                self.pos += 1;
-                return Some(parts);
+                TokKind::Word => {}
+                _ => return None,
             }
-            None
+            if self.punct(1, ".") {
+                return None; // a field or a qualified name
+            }
+            if !self.punct(1, "(") {
+                self.pos += 1;
+                return (self.lookup)(&t.text);
+            }
+            let function = t.up();
+            self.pos += 2;
+            let args = self.arguments()?;
+            match function.as_str() {
+                "CONCAT" => {
+                    let mut out = String::new();
+                    for arg in args {
+                        let Constant::Str(s) = arg else {
+                            return None;
+                        };
+                        out.push_str(&s);
+                        if out.len() > MAX_DYNAMIC_SQL_BYTES {
+                            return None;
+                        }
+                    }
+                    Some(Constant::Str(out))
+                }
+                "FORMAT" => format_constant(&args),
+                "REPLACE" => replace_constant(&args),
+                _ => None,
+            }
         }
     }
-    let mut p = P { tokens, pos: 0 };
+    let tokens: Vec<Tok> = tokens
+        .iter()
+        .filter(|t| t.kind != TokKind::Semicolon)
+        .cloned()
+        .collect();
+    let mut p = P {
+        tokens: &tokens,
+        pos: 0,
+        lookup,
+    };
     let value = p.expression()?;
     (p.pos == tokens.len()).then_some(value)
+}
+
+/// The text a constant string expression stands for, without script variables.
+fn literal_text(tokens: &[Tok]) -> Option<String> {
+    match constant_of(tokens, &|_| None)? {
+        Constant::Str(s) => Some(s),
+        Constant::Int(_) => None,
+    }
 }
 
 fn split_arguments(text: &str) -> Vec<String> {
@@ -2349,6 +2551,14 @@ struct Temp {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Variable {
     sources: Tables,
+    /// The value it holds on every path that reaches here, when that is a constant.
+    value: Option<Constant>,
+    /// Its declared type, upper case (empty when unknown).
+    declared: String,
+    /// How many loops it was declared inside: an assignment inside more of them is uncertain.
+    level: usize,
+    /// When it was last given a value (see `Run::stamps`).
+    stamp: usize,
 }
 
 /// What a `CREATE TABLE`/`VIEW` names: target, kind, temporary, declared columns, copied table.
@@ -2399,6 +2609,13 @@ struct Run {
     default_project: String,
     loops: usize,
     tvf_counter: usize,
+    /// Where the statement being read sits in the script text.
+    span: (usize, usize),
+    /// Enclosing loops: an assignment inside one may or may not have run when a later statement
+    /// reads the variable.
+    uncertain: usize,
+    /// Counts assignments, so an exception handler knows what its block may have changed.
+    stamps: usize,
 }
 
 fn word_re() -> &'static Regex {
@@ -2436,6 +2653,9 @@ impl Run {
             default_project: String::new(),
             loops: 0,
             tvf_counter: 0,
+            span: (0, 0),
+            uncertain: 0,
+            stamps: 0,
         }
     }
 
@@ -2493,6 +2713,7 @@ impl Run {
     fn node(&mut self, node: &ScriptNode, text: &str, conditional: bool, top_level: bool) {
         let line = self.line_of(text, node.start);
         if node.kind == NodeKind::Stmt {
+            self.span = (node.start, node.end);
             self.statement(&node.header, line, conditional, top_level);
             return;
         }
@@ -2570,12 +2791,55 @@ impl Run {
         self.note_reads(&guard);
         self.control.push(guard);
         self.scopes.push(hidden);
+        // values: each IF/CASE branch starts from the values before it and the paths are merged
+        // after; a loop or an exception handler may stop anywhere, so its assignments are uncertain
+        let choice = matches!(node.kind, NodeKind::If | NodeKind::Case);
+        let handled = node.kind == NodeKind::Begin && node.branches.len() > 1;
+        if looping {
+            self.uncertain += 1;
+        }
+        let before = self.values();
+        let stamp = self.stamps;
+        let mut outcomes = Vec::new();
         for (index, branch) in node.branches.iter().enumerate() {
             let gated = conditional
                 || matches!(node.kind, NodeKind::If | NodeKind::Case)
                 || looping
                 || index > 0;
+            if choice {
+                self.set_values(&before);
+            }
+            if handled && index > 0 {
+                // the handler starts wherever the block stopped
+                outcomes.push(self.values());
+                for v in self.variables.values_mut() {
+                    if v.stamp > stamp {
+                        v.value = None;
+                    }
+                }
+            }
             self.nodes(branch, text, gated, top_level);
+            if choice {
+                outcomes.push(self.values());
+            }
+        }
+        if handled {
+            outcomes.push(self.values());
+            self.merge_values(&outcomes);
+        } else if choice {
+            let whens = match node.kind {
+                NodeKind::Case if !node.header.trim().is_empty() => {
+                    node.conditions.len().saturating_sub(1)
+                }
+                _ => node.conditions.len(),
+            };
+            if node.branches.len() <= whens {
+                outcomes.push(before); // no ELSE: no branch may run
+            }
+            self.merge_values(&outcomes);
+        }
+        if looping {
+            self.uncertain -= 1;
         }
         self.control.pop();
         let hidden = self.scopes.pop().unwrap_or_default();
@@ -2646,13 +2910,13 @@ impl Run {
         self.set_unknown(statement, "loop variables did not settle");
     }
 
-    fn variable_state(&self) -> IndexMap<String, Vec<String>> {
+    fn variable_state(&self) -> IndexMap<String, (Vec<String>, Option<Constant>)> {
         self.variables
             .iter()
             .map(|(name, var)| {
                 let mut keys: Vec<String> = var.sources.keys().cloned().collect();
                 keys.sort();
-                (name.clone(), keys)
+                (name.clone(), (keys, var.value.clone()))
             })
             .collect()
     }
@@ -2782,6 +3046,7 @@ impl Run {
             node.name.to_lowercase(),
             Variable {
                 sources: sources.clone(),
+                ..Variable::default()
             },
         );
         if !ok {
@@ -2840,8 +3105,16 @@ impl Run {
         }
     }
 
-    fn declare_variables(&mut self, names: &[String], sources: &Tables) {
+    fn declare_variables(
+        &mut self,
+        names: &[String],
+        sources: &Tables,
+        declared: &str,
+        value: Option<Constant>,
+    ) {
         let guarded = self.guarded();
+        let value = value.filter(|v| v.fits(declared));
+        self.stamps += 1;
         for name in names {
             let key = name.to_lowercase();
             let previous = self.variables.get(&key).cloned();
@@ -2849,23 +3122,75 @@ impl Run {
             scope.entry(key.clone()).or_insert(previous);
             let mut merged = sources.clone();
             merged.extend(guarded.clone());
-            self.variables.insert(key, Variable { sources: merged });
+            self.variables.insert(
+                key,
+                Variable {
+                    sources: merged,
+                    value: value.clone(),
+                    declared: declared.to_string(),
+                    level: self.uncertain,
+                    stamp: self.stamps,
+                },
+            );
         }
     }
 
-    fn assign(&mut self, name: &str, sources: &Tables, conditional: bool) {
+    /// Gives `name` the tables `sources` and, when it is a constant of the declared type, `value`.
+    fn assign(&mut self, name: &str, sources: &Tables, value: Option<Constant>, conditional: bool) {
         let key = name.to_lowercase();
         let mut merged = sources.clone();
         merged.extend(self.guarded());
-        match self.variables.get(&key) {
+        let existing = self.variables.get(&key).cloned();
+        let (declared, level) = existing
+            .as_ref()
+            .map(|v| (v.declared.clone(), v.level))
+            .unwrap_or_default();
+        let mut value = value.filter(|v| v.fits(&declared));
+        if self.uncertain > level
+            && existing.as_ref().and_then(|v| v.value.as_ref()) != value.as_ref()
+        {
+            value = None; // it may or may not have run
+        }
+        self.stamps += 1;
+        let sources = match existing {
             Some(existing) if conditional => {
-                let mut both = existing.sources.clone();
+                let mut both = existing.sources;
                 both.extend(merged);
-                self.variables.insert(key, Variable { sources: both });
+                both
             }
-            _ => {
-                self.variables.insert(key, Variable { sources: merged });
-            }
+            _ => merged,
+        };
+        self.variables.insert(
+            key,
+            Variable {
+                sources,
+                value,
+                declared,
+                level,
+                stamp: self.stamps,
+            },
+        );
+    }
+
+    fn values(&self) -> IndexMap<String, Option<Constant>> {
+        self.variables
+            .iter()
+            .map(|(name, v)| (name.clone(), v.value.clone()))
+            .collect()
+    }
+
+    fn set_values(&mut self, values: &IndexMap<String, Option<Constant>>) {
+        for (name, v) in self.variables.iter_mut() {
+            v.value = values.get(name).cloned().flatten();
+        }
+    }
+
+    /// Keeps a value only where every path agrees on it.
+    fn merge_values(&mut self, outcomes: &[IndexMap<String, Option<Constant>>]) {
+        for (name, v) in self.variables.iter_mut() {
+            let mut seen = outcomes.iter().map(|o| o.get(name).cloned().flatten());
+            let first = seen.next().flatten();
+            v.value = first.filter(|f| seen.all(|o| o.as_ref() == Some(f)));
         }
     }
 
@@ -3989,6 +4314,13 @@ impl Run {
         let default = toks
             .iter()
             .position(|t| t.kind == TokKind::Word && t.up() == "DEFAULT");
+        let declared: String = toks
+            .get(j..default.unwrap_or(toks.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t.kind != TokKind::Semicolon)
+            .map(|t| t.text.to_ascii_uppercase())
+            .collect();
         match default {
             Some(d) => {
                 let expression = toks
@@ -3999,10 +4331,25 @@ impl Run {
                 if !ok {
                     self.set_unknown(s, "value could not be read");
                 }
-                self.declare_variables(&names, &sources);
+                let value = self.constant(&toks[d + 1..]);
+                let declared = match &value {
+                    Some(v) if declared.is_empty() => v.inferred_type().to_string(),
+                    _ => declared,
+                };
+                self.declare_variables(&names, &sources, &declared, value);
             }
-            None => self.declare_variables(&names, &Tables::new()),
+            // no DEFAULT: the value is NULL, which is never read as SQL text
+            None => self.declare_variables(&names, &Tables::new(), &declared, None),
         }
+    }
+
+    /// The constant `tokens` stand for, reading script variables that hold one.
+    fn constant(&self, tokens: &[Tok]) -> Option<Constant> {
+        constant_of(tokens, &|name| {
+            self.variables
+                .get(&name.to_lowercase())
+                .and_then(|v| v.value.clone())
+        })
     }
 
     fn set_statement(&mut self, text: &str, line: usize, conditional: bool) {
@@ -4030,19 +4377,25 @@ impl Run {
                 .map(|n| n.trim().trim_matches(['(', ')']).to_string())
                 .collect()
         } else {
-            vec![target]
+            vec![target.clone()]
         };
         let (sources, ok) = self.value_sources(&expression);
         if !ok {
             self.set_unknown(s, "value could not be read");
         }
+        // only `SET name = constant` gives a value; a tuple or a field leaves it unknown
+        let value = if names.len() == 1 && !target.contains('.') {
+            self.constant(&lex(&expression))
+        } else {
+            None
+        };
         for name in names {
             let name = name.split('.').next().unwrap_or("").trim().to_lowercase();
             if name.starts_with("@@") {
                 self.set_system_variable(s, &name, &expression, conditional);
                 continue;
             }
-            self.assign(&name, &sources, conditional);
+            self.assign(name.trim_matches('`'), &sources, value.clone(), conditional);
         }
     }
 
@@ -4173,6 +4526,10 @@ impl Run {
         };
         // the body runs in its own scope; only OUT and INOUT parameters flow back
         let caller = self.variables.clone();
+        // the body cannot read the caller's variables, so none of their values carry in
+        for v in self.variables.values_mut() {
+            v.value = None;
+        }
         let caller_scopes = std::mem::replace(&mut self.scopes, vec![IndexMap::new()]);
         for (position, param) in procedure.params.iter().enumerate() {
             let mut sources = Tables::new();
@@ -4181,8 +4538,13 @@ impl Run {
                 sources = self.value_sources(&arguments[position]).0;
             }
             sources.extend(self.guarded());
-            self.variables
-                .insert(param.to_lowercase(), Variable { sources });
+            self.variables.insert(
+                param.to_lowercase(),
+                Variable {
+                    sources,
+                    ..Variable::default()
+                },
+            );
         }
         self.call_stack.push(norm(&procedure.name));
         let inner_nested = if self.nested.is_empty() {
@@ -4223,7 +4585,7 @@ impl Run {
         for (argument, sources) in returned {
             let name = argument.trim().trim_matches('`').to_string();
             if word.is_match(&name) {
-                self.assign(&name, &sources, conditional);
+                self.assign(&name, &sources, None, conditional);
             } else {
                 self.set_unknown(s, "an OUT argument is not a variable");
             }
@@ -4270,10 +4632,16 @@ impl Run {
             let stop = starts.get(i + 1).map_or(text.len(), |n| n.1);
             clauses.insert(word.clone(), text[*end..stop].trim().to_string());
         }
-        let Some(inner) = literal_text(&body) else {
+        let literal = literal_text(&body);
+        let from_variables = literal.is_none();
+        let resolved = literal.or_else(|| match self.constant(&body) {
+            Some(Constant::Str(text)) => Some(text),
+            _ => None,
+        });
+        let Some(inner) = resolved else {
             for variable in split_arguments(clauses.get("INTO").map_or("", String::as_str)) {
                 if !variable.is_empty() {
-                    self.assign(variable.trim_matches('`'), &Tables::new(), true);
+                    self.assign(variable.trim_matches('`'), &Tables::new(), None, true);
                     // what dynamic text puts in it is unknown
                 }
             }
@@ -4303,9 +4671,23 @@ impl Run {
             line,
             "execute_immediate",
             Disposition::Kept,
-            "literal text, read as a script",
+            if from_variables {
+                "text built from constant script values, read as a script"
+            } else {
+                "literal text, read as a script"
+            },
             conditional,
         ));
+        if self.nested.is_empty() {
+            self.a.dynamic_sql.push(DynamicSql {
+                statement: s,
+                start: self.span.0,
+                end: self.span.1,
+                sql: inner.clone(),
+                from_variables,
+                binds: !clauses.is_empty(),
+            });
+        }
         // USING binds values to the text's @name and ? parameters
         let mut parameters: IndexMap<String, Tables> = IndexMap::new();
         parameters.insert(String::new(), Tables::new());
@@ -4366,7 +4748,7 @@ impl Run {
         self.depth -= 1;
         for variable in split_arguments(clauses.get("INTO").map_or("", String::as_str)) {
             if !variable.is_empty() {
-                self.assign(variable.trim_matches('`'), &into, conditional);
+                self.assign(variable.trim_matches('`'), &into, None, conditional);
             }
         }
     }
