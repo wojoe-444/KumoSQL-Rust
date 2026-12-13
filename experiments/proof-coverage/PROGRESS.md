@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 133 Lean source files, 89 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,176 functions, 227 have individual links and 8,949 have only a family obligation. Of 9,304 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 138 Lean source files, 91 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,176 functions, 231 have individual links and 8,945 have only a family obligation. Of 9,304 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Verify registry construction, premise completeness and structural discharge inputs. Check production equality, stronger-filter and distinct-root containment paths.
-2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.
+2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. Independently establish parser and visitor properties.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -39,7 +39,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | kumosql | 1 | 0 | 0 | 0 | 0 | 0 |
 | mcp | 36 | 543 | 253 | 228 | 2 | 541 |
 | pipeline | 39 | 1259 | 456 | 964 | 2 | 1257 |
-| prover | 39 | 909 | 252 | 1490 | 152 | 757 |
+| prover | 39 | 909 | 252 | 1490 | 156 | 753 |
 | python | 3 | 33 | 1 | 0 | 0 | 33 |
 | refactor | 36 | 984 | 560 | 267 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 83 | 0 | 102 |
@@ -142,7 +142,7 @@ Source translation now covers lookup, discharge, duplicate removal and the decla
 
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.statements`, `proof.search`, `proof.backend`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
 
 ### proof.authorize
 
@@ -210,9 +210,21 @@ Rust supplies context, token and relation kinds and the correspondence between b
 
 Bindings are injective, collision-free and uncaptured in both input queries.
 
-Physical reads, scope, sentinel construction and external relation identity remain Rust judgments.
+Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.
 
+- **Source projection** `prover/sqlx:pair`, `prover/sqlx:interpolated`, `prover/sqlx:static_query`, `prover/sqlx:bindings`
+- **Model theorems** `SqlxBinding.pair_iff`, `SqlxBinding.static_iff`, `SqlxBinding.binding_lookup`, `SqlxTargets.exact_target`, `SqlxTargets.separate_targets`
 - **Open prerequisites** `sqlx.sections`
+
+### sqlx.registry
+
+Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.
+
+Only the replacement loop is projected. The independent check requires agreement with supplied literal and interpolation spans and rejects conflicting kinds. Rust supplies the original registry, labels, structure signals and call path. Registry completeness, span provenance, string and map semantics and enforcement in production remain open.
+
+- **Source projection** `prover/sqlx:restore`
+- **Model theorems** `SqlxBinding.restore_step`, `SqlxRegistry.same_inputs`, `SqlxRegistry.restored`, `SqlxRegistry.collision_refused`, `SqlxRegistry.checked_fact`
+- **Open prerequisites** `sqlx.pair`, `proof.facts`
 
 ### sqlx.eval
 

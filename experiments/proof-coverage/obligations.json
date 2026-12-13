@@ -167,7 +167,8 @@
         "proof.predicates",
         "proof.statements",
         "proof.search",
-        "proof.backend"
+        "proof.backend",
+        "sqlx.registry"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
@@ -297,7 +298,7 @@
         "ContainmentSteps.expansion",
         "ContainmentSteps.branch_sound",
         "ContainmentSteps.recheck_sound",
-          "ContainmentSteps.separate_checked",
+        "ContainmentSteps.separate_checked",
         "ContainmentSteps.checked_use_sound"
       ],
       "replay": [
@@ -372,17 +373,60 @@
       "entry": [
         "prover/sqlx:new",
         "prover/sqlx:physical_reads",
-        "prover/sqlx:concrete"
+        "prover/sqlx:concrete",
+        "prover/sqlx:pair",
+        "prover/sqlx:interpolated",
+        "prover/sqlx:static_query",
+        "prover/sqlx:bindings"
       ],
       "rule": "Bindings are injective, collision-free and uncaptured in both input queries.",
-      "trust": "Physical reads, scope, sentinel construction and external relation identity remain Rust judgments.",
+      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. Physical reads, CTE capture, concrete substitution and computed targets remain open.",
       "requires": [
         "sqlx.sections"
       ],
-      "model": [],
+      "model": [
+        "SqlxBinding.pair_iff",
+        "SqlxBinding.static_iff",
+        "SqlxBinding.binding_lookup",
+        "SqlxTargets.exact_target",
+        "SqlxTargets.separate_targets"
+      ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:pair",
+        "prover/sqlx:interpolated",
+        "prover/sqlx:static_query",
+        "prover/sqlx:bindings"
+      ]
+    },
+    {
+      "id": "sqlx.registry",
+      "entry": [
+        "prover/sqlx:restore",
+        "prover/admission:assess",
+        "prover/sqlx:schema"
+      ],
+      "rule": "Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.",
+      "trust": "Only the replacement loop is projected. The independent check requires agreement with supplied literal and interpolation spans and rejects conflicting kinds. Rust supplies the original registry, labels, structure signals and call path. Registry completeness, span provenance, string and map semantics and enforcement in production remain open.",
+      "requires": [
+        "sqlx.pair",
+        "proof.facts"
+      ],
+      "model": [
+        "SqlxBinding.restore_step",
+        "SqlxRegistry.same_inputs",
+        "SqlxRegistry.restored",
+        "SqlxRegistry.collision_refused",
+        "SqlxRegistry.checked_fact"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:restore"
+      ]
     },
     {
       "id": "sqlx.eval",
