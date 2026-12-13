@@ -1,0 +1,13 @@
+# An independent Cargo project that uses the `kumosql` library with default features.
+# It is not a member of the KumoSQL workspace. Run it with
+# `cargo run --manifest-path examples/kumo-query/Cargo.toml`.
+[workspace]
+
+[package]
+name = "kumo-query-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+kumosql = { path = "../../crates/kumosql" }

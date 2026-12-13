@@ -12,6 +12,22 @@
 //! Enable the `bigquery` feature to use the built-in HTTP transport, and explicitly call
 //! a BigQuery API to send requests to your Google Cloud project.
 //! The `mcp` feature exposes the protocol library for use with caller-provided streams.
+//!
+//! For one query at a time, [`Kumo`] is the short path: tables, columns, lineage, checks,
+//! formatting, inferred types and verified optimization, each cached on the [`Query`].
+//!
+//! ```
+//! let query = kumosql::Kumo::new().query("SELECT a FROM d.t")?;
+//! assert_eq!(query.tables(), ["d.t"]);
+//! # Ok::<(), kumosql::QueryError>(())
+//! ```
+
+mod query;
+
+pub use query::{
+    Checks, Formatted, Interpolation, Kumo, Lineage, Optimization, OptimizationStep, OutputColumn,
+    Query, QueryError, Report, TableRef,
+};
 
 #[doc(inline)]
 pub use kumosql_analysis as analysis;
