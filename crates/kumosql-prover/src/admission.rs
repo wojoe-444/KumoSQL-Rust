@@ -807,10 +807,11 @@ pub fn query_cannot_fail(query: &Query) -> bool {
     check.0
 }
 
-/// Whether `query` can never read or compute a FLOAT64 value: every table it reads is declared
-/// with a complete column list whose types are all known and other than FLOAT64, and no
-/// expression can produce a FLOAT64 (no FLOAT64 literal, parameter, `/`, cast or constructor
-/// with a possible FLOAT64 component, or function outside the permitted list).
+/// Structural FLOAT64 check used to discharge the NaN premise. Requires known
+/// non-floating declarations for every collected table and rejects floating literals,
+/// parameters, division, potentially floating annotations, pipe CALL and unreviewed
+/// functions. This relies on complete table references and the types of the reviewed
+/// operations, including any implicit conversions.
 pub fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool {
     let Some(schema) = schema else {
         return false;
@@ -831,6 +832,23 @@ pub fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool 
     }
     struct Check(bool);
     impl Visitor for Check {
+        fn visit_query(&mut self, query: &Query) {
+            for pipe in &query.pipes {
+                match pipe {
+                    // CALL has no Expr::Function callback and the result schema is unknown.
+                    PipeOperator::Call { .. } => self.0 = false,
+                    // The general expression walk treats UNPIVOT aliases as keys.
+                    PipeOperator::Unpivot { columns, .. } => {
+                        for column in columns {
+                            if let Some(key) = &column.alias {
+                                walk_expr(key, self);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         fn visit_table_factor(&mut self, factor: &TableFactor) {
             if !matches!(
                 factor,

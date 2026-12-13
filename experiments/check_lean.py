@@ -406,6 +406,129 @@ def closed_layout(tmp):
     closed_trees(tmp, "layout", (14, 9))
 
 
+def float_walk(tmp):
+    """Reconstruct the fixture trees from serde, independently of visitor callbacks."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "containment_admission",
+         "float_walk_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, _, boolean, _, _ = warehouse_terms()
+
+    def nodes(xs):
+        return "[" + ",".join(xs) + "]"
+
+    def opt(e):
+        return "[]" if e is None else nodes([expr(e)])
+
+    def order(o, kind="order"):
+        return f".{kind} {opt(o['expr'])} {opt(o['collate'])}"
+
+    def args(f):
+        return nodes(expr(a["Expr"]) for a in f["args"] if a != "Wildcard")
+
+    def expr(e):
+        match e:
+            case {"Parameter": _}:
+                return ".expr .parameter []"
+            case {"Literal": {"Float": _}}:
+                return ".expr .floating []"
+            case {"Identifier": _} | {"CompoundIdentifier": _} | {"Literal": {"Int": _}}:
+                return ".expr .otherExpr []"
+            case {"Cast": {"data_type": "Float64", "expr": v, "format": None, "time_zone": None}}:
+                return f".cast .floating {opt(v)} [] []"
+            case {"Subquery": q}:
+                return f".expr .otherExpr [{query(q)}]"
+            case {"BinaryOp": b}:
+                div = boolean(b["op"] == "Divide")
+                return f".binary {div} {opt(b['left'])} {opt(b['right'])}"
+            case {"Function": f} if not (f["having"] or f["order_by"] or f["limit"]):
+                win = "[]"
+                if f["over"]:
+                    spec = f["over"]["Spec"]
+                    parts = nodes(map(expr, spec["partition_by"]))
+                    orders = nodes(map(order, spec["order_by"]))
+                    frame = spec["frame"]
+                    if frame["end"] is not None:
+                        sys.exit("Unexpected window end")
+                    win = f"[.window {parts} {orders} {opt(frame['start']['Preceding'])} []]"
+                name = string(f["name"][-1]["value"].upper())
+                return f".call {name} {args(f)} [] [] [] {win}"
+        sys.exit(f"Unexpected float fixture expression {e}")
+
+    def item(i):
+        if "Expr" in i:
+            return expr(i["Expr"]["expr"])
+        star = i.get("QualifiedWildcard")
+        options = star["options"] if star else i["Wildcard"]
+        repl = nodes(expr(r["expr"]) for r in options["replace"])
+        return f".star {opt(star['qualifier'] if star else None)} {repl}"
+
+    def factor(r):
+        if "Derived" in r:
+            d = r["Derived"]
+            return f".derived [{query(d['subquery'])}] {opt(d['sample'] and d['sample']['size'])}"
+        t = r["Table"]
+        return f".table {opt(t['system_time'])} {opt(t['sample'] and t['sample']['size'])}"
+
+    def source(t):
+        joins = nodes(f".join [{factor(j['relation'])}] {opt(j['constraint']['On'])}"
+                      for j in t["joins"])
+        return f".fromItem [{factor(t['relation'])}] {joins}"
+
+    def body(b):
+        if "SetOperation" in b:
+            s = b["SetOperation"]
+            return f".setOp [{body(s['left'])}] [{body(s['right'])}]"
+        if "From" in b:
+            return ".group " + nodes(map(source, b["From"]))
+        s = b["Select"]
+        if s["group_by"] or s["window"]:
+            sys.exit("Unexpected float fixture select")
+        return (f".select {nodes(map(item, s['projection']))} {nodes(map(source, s['from']))} "
+                f"{opt(s['where_clause'])} [] {opt(s['having'])} {opt(s['qualify'])} []")
+
+    def pipe(p):
+        match p:
+            case {"Where": e}:
+                return expr(e)
+            case {"Call": {"function": f}}:
+                return ".pipeCall " + args(f)
+            case {"Unpivot": {"columns": cs}}:
+                return ".unpivot " + nodes(expr(c["alias"]) for c in cs if c["alias"])
+            case {"MatchRecognize": {"spec": s}}:
+                parts = nodes(map(expr, s["partition_by"]))
+                keys = nodes(order(o, "patternOrder") for o in s["order_by"])
+                ms = nodes(expr(e) for e, _ in s["measures"])
+                if s["define"] or s["options"]:
+                    sys.exit("Unexpected pattern clauses")
+                return f".patternSpec {parts} {keys} {ms} [] []"
+        sys.exit("Unexpected float fixture pipe")
+
+    def query(q):
+        cs = nodes(query(c["query"]) for c in q["with"]["ctes"]) if q["with"] else "[]"
+        lim = q["limit"]
+        return (f".query {cs} [{body(q['body'])}] {nodes(map(order, q['order_by']))} "
+                f"{opt(lim and lim['count'])} {opt(lim and lim['offset'])} {nodes(map(pipe, q['pipes']))}")
+
+    lines = ["import FloatWalkProof", "open FloatWalk FloatGuard"]
+    rows = [json.loads(s.removeprefix("FLOATWALK ")) for s in result.stdout.splitlines()
+            if s.startswith("FLOATWALK ")]
+    if len(rows) != 22 or sum(ok for _, _, ok in rows) != 6:
+        sys.exit("Incomplete FLOAT64 visitor replay")
+    for i, (q, tables, ok) in enumerate(rows):
+        if any(t["project"] or t["dataset"] or t["name"] not in {"t", "u"} for t in tables):
+            sys.exit("Unexpected table in FLOAT64 fixture")
+        ts = nodes(['some [some "INT64", some "INT64"]'] * len(tables))
+        lines.append(f"def q{i} : Trace := FloatWalk.trace {ts} ({query(q)})")
+        lines.append(f"#guard clear true q{i} == {boolean(ok)}")
+        lines.append(f"#guard !clear false q{i}")
+    src = tmp / "FloatWalkReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(rows)} FLOAT64 visitor results on parsed trees")
+
+
 def closed_syntax(tmp):
     closed_trees(tmp, "syntax", (18, 13))
 
@@ -1442,6 +1565,7 @@ def check(tmp):
     closed_sources(tmp)
     closed_layout(tmp)
     closed_syntax(tmp)
+    float_walk(tmp)
     deadlines(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)

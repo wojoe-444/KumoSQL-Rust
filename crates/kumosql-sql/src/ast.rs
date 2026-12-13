@@ -1182,7 +1182,10 @@ impl MatchRecognize {
     /// Every expression of the clause, in source order.
     pub fn exprs(&self) -> Vec<&Expr> {
         let mut out: Vec<&Expr> = self.partition_by.iter().collect();
-        out.extend(self.order_by.iter().map(|o| &o.expr));
+        for order in &self.order_by {
+            out.push(&order.expr);
+            out.extend(order.collate.iter());
+        }
         out.extend(self.measures.iter().map(|(e, _)| e));
         out.extend(self.define.iter().map(|(_, e)| e));
         out.extend(self.options.iter().map(|o| &o.value));
@@ -1191,7 +1194,10 @@ impl MatchRecognize {
 
     pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
         let mut out: Vec<&mut Expr> = self.partition_by.iter_mut().collect();
-        out.extend(self.order_by.iter_mut().map(|o| &mut o.expr));
+        for order in &mut self.order_by {
+            out.push(&mut order.expr);
+            out.extend(order.collate.iter_mut());
+        }
         out.extend(self.measures.iter_mut().map(|(e, _)| e));
         out.extend(self.define.iter_mut().map(|(_, e)| e));
         out.extend(self.options.iter_mut().map(|o| &mut o.value));
@@ -2547,7 +2553,14 @@ pub fn walk_table_factor<V: Visitor>(factor: &TableFactor, v: &mut V) {
                 walk_expr(&s.size, v);
             }
         }
-        TableFactor::Derived { subquery, .. } => walk_query(subquery, v),
+        TableFactor::Derived {
+            subquery, sample, ..
+        } => {
+            walk_query(subquery, v);
+            if let Some(sample) = sample {
+                walk_expr(&sample.size, v);
+            }
+        }
         TableFactor::Unnest { array, .. } => walk_expr(array, v),
         TableFactor::TableFunction { function, .. } => walk_function(function, v),
         TableFactor::NestedJoin { table, .. } => walk_table_with_joins(table, v),
@@ -3444,12 +3457,26 @@ fn walk_function_mut(function: &mut Function, into_queries: bool, f: &mut dyn Fn
 
 fn walk_factor_exprs_mut(factor: &mut TableFactor, f: &mut dyn FnMut(&mut Expr)) {
     match factor {
-        TableFactor::Table { system_time, .. } => {
+        TableFactor::Table {
+            system_time,
+            sample,
+            ..
+        } => {
             if let Some(e) = system_time {
                 walk_expr_mut(e, true, f);
             }
+            if let Some(sample) = sample {
+                walk_expr_mut(&mut sample.size, true, f);
+            }
         }
-        TableFactor::Derived { subquery, .. } => walk_query_exprs_mut(subquery, f),
+        TableFactor::Derived {
+            subquery, sample, ..
+        } => {
+            walk_query_exprs_mut(subquery, f);
+            if let Some(sample) = sample {
+                walk_expr_mut(&mut sample.size, true, f);
+            }
+        }
         TableFactor::Unnest { array, .. } => walk_expr_mut(array, true, f),
         TableFactor::TableFunction { function, .. } => walk_function_mut(function, true, f),
         TableFactor::NestedJoin { table, .. } => walk_twj_exprs_mut(table, f),

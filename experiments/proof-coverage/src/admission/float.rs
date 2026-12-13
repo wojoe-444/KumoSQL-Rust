@@ -1,6 +1,6 @@
 //! Project the FLOAT64 check over a supplied schema lookup and visitor trace.
-//! The Rust tree walk and binding of names to declarations remain upstream.
-use super::{check, function, text, Result};
+//! The float_walk projection supplies events. Name binding remains upstream.
+use super::{check, function, slot, text, Result};
 use quote::quote;
 use std::fs;
 use syn::{parse::ParseStream, Block, Expr, File, Pat, Stmt, Token};
@@ -181,13 +181,27 @@ fn expression(file: &File) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn visitor(file: &File) -> Result<()> {
+pub(super) fn visitor(file: &File) -> Result<(&'static str, &'static str)> {
     let f = function(
         file,
         "",
         "query_has_no_float",
         &text(quote!(fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool)),
     )?;
+    let (block_src, block) = slot(
+        &f,
+        quote!(PipeOperator::Call { .. } => self.0 = false,),
+        quote!(PipeOperator::Call { .. } => {},),
+        "[Event.otherFactor]",
+        "[]",
+    );
+    let (keys_src, keys) = slot(
+        &f,
+        quote!(walk_expr(key, self);),
+        quote!(let _ = key;),
+        "keys.flatMap walk",
+        "(keys.flatMap walk).take 0",
+    );
     let expected: Block = syn::parse_quote!({
         let Some(schema) = schema else {
             return false;
@@ -208,6 +222,23 @@ fn visitor(file: &File) -> Result<()> {
         }
         struct Check(bool);
         impl Visitor for Check {
+            fn visit_query(&mut self, query: &Query) {
+                for pipe in &query.pipes {
+                    match pipe {
+                        // CALL has no Expr::Function callback and the result schema is unknown.
+                        #block_src
+                        // The general expression walk treats UNPIVOT aliases as keys.
+                        PipeOperator::Unpivot { columns, .. } => {
+                            for column in columns {
+                                if let Some(key) = &column.alias {
+                                    #keys_src
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             fn visit_table_factor(&mut self, factor: &TableFactor) {
                 if !matches!(
                     factor,
@@ -226,7 +257,8 @@ fn visitor(file: &File) -> Result<()> {
         walk_query(query, &mut check);
         check.0
     });
-    check(text(f) == text(expected), "float visitor")
+    check(text(f) == text(expected), "float visitor")?;
+    Ok((block, keys))
 }
 
 fn pair(file: &File) -> Result<String> {

@@ -27,6 +27,18 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.float_walk": ({"prover/admission:query_has_no_float::<Check as Visitor>::visit_query"} |
+                         {"sql/ast:" + name for name in (
+                             "walk_query", "walk_order_by", "walk_pipe", "walk_set_expr",
+                             "walk_select_item", "walk_select", "walk_group_by_item",
+                             "walk_window_spec", "walk_table_with_joins", "walk_join",
+                             "walk_table_factor", "MatchRecognize::exprs", "Align::exprs",
+                             "walk_function", "walk_expr")},
+                         {"FloatWalkProof." + name for name in (
+                             "walk_step", "visited", "child_smaller", "reached", "hazard",
+                             "clear_paths", "either_side", "pipe_split", "pipe_callbacks",
+                             "query_callbacks", "clear_iff", "projection_refused",
+                             "direction_refused")}),
     "proof.closed_syntax": ({"sql/ast:Expr::implicit_name", "sql/ast:SelectItem::output_name",
                              "prover/eval:lower", "prover/eval:Evaluator < '_ >::select"} |
                             {"prover/util:" + name for name in (
@@ -376,6 +388,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.float_walk" in dependencies.get("proof.assess", set()) and
+            {"proof.float", "proof.registry"} <= dependencies.get("proof.float_walk", set()),
+            "disconnected float traversal proof")
     require("proof.closed_syntax" in dependencies.get("proof.closed", set()) and
             {"proof.closed_layout", "containment.filter"} <= dependencies.get("proof.closed_syntax", set()),
             "disconnected closed syntax proof")
@@ -455,6 +470,8 @@ def evidence(claims):
                 f"{key}: schema replay misassigned")
         require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
                 "deadline replay misassigned")
+        require(("float_walk" in c["replay"]) == (key == "proof.float_walk"),
+                "float traversal replay misassigned")
         require(("closed_syntax" in c["replay"]) == (key == "proof.closed_syntax"),
                 "closed syntax replay misassigned")
         require(("closed_layout" in c["replay"]) == (key == "proof.closed_layout"),
@@ -695,7 +712,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "",
         "## Next priorities", "",
         "1. Verify premise completeness and structural discharges from successful proof producers. "
-        "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
+        "Extend the [projected FLOAT64 traversal](TRANSLATION.md#from-projected-query-trees-to-admission) to complete physical reads, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "

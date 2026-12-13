@@ -55,6 +55,28 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deadline replay misassigned"):
             ledger.evidence(self.claims)
 
+    def test_float_traversal_requires_ast_and_authorization(self):
+        claim = self.by_id["proof.float_walk"]
+        for key, item, reason in [
+                ("requires", "proof.float", "disconnected float traversal proof"),
+                ("requires", "proof.registry", "disconnected float traversal proof"),
+                ("translated", "sql/ast:walk_table_factor", "incomplete translation links"),
+                ("translated", "sql/ast:MatchRecognize::exprs", "incomplete translation links"),
+                ("model", "FloatWalkProof.query_callbacks", "incomplete translation links"),
+                ("model", "FloatWalkProof.clear_iff", "incomplete translation links"),
+                ("model", "FloatWalkProof.projection_refused", "incomplete translation links"),
+                ("model", "FloatWalkProof.direction_refused", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_float_traversal_replay_link(self):
+        self.by_id["proof.float_walk"]["replay"].remove("float_walk")
+        self.by_id["proof.float"]["replay"].append("float_walk")
+        with self.assertRaisesRegex(ValueError, "float traversal replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_syntax_requires_labels_calls_and_filter_composition(self):
         claim = self.by_id["proof.closed_syntax"]
         for key, item, reason in [

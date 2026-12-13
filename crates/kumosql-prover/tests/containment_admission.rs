@@ -679,3 +679,81 @@ fn decide_reads_only_the_assessment() {
         }
     );
 }
+
+fn walk_examples() -> Vec<(&'static str, bool)> {
+    vec![
+        ("SELECT * FROM (SELECT 1 AS a) TABLESAMPLE SYSTEM (1 PERCENT)", true),
+        ("SELECT * FROM (SELECT 1 AS a) TABLESAMPLE SYSTEM (0.5 PERCENT)", false),
+        ("SELECT * FROM (SELECT 1 AS a) TABLESAMPLE SYSTEM (@rate PERCENT)", false),
+        ("SELECT * FROM t TABLESAMPLE SYSTEM (0.5 PERCENT)", false),
+        ("FROM t |> UNPIVOT (v FOR k IN (a AS 1, b AS 2))", true),
+        ("FROM t |> UNPIVOT (v FOR k IN (a AS 1, b AS 0.5))", false),
+        ("FROM t |> MATCH_RECOGNIZE (ORDER BY a COLLATE @coll MEASURES COUNT(*) AS n PATTERN (x))", false),
+        ("FROM t |> MATCH_RECOGNIZE (ORDER BY a MEASURES COUNT(*) AS n PATTERN (x))", true),
+        ("FROM t |> CALL my_tvf(1)", false),
+        ("FROM t |> CALL COUNT(1)", false),
+        ("SELECT * FROM (FROM t |> CALL my_tvf(1))", false),
+        ("FROM t |> WHERE a > 1", true),
+        ("FROM t |> WHERE a > 0.5", false),
+        ("SELECT * REPLACE (0.5 AS a) FROM t", false),
+        ("SELECT t.* REPLACE (1 AS a) FROM t", true),
+        ("SELECT t.* REPLACE (CAST(1 AS FLOAT64) AS a) FROM t", false),
+        ("WITH u AS (SELECT 1.5 AS a) SELECT * FROM u", false),
+        ("SELECT 1 UNION ALL SELECT 1.5", false),
+        ("SELECT (SELECT 1.5)", false),
+        ("SELECT 1 FROM t JOIN u ON t.a = u.a / 2", false),
+        ("SELECT SUM(a) OVER (ORDER BY b ROWS @n PRECEDING) FROM t", false),
+        ("SELECT SUM(a) OVER (ORDER BY b ROWS 2 PRECEDING) FROM t", true),
+    ]
+}
+
+#[test]
+fn float_walk_checks_nested_inputs() {
+    let schema = typed();
+    let mut mismatches = Vec::new();
+    for (sql, expected) in walk_examples() {
+        let q = kumosql_sql::parse_query(sql).unwrap();
+        if kumosql_prover::admission::query_has_no_float(&q, Some(&schema)) != expected {
+            mismatches.push(sql);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn float_walk_keeps_supplied_nan_premises_external_on_either_side() {
+    // Isolate admission with supplied evidence. The checker can also reject these
+    // shapes earlier, before there is any successful verdict to assess.
+    let schema = typed();
+    let evidence = check(NARROW, BROAD, Some(&schema), BAG);
+    assert!(evidence.contained());
+    let mut policy = positional(BAG);
+    policy.admission.accept_error_scope = true;
+    for (sql, safe) in walk_examples() {
+        for (left, right) in [(sql, BROAD), (NARROW, sql)] {
+            let d = evidence.decision(left, right, Some(&schema), &policy);
+            assert_eq!(
+                has_reason(&d, AdmissionCode::ExternalPremise, NAN_ASSUMPTION),
+                !safe,
+                "{sql}: {d:?}"
+            );
+            if !safe {
+                assert!(!d.admission.permitted);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "emit parsed queries and guard results for Lean"]
+fn float_walk_observations() {
+    let schema = typed();
+    for (sql, _) in walk_examples() {
+        let q = kumosql_sql::parse_query(sql).unwrap();
+        let ok = kumosql_prover::admission::query_has_no_float(&q, Some(&schema));
+        println!(
+            "FLOATWALK {}",
+            serde_json::to_string(&(&q, q.referenced_tables(), ok)).unwrap()
+        );
+    }
+}

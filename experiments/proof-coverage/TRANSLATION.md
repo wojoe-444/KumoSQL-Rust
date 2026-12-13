@@ -49,7 +49,15 @@ The [extractor](src/admission/float.rs) checks the visitor structure, reads the 
 
 For distinct queries with the NaN label registered correctly, `projection_blocked` combines predicate disclosure for a differing projection with classification and admission. The proof starts from a successful modeled verdict and a hazard on either trace. For directional containment, `containment_refused` starts from a report carrying the premise. Neither policy can waive this external premise.
 
-The [trace](../sql-foundations/behavior/FloatInput.lean) still comes from Rust. Completeness of table collection and AST traversal, schema binding, base-type normalization, function resolution, implicit conversions and actual evaluation of allowed operations remain open. In particular an accepted trace alone cannot establish the absence of NaN in every intermediate value.
+### From projected query trees to admission
+
+[FloatWalkProof](../sql-foundations/behavior/FloatWalkProof.lean) derives the visitor events from a [tree](../sql-foundations/behavior/FloatWalkInput.lean). Its independent path relation uses direct obligations and child fields. The two membership implications yield `clear_iff` for arbitrary depth. Success requires a schema, valid supplied table declarations and passing events at every reachable node. The converse holds too. A hazardous path on either side suffices for `projection_refused` and `direction_refused` under the same premise and identity conditions as above.
+
+The [translator](src/admission/float_walk.rs) matches the guard visitor and 15 SQL helpers. It groups fields with identical recursion, represents optional fields as lists, and moves the query callback's pipe checks next to the pipe children. The theorem `query_callbacks` proves that moving those checks past CTEs, the body and other clauses preserves this guard because it conjoins the results. The projection still trusts the mapping from Rust fields to child lists. It cannot justify event order for stateful visitors. Twelve source mutations change the generated traversal and must fail `walk_step`, including dropped CTEs, sample sizes, pattern collations, UNPIVOT labels and unknown pipe CALL output. Removing the entire query callback must fail translation.
+
+[Tests](../../crates/kumosql-prover/tests/containment_admission.rs) cover seven previously missed cases. With supplied evidence, either side can keep the NaN premise external. The containment checker can already return unknown before reaching admission. These cases demonstrate a premise check failure and make no claim of a false containment verdict. The finite replay reconstructs 22 projected trees from serialized parser output and compares Lean with the public guard. It uses Rust's table references and fixture types.
+
+Table collection is a separate walk. In particular, `visit_query_tables_mut` skips some pipe inputs and `visit_factor_tables_mut` omits sample sizes. Completeness of physical reads, schema binding, constructor projection, base-type normalization, function resolution, implicit conversions and evaluation of allowed operations remain open. An accepted trace alone cannot establish the absence of NaN in every intermediate value.
 
 ## Closed query comparison
 
