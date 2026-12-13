@@ -213,3 +213,15 @@ fn queries_can_move_between_threads() {
     let handle = std::thread::spawn(move || q.optimize().sql.clone());
     assert_eq!(handle.join().unwrap(), "SELECT a FROM d.t");
 }
+
+#[test]
+fn an_unchanged_query_is_not_refused() {
+    let opt = Kumo::new()
+        .query("SELECT a FROM d.t")
+        .unwrap()
+        .optimize()
+        .clone();
+    assert_eq!(opt.status, VerificationStatus::Unchanged);
+    assert!(!opt.changed());
+    assert!(!opt.refused(), "{:?}", opt.admission);
+}
