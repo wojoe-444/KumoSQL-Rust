@@ -6,6 +6,7 @@ use quote::quote;
 use std::fs;
 use syn::{Expr, File, Stmt};
 
+pub mod filter;
 mod steps;
 
 fn init(stmt: &Stmt) -> Result<&Expr> {

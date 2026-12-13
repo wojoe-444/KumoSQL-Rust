@@ -13,14 +13,16 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
+FILTER = BEHAVIOR / "RustFilter.lean"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
-            READONLY: "--readonly"}
+            READONLY: "--readonly", FILTER: "--filters"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
 WAREHOUSE = "crates/kumosql-bq/src/sql_validation.rs"
 INPUT = "crates/kumosql-prover/src/sqlx.rs"
 ROUTE = "crates/kumosql-prover/src/containment.rs"
+VOLATILE = "crates/kumosql-prover/src/volatile.rs"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
 CLASSIFIER = BEHAVIOR / "AdmissionClassification.lean"
 ADMISSION = "crates/kumosql-prover/src/admission.rs"
@@ -110,6 +112,27 @@ def challenge(lean, compiled):
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
     print("SQLX controls rejected five translated mutations")
     challenge_readonly(lean, compiled)
+    challenge_filters(lean, compiled)
+
+
+def challenge_filters(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ROUTE, VOLATILE)}
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "if q.limit.is_some() || !q.pipes.is_empty() {",
+         "if q.limit.is_some() && !q.pipes.is_empty() {", "placement_iff"),
+        (ROUTE, "SelectItem::Wildcard(options) => options.replace.iter().any(|r| test(&r.expr))",
+         "SelectItem::Wildcard(options) => false", "item_calls"),
+        (ROUTE, "root.having.as_ref().is_some_and(test)", "false", "all_clauses"),
+        (VOLATILE, 'AGGREGATES: &[&str] = &[\n    "COUNT",', 'AGGREGATES: &[&str] = &[',
+         "count_groups"),
+        (ROUTE, "SlotKind::Having => !windows", "SlotKind::Having => true", "monotone_iff"),
+    ], BEHAVIOR / "FilterStages.lean", FILTER)
+    verify_mutations(lean, compiled, sources, [
+        (ROUTE, "assumptions.extend(a.fact_texts.iter().cloned());\n            continue;",
+         "continue;", "step_discloses"),
+        (ROUTE, "left.windowed || right.windowed", "left.windowed && right.windowed", "step_safe"),
+    ], BEHAVIOR / "FilterProof.lean", FILTER)
+    print("Filter controls rejected seven translated mutations")
 
 
 def challenge_readonly(lean, compiled):

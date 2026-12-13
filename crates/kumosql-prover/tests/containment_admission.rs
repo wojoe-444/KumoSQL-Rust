@@ -126,7 +126,6 @@ fn stronger_filter_discloses_facts_used_to_align_another_slot() {
             admission: AdmissionPolicy {
                 authorized_facts: true,
                 accept_error_scope: true,
-                ..AdmissionPolicy::default()
             },
             ..positional(mode)
         };

@@ -277,6 +277,74 @@
       "implementation": []
     },
     {
+      "id": "containment.filter",
+      "entry": [
+        "prover/containment:stronger_filter",
+        "prover/containment:filter_stages",
+        "prover/volatile:is_aggregate_call",
+        "prover/volatile:is_aggregate_name",
+        "prover/containment:selects_rows_by_position",
+        "prover/smt:align",
+        "prover/smt:slots_select",
+        "prover/util:visit_shallow",
+        "prover/util:contains_aggregate",
+        "prover/util:contains_window",
+        "prover/logic:filter_equivalent",
+        "prover/logic:implies"
+      ],
+      "rule": "Stronger predicates narrow only eligible root filters. Earlier filters preserve every input to grouping and windows. Every admitted fact-dependent slot discloses its premises.",
+      "trust": "The projection starts with successful canonicalization, no positional or volatility blocker, supplied shallow call traces and aligned slots. It trusts normalization, aggregate vocabulary, fact labels, predicate answers and membership-preserving deduplication. The development-only threshold check needs faithful lowering, common input rows and shared deterministic phase semantics.",
+      "requires": [
+        "proof.predicates",
+        "proof.facts"
+      ],
+      "model": [
+        "FilterStages.item_calls",
+        "FilterStages.all_clauses",
+        "FilterStages.count_groups",
+        "FilterStages.window_guard",
+        "FilterStages.monotone_iff",
+        "FilterProof.step_discloses",
+        "FilterProof.step_safe",
+        "FilterProof.slot_result",
+        "FilterProof.collected",
+        "FilterProof.fact_required",
+        "FilterRecheck.checked_slot",
+        "FilterRecheck.checked_optional",
+        "FilterRecheck.checked_pipeline"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/containment:stronger_filter",
+        "prover/containment:filter_stages",
+        "prover/volatile:is_aggregate_call",
+        "prover/volatile:is_aggregate_name"
+      ]
+    },
+    {
+      "id": "containment.distinct",
+      "entry": [
+        "prover/containment:distinct_root",
+        "prover/containment:prove_contained"
+      ],
+      "rule": "Observing SELECT as a set preserves membership after any LIMIT or pipe. Equality of the resulting bags suffices for original set inclusion.",
+      "trust": "The projection takes a parsed root and suffix presence. It assumes faithful result lists and grouping equality, ignores ordering without row selection and does not establish the equality prover verdict.",
+      "requires": [],
+      "model": [
+        "FilterStages.placement_iff",
+        "FilterStages.preserves_membership",
+        "FilterStages.distinct_equality"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/containment:distinct_root"
+      ]
+    },
+    {
       "id": "containment.rules",
       "entry": [
         "prover/containment:check_containment_with_ties",
@@ -285,10 +353,12 @@
         "prover/containment:branches"
       ],
       "rule": "Contained means pointwise inclusion under the chosen bag or set semantics.",
-      "trust": "Only the set-operation steps of prove_contained and branch expansion are projected. The independent Lean recheck proves inclusion for plain aligned bodies with threshold filters. Production equality, filter inference, distinct-root conversion, lowering and branch metadata remain open.",
+      "trust": "The set-operation steps and branch expansion are projected. Independent checks cover plain aligned bodies with threshold filters. Equality proofs, lowering, selection of shortcuts and recursive metadata remain open. See the separate filter and DISTINCT obligations.",
       "requires": [
         "proof.identity",
-        "proof.predicates"
+        "proof.predicates",
+        "containment.filter",
+        "containment.distinct"
       ],
       "model": [
         "ContainmentRules.sound",
@@ -1015,6 +1085,30 @@
       "rule": "Report exactly the shared in-scope key tuples with the correct multiplicities on both sides.",
       "trust": "Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.",
       "requires": [],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "facade.query",
+      "entry": [
+        "kumosql/query:Kumo::query",
+        "kumosql/query:Kumo::analyze",
+        "kumosql/query:Query::format",
+        "kumosql/query:Query::optimize",
+        "kumosql/query:Query::report",
+        "kumosql/query:Query::interpolations",
+        "kumosql/query:self::interpolations",
+        "kumosql/query:self::format",
+        "kumosql/query:self::optimize"
+      ],
+      "rule": "The Rust facade preserves query source, analysis scope and SQLX interpolation identity and publishes only authorized optimizations.",
+      "trust": "Cache identity, schema conversion, combined report coherence, formatting and rewrite dispatch remain open.",
+      "requires": [
+        "sqlx.restore",
+        "rewrite.gate"
+      ],
       "model": [],
       "replay": [],
       "certificate": [],
