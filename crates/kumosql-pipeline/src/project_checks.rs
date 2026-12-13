@@ -15,7 +15,15 @@
 //!   the same for a table that requires a partition filter, which BigQuery refuses to run. The
 //!   partitioning is the repository's (`partitionBy`, `requirePartitionFilter`) and, through
 //!   [`ProjectFacts::partitioning`], the schema snapshot's and saved table metadata's; a table whose
-//!   partitioning none of them gives is not judged ([`kumosql_types::partition_pruning`]).
+//!   partitioning none of them gives is not judged ([`kumosql_types::partition_pruning`]). Each
+//!   way a model runs is checked ([`crate::Model::execution_paths`]): the full refresh and, for an
+//!   incremental table, its incremental query with that run's own operations and script
+//!   variables. A finding on an incremental table names the run (`on incremental runs`), and one
+//!   found on both runs is listed once (`on full-refresh and incremental runs`). Disabled models
+//!   are not checked.
+//! * `partition_check_incomplete`: a run of a model that reads a partitioned table, but whose query
+//!   could not be read (or whose filter has a shape nothing settles), so the two checks above say
+//!   nothing about that run.
 //! * `ratio_reaggregated`: a model that averages or sums a ratio computed upstream (in another
 //!   model, a CTE or a subquery). A caution: the right roll-up is `SUM(numerator) /
 //!   SUM(denominator)` ([`kumosql_types::ratio_check`]).
@@ -31,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_types::partition_pruning::{self, Partitioning};
 use serde::{Deserialize, Serialize};
 
+use crate::incremental_execution::ExecutionPathKind;
 use crate::pipeline::Pipeline;
 use crate::types::ModelKind;
 
@@ -71,6 +80,11 @@ pub const CHECKS: &[(&str, &str, &str)] = &[
         "partition_not_pruned",
         "model filters a partitioned table in a way BigQuery cannot prune",
         "Compare the partition column itself (or through DATE, DATE_TRUNC, TIMESTAMP_TRUNC) with constants; check_query on the model's SQL names the rewrite.",
+    ),
+    (
+        "partition_check_incomplete",
+        "model has a run whose partition filters could not be checked",
+        "Make that run's query readable (literal config values, no computed interpolation, SQL the parser reads); until then a missing or unprunable partition filter on it is not reported.",
     ),
     (
         "ratio_reaggregated",
@@ -284,9 +298,6 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
         if model.disabled {
             continue;
         }
-        let Some(tree) = parsed.get(key) else {
-            continue;
-        };
         if let Some(upstream) = reads.get(key) {
             let any = upstream.iter().any(|k| {
                 k != key
@@ -297,10 +308,6 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 continue;
             }
         }
-        let texts: Vec<&str> = std::iter::once(model.sql.as_str())
-            .chain(model.scripts().map(String::as_str))
-            .collect();
-        let variables = partition_pruning::declared_variables(texts);
         let lookup = |table: &kumosql_sql::ast::TableName| -> Option<Partitioning> {
             let target = pipeline.resolve(&table.dotted())?;
             if target == *key {
@@ -308,8 +315,73 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
             }
             partitioning(&target)
         };
-        let (issues, _gaps) = partition_pruning::check_query(tree, &lookup, &variables);
-        for issue in issues {
+        let paths = model.execution_paths();
+        let several = paths.len() > 1;
+        // Each distinct issue (or gap) once, with the runs it is found on.
+        let mut issues: Vec<(partition_pruning::Issue, Vec<ExecutionPathKind>)> = Vec::new();
+        let mut unchecked: Vec<(String, Vec<ExecutionPathKind>)> = Vec::new();
+        let note = |list: &mut Vec<(String, Vec<ExecutionPathKind>)>, what: String, kind| match list
+            .iter_mut()
+            .find(|(w, _)| *w == what)
+        {
+            Some((_, kinds)) => kinds.push(kind),
+            None => list.push((what, vec![kind])),
+        };
+        for path in &paths {
+            let same_as_full = path.kind == ExecutionPathKind::FullRefresh
+                || path.query.trim() == model.sql.trim();
+            let own;
+            let tree = if path.query.trim().is_empty() {
+                None
+            } else if same_as_full {
+                parsed.get(key)
+            } else {
+                own = crate::analysis::query_of_text(path.query);
+                own.as_ref()
+            };
+            let Some(tree) = tree else {
+                let why = if path.query.trim().is_empty() && !path.unread.is_empty() {
+                    path.unread.join("; ")
+                } else {
+                    "its query could not be read".to_string()
+                };
+                note(&mut unchecked, why, path.kind);
+                continue;
+            };
+            // Script variables a filter may compare with: this run's statements only.
+            let texts = std::iter::once(path.query)
+                .chain(path.pre_operations.iter().map(String::as_str))
+                .chain(path.post_operations.iter().map(String::as_str));
+            let variables = partition_pruning::declared_variables(texts);
+            let (found_issues, gaps) = partition_pruning::check_query(tree, &lookup, &variables);
+            for issue in found_issues {
+                let same = |i: &partition_pruning::Issue| {
+                    i.table == issue.table
+                        && i.rule == issue.rule
+                        && i.filter == issue.filter
+                        && i.level == issue.level
+                };
+                match issues.iter_mut().find(|(i, _)| same(i)) {
+                    Some((_, kinds)) => kinds.push(path.kind),
+                    None => issues.push((issue, vec![path.kind])),
+                }
+            }
+            for (what, _reason) in gaps {
+                note(&mut unchecked, format!("{what} is not settled"), path.kind);
+            }
+        }
+        let on = |kinds: &[ExecutionPathKind]| -> String {
+            if !several {
+                return String::new();
+            }
+            let words: Vec<&str> = kinds.iter().map(|k| k.describe()).collect();
+            if words.len() > 1 {
+                " on full-refresh and incremental runs".to_string()
+            } else {
+                format!(" on {}", words[0])
+            }
+        };
+        for (issue, kinds) in issues {
             let code = if issue.level == "error" {
                 "partition_filter_required"
             } else {
@@ -321,17 +393,32 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 .map(|f| clip(f, 70))
                 .unwrap_or_else(|| "no filter".into());
             let line = format!(
-                "{} reads {} (partitioned on {}): {shown} ({})",
+                "{} reads {} (partitioned on {}): {shown} ({}){}",
                 short(key),
                 issue.table,
                 issue.partitioning.column,
-                issue.rule
+                issue.rule,
+                on(&kinds)
             );
             found.push(Finding {
                 check: code.into(),
                 table: key.clone(),
                 line: clip(&line, 150),
                 related: vec![issue.table.clone()],
+            });
+        }
+        for (why, kinds) in unchecked {
+            let line = format!(
+                "{}{}: not checked for partition filters: {}",
+                short(key),
+                on(&kinds),
+                clip(&why, 90)
+            );
+            found.push(Finding {
+                check: "partition_check_incomplete".into(),
+                table: key.clone(),
+                line: clip(&line, 150),
+                related: Vec::new(),
             });
         }
     }

@@ -198,6 +198,11 @@ pub struct Model {
     pub incremental_conditions: Vec<String>,
     /// The query as an incremental run renders it (only when it differs from `sql`).
     pub incremental_query: Option<String>,
+    /// How an incremental table runs after its first build: query, operations, merge key and
+    /// update partition filter, read the same way from SQLX and compiled graphs
+    /// ([`crate::incremental_execution`]). `None` for other kinds and for models built by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incremental_execution: Option<crate::incremental_execution::IncrementalExecution>,
     /// Dataform expressions left masked in `sql`, as written (`${...}`).
     pub masked_expressions: Vec<String>,
     /// The sentinel standing for each masked expression (`__sqlx_token_000__`), same order.
@@ -587,6 +592,7 @@ impl Model {
             incremental_sql: Vec::new(),
             incremental_conditions: Vec::new(),
             incremental_query: None,
+            incremental_execution: None,
             masked_expressions: Vec::new(),
             masked_tokens: Vec::new(),
             partition_by: None,

@@ -835,6 +835,23 @@ impl Project {
                 disabled: disabled_state(config),
             });
         }
+        if asset.kind == ModelKind::Incremental {
+            model.incremental_execution = Some(crate::incremental_execution::from_sqlx(
+                config,
+                model
+                    .incremental_query
+                    .clone()
+                    .unwrap_or_else(|| model.sql.clone()),
+                model
+                    .incremental_pre_operations
+                    .clone()
+                    .unwrap_or_else(|| model.pre_operations.clone()),
+                model
+                    .incremental_post_operations
+                    .clone()
+                    .unwrap_or_else(|| model.post_operations.clone()),
+            ));
+        }
         model.columns_doc = columns_doc;
         model.policy_tags = config
             .raw
@@ -1553,6 +1570,10 @@ pub fn load_compiled_graph_value(
                 .chain(strings(map.get("incrementalPostOps")))
                 .filter(|s| !s.trim().is_empty())
                 .collect();
+            if kind == ModelKind::Incremental {
+                model.incremental_execution =
+                    Some(crate::incremental_execution::from_compiled(map));
+            }
             let empty = serde_json::Map::new();
             let asserted = map
                 .get("assertions")
