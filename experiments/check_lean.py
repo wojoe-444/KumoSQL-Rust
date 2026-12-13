@@ -246,6 +246,43 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
+def arrays(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_arrays",
+         "replay_arrays", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    groups = [
+        ("ENDS", "ArrayAccess.ends", 6),
+        ("CONCAT", "ArrayAccess.arrays", 6**2),
+        ("POSITION", "ArrayAccess.indices", 6 * 10),
+        ("SLICE", "ArrayAccess.sliced", 6 * 10**2),
+        ("INCLUDES", "ArrayPredicates.observe", 8**2 * 4),
+        ("INTSEQ", "ArrayRange.generate", 18),
+        ("NUMSEQ", "ArrayRange.generate", 18),
+        ("FLOATSEQ", "ArrayRange.generate", 12),
+        ("ROUNDED", "ArrayRange.generate", 8),
+        ("STRJOIN", "ArrayText.observe", 12),
+        ("BYTEJOIN", "ArrayText.observe", 12),
+    ]
+    for kind in ("INT", "NUM", "FLOAT"):
+        groups.append((kind + "SEQLIMIT", "ArrayRange.plan", 4))
+    examples = []
+    for tag, function, count in groups:
+        cases = re.findall(rf"\b{tag} (example : {re.escape(function)} .+)", result.stdout)
+        if len(cases) != count or len({c.partition(" = ")[0] for c in cases}) != count:
+            sys.exit(f"Incomplete array replay for {tag}")
+        examples.extend(cases)
+    for i in range(0, len(examples), 200):
+        src = tmp / f"ArrayExamples{i}.lean"
+        src.write_text(
+            "import ArrayText\nimport ArrayPredicates\nimport ArrayRange\n"
+            + "\n".join(examples[i:i+200]) + "\n", encoding="utf-8",
+        )
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQL and SQLX array cases")
+
+
 def safe_boundaries(tmp):
     def replay(package_args, test):
         return subprocess.run(
@@ -515,6 +552,7 @@ def check(tmp):
     search_predicates(tmp)
     conditionals(tmp)
     safe_boundaries(tmp)
+    arrays(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)

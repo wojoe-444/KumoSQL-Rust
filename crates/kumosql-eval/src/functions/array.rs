@@ -10,7 +10,7 @@ use crate::runtime::{bool_of, lift1, lift2, lift_n, CExpr, ExprFn, Lit, R};
 use crate::types::{self as ty, EvalType, Info};
 use crate::value::{self as v, group_key, Value};
 
-const MAX_GENERATED: i128 = 16_000;
+const MAX_GENERATED: u128 = 16_000;
 
 /// An array argument; a NULL literal becomes a NULL array of `hint` elements.
 fn array_arg(c: &Compiler, name: &str, value: CExpr, hint: EvalType) -> R<CExpr> {
@@ -353,6 +353,30 @@ pub(crate) fn call(c: &Compiler, call: &Call, cx: &Cx) -> R<Option<CExpr>> {
     }))
 }
 
+// Both endpoints fit in i128, but neither their difference nor k * step
+// necessarily does. Count intervals in unsigned units and advance only
+// when another result lies between the endpoints.
+fn exact_range(start: i128, end: i128, step: i128, value: impl Fn(i128) -> R<Value>) -> R<Value> {
+    if step == 0 {
+        return Err(rt("Sequence step cannot be 0."));
+    }
+    if (step > 0 && start > end) || (step < 0 && start < end) {
+        return Ok(Value::Array(vec![]));
+    }
+    let intervals = start.abs_diff(end) / step.unsigned_abs();
+    if intervals >= MAX_GENERATED {
+        return Err(unsup("GENERATE_ARRAY beyond 16000 elements"));
+    }
+    let mut out = Vec::with_capacity(intervals as usize + 1);
+    let mut current = start;
+    out.push(value(current)?);
+    for _ in 0..intervals {
+        current = current.checked_add(step).ok_or_else(v::int_overflow)?;
+        out.push(value(current)?);
+    }
+    Ok(Value::Array(out))
+}
+
 fn generate_numbers(t: &EvalType, values: &[Value]) -> R<Value> {
     match t {
         EvalType::Int64 => {
@@ -361,21 +385,7 @@ fn generate_numbers(t: &EvalType, values: &[Value]) -> R<Value> {
                 values[1].as_i64().unwrap() as i128,
             );
             let step = values.get(2).and_then(Value::as_i64).unwrap_or(1) as i128;
-            if step == 0 {
-                return Err(rt("Sequence step cannot be 0."));
-            }
-            if (step > 0 && start > end) || (step < 0 && start < end) {
-                return Ok(Value::Array(vec![]));
-            }
-            let count = (end - start) / step + 1;
-            if count > MAX_GENERATED {
-                return Err(unsup("GENERATE_ARRAY beyond 16000 elements"));
-            }
-            Ok(Value::Array(
-                (0..count)
-                    .map(|k| Value::Int64((start + k * step) as i64))
-                    .collect(),
-            ))
+            exact_range(start, end, step, |n| Ok(Value::Int64(n as i64)))
         }
         EvalType::Numeric => {
             let start = v::num_of(&values[0])?;
@@ -384,21 +394,7 @@ fn generate_numbers(t: &EvalType, values: &[Value]) -> R<Value> {
                 Some(s) => v::num_of(s)?,
                 None => v::NUM_ONE,
             };
-            if step == 0 {
-                return Err(rt("Sequence step cannot be 0."));
-            }
-            if (step > 0 && start > end) || (step < 0 && start < end) {
-                return Ok(Value::Array(vec![]));
-            }
-            let count = (end - start) / step + 1;
-            if count > MAX_GENERATED {
-                return Err(unsup("GENERATE_ARRAY beyond 16000 elements"));
-            }
-            let mut out = Vec::new();
-            for k in 0..count {
-                out.push(v::num_value(start + k * step)?);
-            }
-            Ok(Value::Array(out))
+            exact_range(start, end, step, v::num_value)
         }
         _ => {
             let (start, end) = (values[0].as_f64().unwrap(), values[1].as_f64().unwrap());

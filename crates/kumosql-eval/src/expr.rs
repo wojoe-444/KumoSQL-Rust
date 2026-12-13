@@ -1467,14 +1467,15 @@ impl Compiler<'_> {
             let (Value::Array(items), Value::Int64(p)) = (array, p) else {
                 return Ok(Value::Null);
             };
-            let i = p - offset;
-            if i < 0 || i as usize >= items.len() {
-                if safe {
-                    return Ok(Value::Null);
-                }
-                return Err(rt(format!("Array index {p} is out of bounds")));
+            let item = p
+                .checked_sub(offset)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| items.into_iter().nth(index));
+            match item {
+                Some(value) => Ok(value),
+                None if safe => Ok(Value::Null),
+                None => Err(rt(format!("Array index {p} is out of bounds"))),
             }
-            Ok(items.into_iter().nth(i as usize).unwrap_or(Value::Null))
         }))
     }
 

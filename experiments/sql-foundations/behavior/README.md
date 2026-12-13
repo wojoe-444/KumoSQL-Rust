@@ -75,6 +75,39 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### Array operations
+
+[ArrayAccess](ArrayAccess.lean) proves that checked subtraction and
+conversion to a machine index agree with mathematical indexing for
+representable arrays. It characterizes out-of-bounds failures, SAFE
+reads, the correspondence between ordinals and offsets, and the indices
+of reversed, concatenated and sliced arrays. Slice endpoints are inclusive
+and negative positions count from the end. A NULL element can be read
+inside an expression but causes a runtime failure when the evaluator
+writes the whole array to the result.
+
+[ArrayRange](ArrayRange.lean) proves the exact stopping test in both
+directions for INT64 and scaled NUMERIC inputs to `GENERATE_ARRAY`.
+Even when the signed difference overflows, the unsigned distance fits
+in 128 bits. Each addition stays within the endpoint bounds, and the
+loop produces the same list as indexing by the mathematical progression.
+Lean also characterizes the 16,000-element limit and proves that rounding
+a rational endpoint down for positive steps or up for negative steps
+preserves the stopping test for integral starts and steps.
+
+[ArrayPredicates](ArrayPredicates.lean) proves that counting distinct
+grouping keys detects duplicates. It relates value membership to the
+TRUE rows of `IN`, characterizes ANY and ALL, and proves that a lambda
+scan stops at the first TRUE or failure. [ArrayText](ArrayText.lean)
+proves which fields remain when the NULL replacement is supplied or
+omitted, how joins compose and how many bytes the separators contribute.
+
+These theorems assume evaluated and coerced inputs or lambda results.
+They take grouping keys, comparison ranks, byte encodings and exact
+rational representations of supported floats as inputs. Rust hashing,
+floating-point conversion, SQLX expansion and compiler dispatch are
+outside these proofs.
+
 ### SAFE calls and casts
 
 [SafeBoundary](SafeBoundary.lean) models strict functions that evaluate
@@ -670,6 +703,14 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [array replay](../../../crates/kumosql-eval/tests/lean_arrays.rs)
+  compares SQL with SQLX using a table reference and checks 1,050 cases
+  in Lean. It covers 6 arrays for length and ends, 36 concatenation and
+  reversal cases, 60 positions, 600 slices, 256 predicate cases with
+  NULLs, signed zeros and NaNs, 56 sequences, 12 generation limits and
+  24 STRING and BYTES joins. The [boundary tests](../../../crates/kumosql-eval/tests/array_boundaries.rs)
+  also cover omitted steps, unsupported floats, early lambda returns,
+  extreme indices and the largest NUMERIC distances.
 * The [SAFE message replay](../../../crates/kumosql-eval/src/functions/lean.rs)
   compares the raw encoding, public message and one wrapping step
   for ten synthetic texts at seven depths. The [evaluator replay](../../../crates/kumosql-eval/tests/safe_boundaries.rs)
