@@ -792,6 +792,17 @@ pub fn block_statements(text: &str) -> Option<crate::Result<Vec<Statement>>> {
 /// What a rewrite must leave alone in a script: its tokens with each rewriteable statement
 /// replaced by one `<statement>` placeholder (words upper-cased, strings exact).
 pub fn script_skeleton(text: &str) -> Vec<String> {
+    skeleton(text, true)
+}
+
+/// Compare the tokens outside rewriteable statements without folding words.
+/// The script lexer cannot distinguish keywords from case-sensitive table
+/// and routine names in conditions, assignments and calls.
+pub fn same_script_structure(before: &str, after: &str) -> bool {
+    skeleton(before, false) == skeleton(after, false)
+}
+
+fn skeleton(text: &str, fold_words: bool) -> Vec<String> {
     let ranges: Vec<(usize, usize)> = leaf_statements(text)
         .into_iter()
         .filter(|n| is_rewriteable(&n.header))
@@ -811,7 +822,7 @@ pub fn script_skeleton(text: &str) -> Vec<String> {
             continue;
         }
         inside = None;
-        skeleton.push(if token.kind == TokKind::Word {
+        skeleton.push(if fold_words && token.kind == TokKind::Word {
             token.text.to_ascii_uppercase()
         } else {
             token.text

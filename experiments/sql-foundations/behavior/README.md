@@ -35,6 +35,53 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### SQL and SQLX rewrite verification
+
+[ScriptSkeleton](ScriptSkeleton.lean) models the token pass in
+[scripts.rs](../../../crates/kumosql-sql/src/scripts.rs). A token belongs
+to the first rewriteable half-open span containing its start. Each run
+of tokens belonging to the same span contributes one statement marker.
+Replacing a nonempty run with any other nonempty run of that span
+preserves the result. Equality of the resulting sequences implies equality
+of all retained tokens in order. The public `script_skeleton` uppercases
+words, which can hide a change from `CALL p()` to `CALL P()`. The
+verifier uses `same_script_structure` to keep the spelling of words
+outside rewriteable statements. This conservative comparison can also
+refuse keyword case changes when the separate layout check did not pass.
+
+[RewriteGate](RewriteGate.lean) models the checks in
+[rewrite.rs](../../../crates/kumosql-rewrite/src/rewrite.rs). After the
+layout shortcut, successful SQL verification requires successful parsing,
+matching local routine calls and identical statement shells in order.
+If either side is a block script, the retained token sequences must
+match. Changed query pairs require known types under the Rust check,
+equal final ORDER BY and an accepted equivalence proof. SQLX verification
+preserves section kinds and exact block texts. A changed SQL section,
+unless both sides are blank, requires successful static masks on both
+sides and an accepted SQL comparison.
+
+[RewriteEvidence](RewriteEvidence.lean) characterizes the five status
+labels and when a result is trusted. A planner pass alone cannot establish
+equivalence. A planner failure prevents trust even if the texts are equal.
+No sequence of planner record replacements can promote an untrusted result
+to a trusted one.
+
+[RewriteChain](RewriteChain.lean) models `combine_steps` for arbitrary
+lists. Comparing each input to the original or preceding output is
+equivalent to requiring continuity at every possible cut. A single gap
+prevents trust even if the final text matches the original. Acceptance
+requires successful rules, no independent refusal or planner rejection,
+and trusted results for safeguarded steps. With these requirements met,
+an identical endpoint, a chain of trusted steps or a successful direct
+proof suffices. For any reflexive, transitive relation the endpoints of
+an accepted chain are related **provided** the step and direct proofs are
+sound for their respective inputs.
+
+The model takes tokenization, ranges, parser and layout outcomes, AST
+equalities, local routine checks, mask classification and the prover's
+decisions as inputs. It cannot establish the truth of evidence supplied
+by a caller or the semantic soundness of each underlying rewrite rule.
+
 ### SQL script boundaries and statements
 
 [ScriptCut](ScriptCut.lean) models header and statement scanning in
@@ -416,6 +463,14 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [verification replay](../../../crates/kumosql-rewrite/src/rewrite/lean.rs)
+  checks 597 examples. It compares 12 folded script skeletons and 144
+  exact structure comparisons, 28 SQL and 24 SQLX decisions, 80 status
+  and trust outcomes, 20 planner record updates and 289 pipelines.
+  Cases include changed procedure and table names, failed parses,
+  altered query ordering, dynamic interpolations, rejected independent
+  checks, failures hidden by an undo and disconnected steps. The bridge
+  uses local IDs for texts and ASTs and runs without a planner service.
 * The [script replay](../../../crates/kumosql-sql/src/scripts/lean.rs)
   compares 404 token sequences against the private header and statement
   scans, including all sequences of up to three tokens from seven classes. It also
