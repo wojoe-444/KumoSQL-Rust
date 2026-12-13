@@ -652,7 +652,11 @@ const AUDITED: &[(&str, &str, usize)] = &[
     ("kumosql-refactor/src/refactor.rs", ".proven()", 1),
     // The unit test in src/ checks that a proven label alone is refused.
     ("kumosql-refactor/src/materialization.rs", ".proven()", 1),
-    ("kumosql-refactor/src/pipeline_equivalence.rs", ".proven()", 1),
+    (
+        "kumosql-refactor/src/pipeline_equivalence.rs",
+        ".proven()",
+        1,
+    ),
     (
         "kumosql-refactor/src/pipeline_equivalence.rs",
         "EquivalenceStatus::Proven",
