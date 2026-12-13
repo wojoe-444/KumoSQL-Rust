@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# These tests need the unpublished fixture reader and its local corpus.
+exclude = ["/tests/googlesql_conformance.rs", "/tests/conformance/"]
 description = "Pure-Rust GoogleSQL / BigQuery reference evaluator for KumoSQL-Rust: runs a parsed query over in-memory tables and returns the rows BigQuery returns, or declines (never approximates)"
 
 [dependencies]
