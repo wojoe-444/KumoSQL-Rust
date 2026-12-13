@@ -1238,6 +1238,7 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "job_writer_ambiguous",
     "job_writer_missing",
     "job_destination_ambiguous",
+    "job_call_not_inlined",
     // A view the project reads whose definition BigQuery would not give (crate::view_definitions).
     "view_definition_unreadable",
 ];
@@ -1256,6 +1257,7 @@ fn effects_of(code: &str) -> Vec<String> {
         "job_writer_ambiguous"
         | "job_writer_missing"
         | "job_destination_ambiguous"
+        | "job_call_not_inlined"
         | "view_definition_unreadable" => &["lineage", "impact"],
         _ => VIEWS,
     };

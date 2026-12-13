@@ -28,9 +28,16 @@
 //! traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
 //! dataset first, so an old bare name never resolves to a new model.
 //!
+//! A `CALL` of a procedure defined in the script, in another loaded job script, or supplied by the
+//! caller ([`with_jobs_and_procedures`]) is read as the procedure body ([`crate::procedures`]):
+//! each table the body writes is a step at the `CALL`, whose SQL puts the body in place of the
+//! call on the call's own lines. A procedure definition stays in a step only for a `CALL` kept as
+//! written.
+//!
 //! Gaps: `job_writer_ambiguous` (more than one loaded writer), `job_writer_missing` (a declaration
 //! in a dataset the jobs write that no loaded job writes), `job_destination_ambiguous`,
-//! `job_sql_unread`. Nothing here contacts BigQuery or writes anything.
+//! `job_sql_unread`, `job_call_not_inlined` (a `CALL` kept as written: the procedure is unknown or
+//! the call is not simple). Nothing here contacts BigQuery or writes anything.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,11 +45,13 @@ use std::path::{Path, PathBuf};
 use kumosql_sql::ast::{CopyKind, ObjectName, Statement, TableFactor, TableName};
 use kumosql_sql::scripts::{
     analyse_script, lex, script_tree, token_reads, Disposition, NodeKind, ScriptNode, TokKind,
+    MAX_PROCEDURE_DEPTH,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Pipeline, TargetResolver};
+use crate::procedures::{CallNotInlined, ProcedureSet};
 use crate::types::{Model, ModelKind, PipelineDiagnostic, Target};
 
 pub const MANIFEST_NAMES: [&str; 3] = ["jobs.yaml", "jobs.yml", "jobs.json"];
@@ -636,12 +645,17 @@ where
                 runs: 1,
                 last_run: None,
             };
-            for problem in script_steps(&script).1 {
-                problems.add(format!("{label}: {problem}"));
-            }
-            scripts.push(script);
+            scripts.push((label, script));
         }
     }
+    // steps are checked once every script is read: a CALL may use a procedure another job defines
+    let loaded = ProcedureSet::from_sql(scripts.iter().map(|(_, s)| s.text.as_str()));
+    for (label, script) in &scripts {
+        for problem in script_steps_with(script, &loaded).1 {
+            problems.add(format!("{label}: {problem}"));
+        }
+    }
+    let scripts: Vec<JobScript> = scripts.into_iter().map(|(_, s)| s).collect();
     problems.check(where_)?;
     Ok(JobSet {
         source: source_label,
@@ -1189,6 +1203,27 @@ struct Leaf {
     temp_writes: BTreeSet<String>,
     temp_reads: BTreeSet<String>,
     query: bool,
+    /// A `CALL` read as the procedure body it stands for.
+    call: Option<Box<CallBody>>,
+    /// Why a `CALL` was not inlined.
+    call_gap: Option<String>,
+}
+
+/// The steps of an inlined procedure body, and what in it was not inlined.
+#[derive(Debug, Clone, Default)]
+struct CallBody {
+    procedure: String,
+    steps: Vec<JobStep>,
+    gaps: Vec<String>,
+}
+
+/// What a script is read with: the procedures its `CALL`s may stand for, the procedures being
+/// inlined now (outermost first) and the temporary tables of the script that calls this one.
+#[derive(Debug, Clone, Default)]
+struct Scope {
+    procedures: ProcedureSet,
+    stack: Vec<String>,
+    outer_temps: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1206,7 +1241,10 @@ struct Block {
 struct Script {
     leaves: Vec<Leaf>,
     blocks: Vec<Block>,
+    /// Temporary tables: the script's own and those of the script that calls it.
     temps: BTreeSet<String>,
+    /// Spans of the procedure definitions in the script.
+    procedures: Vec<(usize, usize)>,
 }
 
 fn is_temp_table(table: &TableName, temps: &BTreeSet<String>) -> bool {
@@ -1231,7 +1269,90 @@ fn parts_of(table: &TableName) -> Vec<String> {
     .collect()
 }
 
-fn leaves(text: &str) -> Script {
+fn procedure_spans(nodes: &[ScriptNode], out: &mut Vec<(usize, usize)>) {
+    for node in nodes {
+        if node.kind == NodeKind::Procedure {
+            out.push((node.start, node.end));
+            continue;
+        }
+        for branch in &node.branches {
+            procedure_spans(branch, out);
+        }
+    }
+}
+
+/// `leaf`, a `CALL`, read as the steps of the procedure body it stands for.
+fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTreeSet<String>) {
+    let inlined = match scope
+        .procedures
+        .inline_call(&leaf.text, &script.project, &script.dataset)
+    {
+        Ok(inlined) => inlined,
+        Err(CallNotInlined::NotACall) => return,
+        Err(reason) => {
+            leaf.call_gap = Some(reason.to_string());
+            return;
+        }
+    };
+    let key = inlined.procedure.to_lowercase();
+    if scope.stack.contains(&key) || scope.stack.len() >= MAX_PROCEDURE_DEPTH {
+        leaf.call_gap = Some(
+            CallNotInlined::TooDeep {
+                procedure: inlined.procedure,
+            }
+            .to_string(),
+        );
+        return;
+    }
+    let mut stack = scope.stack.clone();
+    stack.push(key);
+    let inner = Scope {
+        procedures: scope.procedures.clone(),
+        stack,
+        outer_temps: temps.clone(),
+    };
+    let mut body = JobScript::new(script.job_id.clone(), inlined.script);
+    body.project = script.project.clone();
+    body.dataset = script.dataset.clone();
+    let (parsed, steps, _, gaps) = read_steps(&body, &inner);
+    let mut writes: Vec<Vec<String>> = Vec::new();
+    for step in &steps {
+        if !writes.iter().any(|w| same_table(w, &step.destination)) {
+            writes.push(step.destination.clone());
+        }
+    }
+    let own: BTreeSet<String> = parsed
+        .temps
+        .iter()
+        .filter(|t| !temps.contains(*t))
+        .cloned()
+        .collect();
+    for inner_leaf in &parsed.leaves {
+        leaf.temp_reads.extend(
+            inner_leaf
+                .temp_reads
+                .iter()
+                .filter(|t| temps.contains(*t) && !own.contains(*t))
+                .cloned(),
+        );
+        leaf.temp_writes.extend(
+            inner_leaf
+                .temp_writes
+                .iter()
+                .filter(|t| temps.contains(*t))
+                .cloned(),
+        );
+    }
+    leaf.writes = writes;
+    leaf.call = Some(Box::new(CallBody {
+        procedure: inlined.procedure,
+        steps,
+        gaps,
+    }));
+}
+
+fn leaves(script: &JobScript, scope: &Scope) -> Script {
+    let text = script.text.as_str();
     let mut found: Vec<Leaf> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let mut condition_texts: HashMap<usize, Vec<String>> = HashMap::new();
@@ -1320,9 +1441,10 @@ fn leaves(text: &str) -> Script {
             }
         }
     }
+    let tree = script_tree(text);
     walk(
         text,
-        &script_tree(text),
+        &tree,
         false,
         false,
         &[],
@@ -1330,8 +1452,11 @@ fn leaves(text: &str) -> Script {
         &mut blocks,
         &mut condition_texts,
     );
+    let mut procedures = Vec::new();
+    procedure_spans(&tree, &mut procedures);
     let whole = analyse_script(text);
-    let temps: BTreeSet<String> = whole.temp_names.iter().map(|n| n.to_lowercase()).collect();
+    let mut temps: BTreeSet<String> = whole.temp_names.iter().map(|n| n.to_lowercase()).collect();
+    temps.extend(scope.outer_temps.iter().cloned());
     for (index, written) in &condition_texts {
         let mut names = BTreeSet::new();
         for condition in written {
@@ -1385,11 +1510,15 @@ fn leaves(text: &str) -> Script {
             .map(|t| t.name.to_lowercase())
             .collect();
         leaf.query = leaf.kind == "select" && leaf.writes.is_empty() && leaf.touches.is_empty();
+        if leaf.kind == "call" {
+            inline_call(leaf, script, scope, &temps);
+        }
     }
     Script {
         leaves: found,
         blocks,
         temps,
+        procedures,
     }
 }
 
@@ -1433,13 +1562,62 @@ fn split_name(name: &str) -> Vec<String> {
 
 /// The steps of one job, each with its own SQL; and problems (a step that names no statement, a
 /// script with none).
+///
+/// A `CALL` of a procedure the script defines is read as the procedure's body: each table the
+/// body writes is a step whose statement is the `CALL` (see [`crate::procedures`]).
 pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
-    let parsed = leaves(&script.text);
+    script_steps_with(script, &ProcedureSet::new())
+}
+
+/// [`script_steps`] with stored procedures defined outside the script as well (procedures that
+/// live in BigQuery, supplied as their `CREATE PROCEDURE` text). A definition in the script
+/// itself wins over one of the same name in `procedures`.
+pub fn script_steps_with(
+    script: &JobScript,
+    procedures: &ProcedureSet,
+) -> (Vec<JobStep>, Vec<String>) {
+    let (_, steps, problems, _) = read_steps(script, &top_scope(script, procedures));
+    (steps, problems)
+}
+
+/// The `CALL`s of a script that were not inlined, each with its statement number and why.
+pub fn script_call_gaps(script: &JobScript, procedures: &ProcedureSet) -> Vec<String> {
+    read_steps(script, &top_scope(script, procedures)).3
+}
+
+fn top_scope(script: &JobScript, procedures: &ProcedureSet) -> Scope {
+    let own = ProcedureSet::from_sql([script.text.as_str()]);
+    Scope {
+        procedures: own.with_fallback(procedures),
+        ..Scope::default()
+    }
+}
+
+/// The script read, its steps, its problems and its `CALL`s that were not inlined.
+fn read_steps(
+    script: &JobScript,
+    scope: &Scope,
+) -> (Script, Vec<JobStep>, Vec<String>, Vec<String>) {
+    let parsed = leaves(script, scope);
     let all = &parsed.leaves;
     let top: Vec<&Leaf> = all.iter().filter(|l| !l.in_procedure).collect();
     let mut problems: Vec<String> = Vec::new();
-    // (step number, statement number, destination as written)
-    let mut chosen: Vec<(u32, usize, Vec<String>)> = Vec::new();
+    let mut gaps: Vec<String> = Vec::new();
+    for leaf in &top {
+        if let Some(gap) = &leaf.call_gap {
+            gaps.push(format!("statement {}: {gap}", leaf.number));
+        }
+        if let Some(call) = &leaf.call {
+            for gap in &call.gaps {
+                gaps.push(format!(
+                    "statement {}, in {}: {gap}",
+                    leaf.number, call.procedure
+                ));
+            }
+        }
+    }
+    // (step number, statement number, destination as written, step of an inlined CALL)
+    let mut chosen: Vec<(u32, usize, Vec<String>, Option<usize>)> = Vec::new();
     let final_query = top
         .iter()
         .rev()
@@ -1450,13 +1628,20 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
         None => {
             let mut number = 0u32;
             for leaf in &top {
+                if let Some(call) = &leaf.call {
+                    for (index, step) in call.steps.iter().enumerate() {
+                        number += 1;
+                        chosen.push((number, leaf.number, step.destination.clone(), Some(index)));
+                    }
+                    continue;
+                }
                 for written in &leaf.writes {
                     number += 1;
-                    chosen.push((number, leaf.number, written.clone()));
+                    chosen.push((number, leaf.number, written.clone(), None));
                 }
             }
             if let (false, Some(last)) = (script.destination.is_empty(), final_query) {
-                chosen.push((number + 1, last, split_name(&script.destination)));
+                chosen.push((number + 1, last, split_name(&script.destination), None));
             }
             if chosen.is_empty() {
                 problems.push(if final_query.is_some() {
@@ -1518,10 +1703,11 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
                                 } else {
                                     destination.clone()
                                 },
+                                None,
                             )),
                         }
                     } else if leaf.query && !destination.is_empty() {
-                        chosen.push((item.step, leaf.number, destination));
+                        chosen.push((item.step, leaf.number, destination, None));
                     } else if leaf.query {
                         problems.push(format!(
                             "step {}: statement {statement} is a SELECT; give the destination it writes",
@@ -1547,7 +1733,7 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
                     })
                     .collect();
                 if matches.len() == 1 {
-                    chosen.push((item.step, matches[0], destination));
+                    chosen.push((item.step, matches[0], destination, None));
                 } else if matches.len() > 1 {
                     let numbers = matches
                         .iter()
@@ -1562,9 +1748,9 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
                         item.destination
                     ));
                 } else if let Some(last) =
-                    final_query.filter(|n| !chosen.iter().any(|(_, s, _)| s == n))
+                    final_query.filter(|n| !chosen.iter().any(|(_, s, _, _)| s == n))
                 {
-                    chosen.push((item.step, last, destination));
+                    chosen.push((item.step, last, destination, None));
                 } else {
                     problems.push(format!(
                         "step {}: no statement of the script writes {}",
@@ -1575,7 +1761,7 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
         }
     }
     let mut steps = Vec::new();
-    for (number, statement, destination) in chosen {
+    for (number, statement, destination, inlined) in chosen {
         let parts = qualified(&destination, &script.project, &script.dataset);
         if parts.is_empty() || parts.len() > 3 {
             problems.push(format!(
@@ -1585,11 +1771,23 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
             continue;
         }
         let leaf = &all[statement - 1];
-        let sql = step_sql(script, &parsed, leaf);
-        let kind = if leaf.kind == "create_view" {
-            "view"
-        } else {
-            "sql"
+        // a CALL stands for the step of its body that writes the destination
+        let body = leaf.call.as_ref().and_then(|call| {
+            inlined
+                .or_else(|| {
+                    call.steps
+                        .iter()
+                        .position(|s| same_table(&s.destination, &parts))
+                })
+                .and_then(|index| call.steps.get(index))
+        });
+        let (sql, kind) = match body {
+            Some(inner) => (
+                step_sql(script, &parsed, leaf, Some(&inner.sql)),
+                inner.kind.as_str(),
+            ),
+            None if leaf.kind == "create_view" => (step_sql(script, &parsed, leaf, None), "view"),
+            None => (step_sql(script, &parsed, leaf, None), "sql"),
         };
         steps.push(JobStep {
             job_id: script.job_id.clone(),
@@ -1603,7 +1801,7 @@ pub fn script_steps(script: &JobScript) -> (Vec<JobStep>, Vec<String>) {
             runs: script.runs,
         });
     }
-    (steps, problems)
+    (parsed, steps, problems, gaps)
 }
 
 fn blank(text: &str) -> String {
@@ -1613,7 +1811,12 @@ fn blank(text: &str) -> String {
 }
 
 /// Whether a statement in `keep` calls a scalar function `leaf` defines (by its last name part).
-fn called_by_kept(leaf: &Leaf, parsed: &Script, keep: &BTreeSet<usize>) -> bool {
+fn called_by_kept(
+    leaf: &Leaf,
+    parsed: &Script,
+    keep: &BTreeSet<usize>,
+    body: Option<&str>,
+) -> bool {
     let names: Vec<String> = kumosql_sql::udf::function_definitions(&leaf.text)
         .iter()
         .map(|d| d.name.base_name())
@@ -1625,17 +1828,19 @@ fn called_by_kept(leaf: &Leaf, parsed: &Script, keep: &BTreeSet<usize>) -> bool 
         else {
             return false;
         };
-        parsed
-            .leaves
-            .iter()
-            .filter(|l| l.number != leaf.number && keep.contains(&l.number))
-            .any(|l| call.is_match(&l.text))
+        body.is_some_and(|sql| call.is_match(sql))
+            || parsed
+                .leaves
+                .iter()
+                .filter(|l| l.number != leaf.number && keep.contains(&l.number))
+                .any(|l| call.is_match(&l.text))
     })
 }
 
 /// The script with every statement the step does not need blanked out (lines kept), and its table
-/// names qualified.
-fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
+/// names qualified. A step that is an inlined `CALL` has the call replaced by `BEGIN body END` on the
+/// call's own lines, `body` being the SQL of the procedure body's step.
+fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>) -> String {
     let text = &script.text;
     let before: Vec<&Leaf> = parsed
         .leaves
@@ -1669,7 +1874,7 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
         for leaf in &before {
             if !keep.contains(&leaf.number)
                 && leaf.kind == "create_function"
-                && called_by_kept(leaf, parsed, &keep)
+                && called_by_kept(leaf, parsed, &keep, body)
             {
                 keep.insert(leaf.number);
                 changed = true;
@@ -1703,6 +1908,17 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
     }
     let inside_blanked =
         |position: usize| blanked.iter().any(|(s, e)| *s <= position && position < *e);
+    // procedure definitions are read where they are called; keep them only for a CALL kept as written
+    let calls_kept = keep
+        .iter()
+        .any(|n| *n != step.number && parsed.leaves[*n - 1].kind == "call");
+    if !calls_kept {
+        for (start, end) in &parsed.procedures {
+            if !inside_blanked(*start) {
+                edits.push((*start, *end, blank(slice(*start, *end))));
+            }
+        }
+    }
     for index in &kept_blocks {
         for (start, end) in &parsed.blocks[*index].conditions {
             let q = qualify_statement(
@@ -1719,7 +1935,14 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
             continue;
         }
         let original = slice(leaf.start, leaf.end);
-        if keep.contains(&leaf.number) {
+        if let (true, Some(body)) = (leaf.number == step.number, body) {
+            let block = format!("BEGIN\n{body}\nEND");
+            edits.push((
+                leaf.start,
+                leaf.end,
+                crate::procedures::fit_lines(&block, original),
+            ));
+        } else if keep.contains(&leaf.number) {
             edits.push((
                 leaf.start,
                 leaf.end,
@@ -1861,13 +2084,40 @@ fn same_dataset(left: &[String], right: &[String]) -> bool {
 /// `pipeline` with every loaded job step that writes a table added as a model, and the writer gaps
 /// as diagnostics. A declared table one step writes becomes that step's model, so lineage
 /// continues through it. Returns a new pipeline.
+///
+/// A `CALL` is read as the body of the procedure it calls when the script itself, or another loaded
+/// job script, defines it (see [`with_jobs_and_procedures`] for procedures defined elsewhere). A
+/// `CALL` that is not inlined is kept as written and reported as `job_call_not_inlined`.
 pub fn with_jobs(pipeline: &Pipeline, jobs: &[JobSet]) -> Pipeline {
+    with_jobs_and_procedures(pipeline, jobs, &ProcedureSet::new())
+}
+
+/// [`with_jobs`] with stored procedures defined outside the loaded scripts, supplied as their
+/// `CREATE PROCEDURE` text. A definition in the calling script wins, then one in `procedures`,
+/// then one in another loaded job script.
+pub fn with_jobs_and_procedures(
+    pipeline: &Pipeline,
+    jobs: &[JobSet],
+    procedures: &ProcedureSet,
+) -> Pipeline {
+    let loaded = ProcedureSet::from_sql(
+        jobs.iter()
+            .flat_map(|set| set.scripts.iter().map(|s| s.text.as_str())),
+    );
+    let known = procedures.with_fallback(&loaded);
     let mut steps: Vec<JobStep> = Vec::new();
     let mut diagnostics: Vec<PipelineDiagnostic> = Vec::new();
     for set in jobs {
         for script in &set.scripts {
-            let (found, problems) = script_steps(script);
+            let (_, found, problems, gaps) = read_steps(script, &top_scope(script, &known));
             steps.extend(found);
+            for gap in gaps {
+                diagnostics.push(PipelineDiagnostic::new(
+                    format!("job {}", script.job_id),
+                    "job_call_not_inlined",
+                    format!("{gap}; the CALL is kept as written and the tables it writes are not loaded from it"),
+                ));
+            }
             for problem in problems {
                 diagnostics.push(PipelineDiagnostic::new(
                     format!("job {}", script.job_id),
@@ -2044,6 +2294,20 @@ pub fn load_into(pipeline: &Pipeline, paths: &[PathBuf]) -> R<Pipeline> {
     }
     let sets = paths.iter().map(load_job_sql).collect::<R<Vec<_>>>()?;
     Ok(with_jobs(pipeline, &sets))
+}
+
+/// [`load_into`] with stored procedures defined outside the job inputs (see
+/// [`with_jobs_and_procedures`]).
+pub fn load_into_with(
+    pipeline: &Pipeline,
+    paths: &[PathBuf],
+    procedures: &ProcedureSet,
+) -> R<Pipeline> {
+    if paths.is_empty() {
+        return Ok(pipeline.clone());
+    }
+    let sets = paths.iter().map(load_job_sql).collect::<R<Vec<_>>>()?;
+    Ok(with_jobs_and_procedures(pipeline, &sets, procedures))
 }
 
 /// The files the job inputs are read from (manifest, scripts, history file), for a file watcher.

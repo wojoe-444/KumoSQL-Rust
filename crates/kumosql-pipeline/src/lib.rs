@@ -26,6 +26,8 @@
 //!   `aggregation_keys`, `partition_keys` and `steps` of every lineage record and trace hop).
 //! * [`job_sql`] and [`view_definitions`]: scheduled-job SQL loaded beside a project, and views
 //!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in).
+//! * [`procedures`]: stored procedures, defined in a script or supplied by the caller, that a
+//!   script's `CALL`s are inlined from.
 //! * [`sqlx_config`] (with [`js_tokens`]): a span-preserving reader and editor of `config {}`
 //!   blocks that writes only when a plan is applied.
 //! * [`malloy_check`] and [`definition_conflicts`]: Malloy keys, joins, columns and ratio measures
@@ -72,10 +74,12 @@ pub mod malloy_check;
 pub mod malloy_model;
 pub mod pipeline;
 pub mod policy_tags;
+pub mod procedures;
 pub mod project_checks;
 pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;
+mod script_models;
 pub mod session;
 pub mod sqlutil;
 pub mod sqlx_config;
@@ -125,6 +129,9 @@ pub use malloy_model::{
     ResolveReport, ResolvedField,
 };
 pub use pipeline::{DraftTrace, Pipeline, PipelineSql, ReportOptions};
+pub use procedures::{
+    CallNotInlined, InlinedCall, ProcedureDefinition, ProcedureParam, ProcedureSet,
+};
 pub use project_checks::{findings as project_findings, Finding};
 pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,

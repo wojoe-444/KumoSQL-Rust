@@ -265,13 +265,45 @@ impl Pipeline {
 
     /// Like [`Self::from_sql`], merging an optional [`SchemaFile`] into `source_schema` and
     /// registering any missing tables as declared sources.
+    ///
+    /// A script's `CREATE TABLE ... AS` and `CREATE VIEW` statements become models, including
+    /// those inside `BEGIN ... END` blocks. Each model keeps the `DECLARE` / `SET` statements
+    /// before it and the temporary tables it reads. A `CALL` of a procedure the script defines,
+    /// with simple arguments, is read as the procedure body (see [`crate::procedures`]); other
+    /// statements become unnamed `query` models, so a statement that cannot be read leaves the
+    /// models around it in place.
     pub fn from_sql_with_schema(sql: &str, schema: Option<&SchemaFile>) -> Self {
-        use kumosql_sql::ast::Statement;
+        Self::from_sql_with_procedures(sql, schema, &crate::procedures::ProcedureSet::new())
+    }
 
+    /// Like [`Self::from_sql_with_schema`], with stored procedures defined outside the script
+    /// (procedures that live in BigQuery, supplied as their `CREATE PROCEDURE` text) that its
+    /// `CALL`s are inlined from. A definition in the script itself wins.
+    ///
+    /// ```
+    /// use kumosql_pipeline::{Pipeline, ProcedureSet};
+    /// let procedures = ProcedureSet::from_sql([
+    ///     "CREATE PROCEDURE ops.load(day DATE) BEGIN
+    ///        CREATE OR REPLACE TABLE stg.orders AS SELECT id FROM raw.orders WHERE dt = day;
+    ///      END",
+    /// ]);
+    /// let pipeline = Pipeline::from_sql_with_procedures(
+    ///     "CALL ops.load(DATE '2024-01-01');
+    ///      CREATE TABLE marts.orders AS SELECT id FROM stg.orders;",
+    ///     None,
+    ///     &procedures,
+    /// );
+    /// assert!(pipeline.upstream()["marts.orders"].contains("stg.orders"));
+    /// ```
+    pub fn from_sql_with_procedures(
+        sql: &str,
+        schema: Option<&SchemaFile>,
+        procedures: &crate::procedures::ProcedureSet,
+    ) -> Self {
+        use crate::script_models::Entry as Read;
         if let Some(pipeline) = crate::lineage_input::standalone(sql, schema) {
             return pipeline;
         }
-        let statements = kumosql_sql::scripts::split_script(sql);
         enum Entry {
             Ddl(Box<kumosql_sql::ast::CreateTable>),
             Model(Box<Model>),
@@ -279,27 +311,15 @@ impl Pipeline {
         }
 
         let mut entries: Vec<Entry> = Vec::new();
-        let mut pending_prefix: Vec<String> = Vec::new();
-        let mut functions: Vec<String> = Vec::new();
+        let mut functions = Vec::new();
         let mut unnamed_count = 0usize;
-        for stmt in statements {
-            match kumosql_sql::parse_statement(&stmt.text) {
-                Ok(Statement::CreateTable(ct)) if ct.temporary => {
-                    pending_prefix.push(stmt.text);
-                }
-                Ok(Statement::CreateTable(ct)) if ct.query.is_none() && !ct.columns.is_empty() => {
-                    entries.push(Entry::Ddl(ct));
-                }
-                Ok(Statement::CreateTable(ct)) => {
+        for read in crate::script_models::script_entries(sql, procedures) {
+            match read {
+                Read::Function(text) => functions.push(text),
+                Read::Ddl(ct) => entries.push(Entry::Ddl(ct)),
+                Read::Table(ct, sql_text) => {
                     let target = Target::from_key(&ct.name.dotted());
                     if !target.name.is_empty() {
-                        let sql_text = if pending_prefix.is_empty() {
-                            stmt.text
-                        } else {
-                            let mut combined = std::mem::take(&mut pending_prefix);
-                            combined.push(stmt.text);
-                            combined.join(";\n")
-                        };
                         let mut model = Model::new(target, ModelKind::Table, sql_text);
                         let (unique_keys, non_null) = extract_ddl_constraints(&ct);
                         model.unique_keys = unique_keys.clone();
@@ -308,17 +328,10 @@ impl Pipeline {
                         entries.push(Entry::Model(Box::new(model)));
                     }
                 }
-                Ok(Statement::CreateView(cv)) => {
-                    let target = Target::from_key(&cv.name.dotted());
+                Read::View(materialized, name, sql_text) => {
+                    let target = Target::from_key(&name);
                     if !target.name.is_empty() {
-                        let sql_text = if pending_prefix.is_empty() {
-                            stmt.text
-                        } else {
-                            let mut combined = std::mem::take(&mut pending_prefix);
-                            combined.push(stmt.text);
-                            combined.join(";\n")
-                        };
-                        let kind = if cv.materialized {
+                        let kind = if materialized {
                             ModelKind::MaterializedView
                         } else {
                             ModelKind::View
@@ -326,28 +339,7 @@ impl Pipeline {
                         entries.push(Entry::Model(Box::new(Model::new(target, kind, sql_text))));
                     }
                 }
-                Ok(Statement::Declare { .. } | Statement::Set { .. }) => {
-                    pending_prefix.push(stmt.text);
-                }
-                Ok(Statement::CreateFunction(_)) => {
-                    // Script-wide: every model of the script may call it (see `udf_model`).
-                    functions.push(stmt.text);
-                }
-                Ok(
-                    Statement::CreateSchema(_)
-                    | Statement::Drop(_)
-                    | Statement::AlterTable(_)
-                    | Statement::CreateTableFunction(_)
-                    | Statement::CreateProcedure(_),
-                ) => {}
-                Ok(_) | Err(_) => {
-                    let sql_text = if pending_prefix.is_empty() {
-                        stmt.text
-                    } else {
-                        let mut combined = std::mem::take(&mut pending_prefix);
-                        combined.push(stmt.text);
-                        combined.join(";\n")
-                    };
+                Read::Unnamed(sql_text) => {
                     unnamed_count += 1;
                     entries.push(Entry::Unnamed(sql_text));
                 }
