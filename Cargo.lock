@@ -1383,6 +1383,7 @@ dependencies = [
  "indexmap",
  "kumosql-bq",
  "kumosql-core",
+ "kumosql-googlesql-fixtures",
  "kumosql-sql",
  "regex",
  "serde",

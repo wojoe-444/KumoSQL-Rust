@@ -1,0 +1,777 @@
+{
+  "benchmark": "kumosql-types googlesql-types",
+  "cases": {
+    "analytic_rank/rank_bool": "CC",
+    "analytic_rank/rank_bytes": "CC",
+    "analytic_rank/rank_collate": "CCC",
+    "analytic_rank/rank_date_timestamp": "CCC",
+    "analytic_rank/rank_int64": "CCC",
+    "analytic_rank/rank_str_int64": "CCC",
+    "default_timezone_ist/cast_timestamp_to_date": "C",
+    "is_unknown/is_unknown_1": "C",
+    "is_unknown/is_unknown_10": "CCC",
+    "is_unknown/is_unknown_2": "C",
+    "is_unknown/is_unknown_3": "C",
+    "is_unknown/is_unknown_4": "C",
+    "is_unknown/is_unknown_5": "C",
+    "is_unknown/is_unknown_6": "C",
+    "is_unknown/is_unknown_7": "C",
+    "is_unknown/is_unknown_8": "C",
+    "is_unknown/is_unknown_9": "CC",
+    "misc/cast_safe_error_as_string": "C",
+    "misc/default_error_no_rows": "C",
+    "misc/default_safe_error_int64": "C",
+    "misc/if_no_error": "C",
+    "misc/interval_to_interval_cast": "C",
+    "misc/json_cast_to_json": "C",
+    "nulliferror/aggregate_expr_error_explicit_grouping": "C",
+    "nulliferror/expr_has_error_non_foldable": "C",
+    "nulliferror/expr_has_error_should_still_be_foldable": "C",
+    "nulliferror/nested_nulliferror_absorbs_errors": "C",
+    "nulliferror/nested_try_expr_has_constant_folding_error": "C",
+    "nulliferror/nested_try_expr_has_constant_folding_error_conditioned_on_aggregation": "C",
+    "nulliferror/no_error": "C",
+    "nulliferror/nulliferror_as_group_by_expression": "C",
+    "nulliferror/nulliferror_as_having_expression": "C",
+    "nulliferror/nulliferror_as_order_by_expression": "C",
+    "nulliferror/nulliferror_in_where_clause_handles_scalar_subquery_returning_multiple_rows": "C",
+    "nulliferror/nulliferror_is_not_affected_by_neighboring_safe_calls": "CC",
+    "nulliferror/nulliferror_on_inlined_scalar_subquery_with_error": "C",
+    "nulliferror/nulliferror_on_inlined_scalar_subquery_with_error_grouped": "C",
+    "nulliferror/safe_mode": "C",
+    "nulliferror/safe_mode_no_error": "C",
+    "nulliferror/try_expr_has_constant_folding_error": "C",
+    "numeric/numeric_self_cast": "C",
+    "numeric/parse_bignumeric": "CC",
+    "numeric/parse_numeric": "CC",
+    "numeric/sum_numeric": "C",
+    "numeric/truncation_in_array_does_not_change_orderedness": "CC",
+    "numeric/window_sum_numeric": "C",
+    "numeric/window_sum_numeric_order_by": "CC",
+    "numeric/window_sum_numeric_order_by_with_range": "CC",
+    "numeric/window_sum_numeric_partition_by": "CC",
+    "proto_extensions/select_scalar_extension": "SS",
+    "unnest_queries/unnest_1": "C",
+    "unnest_queries/unnest_2": "C",
+    "unnest_queries/unnest_3": "CC",
+    "unnest_queries/unnest_4": "C",
+    "unnest_queries/unnest_5": "CC",
+    "unnest_queries/unnest_6": "CC",
+    "unnest_queries/unnest_7": "CCC",
+    "unnest_queries/unnest_8": "CC",
+    "unnest_queries/unnest_9": "CC",
+    "unnest_queries/unnest_bool": "C",
+    "unnest_queries/unnest_bytes": "C",
+    "unnest_queries/unnest_date": "C",
+    "unnest_queries/unnest_datetime": "C",
+    "unnest_queries/unnest_geography": "C",
+    "unnest_queries/unnest_null_array": "C",
+    "unnest_queries/unnest_null_array_of_structs": "C",
+    "unnest_queries/unnest_null_array_via_cross_apply": "C",
+    "unnest_queries/unnest_numeric": "C",
+    "unnest_queries/unnest_time": "C",
+    "unnest_queries/unnest_timestamp": "C"
+  },
+  "files": {
+    "analytic_rank.test": {
+      "column_outcomes": "C16 I0 U0 V0 S0 F0",
+      "columns": 16,
+      "excluded_cases": 5,
+      "family": "analytic",
+      "queries": 6,
+      "sha256": "d34f3e188de757e56761867f29d6720045609aa616b017d88c975ca2b339c1c6",
+      "split": "dev"
+    },
+    "array_of_arrays.test": {
+      "column_outcomes": "C0 I0 U0 V0 S0 F0",
+      "columns": 0,
+      "excluded_cases": 15,
+      "family": "array",
+      "queries": 0,
+      "sha256": "2b4e8c057b452469239299199f71efe1c7c8b006a819158cde113d00a96023c0",
+      "split": "dev"
+    },
+    "concat_function.test": {
+      "column_outcomes": "C0 I0 U0 V0 S0 F0",
+      "columns": 0,
+      "excluded_cases": 16,
+      "family": "concat",
+      "queries": 0,
+      "sha256": "1c9a0d2176c8a87d8a85565ebf4b5a5b41e2af63162cb223099c3ff03c4ad175",
+      "split": "dev"
+    },
+    "default_timezone_ist.test": {
+      "column_outcomes": "C1 I0 U0 V0 S0 F0",
+      "columns": 1,
+      "excluded_cases": 0,
+      "family": "default",
+      "queries": 1,
+      "sha256": "65c8858f28ce3d730670b06ab62c0bd99ab3bf8cbe1970f0f69e41186a0411b2",
+      "split": "dev"
+    },
+    "is_unknown.test": {
+      "column_outcomes": "C13 I0 U0 V0 S0 F0",
+      "columns": 13,
+      "excluded_cases": 0,
+      "family": "is",
+      "queries": 10,
+      "sha256": "29c41e85aecda53ff26d844238052a88fef8f8522e24ab975714baff53b70c9c",
+      "split": "dev"
+    },
+    "misc.test": {
+      "column_outcomes": "C6 I0 U0 V0 S0 F0",
+      "columns": 6,
+      "excluded_cases": 15,
+      "family": "misc",
+      "queries": 6,
+      "sha256": "72afd07fa7aa48b382032812eeb61a6a414533273019cc8e73b215c905092576",
+      "split": "dev"
+    },
+    "nulliferror.test": {
+      "column_outcomes": "C18 I0 U0 V0 S0 F0",
+      "columns": 18,
+      "excluded_cases": 7,
+      "family": "nulliferror",
+      "queries": 17,
+      "sha256": "3722d77122ccdf7ea122d0f871cfee8d8a9560c2242e18563a95df77972c358a",
+      "split": "dev"
+    },
+    "numeric.test": {
+      "column_outcomes": "C15 I0 U0 V0 S0 F0",
+      "columns": 15,
+      "excluded_cases": 0,
+      "family": "numeric",
+      "queries": 9,
+      "sha256": "f254198fabdee6ab70f5e354ae135550509500ee82eee4a3173f3a8e657e3785",
+      "split": "dev"
+    },
+    "proto_extensions.test": {
+      "column_outcomes": "C0 I0 U0 V0 S2 F0",
+      "columns": 2,
+      "excluded_cases": 3,
+      "family": "proto",
+      "queries": 1,
+      "sha256": "abf4cc330febd90a06cf3dd3bbc8f45b7e4c73d6db598a6d35cf987e3cdd2996",
+      "split": "dev"
+    },
+    "unnest_queries.test": {
+      "column_outcomes": "C27 I0 U0 V0 S0 F0",
+      "columns": 27,
+      "excluded_cases": 1,
+      "family": "unnest",
+      "queries": 20,
+      "sha256": "77a091b1f4859d27ca69509b7007750b4c0abaf7602d5a76a5d5e42efd04f451",
+      "split": "dev"
+    }
+  },
+  "fixtures": {
+    "commit": "d82db99a923a46571f543a13899dc791a7b6f743",
+    "files": 10,
+    "files_digest": "6a3175bf35d35199d1f07daa3b8a19d11ec8ff3b92cc3426216cbbcc3aaaf7db",
+    "repository": "https://github.com/google/googlesql",
+    "rule": "a file is held out when int(sha256(file stem), 16) % 4 == 0",
+    "scheme": "types",
+    "splits": [
+      "dev"
+    ]
+  },
+  "incorrect": [],
+  "legend": {
+    "C": "correct",
+    "F": "failed (crash or no result)",
+    "I": "incorrect",
+    "S": "unsupported (declined or width unknown)",
+    "U": "unknown",
+    "V": "unverifiable (partial ARRAY<> label)"
+  },
+  "scorer_version": 1,
+  "summary": {
+    "by_family": {
+      "analytic": {
+        "column_outcomes": {
+          "correct": 16,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 16,
+        "names": {
+          "case_only": 0,
+          "match": 16,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 6,
+        "query_outcomes": {
+          "correct": 6,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "default": {
+        "column_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 1,
+        "names": {
+          "case_only": 0,
+          "match": 1,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 1,
+        "query_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "is": {
+        "column_outcomes": {
+          "correct": 13,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 13,
+        "names": {
+          "case_only": 0,
+          "match": 13,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 10,
+        "query_outcomes": {
+          "correct": 10,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "misc": {
+        "column_outcomes": {
+          "correct": 6,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 6,
+        "names": {
+          "case_only": 0,
+          "match": 6,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 6,
+        "query_outcomes": {
+          "correct": 6,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "nulliferror": {
+        "column_outcomes": {
+          "correct": 18,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 18,
+        "names": {
+          "case_only": 0,
+          "match": 18,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 17,
+        "query_outcomes": {
+          "correct": 17,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "numeric": {
+        "column_outcomes": {
+          "correct": 15,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 15,
+        "names": {
+          "case_only": 0,
+          "match": 15,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 9,
+        "query_outcomes": {
+          "correct": 9,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "proto": {
+        "column_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 2,
+          "unverifiable": 0
+        },
+        "columns": 2,
+        "names": {
+          "case_only": 0,
+          "match": 0,
+          "mismatch": 0,
+          "not_checked": 2
+        },
+        "partial_label_columns": 0,
+        "queries": 1,
+        "query_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 1
+        }
+      },
+      "unnest": {
+        "column_outcomes": {
+          "correct": 27,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 27,
+        "names": {
+          "case_only": 0,
+          "match": 27,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 20,
+        "query_outcomes": {
+          "correct": 20,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      }
+    },
+    "by_reason": {
+      "eligible_rows": {
+        "column_outcomes": {
+          "correct": 93,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 2,
+          "unverifiable": 0
+        },
+        "columns": 95,
+        "names": {
+          "case_only": 0,
+          "match": 93,
+          "mismatch": 0,
+          "not_checked": 2
+        },
+        "partial_label_columns": 0,
+        "queries": 67,
+        "query_outcomes": {
+          "correct": 66,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 1
+        }
+      },
+      "nondeterministic": {
+        "column_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 1,
+        "names": {
+          "case_only": 0,
+          "match": 1,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 1,
+        "query_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "unsupported_encoding": {
+        "column_outcomes": {
+          "correct": 2,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 2,
+        "names": {
+          "case_only": 0,
+          "match": 2,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 2,
+        "query_outcomes": {
+          "correct": 2,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      }
+    },
+    "by_split": {
+      "dev": {
+        "column_outcomes": {
+          "correct": 96,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 2,
+          "unverifiable": 0
+        },
+        "columns": 98,
+        "names": {
+          "case_only": 0,
+          "match": 96,
+          "mismatch": 0,
+          "not_checked": 2
+        },
+        "partial_label_columns": 0,
+        "queries": 70,
+        "query_outcomes": {
+          "correct": 69,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 1
+        }
+      }
+    },
+    "by_tag": {
+      "empty_result": {
+        "column_outcomes": {
+          "correct": 5,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 5,
+        "names": {
+          "case_only": 0,
+          "match": 5,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 5,
+        "query_outcomes": {
+          "correct": 5,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "implicit_coercion": {
+        "column_outcomes": {
+          "correct": 41,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 41,
+        "names": {
+          "case_only": 0,
+          "match": 41,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 30,
+        "query_outcomes": {
+          "correct": 30,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "mixed_numeric": {
+        "column_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 1,
+        "names": {
+          "case_only": 0,
+          "match": 1,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 1,
+        "query_outcomes": {
+          "correct": 1,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "nested": {
+        "column_outcomes": {
+          "correct": 5,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 5,
+        "names": {
+          "case_only": 0,
+          "match": 5,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 4,
+        "query_outcomes": {
+          "correct": 4,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "numeric_boundary": {
+        "column_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 0,
+        "names": {
+          "case_only": 0,
+          "match": 0,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 0,
+        "query_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "overload": {
+        "column_outcomes": {
+          "correct": 14,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 14,
+        "names": {
+          "case_only": 0,
+          "match": 14,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 10,
+        "query_outcomes": {
+          "correct": 10,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "partial_label": {
+        "column_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 0,
+        "names": {
+          "case_only": 0,
+          "match": 0,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 0,
+        "query_outcomes": {
+          "correct": 0,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "set_operation": {
+        "column_outcomes": {
+          "correct": 8,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 8,
+        "names": {
+          "case_only": 0,
+          "match": 8,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 5,
+        "query_outcomes": {
+          "correct": 5,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      },
+      "typed_null": {
+        "column_outcomes": {
+          "correct": 16,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0,
+          "unverifiable": 0
+        },
+        "columns": 16,
+        "names": {
+          "case_only": 0,
+          "match": 16,
+          "mismatch": 0,
+          "not_checked": 0
+        },
+        "partial_label_columns": 0,
+        "queries": 16,
+        "query_outcomes": {
+          "correct": 16,
+          "failed": 0,
+          "incorrect": 0,
+          "unknown": 0,
+          "unsupported": 0
+        }
+      }
+    },
+    "excluded": {
+      "eligible_error": 10,
+      "non_bigquery_feature": 44,
+      "non_bigquery_type": 4,
+      "proto_or_enum": 4
+    },
+    "totals": {
+      "column_outcomes": {
+        "correct": 96,
+        "failed": 0,
+        "incorrect": 0,
+        "unknown": 0,
+        "unsupported": 2,
+        "unverifiable": 0
+      },
+      "columns": 98,
+      "names": {
+        "case_only": 0,
+        "match": 96,
+        "mismatch": 0,
+        "not_checked": 2
+      },
+      "partial_label_columns": 0,
+      "queries": 70,
+      "query_outcomes": {
+        "correct": 69,
+        "failed": 0,
+        "incorrect": 0,
+        "unknown": 0,
+        "unsupported": 1
+      }
+    }
+  },
+  "system": "kumosql-types 0.3.0"
+}
