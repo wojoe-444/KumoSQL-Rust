@@ -1,0 +1,66 @@
+{
+  "note": "Upstream inputs of the generator. Every file is checked against its SHA-256 before it is read. The primary pin is the analyzer release used by the #310 comparison, so the generated table can be checked against that analyzer's recorded output. The drift-control pin is the compliance-fixture commit used by #305; regenerating from it shows what a refresh changes.",
+  "repository": "https://github.com/google/googlesql",
+  "licence": "Apache-2.0",
+  "pins": [
+    {
+      "name": "primary",
+      "release": "2026.12.2",
+      "commit": "2222014a4f44d99f2e2029f7fc315329ba451efd",
+      "generated": "generated/googlesql-2026.12.2.json",
+      "files": [
+        ["LICENSE", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", 11358],
+        ["googlesql/public/types/type.cc", "bb1485fdcf6c94c7cdb82def6b1f635163f8f8e09fab90ba012e4f0edf842c0c", 31651],
+        ["googlesql/public/types/simple_type.cc", "6bc97e7a5e8fccd0226554f14ad2f3615232c4b25a77808a61e3ca05182428b3", 68652],
+        ["googlesql/public/cast.cc", "8594edb461d676b5636c5c65c40613b4b7b3963ab4c618489c84dcc01e81f8fe", 113261],
+        ["googlesql/common/builtin_function_internal_1.cc", "b541af34277ac1e302031147bb75adde5eec6d0a811c0ff2d7d17f32bbca2172", 80885],
+        ["googlesql/common/builtin_function_internal_2.cc", "e8ac3d17665e0407712695f25f07603fd67124dde074e66d6605940d2a9ebcc1", 104448],
+        ["googlesql/common/builtin_function_internal_3.cc", "f92b5929af172d00faeedef66667328156f39a24fd845c25480bc0ffcfede429", 194698],
+        ["googlesql/common/builtin_function_array.cc", "fa3513c86ace78a1c8167b57f39607548d93c395f53319c8a55838400a60d556", 83459]
+      ]
+    },
+    {
+      "name": "drift-control",
+      "release": null,
+      "commit": "d82db99a923a46571f543a13899dc791a7b6f743",
+      "generated": "generated/drift-control-d82db99.json",
+      "files": [
+        ["LICENSE", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", 11358],
+        ["googlesql/public/types/type.cc", "b1dc10dccbfb0fef8a902ba946ce0cc2619a0b2c54bfc6ef3467407d740d6e42", 29902],
+        ["googlesql/public/types/simple_type.cc", "2cba48880abca2ca97cf078aa07225da1f3fa1ada1e3ffa979cfc4d397fd157a", 68247],
+        ["googlesql/public/cast.cc", "64d1e249c5ffcafe2e0f15b782e91618e731bb7eeb64aafc97c27663a6a60742", 83352],
+        ["googlesql/common/builtin_function_internal_1.cc", "ca9786379a909679736736032fe8d7e617d3c12504bae704648051811b710c2b", 78324],
+        ["googlesql/common/builtin_function_internal_2.cc", "154a7db9b34f87deb6e9808a7fcbf55d53aeb4bc1dd953a58a21d942ecbe43b7", 104220],
+        ["googlesql/common/builtin_function_internal_3.cc", "bb45acdb19ffdc16fabc28d046b7c24d6e29ba56f4ec5dbb1948934aafda0e77", 189942],
+        ["googlesql/common/builtin_function_array.cc", "c9ff223547e908244d66f85f5236f6f897e711dfd17be4e883ccce0fdb623bc7", 74017]
+      ]
+    }
+  ],
+  "functions": [
+    {"name": "$add", "why": "overloaded numeric operator; date and interval arithmetic"},
+    {"name": "$subtract", "why": "overloaded numeric operator; UINT64 - UINT64 is INT64"},
+    {"name": "$multiply", "why": "overloaded numeric operator; INTERVAL * FLOAT64"},
+    {"name": "$divide", "why": "no INT64 overload: INT64 / INT64 is FLOAT64"},
+    {"name": "$unary_minus", "why": "arguments_are_coercible(false)"},
+    {"name": "div", "why": "integer division overloads"},
+    {"name": "mod", "why": "integer and NUMERIC overloads"},
+    {"name": "pow", "why": "FLOAT64 and NUMERIC overloads; alias POWER"},
+    {"name": "sqrt", "why": "FLOAT64 and NUMERIC overloads"},
+    {"name": "abs", "why": "an overload for every numeric type"},
+    {"name": "sign", "why": "an overload for every numeric type"},
+    {"name": "round", "why": "FLOAT32 overloads first; registered twice under a feature flag", "occurrence": 0, "condition": "FEATURE_ROUND_WITH_ROUNDING_MODE is enabled in both profiles"},
+    {"name": "ieee_divide", "why": "FLOAT64 and FLOAT32 overloads only"},
+    {"name": "safe_divide", "why": "FLOAT64 and NUMERIC overloads"},
+    {"name": "sum", "why": "aggregate overloads; INT64 to INT64, FLOAT64 to FLOAT64"},
+    {"name": "avg", "why": "aggregate overloads; INT64 to FLOAT64"},
+    {"name": "coalesce", "why": "templated ANY_1, repeated"},
+    {"name": "ifnull", "why": "templated ANY_1"},
+    {"name": "if", "why": "templated ANY_1 with a fixed BOOL argument"},
+    {"name": "greatest", "why": "templated ANY_1, repeated, with a pre-resolution constraint in code"},
+    {"name": "least", "why": "templated ANY_1, repeated, with a pre-resolution constraint in code"},
+    {"name": "$make_array", "why": "array literal: ARRAY_ANY_1 of the elements' supertype"},
+    {"name": "array_length", "why": "ARRAY_ANY_1 argument, fixed result"},
+    {"name": "array_reverse", "why": "ARRAY_ANY_1 in and out"},
+    {"name": "array_concat", "why": "repeated ARRAY_ANY_1, with a pre-resolution constraint in code"}
+  ]
+}

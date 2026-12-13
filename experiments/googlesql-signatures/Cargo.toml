@@ -1,0 +1,18 @@
+# Feasibility study for issue #311, not a workspace member: its own [workspace] keeps it out of the
+# root build, tests and releases. Nothing here is published or used by a shipped crate.
+[workspace]
+
+[package]
+name = "googlesql-signatures-study"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Generates a small function-signature and coercion table from pinned GoogleSQL sources and compares it with KumoSQL's hand-written rules."
+
+[dependencies]
+kumosql-types = { path = "../../crates/kumosql-types" }
+kumosql-googlesql-fixtures = { path = "../../crates/kumosql-googlesql-fixtures" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
