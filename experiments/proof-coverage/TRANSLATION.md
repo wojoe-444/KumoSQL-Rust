@@ -1,4 +1,4 @@
-# Source translation for predicate verdicts, rewrite authorization, containment, SQLX and read-only validation
+# Source translation for prover verdicts, rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -102,6 +102,28 @@ The [filter extractor](src/admission/containment/filter.rs) generates [RustFilte
 
 The threshold check runs only in Lean. Parsing, normalized names, shallow call traversal, completeness of the aggregate list, canonicalization, volatility, slot alignment, predicate decisions beyond the checked fragment, schema truth and report construction remain open. The Rust regression tests exercise the public API on finite cases.
 
+## Dynamic SQLX identity
+
+The [identity extractor](src/admission/identity.rs) follows the dynamic branch of [prove_equivalent](../../crates/kumosql-prover/src/equivalence.rs) through [dynamic_identity](../../crates/kumosql-prover/src/smt.rs). It projects the success bit and ordered assumptions. It checks the shapes of the failure constructors, the public status mapping, the absence of oracle fallback and the restoration calls. It translates guards for parsed equality, blocking diagnostics, output compatibility and the structural and arithmetic assumptions. The [generated model](../sql-foundations/behavior/RustIdentity.lean) uses the existing pair, restoration, deduplication and registry projections. It omits diagnostics and distinctions among unsuccessful statuses.
+
+[IdentityProof](../sql-foundations/behavior/IdentityProof.lean) characterizes success in both directions for this branch. A success requires identical source, equal blocks, matching name maps and equal parsed queries. Both validations must succeed and neither analysis may report blockers. If both column lists are supplied, their lengths must agree. With name comparison enabled and no empty names, the lists must also agree. The proof determines the exact list of assumptions including the final claim about deterministic compilation.
+
+For a common compilation function and deterministic executions on the same database, `observations` proves equality of the resulting observations. `contexts_matter` gives two independent contexts with different results on a successful example. Compilation and determinism, including volatility and tie analysis, remain external obligations. The [verdict ledger](../verdict-inventory/inventory.json) records only partial evidence for VP-01.O1. The volatility proof below provides partial evidence for VP-01.O2.
+
+The compilation premise is absent from every modeled registry, including schemas with arbitrary names and constraints. When restoration preserves it, `no_automatic_rewrite` proves refusal for every policy and structural classification. The development checker compares the submitted label list and checks restoration directly. It rejects a missing premise and a synthetic name map that changes its text. [Public API tests](../../crates/kumosql-prover/tests/dynamic_identity.rs) exercise both schema modes and all four policy combinations, as well as a changed template and a volatile query.
+
+The projection starts from prepared inputs, parser results and supplied side analyses. It assumes correct AST equality, effective options, input validation, output inference and primitive operations. The admission proof derives selection of the plain registry for every dynamic success, even for an arbitrary restored registry. It assumes assessment of the same prepared pair, report and options. The direct SMT API, statement wrappers and external backends have separate obligations.
+
+## Volatility and dynamic success
+
+The [volatility projection](src/admission/volatility.rs) checks the scanner callbacks, the call classifier, the construction of hard and tie-dependent diagnostics and the control flow of `nondeterminism_with_keys`. It extracts the five relevant name lists and the guards for sampling, arrays, inner limits, windows, unordered outer limits and the tie policy. The [generated model](../sql-foundations/behavior/RustVolatility.lean) retains whether the blocker vector is nonempty. It omits diagnostic text, multiplicity and the emitted assumption list.
+
+[VolatilityProof](../sql-foundations/behavior/VolatilityProof.lean) specifies the fresh draws independently and proves that ordinary calls in the two approximation namespaces are hard blockers. The check recomputes blocker presence for both traces before accepting a dynamic success report. It rejects an omitted fresh draw blocker even with shared tie breaking. Sampling and an unordered outer LIMIT also block under either policy. The theorem spells out the supported analysis needed for observed array construction with expansion, inner limits and positional or ordered ROWS windows. With shared tie breaking disabled, relevant reported ties must be absent.
+
+The [regression tests](../../crates/kumosql-prover/tests/volatile_identity.rs) arose from a counterexample. Identical queries selecting `KEYS.NEW_KEYSET` received a canonical proof and a containment verdict even though [BigQuery creates a new key](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/aead_encryption_functions#keysnew_keyset). The prover now treats this as a fresh draw. The tests submit SQL to local analysis only.
+
+The trace starts at function, table and pipe visits. It assumes complete traversal, the correct normalized name, accurate window and aggregate metadata, array use, inner LIMIT counts and correct tie reports. Repeated unkeyed tie checks share the same report in the model. A window visit can divert a call before classification. The proof leaves the validity of that diversion open. Shared time, session, routine and tie assumptions still require independent justification. A clear trace alone cannot establish determinism.
+
 ## SQLX binding and premise restoration
 
 The [SQLX extractor](src/admission/sqlx.rs) reads [Input](../../crates/kumosql-prover/src/sqlx.rs) after both constructors succeed. [SqlxBinding](../sql-foundations/behavior/SqlxBinding.lean) checks the [generated functions](../sql-foundations/behavior/RustSqlx.lean) over arbitrary prepared pairs, ordered name maps and table values.
@@ -166,6 +188,8 @@ The first command regenerates all projections in memory and compares them with t
 - Nine schema mutations discard leading project components, select an ambiguous suffix, map floating aliases to integers, misclassify BOOL or FLOAT64, invert the column-list test, accept floating or unknown domains, or omit BIGNUMERIC from exact decimal evidence.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
 - Seven SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries in either projection, drop the schema fallback or omit quoted replacement.
+- Nine volatility mutations remove fresh key generation, overlap approximation and stable calls, change approximation spelling, reverse sampling, skip array, inner LIMIT, window or unordered LIMIT checks, or reverse the tie policy.
+- Seven dynamic identity mutations change arity or name rejection, invert the blocker or structural test, broaden arithmetic disclosure, reverse query equality or replace the compilation premise with a registered NaN assumption.
 - Eight read mutations reverse recursive visibility, ignore qualification, compare case sensitively, count only local reads, double increments, reverse target or multiplicity tests or overwrite an existing dynamic flag.
 - Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
 - Seven filter mutations move DISTINCT, omit wildcard replacements or HAVING, remove COUNT, allow HAVING before a window, hide a declaration or require windows on both sides before blocking a change.
