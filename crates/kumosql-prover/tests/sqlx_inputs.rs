@@ -327,3 +327,41 @@ fn concrete_references_require_literal_arguments_and_single_quoting() {
         EquivalenceStatus::Unknown
     );
 }
+
+#[test]
+fn explicit_paths_never_shift_a_database_into_a_schema() {
+    let mut db = Database::new();
+    for key in ["p.orders", "p.s.orders", "a.b.c.orders"] {
+        db.insert(
+            key,
+            Table {
+                columns: vec!["id".into()],
+                rows: vec![vec![Value::Int(7)]],
+            },
+        );
+    }
+    for call in [
+        "${ref({database:'p',name:'orders'})}",
+        "${resolve({project:'p',name:'orders'})}",
+        "${ref('a.b.c.orders')}",
+    ] {
+        let sql = format!("SELECT id FROM {call}");
+        assert!(evaluate_sql(&sql, &db).is_err(), "{call}");
+        assert_eq!(
+            prove_equivalent(&sql, &format!("{sql} WHERE TRUE"), &ProveOptions::default()).status,
+            EquivalenceStatus::Unknown,
+            "{call}"
+        );
+    }
+    for call in [
+        "${ref('p','orders')}",
+        "${resolve({project:'p',dataset:'s',name:'orders'})}",
+        "${ctx.ref('p','s','orders')}",
+    ] {
+        let sql = format!("SELECT id FROM {call}");
+        assert_eq!(
+            evaluate_sql(&sql, &db).unwrap().rows,
+            vec![vec![Value::Int(7)]]
+        );
+    }
+}

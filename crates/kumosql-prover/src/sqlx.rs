@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use kumosql_sql::sqlx::{
-    content_sentinel, is_relation_reference, mask_sqlx, masked_template_problem,
-    split_sqlx_sections, with_preserved_whitespace, SqlxSectionKind,
+    content_sentinel, literal_table_reference, mask_sqlx, masked_template_problem,
+    split_sqlx_sections, with_preserved_whitespace, SqlxSectionKind, TableReference,
 };
 
 pub(crate) const DYNAMIC: &str =
@@ -66,22 +66,14 @@ impl<'a> Input<'a> {
             let lower = body.to_ascii_lowercase();
             for item in masked.restorations {
                 let key = content_sentinel(&item.original);
-                input.dynamic |= !is_relation_reference(&item.original);
-                if let Some(target) = masked
-                    .refs
-                    .iter()
-                    .find(|r| r.token == item.token && !r.nested)
-                    // Discovery parses arguments leniently and can ignore computed
-                    // object properties. Bind only a complete literal reference.
-                    .filter(|_| kumosql_sql::sqlx::is_table_reference(&item.original))
-                    .and_then(|r| r.target())
+                if let Some(TableReference::Target(target)) =
+                    literal_table_reference(&item.original)
                 {
-                    let path = [target.database, target.schema, Some(target.name)]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    input.targets.insert(key.clone(), path);
+                    if let Some(path) = target.explicit_path() {
+                        input.targets.insert(key.clone(), path);
+                    } else {
+                        input.dynamic = true;
+                    }
                 }
                 sql = sql.replace(&item.token, &key);
                 if input
@@ -465,11 +457,20 @@ mod read_replay {
             ("SELECT * FROM ${ref('orders' + suffix)}", None),
             ("SELECT * FROM ${ref('s','orders')}", Some("SELECT * FROM `s.orders`")),
             ("SELECT * FROM ${ref('bad..path')}", None),
+            ("SELECT * FROM ${ref('p','s','orders')}", Some("SELECT * FROM `p.s.orders`")),
+            ("SELECT * FROM ${resolve({project:'p',dataset:'s',name:'orders'})}", Some("SELECT * FROM `p.s.orders`")),
+            ("SELECT * FROM ${ref({database:'p',project:'other',schema:'s',dataset:'other',name:'orders'})}", Some("SELECT * FROM `p.s.orders`")),
+            ("SELECT * FROM ${ref({database:'p',name:'orders'})}", None),
+            ("SELECT * FROM ${ref({project:'p',name:'orders'})}", None),
+            ("SELECT * FROM ${ref('a.b.c.orders')}", None),
+            ("SELECT * FROM ${ref(' orders')}", None),
+            ("SELECT * FROM ${ref({name:42})}", None),
+            ("SELECT * FROM ${ref({schema:'s'})}", None),
             ("SELECT 1", Some("SELECT 1")),
             ("SELECT * FROM ${self()}", Some("<masked>")),
         ] {
             let input = Input::new(sql).unwrap();
-            let mut known = vec!["orders","items","bad/name","bad..path","odd-name","s.orders"];
+            let mut known = vec!["orders","items","bad/name","bad..path","odd-name","s.orders","p.orders","p.s.orders","a.b.c.orders"," orders"];
             let attempt = if attempt == Some("<masked>") {
                 known.push(input.names.keys().next().unwrap());
                 Some(input.sql.as_ref())

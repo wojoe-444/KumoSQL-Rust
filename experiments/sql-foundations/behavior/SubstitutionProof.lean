@@ -3,20 +3,148 @@ import RustSubstitution
 namespace Substitution
 open RustSqlx PhysicalRead ReadTree
 
+abbrev Props := List (String × Option String)
+
+def asField : Option String → Resolution.Field
+  | none => .other
+  | some s => .lit s
+
+def get (fs : Props) (k : String) := ((fs.lookup k).map asField).getD .missing
+
+def allowed (fs : Props) := fs.all fun p =>
+  ["database","project","schema","dataset","name"].contains p.1
+
+def fields (fs : Props) : Resolution.Fields :=
+  ⟨get fs "database", get fs "project", get fs "schema", get fs "dataset", get fs "name",
+   if allowed fs then .absent else .nonString⟩
+
+def decoded : Arguments → Resolution.Request
+  | .invalid => .when
+  | .selfRef => .selfRef none
+  | .positional args => .names (args.map asField)
+  | .object fs => .object (fields fs)
+
+theorem optional_eq (fs : Props) (k : String) :
+    optional fs k = (get fs k).read := by
+  unfold optional get
+  rcases fs.lookup k with _ | (_ | _) <;> rfl
+
+theorem object_eq (fs : Props) :
+    fromArgs (.object fs) = (fields fs).object := by
+  have name : (fs.lookup "name").join = (get fs "name").value := by
+    unfold get
+    rcases fs.lookup "name" with _ | (_ | _) <;> rfl
+  simp only [fromArgs, optional_eq, name, Resolution.Fields.object, fields,
+    Resolution.objectField, bind_assoc, pure_bind]
+
+theorem positional_eq (xs : List (Option String)) :
+    fromArgs (.positional xs) = Resolution.positional (xs.map asField) := by
+  rcases xs with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | rest⟩⟩⟩
+  · rfl
+  · cases a <;> rfl
+  · cases a <;> cases b <;> rfl
+  · cases a <;> cases b <;> cases c <;> rfl
+  · cases a <;> cases b <;> cases c <;> rfl
+
+theorem discovery_eq (kind : Kind) (a : Arguments) :
+    discovered kind a =
+      match kind with
+      | .ref | .resolve => (decoded a).target
+      | _ => none := by
+  cases kind <;> cases a <;> first | rfl | apply positional_eq | apply object_eq
+
+theorem external_eq (a : Arguments) : externalTarget a = (decoded a).explicit := by
+  cases a with
+  | invalid | selfRef => rfl
+  | positional xs => exact positional_eq xs
+  | object fs =>
+    change (if allowed fs then fromArgs (.object fs) else none) = _
+    rw [object_eq]
+    simp only [decoded, Resolution.Request.explicit]
+    cases h : allowed fs <;> simp [fields, h]
+
+theorem explicit_eq (t : Resolution.Target) : explicitPath t = t.path := by
+  have ok (ps : List Qualified.Part) :
+      (decide (ps.length > 3) || ps.any (fun p =>
+        p.isEmpty || Qualified.trim Qualified.space p != p || p.contains '`')) =
+        !(decide (ps.length ≤ 3) && ps.all Qualified.clean) := by
+    apply Bool.eq_iff_iff.mpr
+    simp [Qualified.clean, List.any_eq_true]
+    grind
+  simp only [explicitPath, Resolution.Target.path, Resolution.Target.render, Qualified.valid, ok]
+  simp only [Bool.not_eq_true', Bool.eq_false_iff, ite_not]
+
+theorem candidate_iff (a : Arguments) (t : String) :
+    path a = some t ↔ (decoded a).path = some t := by
+  simp only [path, external_eq, Resolution.Request.path, funext explicit_eq]
+
+theorem eval_agrees (a : Arguments) (cfg : Option Resolution.Target)
+    (h : a ≠ .selfRef) : evalPath a cfg = path a := by
+  cases a <;> first | rfl | contradiction
+
+theorem malformed_iff (a : Arguments) :
+    malformed a = true ↔ (decoded a).explicit.isSome = true ∧ (decoded a).path = none := by
+  simp [malformed, external_eq, path, Resolution.Request.path, funext explicit_eq]
+
 def Literal : Arguments → Prop
   | .invalid => False
   | .selfRef => True
   | .positional args => (1 ≤ args.length ∧ args.length ≤ 3) ∧ ∀ a ∈ args, ∃ s, a = some s
-  | .object fields => "name" ∈ fields.map Prod.fst ∧ ∀ entry ∈ fields,
-      entry.1 ∈ ["database","project","schema","dataset","name"] ∧ ∃ s, entry.2 = some s
+  | .object fs => allowed fs = true ∧ (get fs "name").value.isSome = true ∧
+      get fs "database" ≠ .other ∧ get fs "project" ≠ .other ∧
+      get fs "schema" ≠ .other ∧ get fs "dataset" ≠ .other
 
 theorem literal_iff (a : Arguments) : literalCall a = true ↔ Literal a := by
-  cases a <;> simp only [literalCall, Literal, List.all_eq_true, Bool.and_eq_true,
-    decide_eq_true_eq, List.contains_iff_mem, Option.isSome_iff_exists] <;> simp
+  cases a with
+  | invalid | selfRef => simp [literalCall, Literal, externalTarget, fromArgs]
+  | object fs =>
+    change (if allowed fs then fromArgs (.object fs) else none).isSome = true ↔ _
+    rw [object_eq]
+    cases h : allowed fs <;> simp [Literal, h, Resolution.object_iff, fields]
+  | positional xs =>
+    rcases xs with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | rest⟩⟩⟩
+    · simp [literalCall, externalTarget, fromArgs, Literal]
+    · cases a <;> simp [literalCall, externalTarget, fromArgs, Literal]
+    · cases a <;> cases b <;> simp [literalCall, externalTarget, fromArgs, Literal]
+    · cases a <;> cases b <;> cases c <;> simp [literalCall, externalTarget, fromArgs, Literal]
+    · cases a <;> cases b <;> cases c <;> simp [literalCall, externalTarget, fromArgs, Literal] <;> omega
 
-theorem candidate_iff (a : Arguments) (d : Option String) (t : String) :
-    candidate a d = some t ↔ d = some t ∧ Literal a := by
-  simp [candidate, Option.filter_eq_some_iff, literal_iff]
+theorem strict_eq (a : Arguments) : literalCall a = Resolution.strict (decoded a) true := by
+  cases a with
+  | invalid | selfRef => rfl
+  | positional xs => simp [literalCall, external_eq, decoded, Resolution.strict, Resolution.Request.explicit]
+  | object fs =>
+    cases h : allowed fs <;>
+      simp [literalCall, external_eq, decoded, Resolution.strict, fields, h, Resolution.Request.explicit,
+        Resolution.Request.target]
+
+theorem literal_fields {fs : Props} (nd : (fs.map Prod.fst).Nodup)
+    (ok : Literal (.object fs)) {k : String} {v : Option String} (hit : (k,v) ∈ fs) :
+    k ∈ ["database","project","schema","dataset","name"] ∧ ∃ s, v = some s := by
+  obtain ⟨keys,n,d,p,s,t⟩ := ok
+  have key := List.contains_iff_mem.mp (List.all_eq_true.mp keys _ hit)
+  refine ⟨key,?_⟩
+  have present : fs.lookup k = some v := by
+    clear keys n d p s t
+    induction fs with
+    | nil => contradiction
+    | cons hd tail ih =>
+      obtain ⟨j,w⟩ := hd
+      obtain ⟨fresh,rest⟩ := List.nodup_cons.mp nd
+      rcases List.mem_cons.mp hit with eq | mem
+      · cases eq; simp
+      · have ne : k ≠ j := fun eq => fresh (List.mem_map.mpr ⟨_, mem,eq⟩)
+        simp [List.lookup_cons, show (k == j) = false from beq_eq_false_iff_ne.mpr ne, ih rest mem]
+  rcases v with _ | value
+  · have bad : get fs k = .other := by simp [get, present, asField]
+    simp at key
+    rcases key with rfl | rfl | rfl | rfl | rfl <;> simp_all [Resolution.Field.value]
+  · exact ⟨_,rfl⟩
+
+theorem path_literal {a : Arguments} {t : String} (ok : path a = some t) :
+    literalCall a = true := by
+  obtain ⟨_,h,_⟩ := Option.bind_eq_some_iff.mp ok
+  cases a <;> simp [literalCall,h]
 
 def Simple (t : String) : Prop :=
   ∀ part ∈ t.splitOn ".", part.toList ≠ [] ∧
@@ -155,16 +283,14 @@ theorem concrete_iff (parse : Parser) (known : String → Bool) (p : Prepared)
       obtain ⟨e,mem,rfl⟩ := List.mem_map.mp (List.mem_reverse.mp hb)
       exact guard e mem
 
-/-- Inputs to this stage are the unique content keys, strict parse results
-    and the paths returned by lenient discovery for each interpolation.
-    Repeated occurrences of the same interpolation share these inputs. -/
-def collect (args : String → Arguments) (found : String → Option String) (names : Entries) :=
-  names.filterMap fun (k,raw) => (candidate (args raw) (found raw)).map (k,·)
+/-- Strict decode results are shared across occurrences of a content key. -/
+def collect (args : String → Arguments) (names : Entries) :=
+  names.filterMap fun (k,raw) => (path (args raw)).map (k,·)
 
-theorem collected (args : String → Arguments) (found : String → Option String)
+theorem collected (args : String → Arguments)
     {names : Entries} (nd : (names.map Prod.fst).Nodup) {k raw : String}
     (mem : (k,raw) ∈ names) :
-    (collect args found names).lookup k = candidate (args raw) (found raw) := by
+    (collect args names).lookup k = path (args raw) := by
   induction names with
   | nil => contradiction
   | cons p ps ih =>
@@ -172,42 +298,47 @@ theorem collected (args : String → Arguments) (found : String → Option Strin
     obtain ⟨fresh,tail⟩ := List.nodup_cons.mp nd
     rcases List.mem_cons.mp mem with eq | h
     · cases eq
-      have none : (collect args found ps).lookup k = none := by
+      have none : (collect args ps).lookup k = none := by
         apply List.lookup_eq_none_iff.mpr
         intro e he
         obtain ⟨⟨key,value⟩,hit,someEq⟩ := List.mem_filterMap.mp he
         obtain ⟨t,_,rfl⟩ := Option.map_eq_some_iff.mp someEq
         exact bne_iff_ne.mpr fun eq => fresh (List.mem_map.mpr ⟨_,hit,eq.symm⟩)
-      cases hc : candidate (args raw) (found raw) <;>
+      cases hc : path (args raw) <;>
         simp [collect, hc] at none ⊢
       exact none
     · have ne : k ≠ j := by
         intro eq
         exact fresh (List.mem_map.mpr ⟨_,h,eq⟩)
       have rest := ih tail h
-      cases hc : candidate (args s) (found s) <;>
+      cases hc : path (args s) <;>
         simpa [collect, hc, List.lookup_cons, show (k == j) = false from beq_eq_false_iff_ne.mpr ne] using rest
 
 def document (parse : Parser) (p : Prepared) (sql : String)
-    (args : String → Arguments) (found : String → Option String) : ReadTree.Document :=
-  ⟨{p with targets := collect args found p.names}, sql, parse (units sql), literalCall ∘ args⟩
+    (args : String → Arguments) : ReadTree.Document :=
+  ⟨{p with dynamic := p.names.any (fun e => malformed (args e.2)),
+           targets := collect args p.names}, sql, parse (units sql), literalCall ∘ args⟩
 
 theorem prepared_iff (parse : Parser) (p : Prepared) (sql : String)
-    (args : String → Arguments) (found : String → Option String)
-    (nd : (p.names.map Prod.fst).Nodup) :
-    (finish (before (document parse p sql args found))).dynamic = false ↔
-      p.dynamic = false ∧ ∀ e ∈ p.names, Literal (args e.2) ∧
+    (args : String → Arguments) (nd : (p.names.map Prod.fst).Nodup) :
+    (finish (before (document parse p sql args))).dynamic = false ↔
+      (∀ e ∈ p.names, (decoded (args e.2)).explicit.isSome = true →
+        (decoded (args e.2)).path ≠ none) ∧
+      ∀ e ∈ p.names, Literal (args e.2) ∧
         (physical (parse (units sql))).count e.1 = occurrences sql e.1 := by
   rw [ReadTree.static_iff]
   simp only [document, Function.comp_apply]
-  apply and_congr_right
-  intro _
+  apply and_congr
+  · simp [← Bool.not_eq_true, List.any_eq_true, malformed_iff]
   apply forall_congr'
   rintro ⟨k,raw⟩
   apply forall_congr'
   intro mem
-  rw [collected args found nd mem]
-  simp [Option.isSome_iff_exists, candidate_iff, literal_iff]
+  rw [collected args nd mem, literal_iff]
+  apply and_congr_left
+  intro _
+  exact or_iff_right_of_imp fun h =>
+    (literal_iff _).mp (path_literal (Option.isSome_iff_exists.mp h).choose_spec)
 
 theorem planned {known : String → Bool} {targets : Entries} {ks : List String}
     {es : Entries} (plan : Plan known targets ks es)
@@ -226,21 +357,59 @@ theorem planned {known : String → Bool} {targets : Entries} {ks : List String}
     exact ⟨t,List.mem_cons_of_mem _ m,rest⟩
 
 theorem reference {parse : Parser} {known : String → Bool} {p : Prepared} {sql : String}
-    {args : String → Arguments} {found : String → Option String} {out : Text}
+    {args : String → Arguments} {out : Text}
     (nd : (p.names.map Prod.fst).Nodup)
-    (ok : run parse known (finish (before (document parse p sql args found))) sql = some out)
+    (ok : run parse known (finish (before (document parse p sql args))) sql = some out)
     {k raw : String} (mem : (k,raw) ∈ p.names) (absent : known k = false) :
     Literal (args raw) ∧ 0 < occurrences sql k ∧
       (physical (parse (units sql))).count k = occurrences sql k ∧
-      ∃ t, found raw = some t ∧ known t = true ∧ Simple t ∧
+      ∃ t, (decoded (args raw)).path = some t ∧ known t = true ∧ Simple t ∧
         t ∉ physical (parse (units sql)) ∧ (physical (parse out)).count t = occurrences sql k := by
   obtain ⟨static,es,plan,_,_,reads⟩ := (concrete_iff ..).mp ok
-  obtain ⟨literal,beforeCount⟩ := ((prepared_iff _ _ _ _ _ nd).mp static).2 _ mem
+  obtain ⟨literal,beforeCount⟩ := ((prepared_iff _ _ _ _ nd).mp static).2 _ mem
   obtain ⟨t,m,hit,available,safe⟩ := planned plan (List.mem_map.mpr ⟨_,mem,rfl⟩) absent
   obtain ⟨fresh,pos,afterCount⟩ := reads _ m
-  change (collect args found p.names).lookup k = some t at hit
-  rw [collected args found nd mem,candidate_iff] at hit
-  exact ⟨literal,pos,beforeCount,t,hit.1,available,safe,fresh,afterCount⟩
+  change (collect args p.names).lookup k = some t at hit
+  rw [collected args nd mem,candidate_iff] at hit
+  exact ⟨literal,pos,beforeCount,t,hit,available,safe,fresh,afterCount⟩
+
+theorem collected_keys (args : String → Arguments) (names : Entries) :
+    ((collect args names).map Prod.fst).Sublist (names.map Prod.fst) := by
+  induction names with
+  | nil => exact .slnil
+  | cons e es ih =>
+    obtain ⟨k,raw⟩ := e
+    cases h : path (args raw) with
+    | none => simpa [collect,h] using ih.cons k
+    | some t => simpa [collect,h] using ih.cons₂ k
+
+/-- Without assuming a target string or a static flag, a successful
+    substitution for an unbound key uses the evaluator's path. When the
+    catalog is registered, exact lookup beats every competing suffix. -/
+theorem decoded_read {α : Type} {parse : Parser} {p : Prepared} {sql : String}
+    {args : String → Arguments} {out : Text} {tables : Catalog α} {registered : List String}
+    (nd : (p.names.map Prod.fst).Nodup)
+    (catalog : ∀ t, (tables t).isSome = true → t ∈ registered)
+    (ok : run parse (fun t => (tables t).isSome)
+      (finish (before (document parse p sql args))) sql = some out)
+    {k raw : String} (mem : (k,raw) ∈ p.names) (absent : tables k = none) :
+    ∃ t, (∀ cfg, evalPath (args raw) cfg = some t) ∧ Simple t ∧
+      bindings tables (collect args p.names) k = tables t ∧ (tables t).isSome = true ∧
+      t ∉ physical (parse (units sql)) ∧ 0 < occurrences sql k ∧
+      (physical (parse out)).count t = occurrences sql k ∧
+      (Resolution.replay (decoded (args raw)) true false registered).result =
+        .row ((registered.map Resolution.key).idxOf (Resolution.key t)) := by
+  obtain ⟨literal,pos,_,t,resolved,known,safe,fresh,count⟩ := reference nd ok mem (by simp [absent])
+  have target := (candidate_iff _ _).mpr resolved
+  have external : args raw ≠ .selfRef := by
+    intro h
+    rw [h] at target
+    contradiction
+  refine ⟨t,fun cfg => (eval_agrees _ cfg external).trans target,safe,?_,known,fresh,pos,count,?_⟩
+  · rw [binding_lookup _ _ (nd.sublist (collected_keys args _)), collected args nd mem, target, absent]
+    rfl
+  · exact Resolution.exact_read _ _ _ _ _ ((strict_eq _).symm.trans ((literal_iff _).mpr literal))
+      resolved (List.mem_map.mpr ⟨_,catalog _ known,rfl⟩)
 
 /-- For the development check's canonical literal references, the
     output multiplicity belongs to the same registered table selected
@@ -265,8 +434,19 @@ theorem registered_read {α : Type} {parse : Parser} {l r : Prepared} {sql : Str
   obtain ⟨fresh,pos,count⟩ := reads _ mem
   exact ⟨t,name,reg,binding,simpleTarget,fresh,pos,count,resolved⟩
 
-#print axioms literal_iff
+#print axioms optional_eq
+#print axioms object_eq
+#print axioms positional_eq
+#print axioms discovery_eq
+#print axioms external_eq
+#print axioms explicit_eq
 #print axioms candidate_iff
+#print axioms eval_agrees
+#print axioms malformed_iff
+#print axioms literal_iff
+#print axioms strict_eq
+#print axioms literal_fields
+#print axioms path_literal
 #print axioms simple_iff
 #print axioms splice_eq
 #print axioms write_eq
@@ -279,5 +459,7 @@ theorem registered_read {α : Type} {parse : Parser} {l r : Prepared} {sql : Str
 #print axioms prepared_iff
 #print axioms planned
 #print axioms reference
+#print axioms collected_keys
+#print axioms decoded_read
 #print axioms registered_read
 end Substitution

@@ -220,16 +220,32 @@ def challenge_identity(lean, compiled):
 
 def challenge_substitution(lean, compiled):
     sql = "crates/kumosql-sql/src/sqlx.rs"
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (sql, INPUT)}
+    evaluator = "crates/kumosql-eval/src/sqlx.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (sql, INPUT, evaluator)}
     mutations = [
-        (sql, "(1..=3).contains(&names.len())",
-         "(1..=4).contains(&names.len())", "literal_iff"),
-        (sql, "map.contains_key(\"name\")",
-         "map.contains_key(\"schema\")", "literal_iff"),
-        (sql, "value.as_str().is_some()",
-         "value.as_str().is_none()", "literal_iff"),
-        (INPUT, "kumosql_sql::sqlx::is_table_reference(&item.original)",
-         "!kumosql_sql::sqlx::is_table_reference(&item.original)", "candidate_iff"),
+        (sql, "matches!(self.function, RefFunction::Ref | RefFunction::Resolve)",
+         "matches!(self.function, RefFunction::Ref | RefFunction::When)", "discovery_eq"),
+        (sql, "Some(_) => None,", "Some(_) => Some(None),", "optional_eq"),
+        (sql, 'map.get("name")?.as_str()?', 'map.get("schema")?.as_str()?', "object_eq"),
+        (sql, 'field("database")?.or(field("project")?)',
+         'field("project")?.or(field("database")?)', "object_eq"),
+        (sql, 'field("schema")?.or(field("dataset")?)',
+         'field("dataset")?.or(field("schema")?)', "object_eq"),
+        (sql, "schema: Some(schema.clone()),\n                name: name.clone()",
+         "schema: Some(name.clone()),\n                name: name.clone()", "positional_eq"),
+        (sql, "database: Some(db.clone()),\n                    schema: Some(schema.clone())",
+         "database: Some(db.clone()),\n                    schema: Some(db.clone())", "positional_eq"),
+        (sql, '"database" | "project" | "schema" | "dataset" | "name"',
+         '"database" | "project" | "schema" | "dataset" | "name" | "extra"', "external_eq"),
+        (sql, "self.database.is_some() && self.schema.is_none()",
+         "self.database.is_some() && self.schema.is_some()", "explicit_eq"),
+        (sql, ".database\n            .into_iter()\n            .chain(self.schema)",
+         ".schema\n            .into_iter()\n            .chain(self.database)", "explicit_eq"),
+        (sql, "path.split('.').count() > 3", "path.split('.').count() > 4", "explicit_eq"),
+        (sql, "part.contains('\x60')", "part.contains('/')", "explicit_eq"),
+        (evaluator, "TableReference::Target(target) => target",
+         "TableReference::Target(target) => return Some(target.name)", "eval_agrees"),
+        (INPUT, "input.dynamic = true;", "input.dynamic = false;", "malformed_iff"),
         (INPUT, "!part.is_empty()",
          "part.len() == 0", "simple_iff"),
         (INPUT, "b == b'-'",
@@ -252,7 +268,7 @@ def challenge_substitution(lean, compiled):
     module = BEHAVIOR / "SubstitutionProof.lean"
     verify_mutations(lean, compiled, sources, mutations, module, SUBSTITUTION)
     verify_mutations(lean, compiled, sources, [
-        (INPUT, ".filter(|_| kumosql_sql::sqlx::is_table_reference(&item.original))", "", None),
+        (INPUT, "literal_table_reference(&item.original)", "None", None),
     ], module, SUBSTITUTION, "unsupported Rust in SQLX substitution new")
     print(f"Substitution rejected {len(mutations)} mutations and a literal gate bypass")
 

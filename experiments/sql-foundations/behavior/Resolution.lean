@@ -237,7 +237,7 @@ structure Observation where
 
 def replay (r : Request) (literalSyntax simple : Bool) (names : List String) : Observation :=
   let accepts := relation r literalSyntax simple
-  let path := if accepts then r.path else none
+  let path := if strict r literalSyntax then r.path else none
   ⟨strict r literalSyntax, accepts, r.target, path, readTable path names⟩
 
 /-- On a simple SELECT from a single complete relation, distinguish an
@@ -245,11 +245,11 @@ def replay (r : Request) (literalSyntax simple : Bool) (names : List String) : O
 theorem unsupported_iff (r : Request) (lit simple : Bool) (names : List String)
     (nd : (names.map key).Nodup) :
     (replay r lit simple names).result = .unsupported ↔
-      relation r lit simple = false ∨ r.path = none ∨
+      strict r lit = false ∨ r.path = none ∨
         ∃ p, r.path = some p ∧ key p ∉ names.map key ∧
           ∃ a ∈ names.map key, ∃ b ∈ names.map key,
             candidate (key p) a = true ∧ candidate (key p) b = true ∧ a ≠ b := by
-  cases rel : relation r lit simple with
+  cases rel : strict r lit with
   | false => simp [replay, rel, readTable]
   | true =>
     cases path : r.path with
@@ -260,9 +260,9 @@ theorem unsupported_iff (r : Request) (lit simple : Bool) (names : List String)
 
 theorem absent_iff (r : Request) (lit simple : Bool) (names : List String) :
     (replay r lit simple names).result = .absent ↔
-      relation r lit simple = true ∧ ∃ p, r.path = some p ∧ key p ∉ names.map key ∧
+      strict r lit = true ∧ ∃ p, r.path = some p ∧ key p ∉ names.map key ∧
         ∀ k ∈ names.map key, candidate (key p) k = false := by
-  cases rel : relation r lit simple with
+  cases rel : strict r lit with
   | false => simp [replay, rel, readTable]
   | true =>
     cases path : r.path with
@@ -272,7 +272,7 @@ theorem absent_iff (r : Request) (lit simple : Bool) (names : List String) :
       cases h : lookup (key p) (names.map key) <;> simp [h]
 
 theorem exact_read (r : Request) (lit simple : Bool) (names : List String) (p : String)
-    (rel : relation r lit simple = true) (path : r.path = some p)
+    (rel : strict r lit = true) (path : r.path = some p)
     (registered : key p ∈ names.map key) :
     (replay r lit simple names).result = .row ((names.map key).idxOf (key p)) := by
   simp [replay, rel, path, readTable, exact_wins _ _ registered]
