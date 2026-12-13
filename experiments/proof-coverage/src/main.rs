@@ -311,6 +311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--containment") => return admission::containment::run(),
         Some("--readonly") => return admission::readonly::run(),
         Some("--sqlx") => return admission::sqlx::run(),
+        Some("--schema-binding") => return admission::sqlx::schema_binding(),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }
