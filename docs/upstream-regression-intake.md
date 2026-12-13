@@ -17,7 +17,7 @@ The test validates every record, looks for duplicates of each pair in the existi
 | DuckDB | [duckdb/duckdb](https://github.com/duckdb/duckdb) | MIT | Patch-release fixes to the optimizer and binder | `v2.0.0..v2.0.1` (`d54cbbe..8d78114`), 2026-12-12 |
 | DataFusion | [apache/datafusion](https://github.com/apache/datafusion) | Apache-2.0 | Optimizer, decorrelation and window planning fixes | `cb50961..c61fb09` on `main` (first parent, in 56.0.0), 2026-12-12 |
 | GoogleSQL | [google/googlesql](https://github.com/google/googlesql) | Apache-2.0 | New or changed compliance tests | `d82db99`, the [fixture pin](../crates/kumosql-googlesql-fixtures/README.md). Later commits are not yet reviewed |
-| SQLGlot | [tobymao/sqlglot](https://github.com/tobymao/sqlglot) | MIT | BigQuery dialect, optimizer and lineage fixes | Not yet reviewed. #313 owns the first sample |
+| SQLGlot | [tobymao/sqlglot](https://github.com/tobymao/sqlglot) | MIT | BigQuery dialect, optimizer, scope, type and lineage fixes | `v30.35.0..v30.40.0` (`324cdef..dae69ec`), 2026-12-12 |
 | Calcite | [apache/calcite](https://github.com/apache/calcite) | Apache-2.0 | `RelOptRule` soundness fixes (CALCITE JIRA) | Not yet reviewed |
 | SQLancer | [sqlancer/sqlancer](https://github.com/sqlancer/sqlancer) | MIT | Oracles and the bug classes they report | Not yet reviewed. The techniques are in [ternary partition testing](ternary-partition-testing.md) |
 | SQLSolver, VeriEQL | Research artifacts | Per artifact | Counterexamples to proof rules | Review when proof rules change |
@@ -65,7 +65,7 @@ Unknown fields are refused in both, so a misspelt field fails the test.
 | `follow_ups` | `{candidate, proposal, issue}`. `issue` stays `null` until a maintainer files one |
 | `summary` | `shortlisted`, `accepted`, `excluded`. These must match the candidates |
 
-A candidate has an `id` (`<upstream>-<issue number>`, or the pull request number when there is no issue), `title`, the fix `commit`, the `issue` and `fix` URLs, a `classification`, a `decision` and a `reason`. An accepted candidate names its `case`. An excluded candidate names its `exclusion`.
+A candidate has an `id` (`<upstream>-<issue number>`, or the pull request number when there is no issue), `title`, the fix `commit`, the `issue` and `fix` URLs, a `classification`, a `decision` and a `reason`. An accepted candidate names its `case`. An excluded candidate names its `exclusion`. An excluded candidate may name `covered_by`, the focused offline test that keeps it (a path from the repository root). The test checks that the file names the candidate id.
 
 | `classification` | Meaning |
 | --- | --- |
@@ -83,6 +83,7 @@ A candidate has an `id` (`<upstream>-<issue number>`, or the pull request number
 | `unsupported` | Testable once KumoSQL can express it. Add a follow-up |
 | `exposure` | Accepting it would reveal a held-out case, or its licence forbids the copy it needs |
 | `unresolved` | As above |
+| `not_a_pair` | The fix shows in parse acceptance, printing, name resolution, lineage, inferred types or an analysis error, not in two valid queries with different results. Requires `covered_by` |
 
 ### Accepted case
 
@@ -143,10 +144,31 @@ Replay reuses the [four-mode harness](four-mode-harness.md) modules unchanged. I
 
 The evaluator confirms both witnesses. The prover leaves both pairs unresolved. These examples can guide the existing work on [window semantics](https://github.com/wojoe-444/KumoSQL-Rust/issues/110) and [benchmark input modes](https://github.com/wojoe-444/KumoSQL-Rust/issues/92). Both pairs fail the run if a future rule proves them equal. No pilot record copies upstream text.
 
+## SQLGlot sample, 2026-12-12
+
+The record is `reviews/sqlglot-v30.35.0-v30.40.0.json`: 171 commits, 52 screened subjects, 15 shortlisted fixes.
+
+* **Accepted pairs.** `sqlglot-9349`: `5 >= q AND q < 5` is `q < 5`, not `q <= 5`. `sqlglot-9403`: two one-month additions are not a two-month addition at a month end. `sqlglot-9542`: a NOT NULL column read through a LEFT JOIN can be NULL, so `x OR NOT x` still filters. `sqlglot-9518`: a window moved into a correlated subquery numbers the subquery's rows. `kumosql-eval` confirms all four witnesses. At `1b2ac90` the prover refutes the first and third in every mode it can score, including contracts mode with the NOT NULL fact, and answers `unknown` for the other two.
+* **Focused tests.** The other eleven fixes concern parse acceptance, printing, name resolution, lineage, types or an analysis error, or (for `RAND()`) a property that a fixed witness cannot record. `crates/kumosql/tests/upstream_intake/sqlglot.rs` checks each one through the public parser, printer, formatter, type inference, static checks, lineage tracer, pipeline, evaluator and prover, together with the controls and near misses of the accepted pairs. Lineage checks keep table reads, conditions and value sources apart, so a table that only sorts or filters is never a source of a column.
+* **Findings.** The tracer drops a later table's column named like a `USING` key under `SELECT *`, which is the upstream defect itself (`sqlglot-9426`). KumoSQL also accepts a `SELECT` without `FROM` that filters, groups, sorts, deduplicates or aggregates, which BigQuery refuses (`sqlglot-9501`). Neither type inference nor the static checks report an ungrouped column next to an aggregate, although `kumosql-eval` refuses it (`sqlglot-9314`). NUMERIC arithmetic with a floating-point literal is typed unknown rather than NUMERIC (`sqlglot-9423`). The record keeps these as follow-ups, not filed.
+* **Checked against #340 to #344.** None repeats those findings. `sqlglot-9450` puts a subquery inside `IN UNNEST(...)`, whereas #342 concerns an array path in `FROM`. The type checks use JSON, NUMERIC and DATETIME, not the typed NULL arrays of #343 or the PIVOT names of #344.
+
+### Optional SQLGlot comparison
+
+`crates/kumosql/tests/upstream_intake/sqlglot_compare.py` sends the same probes through a pinned SQLGlot and prints one JSON line per probe: the optimizer's output, the BigQuery text, qualified references, lineage leaves and inferred types. Version 30.40.0 is the end of the reviewed range. Version 30.35.0 is its start and shows the defects that the fixes removed. The script refuses any other version. It reads no files, writes only to standard output and sends no SQL anywhere. Run it with [uv](https://docs.astral.sh/uv/) in an isolated environment, which installs nothing system-wide:
+
+```sh
+cd crates/kumosql/tests/upstream_intake
+uv run --isolated --no-project --python 3.12 --with sqlglot==30.40.0 python -I sqlglot_compare.py
+uv run --isolated --no-project --python 3.12 --with sqlglot==30.35.0 python -I sqlglot_compare.py
+```
+
+`UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` keep uv's downloads in a scratch directory. In the 2026-12-12 run, 30.35.0 made every defect in the record except `sqlglot-9480`, which affected DuckDB only because SQLGlot's BigQuery output was already correct. 30.40.0 corrected all of them. For `sqlglot-9426`, 30.35.0 dropped the same column that KumoSQL's tracer drops. Ordinary builds and tests never run the script. KumoSQL has no Python dependency.
+
 ## Coordination
 
 * #309 owns the broad real-world and engine regression suites. Intake adds single minimized pairs with a decision record. When #309 lands an owner suite for a family, move the intake case there and point `owner_suite` at it.
-* #313 owns the first SQLGlot sample and follows these records.
+* #313 took the first SQLGlot sample (below). Its focused tests live in `crates/kumosql/tests/upstream_intake/sqlglot.rs`, in the same test target.
 * A pair that should count in the four-mode benchmark moves to `bigquery_v1` under that directory's review rules, which also updates its inventory and floors.
 
 ## Limits

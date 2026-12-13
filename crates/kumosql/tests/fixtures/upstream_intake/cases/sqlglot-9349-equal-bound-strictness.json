@@ -1,0 +1,52 @@
+{
+  "format_version": 1,
+  "id": "sqlglot-9349-equal-bound-strictness",
+  "family": "filter",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT order_id FROM shop.orders WHERE 5 >= quantity AND quantity < 5",
+  "right_sql": "SELECT order_id FROM shop.orders WHERE quantity <= 5",
+  "schema": {"shop.orders": {"order_id": "INT64", "quantity": "INT64"}},
+  "witness": {
+    "tables": {"shop.orders": [
+      {"order_id": 1, "quantity": 4},
+      {"order_id": 2, "quantity": 5},
+      {"order_id": 3, "quantity": null}
+    ]},
+    "left_bag": [[1]],
+    "right_bag": [[1], [2]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "two comparisons on one bound: AND keeps the strict one, so merging them into the inclusive one admits the bound"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery comparison and three-valued AND semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover) and the prover's bounded evaluator",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "sqlglot",
+    "repository": "https://github.com/tobymao/sqlglot",
+    "license": "MIT",
+    "status": "independent",
+    "attribution": "Behaviour reported in tobymao/sqlglot#9349 and fixed by tobymao/sqlglot#9363 (SQLGlot, MIT). Only the idea is used.",
+    "issue": "https://github.com/tobymao/sqlglot/issues/9349",
+    "fix": "https://github.com/tobymao/sqlglot/pull/9363",
+    "fix_commit": "729afd969ae43a94fda0e56275cdf3506b7d1fe6",
+    "versions": {"affected": "30.35.0", "fixed": "30.36.0"},
+    "dialect": "Dialect-neutral simplifier; the case is BigQuery GoogleSQL. SQLGlot 30.35.0 makes the same rewrite when it reads the left query as BigQuery.",
+    "classification": "upstream_defect",
+    "preconditions": "A row whose quantity equals the shared bound. NULL quantities are filtered out by both sides.",
+    "expected_observation": "The left query keeps quantity 4 only: 5 >= 5 is TRUE but 5 < 5 is FALSE. The right query also keeps quantity 5. SQLGlot 30.35.0 optimizes the left query to the right one; 30.36.0 keeps quantity < 5.",
+    "evidence": "Upstream simplify.sql fixture cases added with the fix; tests/upstream_intake/sqlglot_compare.py prints the 30.35.0 and 30.40.0 rewrites; the witness is re-evaluated here by kumosql-eval and the bounded evaluator. sqlglot.rs checks that the prover proves the fixed rewrite and the OR form.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); filter family of the four-mode scoring",
+    "related": [],
+    "observed_at": "1b2ac90",
+    "observed": {"sql": "refuted", "schema": "refuted", "project": "refuted", "contracts": "unsupported"}
+  },
+  "notes": "The two comparisons share the bound 5. Under AND the strict comparison decides, so the conjunction is quantity < 5, not quantity <= 5. Under OR the inclusive one decides. The witness separates the sides at the bound and keeps a NULL row that neither side returns."
+}

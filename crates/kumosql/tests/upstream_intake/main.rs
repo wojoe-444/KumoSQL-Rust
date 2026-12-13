@@ -35,6 +35,7 @@ mod witness;
 
 mod records;
 mod scan;
+mod sqlglot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -271,6 +272,18 @@ fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) ->
     }
     for review in &intake.reviews {
         for c in &review.candidates {
+            // the focused test that keeps an excluded candidate names it
+            if let Some(file) = &c.covered_by {
+                let named = fs::read_to_string(root.join(file))
+                    .map(|text| text.contains(&c.id))
+                    .unwrap_or(false);
+                if !named {
+                    problems.push(format!(
+                        "{}: covered_by {file} is not a file that names the candidate",
+                        c.id
+                    ));
+                }
+            }
             // a probe of a construct BigQuery lacks must be refused by the GoogleSQL parser
             if let (Some(Exclusion::NoBigqueryEquivalent), Some(probe)) = (c.exclusion, &c.probe) {
                 if kumosql::sql::parse_query(&probe.left_sql).is_ok() {
@@ -473,7 +486,7 @@ fn pilot_review(upstream: &str) -> Review {
 fn planted_review_defects_are_reported() {
     let good = pilot_review("duckdb");
     assert!(records::review_problems(&good).is_empty());
-    let cases: [Plant<Review>; 9] = [
+    let cases: [Plant<Review>; 10] = [
         ("40-digit", |r| r.range.to_commit = "8d78114".into()),
         ("the range is empty", |r| {
             r.range.from_commit = r.range.to_commit.clone()
@@ -509,6 +522,15 @@ fn planted_review_defects_are_reported() {
                 .find(|c| c.exclusion.is_some())
                 .unwrap();
             c.exclusion = Some(Exclusion::Duplicate);
+        }),
+        ("not_a_pair names the focused test", |r| {
+            let c = r
+                .candidates
+                .iter_mut()
+                .find(|c| c.exclusion.is_some())
+                .unwrap();
+            c.exclusion = Some(Exclusion::NotAPair);
+            c.covered_by = None;
         }),
     ];
     for (want, plant) in cases {
