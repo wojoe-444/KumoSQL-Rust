@@ -103,7 +103,7 @@ private def sample : Table :=
    "t.amount holds exact NUMERIC values (declared type)",
    "t.x is not NaN (declared)",
    "(k, amount) is unique in t (declared key)",
-   "(k) is unique in t among the rows where x > 0 AND y IS NULL (declared scoped key, rows with a NULL key column exempt)",
+   "(k) is unique in t among the rows where (x > 0) AND (y IS NULL) (declared scoped key, rows with a NULL key column exempt)",
    "t(k) references dataset.parent(id) (declared foreign key)"]
 #guard parent [{name := "d.parent"}, {name := "e.parent"}] ⟨[],"`parent`",[]⟩ == "`parent`"
 #guard parent [{name := "d.parent"}, {name := "parent"}] ⟨[],"`parent`",[]⟩ == "parent"

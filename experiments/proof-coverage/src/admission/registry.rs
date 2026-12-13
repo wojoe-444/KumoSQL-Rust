@@ -216,21 +216,25 @@ fn helpers(schema: &File) -> Result<()> {
         "text",
         &text(quote!(fn text(&self, table: &str) -> String)),
     )?;
+    let expected: Block = syn::parse_quote!({
+        let matching = match self.matching {
+            DeterminantMatching::NullSafe => "",
+            DeterminantMatching::Sql => #EXEMPT,
+        };
+        let condition = match self.scope.as_slice() {
+            [one] => one.clone(),
+            many => many.iter().map(|s| format!("({s})")).collect::<Vec<_>>().join(" AND "),
+        };
+        format!(
+            #SCOPED,
+            self.columns.join(", "),
+            condition
+        )
+    });
     check(
         text(ty) == text(quote!({ format!(#TYPED) }))
             && text(nan) == text(quote!({ format!(#NONNAN) }))
-            && text(scoped)
-                == text(quote!({
-                    let matching = match self.matching {
-                        DeterminantMatching::NullSafe => "",
-                        DeterminantMatching::Sql => #EXEMPT,
-                    };
-                    format!(
-                        #SCOPED,
-                        self.columns.join(", "),
-                        self.scope.join(" AND ")
-                    )
-                })),
+            && text(scoped) == text(expected),
         "schema label formats",
     )
 }

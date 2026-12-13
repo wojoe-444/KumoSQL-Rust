@@ -166,7 +166,8 @@ def Declared (t : Table) (label : String) : Prop :=
 
 def scopeText (key : String) (s : Scoped) : String :=
   "(" ++ String.intercalate ", " s.columns ++ ") is unique in " ++ key ++
-    " among the rows where " ++ String.intercalate " AND " s.scope ++
+    " among the rows where " ++ (if s.scope.length == 1 then String.intercalate "" s.scope
+       else String.intercalate " AND " (s.scope.map (fun term => "(" ++ term ++ ")"))) ++
     (if s.sqlEquality then " (declared scoped key, rows with a NULL key column exempt)"
      else " (declared scoped key)")
 
