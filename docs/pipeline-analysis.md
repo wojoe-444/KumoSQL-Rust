@@ -28,3 +28,46 @@ Use `Pipeline::report` for a structured project report and `Pipeline::trace_colu
 Load scheduled jobs with `pipeline::job_sql::load_job_sql` and add them to a pipeline using `job_sql::with_jobs`. Use `pipeline::boundary` to describe upstream producers and downstream readers outside the project. Inspect coverage and unresolved references before acting on a lineage result.
 
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
+
+## Production schedules
+
+Read Dataform API exports, or the same shape from YAML or JSON files, with `workflow_configs::parse_workflow_configs` and `workflow_configs::parse_release_configs`. Use `parse_release_configs_in` when the release names do not include their repository. These functions do not call Dataform. You fetch the records.
+
+`workflow_configs::scheduled_models` maps each model to the active production schedules that run it. It matches included targets against the keys the pipeline loaded. `workflow_configs::resolve_schedules` applies each schedule's release configuration first and returns a `ScheduleResolution`:
+
+```rust
+use kumosql::pipeline::workflow_configs::{
+    parse_release_configs_in, parse_workflow_configs, resolve_schedules, ScheduleOptions,
+};
+
+let rows = parse_workflow_configs(&workflow_json, "my-repo", "production");
+let releases = parse_release_configs_in(&release_json, "my-repo");
+let options = ScheduleOptions { repository: Some("my-repo".into()) };
+let resolution = resolve_schedules(&pipeline, &rows, &releases, &options);
+for workflow in &resolution.workflows {
+    println!("{} {:?} {:?}", workflow.config, workflow.status, workflow.models);
+}
+```
+
+`schedules` is keyed by the pipeline's model keys as loaded. A release's `defaultDatabase`, `defaultSchema` and `assertionSchema` apply only when an action's config does not name a database or schema. Its `databaseSuffix`, `schemaSuffix` and `tablePrefix` replace the project's naming settings. An included target must name the table as the release compiles it.
+
+Each `WorkflowResolution` reports unresolved cases instead of selecting a model:
+
+- `status` distinguishes resolved schedules from inactive schedules (no cron, disabled or another release), rows from another repository, and missing or ambiguous releases. Only `resolved` rows select models. A release of the same repository is preferred over one whose repository is unknown.
+- `unmatched_targets` lists included targets that match no model. `ambiguous_targets` lists targets that match more than one model, and none of those models is selected for that target. `collisions` lists models that compile to the same table.
+- `unresolved_models` lists models whose table cannot be renamed. This happens with compiled graphs and inline SQL, where the loader does not know how the target was named, and with a database, dataset or name computed from `vars` when the release sets other `vars`. Tags and dependency expansion still reach these models.
+- `unsupported_settings` names compilation settings that are not applied, such as `builtinAssertionNamePrefix`. Values are not included.
+
+The pipeline is analysed as loaded. `git_commitish` reports the release's revision, but checking out that revision is your job. Configs computed from `vars` keep the project's values. `vars_differ` reports when the release sets other values.
+
+Neither function lists an action with `disabled: true`, whether a schedule selects everything, names the action, tags it or reaches it through dependencies. Expansion passes through disabled actions because Dataform's dependency graph keeps them. If `c` reads disabled `b` and `b` reads `a`, a schedule that selects `c` with dependencies runs `a` and `c`. `disabled_skipped` lists the disabled actions a selection reached. A computed `disabled` value is read as enabled and listed in `disabled_unknown`.
+
+## Policy tags
+
+`Model::policy_tags` holds the `bigqueryPolicyTags` declared in a model's `columns` config or in a compiled graph's `actionDescriptor.columns`. Each entry has a full field path, so `billing.email` and `shipping.email` stay separate. Use `Model::policy_tags_at(&["billing", "email"])` to inspect one path. A missing entry means nothing is declared. An entry with an empty `tags` list means the config declares an empty list.
+
+A computed tag or `columns` block is marked unresolved with a reason. The expression is not kept. A computed block uses a path ending in `"*"`. Column descriptions in `Model::columns_doc` are unchanged.
+
+`diff_pipelines` reports added, removed or changed declarations in `TableDiff::policy_tags_changed`, even when the SQL is unchanged. Tag order does not count as a change.
+
+Policy tags are declarations only. KumoSQL does not check whether BigQuery enforces them and does not copy them to derived columns through lineage.

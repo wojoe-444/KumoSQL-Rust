@@ -23,6 +23,7 @@ use crate::error::{PipelineError, Result};
 use crate::impact::UnknownReader;
 use crate::lineage::{trace_query, LineageLimits};
 use crate::pipeline::Pipeline;
+use crate::policy_tags::{diff_policy_tags, PolicyTagChange};
 use crate::types::{ColumnRef, ModelKind, Transform};
 
 /// The change to assess.
@@ -403,6 +404,11 @@ pub struct TableDiff {
     pub changed_lineage: Vec<String>,
     pub kind_changed: Option<(ModelKind, ModelKind)>,
     pub sql_changed: bool,
+    /// Columns and nested fields whose declared `bigqueryPolicyTags` were added, removed or
+    /// changed ([`Model::policy_tags`](crate::types::Model::policy_tags)). A declaration change
+    /// only: it says nothing about enforcement or about columns derived from these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_tags_changed: Vec<PolicyTagChange>,
 }
 
 /// What changed between two loaded pipelines.
@@ -425,7 +431,7 @@ impl PipelineDiff {
     }
 }
 
-/// Compare two snapshots of a project (models, outputs, lineage and edges).
+/// Compare two snapshots of a project (models, outputs, lineage, declared policy tags and edges).
 pub fn diff_pipelines(before: &Pipeline, after: &Pipeline) -> PipelineDiff {
     let old: BTreeSet<&String> = before.models.keys().collect();
     let new: BTreeSet<&String> = after.models.keys().collect();
@@ -463,12 +469,14 @@ pub fn diff_pipelines(before: &Pipeline, after: &Pipeline) -> PipelineDiff {
             changed_lineage,
             kind_changed: (b.kind != n.kind).then_some((b.kind, n.kind)),
             sql_changed: b.sql.trim() != n.sql.trim(),
+            policy_tags_changed: diff_policy_tags(&b.policy_tags, &n.policy_tags),
         };
         if !entry.added_columns.is_empty()
             || !entry.removed_columns.is_empty()
             || !entry.changed_lineage.is_empty()
             || entry.kind_changed.is_some()
             || entry.sql_changed
+            || !entry.policy_tags_changed.is_empty()
         {
             diff.changed.push(entry);
         }
