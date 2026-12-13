@@ -27,3 +27,5 @@ sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Test-only reader of the pinned GoogleSQL compliance fixtures (publish = false, so it is stripped on publish).
+kumosql-googlesql-fixtures = { path = "../kumosql-googlesql-fixtures" }
