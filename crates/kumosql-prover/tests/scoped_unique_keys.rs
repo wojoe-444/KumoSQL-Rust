@@ -474,3 +474,66 @@ fn schema_json_round_trip_and_normalization() {
     let proof = prove_equivalent(ACTIVE, BASE, &opts(back, false));
     assert!(proof.proven(), "{proof:#?}");
 }
+
+#[test]
+fn adversarial_scope_and_pin_spellings_keep_the_join() {
+    let opts = opts(schema_with(Some(active_key())), false);
+    let mut schema = schema_with(Some(active_key()));
+    schema.add_table(
+        "orders",
+        TableSchema::new(["status"]).with_types([("status", "STRING")]),
+    );
+    let with_status = self::opts(schema, false);
+    let join = "SELECT o.order_id, o.amount FROM orders o LEFT JOIN customers c";
+    for (left, right, o) in [
+        // RAND() is drawn again for every pair, so several in-scope customers can match
+        (
+            format!("{join} ON c.customer_id = CAST(FLOOR(RAND() * 3) AS INT64) AND c.status = 'active'"),
+            BASE.to_string(),
+            &opts,
+        ),
+        // the pin compares the joined table with itself
+        (
+            format!("{join} ON c.customer_id = c.customer_id AND c.status = 'active'"),
+            BASE.to_string(),
+            &opts,
+        ),
+        // the joined table is still read under another spelling of its alias
+        (
+            "SELECT o.order_id, C.region FROM orders o LEFT JOIN customers c \
+             ON o.customer_id = c.customer_id AND c.status = 'active'"
+                .to_string(),
+            "SELECT o.order_id, CAST(NULL AS STRING) AS region FROM orders o".to_string(),
+            &opts,
+        ),
+        (
+            "SELECT o.order_id, o.amount FROM orders o LEFT JOIN customers C \
+             ON o.customer_id = c.customer_id AND c.status = 'active' WHERE C.region = 'EU'"
+                .to_string(),
+            BASE.to_string(),
+            &opts,
+        ),
+        // the scope is applied to the preserved row, not the customer
+        (
+            format!("{join} ON o.customer_id = c.customer_id AND o.status = 'active'"),
+            BASE.to_string(),
+            &with_status,
+        ),
+        (
+            "SELECT a.customer_id FROM customers a LEFT JOIN customers c \
+             ON a.customer_id = c.customer_id AND a.status = 'active'"
+                .to_string(),
+            "SELECT a.customer_id FROM customers a".to_string(),
+            &opts,
+        ),
+        // the scope conjunct is only implied after three-valued rewriting
+        (
+            format!("{join} ON o.customer_id = c.customer_id AND (c.status = 'active') IS NOT FALSE"),
+            BASE.to_string(),
+            &opts,
+        ),
+    ] {
+        let proof = prove_equivalent(&left, &right, o);
+        assert!(!proof.proven(), "{left}: {proof:#?}");
+    }
+}

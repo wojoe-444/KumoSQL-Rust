@@ -187,7 +187,7 @@ def challenge_disclosure(lean, compiled):
 def challenge_volatility(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, VOLATILE)}
     verify_mutations(lean, compiled, sources, [
-        (VOLATILE, ', "KEYS.NEW_KEYSET"', "", "per_row_iff"),
+        (VOLATILE, '    "KEYS.NEW_KEYSET",\n', "", "per_row_iff"),
         (VOLATILE, '    "CURRENT_DATE",', '    "APPROX_NEW",', "prefix_disjoint"),
         (VOLATILE, '    "HLL_COUNT.INIT",', '    "OTHER",', "approximate_prefix"),
         (VOLATILE, "if self.sampling {", "if !self.sampling {", "hard_iff"),

@@ -24,7 +24,19 @@ pub enum Volatility {
     Routine,
 }
 
-const PER_ROW: &[&str] = &["RAND", "GENERATE_UUID", "NEWID", "UUID", "KEYS.NEW_KEYSET"];
+/// Fresh draws: random numbers and identifiers, new or rotated key material, and AEAD
+/// ciphertexts (each encryption draws a new nonce).
+const PER_ROW: &[&str] = &[
+    "RAND",
+    "GENERATE_UUID",
+    "NEWID",
+    "UUID",
+    "KEYS.NEW_KEYSET",
+    "KEYS.NEW_WRAPPED_KEYSET",
+    "KEYS.ROTATE_KEYSET",
+    "KEYS.ROTATE_WRAPPED_KEYSET",
+    "AEAD.ENCRYPT",
+];
 const STABLE: &[&str] = &[
     "CURRENT_DATE",
     "CURRENT_DATETIME",
