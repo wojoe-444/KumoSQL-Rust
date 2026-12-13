@@ -35,6 +35,42 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Expression precedence and printing
+
+[SqlOps](SqlOps.lean) models the four prefix and eighteen binary operators
+in [ast.rs](../../../crates/kumosql-sql/src/ast.rs), plus LIKE, IS DISTINCT
+FROM, IS NULL, Boolean tests, IN, quantified LIKE, BETWEEN and explicit
+grouping. The model begins with classified tokens. A primary is one leaf.
+Delimited lists, subqueries and similar predicate payloads have opaque
+identities. Type checking, lexical ambiguities, whitespace, spans and the
+Rust parser's recursion limit are outside these theorems.
+
+[Climb](Climb.lean) expresses the precedence loop in
+[parse_subexpr](../../../crates/kumosql-sql/src/parser.rs) using a stack.
+Each step consumes a token or unwinds a frame. Twice the remaining input
+length plus the stack depth strictly decreases, including on malformed
+input. The initial budget therefore suffices for every token stream.
+
+[OperatorRoundTrip](OperatorRoundTrip.lean) defines local binding rules
+(`fits`) on a tree, given the incoming minimum precedence and the binding
+power of the next token. An infix operator must exceed the minimum. A
+prefix can begin any operand. The right operand returns before another
+infix of equal power, so ties associate left. The lower bound of BETWEEN
+must return at the separating AND. [OperatorTokens](OperatorTokens.lean)
+proves both directions of this grammar. Parsing succeeds with a given
+tree exactly when the tree satisfies the rules and emits the complete
+input including all explicit parentheses. Parsing fails exactly when no
+such tree exists.
+
+The [printer](../../../crates/kumosql-sql/src/printer.rs) has a stricter
+grouping rule. For example, `a = NOT b` parses, then prints as
+`a = (NOT b)`. In Lean, parsing a printed tree recovers precisely its
+`layout`, which retains explicit groups and inserts the required ones.
+Printing again is stable. Every interpretation in which grouping is
+transparent gives the original and reparsed trees equal values. For a
+successful parse, the printer reproduces the input token sequence exactly
+if and only if the tree already satisfies the printer's grouping rules.
+
 ### SQL literals and SQLX quote state
 
 * [LiteralCodec](LiteralCodec.lean) models the escapes emitted by the
@@ -344,6 +380,17 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [operator replay](../../../crates/kumosql-sql/tests/lean_operators.rs)
+  checks 1,192 examples. Lean compares the 18 Rust binding powers, 516
+  parsed expressions, 648 constructed trees and 10 rejections. Each
+  ordered pair of binary operators appears ungrouped in source and in
+  both associations as constructed trees. The remaining cases exercise
+  prefix operators, predicates, range boundaries and explicit grouping.
+  The bridge classifies tokens independently of the observed Rust tree.
+  It compares printed tokens and reparsed trees with Lean and checks
+  stable printing in Rust. Rust also runs the source and rejection cases
+  with SQLX interpolations, checking successful parses and output against
+  the corresponding content sentinels.
 * The [literal replay](../../../crates/kumosql-sql/tests/lean_literals.rs)
   compares 255 printer outputs, decoded values and SQLX opener counts
   with Lean. Cases include all ASCII and byte values in batches, raw

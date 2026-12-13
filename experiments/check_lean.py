@@ -133,6 +133,26 @@ def targets(tmp):
     print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
 
 
+def operators(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
+    # Binary powers, each binary pair parsed and built in both associations,
+    # prefix/binary and prefix pairs, predicates, grouping and rejected inputs.
+    expected = 18 + 3 * 18**2 + 2 * 18 * 4 + 4**2 + 2 * 12 + 8 + 10
+    if len(examples) != expected or len(set(examples)) != expected:
+        sys.exit("Incomplete operator replay")
+    for i in range(0, len(examples), 200):
+        src = tmp / f"OperatorReplay{i}.lean"
+        src.write_text("import OperatorTokens\nopen Climb SqlOps\n"
+                       + "\n".join(examples[i:i + 200]) + "\n", encoding="utf-8")
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} operator precedence, parsing and printing examples")
+
+
 def literals(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
@@ -218,6 +238,7 @@ def check(tmp):
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
+    operators(tmp)
     literals(tmp)
     sentinels(tmp)
     scanner(tmp)
