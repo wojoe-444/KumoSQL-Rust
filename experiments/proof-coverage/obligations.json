@@ -102,6 +102,73 @@
       ]
     },
     {
+      "id": "proof.disclosure",
+      "entry": [
+        "prover/volatile:order_decides",
+        "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query",
+        "prover/smt:<ArrayUse as Visitor>::visit_table_factor",
+        "prover/smt:<ArrayUse as Visitor>::visit_expr",
+        "prover/volatile:count_inner_limits",
+        "prover/volatile:classify",
+        "prover/smt:nondeterminism_with_keys",
+        "prover/smt:checked_forms",
+        "prover/smt:dynamic_identity",
+        "prover/equivalence:prove_equivalent",
+        "prover/sqlx:restore_equivalence",
+        "prover/admission:assess",
+        "prover/admission:decide"
+      ],
+      "rule": "For a checked direct dynamic verdict, recover the full ordered assumption list from both visit streams and tie reports. Every relevant tie requires opt-in and its restored label. Justify each output label by a volatility premise, an arithmetic or structural qualification or the compilation premise. Refuse automatic use.",
+      "trust": "Assumes complete visits in order, correct normalized expressions and names, printed call text, catalog classification, window metadata, tie reports, prepared inputs, validation and output inference. The checker tests the compilation premise after restoration. Other restored labels can collide. Execution and truth of the assumptions remain open. Eight successes and four refusals are finite public API replay.",
+      "requires": [
+        "proof.volatility",
+        "proof.identity"
+      ],
+      "model": [
+        "Disclosure.order_iff",
+        "Disclosure.call_mem",
+        "Disclosure.inner_mem",
+        "Disclosure.limit_iff",
+        "Disclosure.array_mem",
+        "Disclosure.window_mem",
+        "Disclosure.array_iff",
+        "Disclosure.site_iff",
+        "Disclosure.tie_opt_in",
+        "Disclosure.premise_iff",
+        "Disclosure.project_iff",
+        "Disclosure.clear_sides",
+        "Disclosure.labels_iff",
+        "Disclosure.tie_disclosed",
+        "Disclosure.refusal",
+        "Disclosure.contextual_iff",
+        "Disclosure.routine_iff",
+        "Disclosure.context_disclosed",
+        "Disclosure.routine_disclosed",
+        "Disclosure.dedup_twice",
+        "Disclosure.direct_iff"
+      ],
+      "replay": [
+        "dynamic_disclosure"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/volatile:order_decides",
+        "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query",
+        "prover/smt:<ArrayUse as Visitor>::visit_table_factor",
+        "prover/smt:<ArrayUse as Visitor>::visit_expr",
+        "prover/volatile:count_inner_limits",
+        "prover/volatile:classify",
+        "prover/smt:nondeterminism_with_keys"
+      ],
+      "reviewed_dispatch": [
+        "prover/volatile:order_decides",
+        "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query",
+        "prover/smt:<ArrayUse as Visitor>::visit_table_factor",
+        "prover/smt:<ArrayUse as Visitor>::visit_expr"
+      ]
+    },
+    {
       "id": "proof.identity",
       "entry": [
         "prover/smt:SmtEquivalenceResult::unknown",

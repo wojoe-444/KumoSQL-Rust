@@ -9,8 +9,8 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 179 Lean source files, 111 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,615 functions, 351 have individual links and 9,264 have only a family obligation. Of 17,525 dispatch labels, 302 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 181 Lean source files, 112 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,615 functions, 354 have individual links and 9,261 have only a family obligation. Of 17,525 dispatch labels, 309 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 233 | 196 | 723 |
+| prover | 39 | 919 | 258 | 2872 | 240 | 199 | 720 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -103,6 +103,18 @@ The checker assumes complete callbacks, uppercase names, accurate window and ord
 - **Source projection** `prover/volatile:base_name`, `prover/volatile:classify`, `prover/volatile:scan_query`, `prover/volatile:hard_blocking`, `prover/volatile:tie_dependent`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_expr`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor`, `prover/volatile:<Scanner < '_ > as Visitor>::visit_query`, `prover/smt:nondeterminism_with_keys`
 - **Model theorems** `VolatilityProof.per_row_iff`, `VolatilityProof.prefix_disjoint`, `VolatilityProof.approximate_prefix`, `VolatilityProof.call_iff`, `VolatilityProof.hard_iff`, `VolatilityProof.clear_iff`, `VolatilityProof.nonwindow`, `VolatilityProof.no_fresh_key`, `VolatilityProof.checked`, `VolatilityProof.checked_calls`
 - **Open prerequisites** `proof.ties`
+
+### proof.disclosure
+
+For a checked direct dynamic verdict, recover the full ordered assumption list from both visit streams and tie reports. Every relevant tie requires opt-in and its restored label. Justify each output label by a volatility premise, an arithmetic or structural qualification or the compilation premise. Refuse automatic use.
+
+Assumes complete visits in order, correct normalized expressions and names, printed call text, catalog classification, window metadata, tie reports, prepared inputs, validation and output inference. The checker tests the compilation premise after restoration. Other restored labels can collide. Execution and truth of the assumptions remain open. Eight successes and four refusals are finite public API replay.
+
+- **Open operation rules** `prover/volatile:order_decides`, `prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query`, `prover/smt:<ArrayUse as Visitor>::visit_table_factor`, `prover/smt:<ArrayUse as Visitor>::visit_expr`
+- **Source projection** `prover/volatile:order_decides`, `prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query`, `prover/smt:<ArrayUse as Visitor>::visit_table_factor`, `prover/smt:<ArrayUse as Visitor>::visit_expr`, `prover/volatile:count_inner_limits`, `prover/volatile:classify`, `prover/smt:nondeterminism_with_keys`
+- **Model theorems** `Disclosure.order_iff`, `Disclosure.call_mem`, `Disclosure.inner_mem`, `Disclosure.limit_iff`, `Disclosure.array_mem`, `Disclosure.window_mem`, `Disclosure.array_iff`, `Disclosure.site_iff`, `Disclosure.tie_opt_in`, `Disclosure.premise_iff`, `Disclosure.project_iff`, `Disclosure.clear_sides`, `Disclosure.labels_iff`, `Disclosure.tie_disclosed`, `Disclosure.refusal`, `Disclosure.contextual_iff`, `Disclosure.routine_iff`, `Disclosure.context_disclosed`, `Disclosure.routine_disclosed`, `Disclosure.dedup_twice`, `Disclosure.direct_iff`
+- **Finite replay** `dynamic_disclosure`
+- **Open prerequisites** `proof.volatility`, `proof.identity`
 
 ### proof.identity
 
