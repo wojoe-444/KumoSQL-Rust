@@ -83,7 +83,7 @@ Full tables: [`report/RESULTS.md`](report/RESULTS.md) (every differing call) and
 
 From KumoSQL to generated:
 
-- **Newly correct: 2.** `NUMERIC + 1.5` in both profiles. The DOUBLE literal coerces to NUMERIC, so `$add(NUMERIC, NUMERIC)` wins. KumoSQL returns unknown (#310 found the same).
+- **Two newly correct observations of one expression.** Both analyzer profiles resolve `NUMERIC + 1.5` as `$add(NUMERIC, NUMERIC)` by coercing the DOUBLE literal to NUMERIC. KumoSQL returns unknown. [Issue #353](https://github.com/wojoe-444/KumoSQL-Rust/issues/353) tracks the gap first observed in #310.
 - **Newly wrong: 0.**
 - **Generated unknown where KumoSQL is correct: 9.** All are `ROUND(NUMERIC|BIGNUMERIC, digits, rounding_mode)`. Their signatures take the `RoundingMode` enum, which the generator cannot represent, so it drops them.
 - **Rejected:** all 8 analyzer rejections are reproduced by both systems. No missed or false rejections.
@@ -157,7 +157,7 @@ That refresh needed one extractor change. At first the generator **stopped** on 
 - **Two changes were made after looking at development results.** Both are documented here, and neither used held-out data:
   - a function with dropped signatures now reports "unsupported" instead of "no match", prompted by the 9 `ROUND` fixture calls;
   - the VARIANT rule, prompted by the drift pin.
-- **Held-out exposure while scoping.** The first ~40 SQL lines of one held-out file (`arithmetic_functions.test`, statements only, no expected results) were printed, and file names across all fixtures were listed. No held-out case is used, scored or tuned on. `array_functions.test` is also held out and was not opened.
+- **Held-out exposure while scoping.** The investigator listed fixture names and printed about 40 lines of SQL from `arithmetic_functions.test` without expected results. The study excluded held-out cases from selection and scoring. Under the [type benchmark rules](../../docs/googlesql-types-benchmark.md#held-out-discipline), subsequent Rust measurements count as *tuned on test*.
 - **Not modelled:** different array types in supertypes, value-range checks on literals, query parameters, SAFE mode, named arguments, collation, STRUCT/JSON/RANGE arguments, aggregate modifiers and analytic windows.
 - **KumoSQL is called through `check_operands_sql`** on synthesized `SELECT` statements (`CAST(NULL AS T)` for typed values), not through an internal resolver API, so an "unknown" can come from the SQL path rather than the rule.
 
