@@ -125,11 +125,11 @@ def source_files(root):
     return files
 
 
-def index(files):
+def index(files, *, stderr=None):
     proc = subprocess.run(
         ["cargo", "run", "--quiet", "--locked", "--manifest-path", str(HERE / "Cargo.toml")],
         input="".join(f"{f}\n" for f in sorted(files)), cwd=ROOT, check=True,
-        stdout=subprocess.PIPE, encoding="utf-8",
+        stdout=subprocess.PIPE, stderr=stderr, encoding="utf-8",
     )
     rows = {}
     for line in proc.stdout.splitlines():
@@ -184,6 +184,7 @@ def model_index(claims, vi):
 
 def evidence(claims):
     verify_graph(claims)
+    reviewed = set()
     require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
             "missing certificate obligations")
@@ -206,6 +207,13 @@ def evidence(claims):
         key = c["id"]
         fields = {"id", "rule", "entry", "requires", "trust", "model", "replay",
                   "certificate", "implementation"}
+        if "reviewed_dispatch" in c:
+            fields.add("reviewed_dispatch")
+            sites = c["reviewed_dispatch"]
+            require(isinstance(sites, list) and sites and all(isinstance(s, str) for s in sites)
+                    and len(set(sites)) == len(sites) and set(sites) <= set(c["entry"])
+                    and reviewed.isdisjoint(sites), f"{key}: invalid operation scope")
+            reviewed.update(sites)
         if key in TRANSLATED:
             fields.add("translated")
             entries, proofs = TRANSLATED[key]
@@ -230,6 +238,8 @@ def evidence(claims):
         for test in c["certificate"]:
             require(re.search(rf"^#\[test\]\s+fn {re.escape(test)}\(", tests, re.M),
                     f"{key}: missing certificate control {test}")
+    require(reviewed == json.loads(read(HERE / "operations.json")).keys(),
+            "reviewed dispatch sites changed")
     return sources
 
 
@@ -295,9 +305,12 @@ def pin(source, records):
 
 
 def operation_rules(functions, links):
+    seen = set()
     for name, claims in links.items():
         require(len(functions.get(name, [])) == 1, f"ambiguous or missing operation site {name}")
         item = functions[name][0]
+        require(id(item) not in seen, f"duplicate operation site {name}")
+        seen.add(id(item))
         require(item.get("obligations") and claims and all(s.strip() for s in claims.values()),
                 f"unscoped operation {name}")
         require(set(item["operations"]) == claims.keys(), f"operation set changed at {name}")
@@ -448,11 +461,11 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Each site inherits its family obligation. Focused sites also link to more specific review items. "
         "Every other function needs individual semantic review. Dispatch counts include syntactic candidates.",
         "",
-        "| Family | Files | Functions | Public | Dispatch | Focused | Awaiting individual review |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Family | Files | Functions | Public | Dispatch labels | Labels with open rules | Focused functions | Awaiting individual review |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for family, t in sorted(totals.items()):
-        lines.append(f"| {family} | {t['files']} | {t['fn']} | {t['pub']} | {t['dispatch']} "
+        lines.append(f"| {family} | {t['files']} | {t['fn']} | {t['pub']} | {t['dispatch']} | {t['mapped']} "
                      f"| {t['focused']} | {t['fn'] - t['focused']} |")
     lines.extend(["", "## Obligations inherited by every site and dispatch label", ""])
     for family in sorted(families):
@@ -465,7 +478,8 @@ def progress(totals, claims, stats, rules, registry, families, models):
                   "See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.", ""])
     for c in claims:
         lines.extend([f"### {c['id']}", "", c["rule"], "", c["trust"], ""])
-        for key, label in [("translated", "Source projection"), ("model", "Model theorems"),
+        for key, label in [("reviewed_dispatch", "Open operation rules"),
+                           ("translated", "Source projection"), ("model", "Model theorems"),
                            ("replay", "Finite replay"),
                            ("certificate", "Certificate controls"), ("requires", "Open prerequisites")]:
             if c.get(key):
