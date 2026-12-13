@@ -27,6 +27,14 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.registry": ({"prover/admission:Registry::new", "prover/schema:column_type_premise",
+                        "prover/schema:not_nan_fact", "prover/schema:ScopedUniqueKey::text"},
+                       {"RegistryProof." + name for name in (
+                           "fixed_kinds", "schema_kinds", "independent", "distinct_labels",
+                           "note_write", "written_kind", "fold_lookup", "registered",
+                           "fixed_present", "note_present", "missing_label", "event_origin",
+                           "type_origin", "fact_policy", "nan_registered", "guarded_projection",
+                           "guarded_containment")}),
     "proof.float": ({"prover/admission:query_has_no_float", "prover/admission:expression_excludes_float",
                      "prover/admission:may_hold_float", "prover/admission:Structure::pair",
                      "prover/schema:type_excludes_nan"},
@@ -74,7 +82,9 @@ TRANSLATED = {
     "sqlx.registry": ({"prover/sqlx:restore"},
                       {"SqlxBinding.restore_step", "SqlxRegistry.same_inputs",
                        "SqlxRegistry.restored", "SqlxRegistry.collision_refused",
-                       "SqlxRegistry.checked_fact"}),
+                       "SqlxRegistry.checked_fact", "RegistrySqlx.exact_iff",
+                       "RegistrySqlx.collision", "RegistrySqlx.transfer",
+                       "RegistrySqlx.restored_fact", "RegistrySqlx.restored_projection"}),
     "containment.rules": ({"prover/containment:prove_contained", "prover/containment:branches"},
                           {"ContainmentSteps." + name for name in (
                               "plain_iff", "alternatives", "expansion", "branch_sound",
@@ -456,11 +466,11 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "[specific open rules](operations.json). The rest still need operation-level review.",
         "",
         "## Next priorities", "",
-        "1. Verify registry construction, premise completeness and structural discharge inputs. "
+        "1. Derive registry writes from bound schemas and verify premise completeness and structural discharges. "
         "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
-        "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
+        "2. Connect the SQLX registry checker to actual map iteration, mask construction, physical reads, "
         "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
         "tokenization, visitor traces and the warehouse dry-run checks.",

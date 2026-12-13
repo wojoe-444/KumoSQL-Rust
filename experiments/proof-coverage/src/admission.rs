@@ -9,6 +9,7 @@ mod classifier;
 pub mod containment;
 pub mod float;
 pub mod readonly;
+pub mod registry;
 pub mod sqlx;
 pub mod verdict;
 

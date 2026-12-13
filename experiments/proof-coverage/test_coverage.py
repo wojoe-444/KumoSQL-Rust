@@ -91,6 +91,25 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_registry_requires_evidence_for_every_trace(self):
+        claim = self.by_id["proof.registry"]
+        for proof in ("registered", "fact_policy", "guarded_projection", "guarded_containment"):
+            name = "RegistryProof." + proof
+            claim["model"].remove(name)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append(name)
+
+    def test_registry_does_not_establish_schema_resolution(self):
+        self.by_id["proof.registry"]["translated"].append("prover/schema:resolve_key")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_sqlx_requires_registry_completeness(self):
+        self.by_id["sqlx.registry"]["model"].remove("RegistrySqlx.exact_iff")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
     def test_sqlx_scope(self):
         self.by_id["sqlx.pair"]["translated"].append("prover/sqlx:new")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
