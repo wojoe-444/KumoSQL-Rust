@@ -66,6 +66,47 @@ assume scalar decoding and use the canonical printer forms. They do
 not classify all accepted input spellings, malformed tokens, or adjacent
 tokens that can change the choice of opening delimiter.
 
+### SQLX comments and interpolation boundaries
+
+The [SQLX masker](../../../crates/kumosql-sql/src/sqlx.rs) and
+[pipeline renderer](../../../crates/kumosql-pipeline/src/templates.rs)
+share the [JavaScript scanner](../../../crates/kumosql-sql/src/js.rs)
+for group ends, quoted text and arguments. The pipeline also calls the
+SQL crate's comment protection function.
+
+* [JsGroup](JsGroup.lean) characterizes successful stack recognition by
+  an independent grammar for balanced braces, brackets and parentheses.
+  The first complete group and the remaining tokens are unique. Token
+  widths include preceding trivia, so the computed end skips comments
+  and stops immediately after the matching closer.
+* [JsArguments](JsArguments.lean) proves that nested commas remain in
+  their argument. Splitting a comma-separated sequence of nonempty
+  arguments built from ordinary tokens and balanced groups recovers the
+  original arguments. A trailing comma adds no final empty argument.
+* [SqlxScan](SqlxScan.lean) walks bytes in code, hash and quote states.
+  A valid interpolation takes priority in every state. Only code can
+  start a `--` or `/*` comment. The first CR or LF ends a line comment,
+  and the first `*/` after the opener ends a block comment. In the
+  absence of a terminator, the comment runs to the end of input. An
+  invalid interpolation stops comment discovery and leaves the remaining
+  bytes untouched. The scan partitions the input into nonempty pieces.
+* [CommentTemplates](CommentTemplates.lean) proves that reported spans
+  are ordered, bounded and recover their precise byte slices. Replacing
+  each `${` with `$ {` inside a comment adds one byte per opener and
+  removes all such openers from the comment.
+* [Rescan](Rescan.lean) proves that scanning the modified bytes yields
+  exactly the original pieces with that edit applied to each comment.
+  Active interpolation text and order are preserved. Applying comment
+  protection twice gives the same output as applying it once.
+
+The model takes JavaScript token kinds and byte widths in encounter
+order and uses the same descriptions when rescanning. It assumes that
+the lexer has already distinguished division from regexes and reduced
+each string, template or regex to one token. The proofs do not establish
+the JavaScript lexer, computation of those widths, the nesting limit,
+UTF-8 decoding or JavaScript evaluation. The SQLX byte model uses natural
+numbers and assumes offsets fit the Rust index type.
+
 ### SQLX placeholders in concatenated text
 
 The [masker](../../../crates/kumosql-sql/src/sqlx.rs) reserves the interior
@@ -288,6 +329,13 @@ fixture needs an explicit expectation and corresponding replay count.
   alias precedence, empty path components, exact matches, shorter and
   longer names, and ambiguous suffixes. A missing table produces an
   analysis error. Invalid calls and ambiguous matches are unsupported.
+* The [scanner replay](../../../crates/kumosql-pipeline/tests/lean_scanner.rs)
+  checks 108 JavaScript group endings, 18 argument lists and 58 SQLX
+  scans. Synthetic inputs specify token shapes independently of the Rust
+  group finder. Lean compares comment and interpolation ranges, edited
+  bytes and malformed input status. Rust checks repeated protection,
+  active expressions after rescanning, and pipeline rendering of `self()`
+  among quoted, commented and unresolved expressions.
 * The [placeholder replay](../../../crates/kumosql-sql/tests/lean_sentinels.rs)
   compares 87 generated inputs on allocated ordinals, flattened mask bytes
   and restoration bytes. Rust checks the recorded spans and source map,
