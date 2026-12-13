@@ -13,6 +13,7 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
+CLOSED = BEHAVIOR / "RustClosed.lean"
 BOUNDED = BEHAVIOR / "RustBounded.lean"
 WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
@@ -36,7 +37,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
-            WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages"}
+            WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
+            CLOSED: "--closed"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -136,6 +138,7 @@ def challenge(lean, compiled):
     challenge_warehouse(lean, compiled)
     challenge_bounded(lean, compiled)
     challenge_pages(lean, compiled)
+    challenge_closed(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -421,6 +424,27 @@ def challenge_pages(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "PageProof.lean", PAGES)
     print(f"Result loop controls rejected {len(mutations)} translated mutations")
+
+
+def challenge_closed(lean, compiled):
+    closed, value, eval_rs = (
+        f"crates/kumosql-prover/src/{name}.rs" for name in ("closed", "value", "eval"))
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (closed, value, eval_rs)}
+    mutations = [
+        (value, 'format!("S{s:?}")', 'format!("S{s}")', "string_encoding"),
+        (eval_rs, r'.join("\u{1f}")', '.join("|")', "key_encoding"),
+        (eval_rs, "*out.entry(row_key(r)).or_insert(0) += 1;",
+         "*out.entry(row_key(r)).or_insert(0) = 1;", "lookup_count"),
+        (eval_rs, "a.columns.len() != b.columns.len()", "a.columns.len() < b.columns.len()",
+         "bag_iff"),
+        (closed, "ClosedType::Null => ClosedType::Int64,", "ClosedType::Null => ClosedType::String,",
+         "finalized_eq"),
+        (closed, "l_types != r_types", "l_types == r_types", "accepts_iff"),
+        (closed, "(compare_names && a.columns", "(!compare_names && a.columns", "accepts_iff"),
+        (closed, "!same_bag(&a, &b)", "same_bag(&a, &b) == true", "accepts_iff"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "ClosedProof.lean", CLOSED)
+    print(f"Closed comparison controls rejected {len(mutations)} translated mutations")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,

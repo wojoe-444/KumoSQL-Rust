@@ -2,32 +2,10 @@
 //! helper bodies and every statement up to the execution call. The
 //! --pages projection additionally checks the entire polling and paging suffix.
 use super::{check, function, text, Result};
-use proc_macro2::TokenStream;
+use crate::admission::slot;
 use quote::quote;
 use std::fs;
 use syn::{Block, Item};
-
-/// Choose syntax and its translation together. This lookup alone never
-/// accepts a body. The caller rebuilds the entire pattern with the selected
-/// syntax and requires exact token equality, including the slot's position.
-fn slot(
-    block: &Block,
-    a: TokenStream,
-    b: TokenStream,
-    x: &'static str,
-    y: &'static str,
-) -> (TokenStream, &'static str) {
-    // syn prints closure bars differently from quote!. Normalize
-    // expressions through the same parser. JSON members are macro tokens.
-    let needle = syn::parse2::<syn::Expr>(b.clone())
-        .map(text)
-        .unwrap_or_else(|_| text(&b));
-    if text(block).contains(&needle) {
-        (b, y)
-    } else {
-        (a, x)
-    }
-}
 
 mod pages;
 

@@ -27,6 +27,18 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed": ({"prover/closed:" + name for name in ("prove_closed", "ClosedType::finalized", "kinds")} |
+                     {"prover/eval:" + name for name in ("same_bag", "bag", "row_key")} |
+                     {"prover/value:Value::" + name for name in ("is_null", "type_name", "group_key")},
+                     {"ClosedProof." + name for name in (
+                         "split_code", "join_unique", "string_encoding",
+                         "key_encoding", "group_code", "key_unique",
+                         "lookup_count", "mapEq_iff", "keyed_count",
+                         "keyed_perm", "bag_iff", "finalized_eq",
+                         "kinds_perm", "accepts_iff", "prove_iff",
+                         "valid_iff", "recheck_iff", "checked_iff",
+                         "no_forged_bag", "recheck_implies_prove", "count_bound",
+                         "collision_refused")}),
     "proof.disclosure": ({"prover/volatile:" + name for name in (
                              "order_decides", "count_inner_limits", "classify",
                              "count_inner_limits::<Limits as Visitor>::visit_query")} |
@@ -290,6 +302,8 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.input" in dependencies.get("proof.closed", set()),
+            "disconnected closed input gate")
     require("readonly.bounded" in dependencies.get("readonly.pages", set()),
             "disconnected execution authorization")
     reviewed = set()
@@ -311,6 +325,7 @@ def evidence(claims):
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
+               ROOT / "crates/kumosql-prover/tests/closed_bags.rs",
                ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs",
                ROOT / "crates/kumosql-prover/tests/volatile_identity.rs"}
     for c in claims:
@@ -345,6 +360,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("closed_bags" in c["replay"]) == (key == "proof.closed"),
+                "closed replay misassigned")
         require(("query_pages" in c["replay"]) == (key == "readonly.pages"),
                 "page replay misassigned")
         require(("bounded_posts" in c["replay"]) == (key == "readonly.bounded"),

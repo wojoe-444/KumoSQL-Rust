@@ -51,6 +51,18 @@ For distinct queries with the NaN label registered correctly, `projection_blocke
 
 The [trace](../sql-foundations/behavior/FloatInput.lean) still comes from Rust. Completeness of table collection and AST traversal, schema binding, base-type normalization, function resolution, implicit conversions and actual evaluation of allowed operations remain open. In particular an accepted trace alone cannot establish the absence of NaN in every intermediate value.
 
+## Closed query comparison
+
+[VP-02.O2](../verdict-inventory/inventory.json) now has a partial model. The [extractor](src/admission/closed.rs) matches nine function bodies across `closed.rs`, `eval.rs` and `value.rs`. The [projection](../sql-foundations/behavior/RustClosed.lean) starts at the results of inference and evaluation. Failure on either side yields no success. For a result, Lean computes output types, the name guard, tagged row keys, multiplicities and non-null runtime kinds. It receives no Rust bag-equality decision.
+
+[ClosedProof](../sql-foundations/behavior/ClosedProof.lean) uses [BagObservation](../sql-foundations/bags/BagObservation.lean) to relate equality of counts on the combined support to permutation. Nonempty, distinct cell encodings without a raw U+001F separator make the joined key uniquely decodable. This assumes injective decimal and Debug rendering without that separator. Under those assumptions, success is equivalent to matching finalized types, matching widths, any required name agreement and a permutation of typed rows. Its reported count equals both lengths. Each count fits the bound on the source vector length.
+
+The development-only `recheck` validates widths, cell types, signed integer range and the claimed count. It compares typed rows directly, independently of the formatter. A passing recheck implies projected success for **any** formatter. In `collision_refused`, a deliberately broken formatter maps two distinct strings to the same key and the projection accepts. The recheck rejects. This checker consumes supplied observations and does not authenticate them against the SQL.
+
+[Finite replay](../../crates/kumosql-prover/tests/closed_bags.rs) observes 18 synthetic SQL pairs through the public prover and evaluator, including nine closed successes. It checks actual keys, per-key counts, bag comparisons, the closed route and reported sizes. Inferred schemas are fixture annotations. Other proof methods do not count as closed successes.
+
+The projection trusts the extractor, vector and map semantics, rectangular rows and the representation of sorted, deduplicated type names by membership. Only NULL, BOOL, INT64 and STRING are modeled. The inventory keeps exclusion of other values, closure, inference, evaluation, BigQuery equality, order policy, deadline handling and correspondence with compiled Rust open.
+
 ## Aligned predicate verdicts
 
 The [predicate extractor](src/admission/verdict.rs) checks the aligned branch of `static_proof_with` in [smt.rs](../../crates/kumosql-prover/src/smt.rs) and the string specialization of `util::dedup`. It starts after canonicalization and earlier exits. [VerdictProof](../sql-foundations/behavior/VerdictProof.lean) proves that every differing projection of an accepted alignment has a value proof. Filter agreement alone can drop both FALSE and UNKNOWN. Projection must distinguish them. The loop preserves declared labels, scoped premises, proof notes and the NaN restriction through deduplication. A registered fact in the resulting list requires fact authority under the hypotheses of `fact_required`.
@@ -216,6 +228,7 @@ python3 -ISB experiments/check_lean.py
 
 The first command regenerates all projections in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
 
+- Eight closed comparison mutations change string rendering, the row separator, multiplicity accumulation, width, NULL finalization, type equality, name policy or bag equality.
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
 - Eleven FLOAT64 mutations skip array, cast, range, struct, division, nested element, field or leaf checks, allow AVG or FLOAT64, or accept just one side of a pair.
 - Eight registry mutations change the kind of the NaN or errors label, the general note, a scoped key, a non-NaN fact or a NOT NULL fact, or make the NaN label collide with a routine or fact label.

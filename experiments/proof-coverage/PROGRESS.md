@@ -5,12 +5,12 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 9,622 function sites in 386 source files, including 3,689 with explicit public visibility. It also records 2,226 enum variants, 193 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 11 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 12 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 191 Lean source files, 118 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,622 functions, 366 have individual links and 9,256 have only a family obligation. Of 17,552 dispatch labels, 314 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 194 Lean source files, 120 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,622 functions, 373 have individual links and 9,249 have only a family obligation. Of 17,552 dispatch labels, 332 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 240 | 199 | 720 |
+| prover | 39 | 919 | 258 | 2872 | 258 | 206 | 713 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -131,8 +131,12 @@ Only the direct dynamic query branch is projected. Observation equality assumes 
 
 Closed evaluation yields the same typed result bag under the documented order policy.
 
-Closedness, type inference and the bounded evaluator must agree with SQL.
+Supplied schemas and rectangular evaluator outputs in the closed domain. Closure, inference, evaluation, order policy, deadlines and BigQuery semantics remain open. The source projection trusts formatting, map and vector primitives. The typed recheck bypasses formatted keys.
 
+- **Open operation rules** `prover/closed:ClosedType::finalized`, `prover/value:Value::is_null`, `prover/value:Value::type_name`, `prover/value:Value::group_key`
+- **Source projection** `prover/closed:prove_closed`, `prover/closed:ClosedType::finalized`, `prover/closed:kinds`, `prover/eval:same_bag`, `prover/eval:bag`, `prover/eval:row_key`, `prover/value:Value::group_key`, `prover/value:Value::is_null`, `prover/value:Value::type_name`
+- **Model theorems** `ClosedProof.split_code`, `ClosedProof.join_unique`, `ClosedProof.string_encoding`, `ClosedProof.key_encoding`, `ClosedProof.group_code`, `ClosedProof.key_unique`, `ClosedProof.lookup_count`, `ClosedProof.mapEq_iff`, `ClosedProof.keyed_count`, `ClosedProof.keyed_perm`, `ClosedProof.bag_iff`, `ClosedProof.finalized_eq`, `ClosedProof.kinds_perm`, `ClosedProof.accepts_iff`, `ClosedProof.prove_iff`, `ClosedProof.valid_iff`, `ClosedProof.recheck_iff`, `ClosedProof.checked_iff`, `ClosedProof.no_forged_bag`, `ClosedProof.recheck_implies_prove`, `ClosedProof.count_bound`, `ClosedProof.collision_refused`
+- **Finite replay** `closed_bags`
 - **Open prerequisites** `proof.input`
 
 ### proof.canonical

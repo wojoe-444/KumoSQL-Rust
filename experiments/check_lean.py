@@ -214,6 +214,76 @@ def bounded_posts(tmp):
           f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
 
 
+def closed_bags(tmp):
+    """Replay the closed route and independently compare the typed observations."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, _, boolean, number, _ = warehouse_terms()
+    lines = ["import ClosedProof", "open ClosedKeys"]
+    decimal, debug = [], []
+
+    def cell(c):
+        match c:
+            case ["null"]:
+                return ".null"
+            case ["bool", b]:
+                return ".bool " + boolean(b)
+            case ["int", i, rendered] if type(i) is int:
+                decimal.append(f"({i},{string(rendered)})")
+                return f".int ({i})"
+            case ["str", s, rendered]:
+                debug.append(f"({string(s)},{string(rendered)})")
+                return ".str " + string(s)
+            case _:
+                sys.exit("Invalid closed cell")
+
+    def observation(name, data):
+        types, columns, rows = data
+        if any(t not in ("int", "bool", "str", "null") for t in types):
+            sys.exit("Invalid closed type")
+        schema = ",".join("." + t for t in types)
+        names = ",".join(map(string, columns))
+        values = ",".join("[" + ",".join(map(cell, r)) + "]" for r, _, _ in rows)
+        keys = ",".join(string(k) for _, k, _ in rows)
+        counts = ",".join(number(n) for _, _, n in rows)
+        lines.append(f"def {name} : Observation := ⟨[{schema}],[{names}],[{values}]⟩")
+        lines.append(f"#guard valid {name}")
+        lines.append(f"def {name}Keys := {name}.rows.map (key fmt)")
+        lines.append(f"#guard {name}Keys.map String.mk == [{keys}]")
+        lines.append(f"#guard {name}Keys.map (fun k => lookup {name}Keys k 0) == [{counts}]")
+
+    successes = total = 0
+    for line in result.stdout.splitlines():
+        if "CLOSED " not in line:
+            continue
+        i, names, left, right, same, accepted = json.loads(line.partition("CLOSED ")[2])
+        if type(i) is not int or i != total:
+            sys.exit("Invalid closed trace index")
+        total += 1
+        observation(f"a{i}", left)
+        observation(f"b{i}", right)
+        lines.append(f"#guard sameBag fmt a{i} b{i} == {boolean(same)}")
+        n = len(left[2])
+        expected = f"some {n}" if accepted else "none"
+        lines.append(f"#guard prove fmt {boolean(names)} (some a{i}) (some b{i}) == {expected}")
+        args = f"{boolean(names)} a{i} b{i}"
+        lines.append(f"#guard recheck {args} {n} == {boolean(accepted)}")
+        lines.append(f"#guard !recheck {args} {n + 1}")
+        successes += accepted
+    if (total, successes) != (18, 9):
+        sys.exit("Incomplete closed comparison replay")
+    lines.insert(2, "def fmt : Codec := ⟨"
+                 f"fun i => (([{','.join(decimal)}] : List (Int × String)).lookup i).getD \"\" |>.toList, "
+                 f"fun s => (([{','.join(debug)}] : List (String × String)).lookup s).getD \"\" |>.toList⟩")
+    src = tmp / "ClosedReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {total} closed comparisons including {successes} successes")
+
+
 def query_pages(tmp):
     """Replay QueryRun fields, GET parameters, timeouts and row-limit failures."""
     from urllib.parse import parse_qsl, unquote
@@ -1050,6 +1120,7 @@ def check(tmp):
     warehouse_text(tmp)
     bounded_posts(tmp)
     query_pages(tmp)
+    closed_bags(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)
