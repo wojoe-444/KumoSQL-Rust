@@ -7,6 +7,7 @@ use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
 mod classifier;
 pub mod containment;
+pub mod float;
 pub mod readonly;
 pub mod sqlx;
 pub mod verdict;
