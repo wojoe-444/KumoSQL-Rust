@@ -93,6 +93,12 @@ TRANSLATED = {
         "pair", "interpolated", "static_query", "bindings")},
         {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
          "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
+    "sqlx.reads": ({"prover/sqlx:new", "prover/sqlx:physical_reads", "sql/ast:bound",
+                    "sql/ast:visit_query_tables_mut", "sql/ast:visit_factor_tables_mut",
+                    "sql/ast:ObjectName::table_name", "sql/ast:ObjectName::dotted"},
+                   {"ReadProof." + name for name in (
+                       "visible_iff", "local_iff", "read_count", "dynamic_iff", "witnessed",
+                       "partition", "single", "uncaptured", "checked_read", "admitted_read")}),
     "sqlx.binding": ({"prover/sqlx:bindings", "prover/sqlx:schema", "prover/admission:assess"},
                      {"SchemaBinding." + name for name in (
                          "ordered", "selected", "effective", "checked_iff", "caller_binding",
@@ -224,6 +230,9 @@ def evidence(claims):
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
             {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
             "disconnected SQLX catalog proof")
+    require("sqlx.reads" in dependencies.get("proof.assess", set()) and
+            "sqlx.binding" in dependencies.get("sqlx.reads", set()),
+            "disconnected SQLX read proof")
     reviewed = set()
     require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
@@ -275,6 +284,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("physical_reads" in c["replay"]) == (key == "sqlx.reads"),
+                f"{key}: physical read replay misassigned")
         require(set(c["certificate"]) == CERTIFICATE_CONTROLS.get(key, set()),
                 f"{key}: certificate controls changed")
         for test in c["certificate"]:
@@ -494,9 +505,9 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
-        "2. Connect the [caller catalog proof](TRANSLATION.md#sqlx-binding-and-premise-restoration) "
-        "to actual map iteration, mask construction, physical reads, "
-        "scope, computed targets and evidence restoration beyond the static assessment path.",
+        "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
+        "Verify mask construction, scope traversal, map iteration, computed targets "
+        "and restoration beyond the static assessment path.",
         "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
         "tokenization, visitor traces and the warehouse dry-run checks.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",

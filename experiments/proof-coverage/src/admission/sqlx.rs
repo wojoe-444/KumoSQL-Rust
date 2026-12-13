@@ -1,10 +1,13 @@
-//! SQLX after Input::new. Preserve ordered names, targets and exact source text.
+//! SQLX after Input::new and a separate projection of its final read check.
+//! Preserve ordered names, targets and exact source text.
 //! Project bindings to the effective table lookup (including fallback to the
 //! input if no clone was needed). Map equality uses canonical iteration order.
 use super::{check, function, text, Result};
 use quote::quote;
 use std::fs;
 use syn::{Expr, File, Stmt};
+
+pub mod reads;
 
 const OWNER: &str = "Input < 'a >";
 
