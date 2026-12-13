@@ -48,6 +48,8 @@
 //! ```
 
 #[cfg(feature = "rewrite")]
+pub mod editor;
+#[cfg(feature = "rewrite")]
 mod query;
 
 #[cfg(feature = "rewrite")]

@@ -116,3 +116,15 @@ required-features = ["local"]
 [[test]]
 name = "query_facade"
 required-features = ["rewrite"]
+
+[[test]]
+name = "editor"
+required-features = ["rewrite"]
+
+[[test]]
+name = "project_session_facade"
+required-features = ["rewrite"]
+
+[[example]]
+name = "editor_batch"
+required-features = ["rewrite"]
