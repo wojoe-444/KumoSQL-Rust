@@ -421,6 +421,10 @@ impl Session {
             let _ = project.roles();
             let _ = project.column_types();
             let _ = project.expression_index();
+            // `compare_queries` profiles a copy of the project without the keys its policy
+            // withholds (an incremental table's merge key); built here, the first comparison
+            // does not pay for a second profiling pass
+            let _ = crate::tools::compare::project_facts(&project);
         });
         if let Err(place) = &warmed {
             // the index is still served: each question computes what it needs and reports what fails
