@@ -29,8 +29,9 @@ fn report(style: &str, raw: bool, values: &[u32], sql: &str) {
     assert_eq!(next.restorations.len(), count + 1);
     assert_eq!(next.restorations[count].original, "${active}");
     println!(
-        "LITERAL example : (spelling .{style} {raw} {values:?}, openers {actual:?}) = \
-        ({actual:?}, {count}) := by decide +kernel"
+        "LITERAL example : (spelling .{style} {raw} {values:?}, openers {actual:?}, \
+        LiteralReader.read {actual:?}) = ({actual:?}, {count}, some ({values:?}, [])) \
+        := by decide +kernel"
     );
 }
 

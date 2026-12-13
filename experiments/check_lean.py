@@ -147,9 +147,9 @@ def literals(tmp):
     if re.findall(r"SCALARS (\d+)", result.stdout) != [str(0x110000 - 0x800 - 128)]:
         sys.exit("Incomplete non-ASCII scalar check")
     src = tmp / "LiteralReplay.lean"
-    src.write_text("import Quoted\nopen Quoted\n" + "\n".join(examples) + "\n", encoding="utf-8")
+    src.write_text("import LiteralReader\nopen Quoted\n" + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
-    print(f"Lean checked {len(examples)} literal spellings and SQLX opener counts")
+    print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
 
 
 def check(tmp):
