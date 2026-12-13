@@ -5,6 +5,12 @@ The [Rust policy](equivalence-contract.md#admission-in-rust) evaluates the
 proof under the caller's assumptions. Project consumers also check the
 dependencies and output names involved in the edit.
 
+The observation covers row values and names. Callers that depend on exact
+output types must check those separately. Model reuse verifies the SQL
+with the model definition substituted. Before reading a stored result,
+the caller must also establish that it represents that definition on the
+same input snapshot. An admission cannot certify a table's freshness.
+
 Every consumer follows the same rules.
 
 * **Check permission separately.** Status fields and `proven()` helpers still
