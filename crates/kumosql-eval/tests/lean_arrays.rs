@@ -1,29 +1,8 @@
 //! Synthetic array replay for experiments/check_lean.py.
-use kumosql_eval::{evaluate, Database, EvalFailure, EvalOptions, EvalType, Numeric, Table, Value};
-
-fn db<const N: usize>(cols: [(&str, EvalType, Value); N]) -> Database {
-    let (schema, row) = cols.into_iter().map(|(n, t, v)| ((n.into(), t), v)).unzip();
-    Database::with_tables([("t", Table::new(schema, vec![row]))])
-}
-
-fn run(db: &Database, expr: &str) -> Result<Value, EvalFailure> {
-    let read = |source: &str| {
-        evaluate(
-            &format!("SELECT {expr} FROM {source}"),
-            db,
-            &EvalOptions::default(),
-        )
-        .map(|mut result| {
-            assert!(result.deterministic);
-            assert_eq!(result.rows.len(), 1);
-            assert_eq!(result.rows[0].len(), 1);
-            result.rows.remove(0).remove(0)
-        })
-    };
-    let sql = read("t");
-    assert_eq!(sql, read(r#"${ref("t")}"#), "{expr}");
-    sql
-}
+#[path = "lean_behavior/dual.rs"]
+mod dual;
+use dual::{db, int, run};
+use kumosql_eval::{Database, EvalFailure, EvalType, Numeric, Value};
 
 fn number(v: &Value) -> i128 {
     match v {
@@ -53,10 +32,6 @@ fn outputs(db: &Database, fields: &[&str]) -> String {
         .map(|expr| output(db, expr))
         .collect::<Vec<_>>();
     format!("[{}]", values.join(","))
-}
-
-fn int(i: Option<i64>) -> String {
-    i.map_or_else(|| "none".into(), |x| format!("(some ({x}))"))
 }
 
 fn int_array(xs: Option<&[Option<i64>]>) -> (Value, String) {
