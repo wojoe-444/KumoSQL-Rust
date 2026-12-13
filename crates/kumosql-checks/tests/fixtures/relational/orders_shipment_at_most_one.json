@@ -1,0 +1,7 @@
+{
+  "check": "join_match",
+  "child": { "relation": "shop.sales.orders", "columns": ["order_id"] },
+  "parent": { "relation": "shop.sales.shipments", "columns": ["order_id"] },
+  "matching": "sql",
+  "bounds": { "min": 0, "max": 1 }
+}
