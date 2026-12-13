@@ -2,9 +2,18 @@
 //!
 //! Every changed output is compared with its input by the equivalence prover of
 //! `kumosql-prover`. Each result carries one evidence label ([`VerificationStatus`]) and separate
-//! records ([`VerificationCheck`]) for the checks that support it. Only `unchanged` and `proven`
-//! are trusted for automatic acceptance; a rule that did not complete is `failed`. Unknown is
+//! records ([`VerificationCheck`]) for the checks that support it. Automatic acceptance is one
+//! decision, [`Verification::admission`]: an unchanged output, or a change whose every statement
+//! has a proof [`kumosql_prover::admission`] admits under the [`AdmissionPolicy`]. By default only
+//! an unconditional proof is admitted: a proof that consumes an external premise (a declared key,
+//! no NaN, tie breaking) or holds only where both queries succeed is reported with its outcome and
+//! premises, labelled `unproven` and refused. A rule that did not complete is `failed`. Unknown is
 //! always preferred to wrong: anything the prover cannot establish is `unproven`.
+//!
+//! `proven` is reported only together with a permitted admission, so callers that read the label
+//! (or [`Verification::trusted`], [`RewriteResult::success`], [`PipelineResult::success`]) keep
+//! their meaning. A [`Verification`] built by hand with [`Verification::new`] is not admitted
+//! unless it is `unchanged`.
 //!
 //! Statements are checked pairwise. For `CREATE ... AS` and `INSERT ... SELECT` the statement
 //! around the query must be unchanged and the queries proven equivalent; other statements must
@@ -24,6 +33,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use kumosql_bq::{BqTransport, TokenProvider};
+use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
 use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions};
 use kumosql_sql::ast::*;
 use serde::Serialize;
@@ -153,13 +163,30 @@ pub struct Verification {
     pub reason: String,
     pub details: Vec<String>,
     pub checks: Vec<VerificationCheck>,
+    /// The one decision whether the output may replace the input automatically.
+    pub admission: Admission,
+}
+
+/// What a label alone permits: an unchanged output, nothing else.
+fn label_admission(status: VerificationStatus, reason: &str) -> Admission {
+    if status == VerificationStatus::Unchanged {
+        Admission::permit(AdmissionReason::new(
+            AdmissionCode::Unchanged,
+            "output is identical to input",
+        ))
+    } else {
+        Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, reason))
+    }
 }
 
 impl Verification {
+    /// A label without an admitted proof: only `unchanged` is admitted.
     pub fn new(status: VerificationStatus, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
         Verification {
+            admission: label_admission(status, &reason),
             status,
-            reason: reason.into(),
+            reason,
             details: Vec::new(),
             checks: Vec::new(),
         }
@@ -171,20 +198,31 @@ impl Verification {
         details: Vec<String>,
         checks: Vec<VerificationCheck>,
     ) -> Self {
+        let reason = reason.into();
         Verification {
+            admission: label_admission(status, &reason),
             status,
-            reason: reason.into(),
+            reason,
             details,
             checks,
         }
     }
 
-    /// Only `unchanged` and `proven` are trusted for automatic acceptance.
+    /// Attach an admission decided elsewhere, for example by a caller's own verifier. The caller
+    /// owns that decision: a `proven` label is trusted only with a permitted admission.
+    pub fn with_admission(mut self, admission: Admission) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    /// The output may replace the input automatically: [`Verification::admission`] permits it
+    /// (and the label is `unchanged` or `proven`).
     pub fn trusted(&self) -> bool {
-        matches!(
-            self.status,
-            VerificationStatus::Unchanged | VerificationStatus::Proven
-        )
+        self.admission.permitted
+            && matches!(
+                self.status,
+                VerificationStatus::Unchanged | VerificationStatus::Proven
+            )
     }
 
     /// The same JSON shape for pipeline and per-rule results.
@@ -194,6 +232,7 @@ impl Verification {
             "reason": self.reason,
             "details": self.details,
             "checks": self.checks.iter().map(VerificationCheck::to_json).collect::<Vec<_>>(),
+            "admission": self.admission,
         })
     }
 }
@@ -367,16 +406,34 @@ struct ProofNotes {
     /// Conditions an unproven statement would be equivalent under (unmet obligations), each with
     /// its statement index.
     conditions: Vec<Value>,
+    /// Per changed statement: the proof outcome, its premises and the admission decision.
+    proofs: Vec<Value>,
+    /// The conjunction of every changed statement's admission.
+    admission: Option<Admission>,
+}
+
+impl ProofNotes {
+    fn admit(&mut self, admission: Admission) {
+        self.admission = Some(match self.admission.take() {
+            Some(a) => a.and(admission),
+            None => admission,
+        });
+    }
 }
 
 fn verify_sql(
     before: &str,
     after: &str,
     options: &ProveOptions,
+    policy: &AdmissionPolicy,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     if layout_only_change(before, after) {
         notes.methods.push("layout".to_string());
+        notes.admit(Admission::permit(AdmissionReason::new(
+            AdmissionCode::Proven,
+            "only layout changed: the same tokens in the same order",
+        )));
         return Ok(());
     }
     let (left, left_script) =
@@ -431,6 +488,27 @@ fn verify_sql(
             continue;
         }
         let proof = prove_equivalent(&old_sql, &new_sql, options);
+        let assessment = kumosql_prover::admission::assess(&old_sql, &new_sql, &proof, options);
+        let mut admission = kumosql_prover::admission::decide(&assessment, policy);
+        for reason in &mut admission.reasons {
+            reason.detail = format!("statement {index}: {}", reason.detail);
+        }
+        notes.proofs.push(json!({
+            "statement_index": index,
+            "outcome": assessment.outcome,
+            "premises": assessment.premises,
+            "permitted": admission.permitted,
+        }));
+        notes.admit(admission.clone());
+        if proof.status == EquivalenceStatus::Proven && !admission.permitted {
+            let reasons: Vec<String> = admission.reasons.iter().map(|r| r.detail.clone()).collect();
+            problems.push(format!(
+                "statement {index}: proven only as a {} result, which automatic use does not admit ({})",
+                assessment.outcome.as_str(),
+                reasons.join("; ")
+            ));
+            continue;
+        }
         if proof.status == EquivalenceStatus::Proven {
             if let Some(m) = &proof.proof_method {
                 if !notes.methods.contains(m) {
@@ -472,6 +550,7 @@ fn verify_sqlx(
     before: &str,
     after: &str,
     options: &ProveOptions,
+    policy: &AdmissionPolicy,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     let (left, right) = match (
@@ -517,7 +596,7 @@ fn verify_sqlx(
             );
             continue;
         }
-        if let Err(p) = verify_sql(&l, &r, options, notes) {
+        if let Err(p) = verify_sql(&l, &r, options, policy, notes) {
             problems.extend(p);
         }
     }
@@ -561,15 +640,46 @@ pub fn verify_rewrite(
 }
 
 /// [`verify_rewrite`] with prover options (declared keys and NOT NULL columns, an oracle).
+/// Declared facts are evidence for the proof, not authorization: a proof that consumes them is
+/// reported and refused. Use [`verify_rewrite_admitting`] to authorize them.
 pub fn verify_rewrite_with(
     before: &str,
     after: &str,
     planner_check: Option<VerificationCheck>,
     options: &ProveOptions,
 ) -> Verification {
-    verify_inner(before, after, planner_check, true, &[], None, options)
+    verify_rewrite_admitting(
+        before,
+        after,
+        planner_check,
+        options,
+        &AdmissionPolicy::default(),
+    )
 }
 
+/// [`verify_rewrite_with`] under an explicit [`AdmissionPolicy`]: what the caller authorizes for
+/// this operation beyond an unconditional proof (its declared facts, the successful-results
+/// scope).
+pub fn verify_rewrite_admitting(
+    before: &str,
+    after: &str,
+    planner_check: Option<VerificationCheck>,
+    options: &ProveOptions,
+    policy: &AdmissionPolicy,
+) -> Verification {
+    verify_inner(
+        before,
+        after,
+        planner_check,
+        true,
+        &[],
+        None,
+        options,
+        policy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn verify_inner(
     before: &str,
     after: &str,
@@ -578,6 +688,7 @@ fn verify_inner(
     failure_details: &[String],
     rule: Option<&str>,
     options: &ProveOptions,
+    policy: &AdmissionPolicy,
 ) -> Verification {
     let planner_check = planner_check.map(|mut c| {
         // only planner records may be passed as planner evidence
@@ -648,9 +759,9 @@ fn verify_inner(
     if problems.is_empty() {
         let outcome = if kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after)
         {
-            verify_sqlx(before, after, options, &mut notes)
+            verify_sqlx(before, after, options, policy, &mut notes)
         } else {
-            verify_sql(before, after, options, &mut notes)
+            verify_sql(before, after, options, policy, &mut notes)
         };
         if let Err(p) = outcome {
             problems.extend(p);
@@ -675,6 +786,15 @@ fn verify_inner(
     if !notes.conditions.is_empty() {
         proof = proof.with_evidence("conditions", Value::Array(notes.conditions));
     }
+    if !notes.proofs.is_empty() {
+        proof = proof.with_evidence("proofs", Value::Array(notes.proofs));
+    }
+    let admission = notes.admission.unwrap_or_else(|| {
+        Admission::permit(AdmissionReason::new(
+            AdmissionCode::Proven,
+            "every changed statement parses to the same statement",
+        ))
+    });
     checks.push(proof);
     checks.extend(independent);
     checks.push(
@@ -693,13 +813,17 @@ fn verify_inner(
         );
     }
     let planner_outcome = planner_check.as_ref().map(|p| p.outcome.as_str());
-    if ok && matches!(planner_outcome, None | Some("passed") | Some("not_run")) {
+    if ok
+        && admission.permitted
+        && matches!(planner_outcome, None | Some("passed") | Some("not_run"))
+    {
         return Verification::with(
             VerificationStatus::Proven,
             "every changed statement was proven equivalent",
             Vec::new(),
             checks,
-        );
+        )
+        .with_admission(admission);
     }
     if planner_outcome == Some("passed") {
         return Verification::with(
@@ -718,12 +842,17 @@ fn verify_inner(
             checks,
         );
     }
-    Verification::with(
+    let refused = Verification::with(
         VerificationStatus::Unproven,
         "equivalence could not be proven for every changed statement",
         problems,
         checks,
-    )
+    );
+    if admission.permitted {
+        refused
+    } else {
+        refused.with_admission(admission)
+    }
 }
 
 // ------------------------------------------------------------------ applying rules
@@ -749,6 +878,7 @@ pub fn result_from_output(
         &failure_details,
         Some(rule),
         options,
+        &AdmissionPolicy::default(),
     );
     RewriteResult {
         rule: rule.to_string(),
@@ -919,10 +1049,11 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
         .iter()
         .find(|c| c.kind == "planner" && c.outcome == "failed")
         .cloned();
-    let joined = |base: Verification, checks: &[VerificationCheck]| -> Verification {
+    let joined = |mut base: Verification, checks: &[VerificationCheck]| -> Verification {
         let mut all = checks.to_vec();
-        all.extend(base.checks);
-        Verification::with(base.status, base.reason, base.details, all)
+        all.append(&mut base.checks);
+        base.checks = all;
+        base
     };
     let verification = if !rule_succeeded {
         let base = verify_inner(
@@ -933,6 +1064,7 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             &failure_details,
             None,
             &ProveOptions::default(),
+            &AdmissionPolicy::default(),
         );
         joined(base, &step_checks)
     } else if let Some(index) = gap {
@@ -970,12 +1102,19 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             None => joined(base, &step_checks),
         }
     } else if planner_failure.is_none() && steps.iter().all(|s| s.verification.trusted()) {
+        // every step was admitted, so the chain is: equivalence and its premises compose
+        let admission = steps
+            .iter()
+            .map(|s| s.verification.admission.clone())
+            .reduce(Admission::and)
+            .unwrap_or_else(|| label_admission(VerificationStatus::Unchanged, ""));
         Verification::with(
             VerificationStatus::Proven,
             "every step was unchanged or proven equivalent",
             Vec::new(),
             step_checks.clone(),
         )
+        .with_admission(admission)
     } else {
         // a chain with an unproven step can still be proven directly
         let base = verify_rewrite(sql, &current, None);

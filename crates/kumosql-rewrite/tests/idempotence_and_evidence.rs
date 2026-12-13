@@ -218,7 +218,14 @@ fn disagreement_demotes_a_proven_result() {
         "SELECT id FROM `p.d.orders` WHERE amount > 2",
         "SELECT id FROM `p.d.orders` WHERE amount > 3",
     );
+    // A hand-built label is not trusted until a caller attaches its own permitted admission.
     forced.verification = Verification::new(VerificationStatus::Proven, "forced");
+    assert!(!forced.verification.trusted());
+    forced.verification = forced
+        .verification
+        .with_admission(kumosql_rewrite::Admission::permit(
+            kumosql_rewrite::AdmissionReason::new(kumosql_rewrite::AdmissionCode::Proven, "forced"),
+        ));
     assert!(forced.verification.trusted());
     let attached = attach_synthetic_check(&forced, &schema(), &options()).unwrap();
     assert_eq!(synthetic(&attached.verification).outcome, "failed");

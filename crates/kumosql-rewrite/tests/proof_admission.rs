@@ -1,0 +1,676 @@
+//! #302: what a proof establishes is kept apart from permission to apply a rewrite. Every
+//! outcome is classified once in `kumosql_prover::admission`, and every automatic edit in this
+//! crate goes through that one decision. Offline only.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use kumosql_prover::admission::{
+    assess, decide, AdmissionCode, AdmissionPolicy, Discharge, PremiseKind, ProofOutcome,
+    UnresolvedCause,
+};
+use kumosql_prover::{
+    prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+};
+use kumosql_rewrite::{
+    apply_rule, apply_rule_in, apply_rules_in, combine_steps, optimize, result_from_output,
+    verify_rewrite, verify_rewrite_admitting, verify_rewrite_with, Catalog, OptimizeOptions,
+    RewriteRule, RuleOutput, RuleRegistry, StatementRewrite, VerificationStatus,
+};
+use kumosql_sql::ast::*;
+
+fn authorized() -> AdmissionPolicy {
+    AdmissionPolicy {
+        authorized_facts: true,
+        ..AdmissionPolicy::default()
+    }
+}
+
+fn error_scope() -> AdmissionPolicy {
+    AdmissionPolicy {
+        accept_error_scope: true,
+        ..AdmissionPolicy::default()
+    }
+}
+
+fn outcome(left: &str, right: &str, opts: &ProveOptions) -> (EquivalenceResult, ProofOutcome) {
+    let result = prove_equivalent(left, right, opts);
+    let assessment = assess(left, right, &result, opts);
+    (result, assessment.outcome)
+}
+
+fn codes(
+    left: &str,
+    right: &str,
+    opts: &ProveOptions,
+    policy: &AdmissionPolicy,
+) -> Vec<AdmissionCode> {
+    let result = prove_equivalent(left, right, opts);
+    let admission = result.admission(left, right, opts, policy);
+    admission.reasons.iter().map(|r| r.code).collect()
+}
+
+fn keyed() -> ProveOptions {
+    ProveOptions::default().with_unique_key("orders", ["id"])
+}
+
+// ------------------------------------------------------------------ outcomes
+
+#[test]
+fn an_error_free_canonical_proof_is_unconditional_and_permitted() {
+    let (left, right) = (
+        "SELECT id FROM t WHERE 1 = 1 AND id > 2",
+        "SELECT id FROM t WHERE id > 2",
+    );
+    let opts = ProveOptions::default();
+    let (result, outcome) = outcome(left, right, &opts);
+    assert!(result.proven());
+    assert_eq!(outcome, ProofOutcome::Unconditional);
+    let assessment = assess(left, right, &result, &opts);
+    let scope = assessment
+        .premises
+        .iter()
+        .find(|p| p.kind == PremiseKind::SuccessfulResultsScope)
+        .expect("the error note is classified");
+    assert!(matches!(scope.discharge, Discharge::Proved(_)));
+    let admission = decide(&assessment, &AdmissionPolicy::default());
+    assert!(admission.permitted, "{admission:?}");
+    assert_eq!(admission.reasons[0].code, AdmissionCode::Proven);
+}
+
+#[test]
+fn queries_that_differ_only_in_parentheses_need_no_premise() {
+    // `a / b` can fail and `x` may be a FLOAT64, yet removing grouping parentheses changes
+    // neither: the parsed queries are the same computation
+    let (left, right) = (
+        "SELECT (a / b) AS r FROM t WHERE (x > 0)",
+        "SELECT a / b AS r FROM t WHERE x > 0",
+    );
+    let opts = ProveOptions::default();
+    let (result, same) = outcome(left, right, &opts);
+    assert!(result.proven());
+    assert_eq!(same, ProofOutcome::Unconditional);
+    assert!(
+        result
+            .admission(left, right, &opts, &AdmissionPolicy::default())
+            .permitted
+    );
+    // the same edit next to a real change is judged on the change
+    let changed = "SELECT a / b AS r FROM t WHERE x > 0 AND 1 = 1";
+    let (_, joint) = outcome(left, changed, &opts);
+    assert_eq!(joint, ProofOutcome::Scoped);
+}
+
+#[test]
+fn a_proof_over_a_failing_operation_is_scoped_to_successful_runs() {
+    let (left, right) = (
+        "SELECT a / b AS r FROM t WHERE 1 = 1",
+        "SELECT a / b AS r FROM t",
+    );
+    let opts = ProveOptions::default();
+    let (result, outcome) = outcome(left, right, &opts);
+    assert!(result.proven(), "{result:#?}");
+    assert_eq!(outcome, ProofOutcome::Scoped);
+    assert_eq!(
+        codes(left, right, &opts, &AdmissionPolicy::default()),
+        [AdmissionCode::OutOfScope]
+    );
+    // the caller may explicitly accept the successful-results scope
+    assert!(
+        result
+            .admission(left, right, &opts, &error_scope())
+            .permitted
+    );
+    // and a declared-facts authorization does not stand in for it
+    assert!(
+        !result
+            .admission(left, right, &opts, &authorized())
+            .permitted
+    );
+}
+
+#[test]
+fn a_positional_proof_is_scoped_and_never_admitted() {
+    let (left, right) = ("SELECT a AS x FROM t", "SELECT a AS y FROM t");
+    let opts = ProveOptions {
+        compare_names: false,
+        ..Default::default()
+    };
+    let (result, outcome) = outcome(left, right, &opts);
+    assert!(result.proven());
+    assert_eq!(outcome, ProofOutcome::Scoped);
+    let policy = AdmissionPolicy {
+        authorized_facts: true,
+        accept_error_scope: true,
+    };
+    let admission = result.admission(left, right, &opts, &policy);
+    assert!(!admission.permitted);
+    assert!(admission
+        .reasons
+        .iter()
+        .any(|r| r.code == AdmissionCode::OutOfScope));
+}
+
+#[test]
+fn a_declared_key_makes_the_proof_conditional_until_authorized() {
+    let (left, right) = ("SELECT DISTINCT id FROM orders", "SELECT id FROM orders");
+    let opts = keyed();
+    let (result, outcome) = outcome(left, right, &opts);
+    assert!(result.proven());
+    assert_eq!(outcome, ProofOutcome::Conditional);
+    let assessment = assess(left, right, &result, &opts);
+    let key = assessment
+        .premises
+        .iter()
+        .find(|p| p.text == "(id) is unique in orders (declared key)")
+        .expect("the key is a listed premise");
+    assert_eq!(key.kind, PremiseKind::DeclaredFact);
+    assert_eq!(key.discharge, Discharge::External);
+    assert!(codes(left, right, &opts, &AdmissionPolicy::default())
+        .contains(&AdmissionCode::ExternalPremise));
+    let admission = result.admission(left, right, &opts, &authorized());
+    assert!(admission.permitted, "{admission:?}");
+    assert!(admission
+        .reasons
+        .iter()
+        .any(|r| r.code == AdmissionCode::AuthorizedPremise));
+}
+
+#[test]
+fn an_unmet_obligation_is_refused_even_when_facts_are_authorized() {
+    let (left, right) = (
+        "SELECT x FROM t WHERE NOT (x < 0)",
+        "SELECT x FROM t WHERE x >= 0",
+    );
+    let opts = ProveOptions::default();
+    let (result, outcome) = outcome(left, right, &opts);
+    assert_eq!(result.status, EquivalenceStatus::Unknown);
+    assert_eq!(outcome, ProofOutcome::Conditional);
+    let assessment = assess(left, right, &result, &opts);
+    assert_eq!(assessment.missing.len(), 1);
+    assert!(!result.conditional_assumptions.is_empty());
+    let admission = result.admission(left, right, &opts, &authorized());
+    assert!(!admission.permitted);
+    assert_eq!(admission.reasons[0].code, AdmissionCode::UnmetCondition);
+    let json = serde_json::to_value(&assessment).unwrap();
+    assert_eq!(json["outcome"], "conditional");
+    assert_eq!(json["missing"][0]["kind"], "not_nan");
+}
+
+#[test]
+fn a_checked_witness_takes_precedence_over_a_narrower_theorem() {
+    let (left, right) = ("SELECT a FROM t WHERE b IS NOT NULL", "SELECT a FROM t");
+    let opts = ProveOptions::default();
+    let (result, outcome) = outcome(left, right, &opts);
+    assert_eq!(result.status, EquivalenceStatus::NotEquivalent);
+    assert!(result.counterexample.is_some());
+    assert_eq!(outcome, ProofOutcome::WitnessedDifference);
+    let assessment = assess(left, right, &result, &opts);
+    assert!(assessment.missing.is_empty());
+    let admission = decide(&assessment, &authorized());
+    assert!(!admission.permitted);
+    assert_eq!(admission.reasons[0].code, AdmissionCode::Witness);
+}
+
+#[test]
+fn unresolved_causes_are_distinguished() {
+    let opts = ProveOptions::default();
+    let (bad, unsupported) = outcome("SELECT FROM WHERE", "SELECT 1", &opts);
+    assert!(bad.unsupported);
+    assert_eq!(unsupported, ProofOutcome::Unresolved);
+    assert_eq!(
+        assess("SELECT FROM WHERE", "SELECT 1", &bad, &opts).unresolved,
+        Some(UnresolvedCause::Unsupported)
+    );
+    assert_eq!(
+        codes("SELECT FROM WHERE", "SELECT 1", &opts, &authorized()),
+        [AdmissionCode::Unsupported]
+    );
+
+    let (left, right) = ("SELECT a FROM t WHERE b > 1", "SELECT a FROM t WHERE b > 2");
+    let quick = ProveOptions {
+        timeout: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let (late, timed_out) = outcome(left, right, &quick);
+    assert!(late.timed_out, "{late:#?}");
+    assert_eq!(timed_out, ProofOutcome::Unresolved);
+    assert_eq!(
+        assess(left, right, &late, &quick).unresolved,
+        Some(UnresolvedCause::TimedOut)
+    );
+    assert_eq!(
+        codes(left, right, &quick, &authorized()),
+        [AdmissionCode::TimedOut]
+    );
+}
+
+#[test]
+fn an_unrecognized_premise_fails_closed() {
+    let mut result = EquivalenceResult::unknown("hand built");
+    result.status = EquivalenceStatus::Proven;
+    result.assumptions = vec!["a premise this crate never records".to_string()];
+    let opts = ProveOptions::default();
+    let assessment = assess("SELECT a FROM t", "SELECT a FROM t", &result, &opts);
+    assert_eq!(assessment.outcome, ProofOutcome::Conditional);
+    assert_eq!(assessment.premises[0].kind, PremiseKind::Unrecognized);
+    let policy = AdmissionPolicy {
+        authorized_facts: true,
+        accept_error_scope: true,
+    };
+    assert!(!decide(&assessment, &policy).permitted);
+}
+
+#[test]
+fn tie_breaking_premises_and_tie_dependent_results_are_refused() {
+    let opts = ProveOptions {
+        same_tie_breaking: true,
+        ..Default::default()
+    };
+    let (left, right) = (
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS n FROM t WHERE 1 = 1",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS n FROM t",
+    );
+    let (result, outcome) = outcome(left, right, &opts);
+    assert!(result.proven(), "{result:#?}");
+    assert_eq!(outcome, ProofOutcome::Conditional);
+    assert!(
+        !result
+            .admission(left, right, &opts, &authorized())
+            .permitted
+    );
+
+    // the same LIMIT on both sides still picks among tied rows
+    let (left, right) = (
+        "SELECT id FROM t WHERE 1 = 1 ORDER BY score LIMIT 1",
+        "SELECT id FROM t ORDER BY score LIMIT 1",
+    );
+    let plain = ProveOptions::default();
+    let result = prove_equivalent(left, right, &plain);
+    if result.proven() {
+        let admission = result.admission(left, right, &plain, &authorized());
+        assert!(!admission.permitted);
+        assert!(admission
+            .reasons
+            .iter()
+            .any(|r| r.code == AdmissionCode::OutOfScope));
+    }
+}
+
+#[test]
+fn a_declared_float_free_schema_discharges_the_nan_disclosure() {
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["a", "b"]).with_types([("a", "INT64"), ("b", "INT64")]),
+    );
+    let opts = ProveOptions::default().with_schema(schema);
+    let (left, right) = (
+        "SELECT a FROM t WHERE a > 1 AND a > 0",
+        "SELECT a FROM t WHERE a > 1",
+    );
+    let result = prove_equivalent(left, right, &opts);
+    assert!(result.proven(), "{result:#?}");
+    let assessment = assess(left, right, &result, &opts);
+    for p in &assessment.premises {
+        assert_ne!(p.discharge, Discharge::External, "{p:?}");
+    }
+    assert!(
+        result
+            .admission(left, right, &opts, &AdmissionPolicy::default())
+            .permitted
+    );
+
+    // without the declared types the same proof stays conditional on the NaN disclosure
+    let untyped = ProveOptions::default();
+    let result = prove_equivalent(left, right, &untyped);
+    if result.proven() && result.assumptions.iter().any(|a| a.contains("NaN")) {
+        assert!(
+            !result
+                .admission(left, right, &untyped, &AdmissionPolicy::default())
+                .permitted
+        );
+    }
+}
+
+// ------------------------------------------------------------------ the rewrite gate
+
+#[test]
+fn unchanged_text_is_distinct_from_a_new_proof() {
+    let sql = "SELECT a / b AS r FROM t";
+    let same = verify_rewrite(sql, sql, None);
+    assert_eq!(same.status, VerificationStatus::Unchanged);
+    assert!(same.trusted());
+    assert_eq!(same.admission.reasons[0].code, AdmissionCode::Unchanged);
+
+    let changed = verify_rewrite(
+        "SELECT id FROM t WHERE TRUE AND id > 2",
+        "SELECT id FROM t WHERE id > 2",
+        None,
+    );
+    assert_eq!(changed.status, VerificationStatus::Proven);
+    assert!(changed.trusted());
+    assert_eq!(changed.admission.reasons[0].code, AdmissionCode::Proven);
+    let json = changed.to_json();
+    assert_eq!(json["admission"]["permitted"], true);
+    assert_eq!(
+        json["checks"][0]["evidence"]["proofs"][0]["outcome"],
+        "unconditional"
+    );
+}
+
+#[test]
+fn a_rule_output_is_permitted_end_to_end() {
+    let result = apply_rule(
+        "remove_trivial_predicates",
+        "SELECT id FROM `p.d.t` WHERE 1 = 1 AND id > 2",
+    )
+    .unwrap();
+    assert_eq!(result.verification.status, VerificationStatus::Proven);
+    assert!(result.verification.admission.permitted);
+    assert!(result.success());
+}
+
+#[test]
+fn a_conditional_rewrite_is_refused_by_default_and_permitted_when_authorized() {
+    let (before, after) = ("SELECT DISTINCT id FROM orders", "SELECT id FROM orders");
+    let refused = verify_rewrite_with(before, after, None, &keyed());
+    assert_eq!(refused.status, VerificationStatus::Unproven);
+    assert!(!refused.trusted());
+    assert!(refused
+        .admission
+        .reasons
+        .iter()
+        .any(|r| r.code == AdmissionCode::ExternalPremise && r.detail.contains("(declared key)")));
+    let proof = &refused.to_json()["checks"][0];
+    assert_eq!(proof["outcome"], "not_proven");
+    assert_eq!(proof["evidence"]["proofs"][0]["outcome"], "conditional");
+    assert_eq!(proof["evidence"]["proofs"][0]["permitted"], false);
+
+    let permitted = verify_rewrite_admitting(before, after, None, &keyed(), &authorized());
+    assert_eq!(permitted.status, VerificationStatus::Proven);
+    assert!(permitted.trusted());
+}
+
+#[test]
+fn a_scoped_rewrite_is_refused_by_default() {
+    let (before, after) = (
+        "SELECT a / b AS r FROM t WHERE 1 = 1",
+        "SELECT a / b AS r FROM t",
+    );
+    let v = verify_rewrite(before, after, None);
+    assert_eq!(v.status, VerificationStatus::Unproven, "{v:#?}");
+    assert!(!v.trusted());
+    let v = verify_rewrite_admitting(
+        before,
+        after,
+        None,
+        &ProveOptions::default(),
+        &error_scope(),
+    );
+    assert!(v.trusted());
+}
+
+/// Rewrites `SELECT DISTINCT` into `SELECT`: correct only under a unique key.
+struct DropDistinct;
+
+impl RewriteRule for DropDistinct {
+    fn name(&self) -> &str {
+        "test_drop_distinct"
+    }
+    fn summary(&self) -> &str {
+        "Drops DISTINCT"
+    }
+    fn rewrite_statement(
+        &self,
+        statement: &mut Statement,
+        _index: usize,
+    ) -> Result<StatementRewrite, String> {
+        let mut changed = 0;
+        if let Statement::Query(q) = statement {
+            if let SetExpr::Select(s) = &mut q.body {
+                if std::mem::take(&mut s.distinct) {
+                    changed += 1;
+                }
+            }
+        }
+        Ok(StatementRewrite::changed(changed))
+    }
+}
+
+#[test]
+fn a_mixed_pipeline_inherits_the_restriction_of_any_step() {
+    let mut registry = RuleRegistry::builtin();
+    registry.register(Arc::new(DropDistinct)).unwrap();
+    let sql = "SELECT DISTINCT id FROM orders WHERE 1 = 1";
+    let pipeline = apply_rules_in(
+        &registry,
+        &["remove_trivial_predicates", "test_drop_distinct"],
+        sql,
+    )
+    .unwrap();
+    assert!(pipeline.steps[0].success());
+    assert!(!pipeline.steps[1].success());
+    assert!(!pipeline.verification.trusted());
+    assert!(!pipeline.success());
+
+    // an unconditional step followed by one proven only under a declared key: the combined
+    // chain inherits the refusal, and the end-to-end fallback (without the key) cannot
+    // authorize it
+    let first = result_from_output(
+        "remove_trivial_predicates",
+        sql,
+        RuleOutput {
+            sql: "SELECT DISTINCT id FROM orders".into(),
+            statements: 1,
+            changed_statements: 1,
+            changes: 1,
+            remaining: 0,
+            diagnostics: Vec::new(),
+        },
+        &ProveOptions::default(),
+    );
+    assert!(first.success(), "{first:#?}");
+    let second = result_from_output(
+        "test_drop_distinct",
+        "SELECT DISTINCT id FROM orders",
+        RuleOutput {
+            sql: "SELECT id FROM orders".into(),
+            statements: 1,
+            changed_statements: 1,
+            changes: 1,
+            remaining: 0,
+            diagnostics: Vec::new(),
+        },
+        &keyed(),
+    );
+    assert!(!second.success());
+    let chain = combine_steps(sql, vec![first, second]);
+    assert!(!chain.verification.trusted());
+    assert!(!chain.success());
+}
+
+#[test]
+fn a_failed_rule_is_refused() {
+    struct Fails;
+    impl RewriteRule for Fails {
+        fn name(&self) -> &str {
+            "test_fails"
+        }
+        fn summary(&self) -> &str {
+            "Errors"
+        }
+        fn rewrite_statement(
+            &self,
+            _statement: &mut Statement,
+            _index: usize,
+        ) -> Result<StatementRewrite, String> {
+            Err("boom".into())
+        }
+    }
+    let mut registry = RuleRegistry::builtin();
+    registry.register(Arc::new(Fails)).unwrap();
+    let result = apply_rule_in(&registry, "test_fails", "SELECT id FROM t").unwrap();
+    assert!(!result.success());
+    assert!(!result.verification.admission.permitted);
+}
+
+#[test]
+fn the_optimizer_needs_authorization_for_catalog_facts() {
+    let mut catalog = Catalog::with_columns([("orders", vec!["id", "v"])]);
+    catalog
+        .keys
+        .insert("orders".into(), vec![vec!["id".to_string()]]);
+    let sql = "SELECT DISTINCT id FROM orders";
+    let strict = optimize(sql, &catalog, &OptimizeOptions::default());
+    assert!(strict.sql.is_none(), "{strict:?}");
+    let trusting = optimize(
+        sql,
+        &catalog,
+        &OptimizeOptions {
+            admission: authorized(),
+            ..OptimizeOptions::default()
+        },
+    );
+    let flat = trusting
+        .sql
+        .as_deref()
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
+    assert_eq!(
+        flat.as_deref(),
+        Some("SELECT id FROM orders"),
+        "{trusting:?}"
+    );
+}
+
+// ------------------------------------------------------------------ consumers
+
+/// Production code that reads a proof status directly instead of the admission decision.
+/// Every entry was audited (see docs/equivalence-contract.md, "Admission"); a new one must be
+/// routed through `kumosql_prover::admission` or added here with its audit row.
+const AUDITED: &[(&str, &str, usize)] = &[
+    (
+        "kumosql-rewrite/src/evidence_summary.rs",
+        "VerificationStatus::Proven",
+        2,
+    ),
+    (
+        "kumosql-rewrite/src/rewrite.rs",
+        "EquivalenceStatus::Proven",
+        2,
+    ),
+    (
+        "kumosql-rewrite/src/rewrite.rs",
+        "VerificationStatus::Proven",
+        5,
+    ),
+    (
+        "kumosql-rewrite/src/synthetic_check.rs",
+        "VerificationStatus::Proven",
+        1,
+    ),
+    ("kumosql-rewrite/src/query_optimizer.rs", ".proven()", 1),
+    ("kumosql-refactor/src/refactor.rs", ".proven()", 1),
+    ("kumosql-refactor/src/materialization.rs", ".proven()", 2),
+    (
+        "kumosql-refactor/src/pipeline_equivalence.rs",
+        "EquivalenceStatus::Proven",
+        4,
+    ),
+    (
+        "kumosql-refactor/src/shared_models.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
+    (
+        "kumosql-refactor/src/table_minimizer.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
+    (
+        "kumosql-analysis/src/model_reuse.rs",
+        "EquivalenceStatus::Proven",
+        3,
+    ),
+    (
+        "kumosql-analysis/src/shared_logic.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
+    (
+        "kumosql-analysis/src/malloy_serving.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
+    (
+        "kumosql-mcp/src/tools/compare.rs",
+        "EquivalenceStatus::Proven",
+        5,
+    ),
+    ("kumosql-cli/src/proofs.rs", "EquivalenceStatus::Proven", 1),
+];
+
+const PATTERNS: &[&str] = &[
+    "EquivalenceStatus::Proven",
+    "VerificationStatus::Proven",
+    "SmtStatus::Proven",
+    ".proven()",
+];
+
+#[test]
+fn no_new_consumer_reads_a_proof_status_without_the_decision() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found: Vec<(String, &str, usize)> = Vec::new();
+    for krate in [
+        "kumosql-rewrite",
+        "kumosql-refactor",
+        "kumosql-analysis",
+        "kumosql-mcp",
+        "kumosql-cli",
+        "kumosql",
+    ] {
+        let src = crates.join(krate).join("src");
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // production code only: stop at the unit-test module
+                let production = text.split("#[cfg(test)]").next().unwrap_or("");
+                let relative = path
+                    .strip_prefix(&crates)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for pattern in PATTERNS {
+                    let count = production
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("//"))
+                        .map(|l| l.matches(pattern).count())
+                        .sum::<usize>();
+                    if count > 0 {
+                        found.push((relative.clone(), pattern, count));
+                    }
+                }
+            }
+        }
+    }
+    for (file, pattern, count) in &found {
+        let allowed = AUDITED
+            .iter()
+            .find(|(f, p, _)| f == file && p == pattern)
+            .map_or(0, |(_, _, n)| *n);
+        assert!(
+            *count <= allowed,
+            "{file} reads `{pattern}` {count} time(s), {allowed} audited: route the new use \
+             through kumosql_prover::admission (EquivalenceResult::admission, \
+             Verification::trusted) or audit it"
+        );
+    }
+}

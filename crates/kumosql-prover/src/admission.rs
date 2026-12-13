@@ -1,0 +1,820 @@
+//! What a proof establishes, kept apart from permission to apply a rewrite automatically.
+//!
+//! [`assess`] reads an [`EquivalenceResult`] into a [`ProofAssessment`]: one [`ProofOutcome`]
+//! (the analyst outcome of docs/equivalence-contract.md), the observation the prover compared,
+//! every premise the proof consumed with its [`PremiseKind`] and [`Discharge`], the conditions a
+//! conditional proof still needs, and why an unresolved pair stayed open. [`decide`] turns an
+//! assessment and an [`AdmissionPolicy`] into one [`Admission`]: permitted or refused, with
+//! machine-readable [`AdmissionReason`]s.
+//!
+//! Premises are recognized by identity with the texts this crate records: the public constants
+//! (such as [`crate::canonical::ERRORS_ASSUMPTION`]) and the fact texts the supplied schema can
+//! produce. Nothing is parsed out of prose, and a text that is not recognized fails closed: it
+//! counts as an external premise, so the result is conditional at best and refused. This costs
+//! coverage, never soundness.
+//!
+//! Discharges are structural and quantify over every input: a premise is discharged only by the
+//! bound inputs (declared types and column lists), by a check that holds for every database
+//! (no SQL operation of either query can raise an error; no value either query reads or computes
+//! can be a FLOAT64), or by an explicit authorization in the policy. A planner check, a finite
+//! sample or a solver suggestion never discharges anything.
+
+use std::collections::HashMap;
+
+use kumosql_sql::ast::*;
+use serde::Serialize;
+
+use crate::canonical::{
+    ERRORS_ASSUMPTION, FLOAT_AGGREGATION_ASSUMPTION, NAN_ASSUMPTION, QUALIFIED_ASSUMPTION,
+    ROUTINE_ASSUMPTION, USING_ASSUMPTION,
+};
+use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
+use crate::schema::{base_type, ProverSchema, DECLARED_FACTS_NOTE};
+use crate::smt::{Condition, SAME_TIE_BREAKING_ASSUMPTION};
+
+/// The method note of a closed-query proof: it names the successful-results scope.
+pub const CLOSED_EVALUATION_NOTE: &str =
+    "queries that read no data are evaluated exactly by the bounded evaluator";
+
+/// The analyst outcome for the requested question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofOutcome {
+    /// Every input, the full requested observation, no premise beyond the bound inputs.
+    Unconditional,
+    /// A universal proof for a narrower observation or domain (for example only inputs on which
+    /// both queries succeed, or positions without names).
+    Scoped,
+    /// A proof that consumes premises the inputs do not establish.
+    Conditional,
+    /// A checked discrepancy for the requested question. It takes precedence over any narrower
+    /// theorem, which stays in [`ProofAssessment::missing`] and the premises.
+    WitnessedDifference,
+    /// Neither proved nor refuted; see [`ProofAssessment::unresolved`].
+    Unresolved,
+}
+
+impl ProofOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProofOutcome::Unconditional => "unconditional",
+            ProofOutcome::Scoped => "scoped",
+            ProofOutcome::Conditional => "conditional",
+            ProofOutcome::WitnessedDifference => "witnessed_difference",
+            ProofOutcome::Unresolved => "unresolved",
+        }
+    }
+}
+
+/// Why an unresolved pair stayed open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnresolvedCause {
+    /// A construct the prover does not model, or input it could not read.
+    Unsupported,
+    /// The time budget ran out ([`EquivalenceResult::timed_out`]).
+    TimedOut,
+    /// The supported search found neither a proof nor a witness.
+    Inconclusive,
+}
+
+/// What kind of premise a recorded text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseKind {
+    /// [`ERRORS_ASSUMPTION`]: only inputs on which both queries succeed are compared.
+    SuccessfulResultsScope,
+    /// [`CLOSED_EVALUATION_NOTE`]: names the successful-results scope of a closed proof.
+    ClosedEvaluation,
+    /// A declared column type or column list: part of the bound inputs.
+    DeclaredType,
+    /// A declared key, foreign key, NOT NULL or no-NaN fact, or the note that such facts hold.
+    DeclaredFact,
+    /// [`NAN_ASSUMPTION`].
+    NoNan,
+    /// [`FLOAT_AGGREGATION_ASSUMPTION`].
+    FloatAggregationOrder,
+    /// [`SAME_TIE_BREAKING_ASSUMPTION`].
+    SameTieBreaking,
+    /// [`ROUTINE_ASSUMPTION`].
+    Routine,
+    /// The exact-arithmetic hypotheses of [`crate::exact`].
+    ExactArithmetic,
+    /// [`USING_ASSUMPTION`], [`QUALIFIED_ASSUMPTION`].
+    NameResolution,
+    /// A text this module does not recognize. Fails closed.
+    Unrecognized,
+}
+
+/// How a premise stands for the question asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", content = "by", rename_all = "snake_case")]
+pub enum Discharge {
+    /// Established by the bound inputs (declared types and columns).
+    Input,
+    /// Proved for every admissible input by the named structural check.
+    Proved(String),
+    /// Restricts the claim: the result is scoped to the inputs where it holds.
+    Scope,
+    /// Holds only if something outside the inputs is true.
+    External,
+}
+
+/// One premise a proof consumed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Premise {
+    pub kind: PremiseKind,
+    /// The recorded text, verbatim.
+    pub text: String,
+    pub discharge: Discharge,
+}
+
+/// The observation the prover compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Observation {
+    /// Unordered bags of rows (`ignore_row_order`), not sequences.
+    pub bag: bool,
+    /// Output column names were compared (`compare_names`).
+    pub names: bool,
+}
+
+/// What an [`EquivalenceResult`] establishes, classified once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProofAssessment {
+    pub outcome: ProofOutcome,
+    pub observation: Observation,
+    /// The premises the proof (or the conditional proof) consumed.
+    pub premises: Vec<Premise>,
+    /// Conditions a conditional proof still needs (unmet obligations).
+    pub missing: Vec<Condition>,
+    /// Set for [`ProofOutcome::Unresolved`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<UnresolvedCause>,
+    /// Neither query's result depends on how tied rows are broken (no unresolved peers at a
+    /// `LIMIT`, positional window or order-dependent aggregate), judged without declared keys.
+    pub deterministic: bool,
+    /// The same once the declared keys, NOT NULL columns and dependencies are granted.
+    pub deterministic_given_facts: bool,
+}
+
+impl ProofAssessment {
+    /// Premises that remain external (unrecognized ones included).
+    pub fn external(&self) -> impl Iterator<Item = &Premise> {
+        self.premises
+            .iter()
+            .filter(|p| p.discharge == Discharge::External)
+    }
+}
+
+/// Classify a result for the question `left` versus `right` under `options`.
+///
+/// `left` and `right` are the SQL that was proved; the structural discharges read them. Pass
+/// the same options the result was produced with.
+pub fn assess(
+    left: &str,
+    right: &str,
+    result: &EquivalenceResult,
+    options: &ProveOptions,
+) -> ProofAssessment {
+    let observation = Observation {
+        bag: options.ignore_row_order,
+        names: options.compare_names,
+    };
+    let registry = Registry::new(options.schema.as_ref());
+    let structure = Structure::of(left, right, options.schema.as_ref());
+    let classify = |texts: &[String]| -> Vec<Premise> {
+        let mut out: Vec<Premise> = Vec::new();
+        for text in texts {
+            let premise = registry.premise(text, &structure);
+            if !out.contains(&premise) {
+                out.push(premise);
+            }
+        }
+        // The note that declared facts hold in the data accompanies any declared text, types
+        // included. With no declared fact consumed, it asserts nothing.
+        let consumes_fact = out
+            .iter()
+            .any(|p| p.kind == PremiseKind::DeclaredFact && p.text != DECLARED_FACTS_NOTE);
+        if !consumes_fact {
+            for p in out.iter_mut().filter(|p| p.text == DECLARED_FACTS_NOTE) {
+                if p.discharge == Discharge::External {
+                    p.discharge = Discharge::Proved(
+                        "no declared key, foreign key, NOT NULL or no-NaN fact is consumed"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        out
+    };
+    let witness = result.status == EquivalenceStatus::NotEquivalent;
+    let premises = classify(if result.status == EquivalenceStatus::Unknown {
+        &result.conditional_assumptions
+    } else {
+        &result.assumptions
+    });
+    let (outcome, unresolved) = match result.status {
+        EquivalenceStatus::NotEquivalent => (ProofOutcome::WitnessedDifference, None),
+        EquivalenceStatus::Unknown if result.timed_out => {
+            (ProofOutcome::Unresolved, Some(UnresolvedCause::TimedOut))
+        }
+        EquivalenceStatus::Unknown if !result.conditions.is_empty() => {
+            (ProofOutcome::Conditional, None)
+        }
+        EquivalenceStatus::Unknown if result.unsupported => {
+            (ProofOutcome::Unresolved, Some(UnresolvedCause::Unsupported))
+        }
+        EquivalenceStatus::Unknown => (
+            ProofOutcome::Unresolved,
+            Some(UnresolvedCause::Inconclusive),
+        ),
+        EquivalenceStatus::Proven => {
+            if premises.iter().any(|p| p.discharge == Discharge::External) {
+                (ProofOutcome::Conditional, None)
+            } else if premises.iter().any(|p| p.discharge == Discharge::Scope) || !observation.names
+            {
+                (ProofOutcome::Scoped, None)
+            } else {
+                (ProofOutcome::Unconditional, None)
+            }
+        }
+    };
+    ProofAssessment {
+        outcome,
+        observation,
+        premises,
+        missing: if witness {
+            Vec::new()
+        } else {
+            result.conditions.clone()
+        },
+        unresolved,
+        deterministic: structure.deterministic,
+        deterministic_given_facts: structure.deterministic_given_facts,
+    }
+}
+
+/// What automatic use may rely on beyond an unconditional proof.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct AdmissionPolicy {
+    /// The declared facts of the supplied schema (keys, foreign keys, NOT NULL and no-NaN
+    /// columns) are authorized for this operation: proofs consuming only those premises may be
+    /// applied. Off by default: a declaration alone authorizes nothing.
+    pub authorized_facts: bool,
+    /// Accept the successful-results scope: the edit may change which inputs raise an SQL error.
+    /// Off by default.
+    pub accept_error_scope: bool,
+}
+
+/// Why automatic use was refused (or what a permitted use relied on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionCode {
+    /// The input is the output: nothing to authorize.
+    Unchanged,
+    /// An unconditional proof.
+    Proven,
+    /// A policy authorized a premise the proof consumed.
+    AuthorizedPremise,
+    /// A checked difference for the requested question.
+    Witness,
+    /// A premise that is neither discharged nor authorized.
+    ExternalPremise,
+    /// A conditional proof's missing obligation.
+    UnmetCondition,
+    /// The proof covers fewer inputs or a narrower observation than the edit needs.
+    OutOfScope,
+    /// Unsupported input.
+    Unsupported,
+    /// The time budget ran out.
+    TimedOut,
+    /// Neither proved nor refuted.
+    Inconclusive,
+    /// A check outside the proof refused the edit (order, determinism, layout, a rule failure).
+    Refused,
+}
+
+/// One reason behind an [`Admission`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdmissionReason {
+    pub code: AdmissionCode,
+    pub detail: String,
+}
+
+impl AdmissionReason {
+    pub fn new(code: AdmissionCode, detail: impl Into<String>) -> Self {
+        AdmissionReason {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// The single decision whether a change may be applied automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Admission {
+    pub permitted: bool,
+    pub reasons: Vec<AdmissionReason>,
+}
+
+impl Admission {
+    pub fn permit(reason: AdmissionReason) -> Self {
+        Admission {
+            permitted: true,
+            reasons: vec![reason],
+        }
+    }
+
+    pub fn refuse(reason: AdmissionReason) -> Self {
+        Admission {
+            permitted: false,
+            reasons: vec![reason],
+        }
+    }
+
+    /// Both must permit; reasons of a refusal come first.
+    pub fn and(mut self, other: Admission) -> Admission {
+        match (self.permitted, other.permitted) {
+            (true, false) => other.and(self),
+            (false, true) => self,
+            _ => {
+                for r in other.reasons {
+                    if !self.reasons.contains(&r) {
+                        self.reasons.push(r);
+                    }
+                }
+                self
+            }
+        }
+    }
+}
+
+/// Decide automatic use of a proved change. Refuses anything but an unconditional proof unless
+/// the policy authorizes exactly the premises that remain.
+pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admission {
+    let mut refusals: Vec<AdmissionReason> = Vec::new();
+    let mut relied: Vec<AdmissionReason> = Vec::new();
+    match assessment.outcome {
+        ProofOutcome::WitnessedDifference => {
+            return Admission::refuse(AdmissionReason::new(
+                AdmissionCode::Witness,
+                "a checked input separates the two queries",
+            ));
+        }
+        ProofOutcome::Unresolved => {
+            let (code, detail) = match assessment.unresolved {
+                Some(UnresolvedCause::Unsupported) => (
+                    AdmissionCode::Unsupported,
+                    "the prover does not support the input",
+                ),
+                Some(UnresolvedCause::TimedOut) => {
+                    (AdmissionCode::TimedOut, "the time budget ran out")
+                }
+                _ => (AdmissionCode::Inconclusive, "neither proved nor refuted"),
+            };
+            return Admission::refuse(AdmissionReason::new(code, detail));
+        }
+        _ => {}
+    }
+    for condition in &assessment.missing {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::UnmetCondition,
+            condition.text.clone(),
+        ));
+    }
+    if !assessment.deterministic
+        && !(policy.authorized_facts && assessment.deterministic_given_facts)
+    {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "a result depends on how BigQuery breaks ties, so no single output can be promised",
+        ));
+    }
+    if !assessment.observation.names {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "output names were not compared",
+        ));
+    }
+    for premise in &assessment.premises {
+        match (&premise.discharge, premise.kind) {
+            (Discharge::Input, _) | (Discharge::Proved(_), _) => {}
+            (Discharge::Scope, _) if policy.accept_error_scope => relied.push(
+                AdmissionReason::new(AdmissionCode::AuthorizedPremise, premise.text.clone()),
+            ),
+            (Discharge::Scope, _) => refusals.push(AdmissionReason::new(
+                AdmissionCode::OutOfScope,
+                format!(
+                    "only inputs on which both queries succeed: {}",
+                    premise.text
+                ),
+            )),
+            (Discharge::External, PremiseKind::DeclaredFact) if policy.authorized_facts => relied
+                .push(AdmissionReason::new(
+                    AdmissionCode::AuthorizedPremise,
+                    premise.text.clone(),
+                )),
+            (Discharge::External, _) => refusals.push(AdmissionReason::new(
+                AdmissionCode::ExternalPremise,
+                premise.text.clone(),
+            )),
+        }
+    }
+    if !refusals.is_empty() {
+        return Admission {
+            permitted: false,
+            reasons: refusals,
+        };
+    }
+    let mut reasons = vec![AdmissionReason::new(
+        AdmissionCode::Proven,
+        match assessment.outcome {
+            ProofOutcome::Unconditional => "an unconditional proof".to_string(),
+            other => format!(
+                "a {} proof whose premises the policy authorizes",
+                other.as_str()
+            ),
+        },
+    )];
+    reasons.extend(relied);
+    Admission {
+        permitted: true,
+        reasons,
+    }
+}
+
+// ------------------------------------------------------------------ premise registry
+
+/// The texts this crate records, by kind.
+struct Registry {
+    texts: HashMap<String, PremiseKind>,
+}
+
+impl Registry {
+    fn new(schema: Option<&ProverSchema>) -> Self {
+        let mut texts: HashMap<String, PremiseKind> = HashMap::new();
+        let fixed: [(&str, PremiseKind); 11] = [
+            (ERRORS_ASSUMPTION, PremiseKind::SuccessfulResultsScope),
+            (CLOSED_EVALUATION_NOTE, PremiseKind::ClosedEvaluation),
+            (NAN_ASSUMPTION, PremiseKind::NoNan),
+            (
+                FLOAT_AGGREGATION_ASSUMPTION,
+                PremiseKind::FloatAggregationOrder,
+            ),
+            (SAME_TIE_BREAKING_ASSUMPTION, PremiseKind::SameTieBreaking),
+            (ROUTINE_ASSUMPTION, PremiseKind::Routine),
+            (
+                crate::exact::EXACT_ARITHMETIC_ASSUMPTION,
+                PremiseKind::ExactArithmetic,
+            ),
+            (
+                crate::exact::OPERAND_ASSUMPTION,
+                PremiseKind::ExactArithmetic,
+            ),
+            (crate::exact::ORDER_ASSUMPTION, PremiseKind::ExactArithmetic),
+            (USING_ASSUMPTION, PremiseKind::NameResolution),
+            (QUALIFIED_ASSUMPTION, PremiseKind::NameResolution),
+        ];
+        for (text, kind) in fixed {
+            texts.insert(text.to_string(), kind);
+        }
+        texts.insert(
+            crate::exact::FIXED_POINT_ASSUMPTION.to_string(),
+            PremiseKind::ExactArithmetic,
+        );
+        if let Some(schema) = schema {
+            texts.insert(DECLARED_FACTS_NOTE.to_string(), PremiseKind::DeclaredFact);
+            for (key, table) in &schema.tables {
+                if !table.columns.is_empty() {
+                    texts.insert(
+                        format!("{key} has exactly its declared columns (declared)"),
+                        PremiseKind::DeclaredType,
+                    );
+                }
+                for (c, t) in &table.types {
+                    let t = base_type(t);
+                    if matches!(t.as_str(), "INT64" | "NUMERIC" | "BIGNUMERIC") {
+                        texts.insert(
+                            format!("{key}.{c} holds {t} values (declared type)"),
+                            PremiseKind::DeclaredType,
+                        );
+                    }
+                    if matches!(t.as_str(), "NUMERIC" | "BIGNUMERIC") {
+                        texts.insert(
+                            format!("{key}.{c} holds exact NUMERIC values (declared type)"),
+                            PremiseKind::DeclaredType,
+                        );
+                    }
+                }
+                for c in &table.not_null {
+                    texts.insert(
+                        format!("{key}.{c} is NOT NULL (declared)"),
+                        PremiseKind::DeclaredFact,
+                    );
+                }
+                for c in &table.not_nan {
+                    texts.insert(
+                        crate::schema::not_nan_fact(key, c),
+                        PremiseKind::DeclaredFact,
+                    );
+                }
+                for k in &table.unique_keys {
+                    texts.insert(
+                        format!("({}) is unique in {key} (declared key)", k.join(", ")),
+                        PremiseKind::DeclaredFact,
+                    );
+                }
+                for fk in &table.foreign_keys {
+                    let parent = schema
+                        .resolve_key(&fk.parent)
+                        .unwrap_or_else(|| fk.parent.clone());
+                    texts.insert(
+                        format!(
+                            "{key}({}) references {parent}({}) (declared foreign key)",
+                            fk.columns.join(", "),
+                            fk.parent_columns.join(", ")
+                        ),
+                        PremiseKind::DeclaredFact,
+                    );
+                }
+            }
+        }
+        Registry { texts }
+    }
+
+    fn premise(&self, text: &str, structure: &Structure) -> Premise {
+        let kind = self
+            .texts
+            .get(text)
+            .copied()
+            .unwrap_or(PremiseKind::Unrecognized);
+        let discharge = match kind {
+            PremiseKind::DeclaredType => Discharge::Input,
+            PremiseKind::Unrecognized => Discharge::External,
+            _ if structure.same_query => Discharge::Proved(
+                "the queries are the same once grouping parentheses are removed".to_string(),
+            ),
+            PremiseKind::SuccessfulResultsScope | PremiseKind::ClosedEvaluation => {
+                if structure.cannot_fail {
+                    Discharge::Proved(
+                        "no operation of either query can raise an SQL error".to_string(),
+                    )
+                } else {
+                    Discharge::Scope
+                }
+            }
+            PremiseKind::NoNan if structure.no_float => {
+                Discharge::Proved("neither query reads or computes a FLOAT64 value".to_string())
+            }
+            _ => Discharge::External,
+        };
+        Premise {
+            kind,
+            text: text.to_string(),
+            discharge,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ structural discharges
+
+/// Facts about both queries that hold on every database.
+struct Structure {
+    /// The two queries parse to the same tree once grouping parentheses are removed, so they
+    /// are the same computation: no premise and no tie can tell them apart.
+    same_query: bool,
+    /// No SQL operation of either query can raise an error.
+    cannot_fail: bool,
+    /// Neither query reads or computes a FLOAT64 value.
+    no_float: bool,
+    /// Neither result depends on how tied rows are broken.
+    deterministic: bool,
+    /// The same, once declared keys and NOT NULL columns are granted.
+    deterministic_given_facts: bool,
+}
+
+impl Structure {
+    fn of(left: &str, right: &str, schema: Option<&ProverSchema>) -> Self {
+        let parse = |sql: &str| -> Option<Query> {
+            if kumosql_sql::looks_like_sqlx(sql) {
+                return None;
+            }
+            kumosql_sql::parse_query(sql).ok()
+        };
+        match (parse(left), parse(right)) {
+            (Some(l), Some(r)) => {
+                let same_query = without_parentheses(&l) == without_parentheses(&r);
+                Structure {
+                    same_query,
+                    cannot_fail: query_cannot_fail(&l) && query_cannot_fail(&r),
+                    no_float: query_has_no_float(&l, schema) && query_has_no_float(&r, schema),
+                    deterministic: same_query
+                        || (deterministic(&l, schema, false) && deterministic(&r, schema, false)),
+                    deterministic_given_facts: same_query
+                        || (deterministic(&l, schema, true) && deterministic(&r, schema, true)),
+                }
+            }
+            _ => Structure {
+                same_query: false,
+                cannot_fail: false,
+                no_float: false,
+                deterministic: false,
+                deterministic_given_facts: false,
+            },
+        }
+    }
+}
+
+/// `query` with every grouping parenthesis removed. The tree already records the grouping, so
+/// removing `Expr::Nested` keeps the meaning.
+fn without_parentheses(query: &Query) -> Query {
+    let mut query = query.clone();
+    walk_query_exprs_mut(&mut query, &mut |e| {
+        if let Expr::Nested(inner) = e {
+            let inner = std::mem::replace(&mut **inner, Expr::Default);
+            *e = inner;
+        }
+    });
+    query
+}
+
+/// Whether no operation of `query` can raise an SQL error on any database: only column reads,
+/// literals, comparisons, logical connectives, `IS`, `IN`, `EXISTS`, `CASE`, and `COUNT`,
+/// `COUNTIF`, `MIN`, `MAX`, `COALESCE`, `IFNULL`, `IF`, `LOGICAL_AND`, `LOGICAL_OR` without a
+/// window, over plain tables, derived tables, joins and `UNNEST`, with literal `LIMIT`/`OFFSET`.
+/// Arithmetic, casts, scalar subqueries, `LIKE` and any other function may fail.
+pub fn query_cannot_fail(query: &Query) -> bool {
+    struct Check(bool);
+    impl Visitor for Check {
+        fn visit_query(&mut self, q: &Query) {
+            if !q.pipes.is_empty() {
+                self.0 = false;
+            }
+            if let Some(limit) = &q.limit {
+                let literal = |e: &Expr| matches!(e.unnested(), Expr::Literal(Literal::Int(_)));
+                if !literal(&limit.count) || !limit.offset.as_ref().is_none_or(literal) {
+                    self.0 = false;
+                }
+            }
+        }
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if !matches!(
+                factor,
+                TableFactor::Table { .. }
+                    | TableFactor::Derived { .. }
+                    | TableFactor::Unnest { .. }
+                    | TableFactor::NestedJoin { .. }
+            ) {
+                self.0 = false;
+            }
+        }
+        fn visit_expr(&mut self, e: &Expr) {
+            let ok = match e {
+                Expr::Identifier(_)
+                | Expr::CompoundIdentifier(_)
+                | Expr::Literal(_)
+                | Expr::Nested(_)
+                | Expr::IsNull { .. }
+                | Expr::IsBool { .. }
+                | Expr::IsDistinctFrom { .. }
+                | Expr::InList { .. }
+                | Expr::InSubquery { .. }
+                | Expr::InUnnest { .. }
+                | Expr::Between { .. }
+                | Expr::Case { .. }
+                | Expr::Exists(_) => true,
+                Expr::UnaryOp { op, .. } => *op == UnaryOperator::Not,
+                Expr::BinaryOp { op, .. } => matches!(
+                    op,
+                    BinaryOperator::And
+                        | BinaryOperator::Or
+                        | BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ),
+                Expr::Function(f) => {
+                    f.over.is_none()
+                        && f.limit.is_none()
+                        && matches!(
+                            f.upper_name().as_str(),
+                            "COUNT"
+                                | "COUNTIF"
+                                | "MIN"
+                                | "MAX"
+                                | "COALESCE"
+                                | "IFNULL"
+                                | "IF"
+                                | "LOGICAL_AND"
+                                | "LOGICAL_OR"
+                        )
+                }
+                _ => false,
+            };
+            self.0 &= ok;
+        }
+    }
+    let mut check = Check(true);
+    walk_query(query, &mut check);
+    check.0
+}
+
+/// Whether `query` can never read or compute a FLOAT64 value: every table it reads is declared
+/// with a complete column list whose types are all known and other than FLOAT64, and no
+/// expression can produce a FLOAT64 (no FLOAT64 literal, parameter, `/`, cast to FLOAT64, or
+/// function outside a short list of type-preserving ones).
+pub fn query_has_no_float(query: &Query, schema: Option<&ProverSchema>) -> bool {
+    let Some(schema) = schema else {
+        return false;
+    };
+    let tables = query.referenced_tables();
+    let tables_ok = tables.iter().all(|t| {
+        schema.table(&t.dotted()).is_some_and(|table| {
+            !table.columns.is_empty()
+                && table.columns.iter().all(|c| {
+                    table
+                        .base_type_of(c)
+                        .is_some_and(|ty| crate::schema::type_excludes_nan(&ty))
+                })
+        })
+    });
+    if !tables_ok {
+        return false;
+    }
+    struct Check(bool);
+    impl Visitor for Check {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if !matches!(
+                factor,
+                TableFactor::Table { .. }
+                    | TableFactor::Derived { .. }
+                    | TableFactor::NestedJoin { .. }
+            ) {
+                self.0 = false;
+            }
+        }
+        fn visit_expr(&mut self, e: &Expr) {
+            let ok = match e {
+                Expr::Literal(Literal::Float(_)) | Expr::Parameter(_) => false,
+                Expr::BinaryOp { op, .. } => *op != BinaryOperator::Divide,
+                Expr::Cast { data_type, .. } => !may_hold_float(data_type),
+                Expr::Function(f) => matches!(
+                    f.upper_name().as_str(),
+                    "COUNT"
+                        | "COUNTIF"
+                        | "MIN"
+                        | "MAX"
+                        | "SUM"
+                        | "COALESCE"
+                        | "IFNULL"
+                        | "IF"
+                        | "LOGICAL_AND"
+                        | "LOGICAL_OR"
+                        | "UPPER"
+                        | "LOWER"
+                        | "CONCAT"
+                        | "LENGTH"
+                        | "TRIM"
+                        | "SUBSTR"
+                ),
+                _ => true,
+            };
+            self.0 &= ok;
+        }
+    }
+    let mut check = Check(true);
+    walk_query(query, &mut check);
+    check.0
+}
+
+/// Whether a value of this type can be or contain a FLOAT64 (unknown names can).
+fn may_hold_float(t: &DataType) -> bool {
+    match t {
+        DataType::Float64 | DataType::Other(_) => true,
+        DataType::Array(inner) | DataType::Range(inner) => may_hold_float(inner),
+        DataType::Struct(fields) => fields.iter().any(|f| may_hold_float(&f.data_type)),
+        _ => false,
+    }
+}
+
+/// Whether no row choice or value of `query` depends on how ties are broken: judged from the
+/// declared types alone, or (`facts`) also from declared keys, NOT NULL columns and functional
+/// dependencies, which are then premises.
+fn deterministic(query: &Query, schema: Option<&ProverSchema>, facts: bool) -> bool {
+    let facts = match schema {
+        Some(s) if facts => s.tie_facts(),
+        Some(s) => crate::tie_determinism::TieFacts {
+            types: s
+                .tables
+                .iter()
+                .map(|(k, t)| (k.clone(), t.types.clone().into_iter().collect()))
+                .collect(),
+            ..Default::default()
+        },
+        None => Default::default(),
+    };
+    let report = crate::tie_determinism::check_query_ties_with(query, &facts);
+    report.deterministic()
+}

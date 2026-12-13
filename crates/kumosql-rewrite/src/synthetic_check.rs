@@ -235,12 +235,13 @@ fn with_check(verification: &Verification, check: VerificationCheck) -> Verifica
                 | VerificationStatus::Unproven
         )
     {
-        return Verification {
-            status: VerificationStatus::Unproven,
-            reason: "a synthetic-data counterexample shows the results differ".into(),
-            details: vec![detail],
-            checks,
-        };
+        let mut demoted = Verification::new(
+            VerificationStatus::Unproven,
+            "a synthetic-data counterexample shows the results differ",
+        );
+        demoted.details = vec![detail];
+        demoted.checks = checks;
+        return demoted;
     }
     // passed / inconclusive / not_run: the label and trust are left exactly as they are
     Verification {

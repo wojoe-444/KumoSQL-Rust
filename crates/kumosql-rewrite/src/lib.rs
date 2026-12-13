@@ -66,6 +66,7 @@ pub use filter_pushdown::{
 };
 pub use format::{layout_only_change, FormatSqlRule};
 pub use inline_ctes::InlineSingleUseCtesRule;
+pub use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
 pub use lift::LiftSubqueriesRule;
 pub use query_optimizer::{
     optimize, rewrite_candidates, Candidate, Catalog, OptimizeOptions, Outcome,
@@ -74,9 +75,9 @@ pub use rewrite::{
     apply_rule, apply_rule_in, apply_rule_instance, apply_rule_instance_with, apply_rules,
     apply_rules_in, attach_planner_check, canonical_rule_order, canonical_rule_order_in,
     check_idempotence, check_idempotence_in, combine_steps, result_from_output, verify_rewrite,
-    verify_rewrite_with, AttachEvidence, EvidenceSource, IdempotenceCheck, PipelineResult,
-    PlannerOptions, RewriteResult, Verification, VerificationCheck, VerificationStatus,
-    INDEPENDENT_CHECK, INDEPENDENT_CHECK_RULES,
+    verify_rewrite_admitting, verify_rewrite_with, AttachEvidence, EvidenceSource,
+    IdempotenceCheck, PipelineResult, PlannerOptions, RewriteResult, Verification,
+    VerificationCheck, VerificationStatus, INDEPENDENT_CHECK, INDEPENDENT_CHECK_RULES,
 };
 pub use sql_simplify::{simpler_forms, tidy};
 pub use synthetic_check::{

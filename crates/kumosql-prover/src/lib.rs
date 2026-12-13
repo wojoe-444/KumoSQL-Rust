@@ -16,6 +16,8 @@
 //!   predicate and expression proofs, with exact premises and `SAFE_DIVIDE` only when exact;
 //! * [`smt`]: the query-level prover with conditional proofs (NOT NULL, unique and foreign-key
 //!   conditions with `check_sql`) and checked counterexamples;
+//! * [`admission`]: what a proof establishes ([`ProofAssessment`], [`ProofOutcome`]) kept apart from
+//!   the one decision whether a change may be applied automatically ([`decide`], [`Admission`]);
 //! * [`difference_surface`]: verified "equivalent except when P" predicates;
 //! * [`tie_determinism`]: results that depend on how ties are broken (closing dependencies over
 //!   partition and order keys so ROW_NUMBER and ANY_VALUE over determined columns are judged);
@@ -49,6 +51,7 @@
 //! before requesting those operations. SQL-producing rewrites preserve the original blocks,
 //! while returned SQL ASTs use content-derived names for uncompiled references.
 
+pub mod admission;
 pub mod canonical;
 mod closed;
 pub mod comparison;
@@ -78,6 +81,10 @@ pub mod value;
 pub mod volatile;
 pub mod z3;
 
+pub use admission::{
+    assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge,
+    Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
+};
 pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
