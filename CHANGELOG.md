@@ -5,6 +5,7 @@
 - `workflow_configs::scheduled_models` no longer lists disabled actions, and `resolve_schedules` applies each schedule's release compilation overrides and reports unresolved cases. See [production schedules](docs/pipeline-analysis.md#production-schedules).
 - `Model::policy_tags` keeps the BigQuery policy tags declared on columns and nested fields, and `diff_pipelines` reports tag-only changes. See [policy tags](docs/pipeline-analysis.md#policy-tags).
 - A unique contract limited to some rows (say, active customers) now reaches the prover as a [scoped key](docs/contracts.md#keys-unique-within-a-scope) (#401). A `LEFT JOIN` whose `ON` pins the key and applies exactly the contract's filter can be removed; the proof names the scoped key, and `ApplyReport::sources_of` traces it to the contract. The key is never used as a table key. Counterexample search and the synthetic oracle discard databases that break it.
+- `contracts::compare_withdrawal` shows [what a rule changes](docs/contracts.md#what-a-rule-changes) (#411): it proves up to 16 supplied query pairs with and without one contract under the same policy, context, options and admission policy, and reports each pair as changed, unchanged, unsupported, excluded or inconclusive. Full proof results stay with the caller; the summaries and report lines carry no SQL or literals.
 
 ### Migrating from 0.3.2
 
