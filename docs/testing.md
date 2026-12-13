@@ -31,6 +31,15 @@ cargo run -p kumosql-googlesql-fixtures --example inventory -- /path/to/googlesq
 
 The development-only [`kumosql-googlesql-fixtures`](../crates/kumosql-googlesql-fixtures/README.md) crate reads the GoogleSQL compliance tests at the archived pin for the type, evaluator and translation scorers. The default tests use a small checked-in sample of unmodified upstream files. The full inventory reads an explicit local checkout that you fetch separately, refuses any file whose hash differs from the recovered manifest, and counts cases by file, historical split and exclusion reason. Neither command uses the network.
 
+## Offline regression benchmark
+
+```sh
+cargo test -p kumosql-regression-bench
+cargo run -p kumosql-regression-bench --example bench -- --id bq_edge:qualify-05 --details
+```
+
+The development-only [`kumosql-regression-bench`](../crates/kumosql-regression-bench/README.md) crate restores small, pinned samples of the archived real-project, engine-suite and BigQuery-behaviour evals: public Dataform projects and BigQuery SQL, SQLite SQLLogicTest queries, BigQuery edge cases and BigQuery Utils UDF tests. It parses, formats, types, loads and rewrites each case, runs the executable ones with `kumosql-eval` against independent expectations, and counts outcomes by family and held-out split against a recorded baseline. Every failure must be in its adjudication ledger. Extended runs take explicit local inputs, are bounded and resume from a record log. Nothing uses the network.
+
 ## Four-mode proof harness
 
 ```sh

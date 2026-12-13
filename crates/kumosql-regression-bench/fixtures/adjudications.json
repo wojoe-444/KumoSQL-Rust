@@ -1,0 +1,19 @@
+{
+ "about": "Every scored disagreement of the offline sample, with a minimized example and a verdict. kumosql_bug keeps the record a failure (known, adjudicated); dialect_difference and expectation_error reclassify it. A held-out case listed here was inspected only to adjudicate it.",
+ "entries": [
+  {
+   "id": "ADJ-001",
+   "cases": ["bq_edge:qualify-05"],
+   "check": "expected",
+   "outcome": "wrong",
+   "verdict": "kumosql_bug",
+   "minimized": {
+    "setup": "behavior/bq-edge/tables.json, table t",
+    "sql": "SELECT a, RANK() OVER (ORDER BY COUNT(*) DESC) AS r FROM t GROUP BY a",
+    "expected": "3 rows: (NULL, 3), (10, 1), (30, 2) in any order",
+    "actual": "analysis error: Aggregate function not allowed in this context"
+   },
+   "explanation": "Tracked in #336. The groups for 10, 30 and NULL have three, two and one rows respectively. The QUALIFY window should retain the first two groups. kumosql-eval rejects the grouped COUNT inside the window ordering even in the smaller SELECT above. No live BigQuery check was run. Rewrite execution requires the original query to evaluate."
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "about": "Hand-written expectations for the vendored Dataform projects, read from the SQLX text by a person and not produced by KumoSQL. refs: the action names each file's literal ref() calls name. config_dependencies: names in the config's dependencies list. columns: the output column names of the query, in order. declaration: the name a declaration declares. kind: table, view, incremental, operations, assertion or declaration.",
+ "projects": {
+  "dataform-stackoverflow": {
+   "definitions/reporting/posts_combined.sqlx": {"kind": "table", "refs": ["stg_posts_answers", "stg_posts_questions"], "columns": ["post_id", "created_at", "type", "title", "body", "owner_user_id", "parent_id"]},
+   "definitions/reporting/user_stats.sqlx": {"kind": "table", "refs": ["stg_users", "stg_badges", "posts_combined"], "columns": ["user_id", "age", "creation_date", "user_tenure", "badge_count", "questions_and_answer_count", "question_count", "answer_count", "last_badge_received_at", "last_posted_at", "last_question_posted_at", "last_answer_posted_at"]},
+   "definitions/sources/badges.sqlx": {"kind": "declaration", "declaration": "badges"},
+   "definitions/sources/posts_answers.sqlx": {"kind": "declaration", "declaration": "posts_answers"},
+   "definitions/sources/posts_questions.sqlx": {"kind": "declaration", "declaration": "posts_questions"},
+   "definitions/sources/users.sqlx": {"kind": "declaration", "declaration": "users"},
+   "definitions/staging/stg_badges.sqlx": {"kind": "view", "refs": ["badges"], "columns": ["badge_id", "badge_name", "award_timestamp", "user_id"]},
+   "definitions/staging/stg_posts_answers.sqlx": {"kind": "view", "refs": ["posts_answers"], "columns": ["post_id", "created_at", "type", "title", "body", "owner_user_id", "parent_id"]},
+   "definitions/staging/stg_posts_questions.sqlx": {"kind": "view", "refs": ["posts_questions"], "columns": ["post_id", "created_at", "type", "title", "body", "owner_user_id", "parent_id"]},
+   "definitions/staging/stg_users.sqlx": {"kind": "view", "refs": ["users"], "columns": ["user_id", "age", "creation_date", "user_tenure"]}
+  },
+  "terashim-ga4": {
+   "definitions/source/events_wildcard.sqlx": {"kind": "declaration", "declaration": "events_*"},
+   "definitions/stage/stg__google_analytics_events.sqlx": {"kind": "view", "refs": ["events_*"], "columns": ["event_date", "event_timestamp", "event_name", "event_params", "event_previous_timestamp", "event_value_in_usd", "event_bundle_sequence_id", "event_server_timestamp_offset", "user_id", "user_pseudo_id", "user_properties", "user_first_touch_timestamp", "user_ltv", "device", "geo", "app_info", "traffic_source", "stream_id", "platform", "event_dimensions", "ecommerce", "items", "wildcard_table_suffix"]},
+   "definitions/warehouse/dwh__google_analytics_pageview_events.sqlx": {"kind": "incremental", "refs": ["stg__google_analytics_events"], "columns": ["event_date", "event_timestamp", "event_name", "user_id", "user_pseudo_id", "ga_session_id", "page_location", "page_title", "page_referrer", "traffic_source", "source", "medium", "device_category", "mobile_device_branding", "mobile_device_model", "mobile_device_marketing_name", "mobile_device_info", "operating_system", "operating_system_version", "browser", "browser_version", "language", "continent", "sub_continent", "country", "region", "city", "metro"]},
+   "definitions/mart/dm__google_analytics_daily_traffic.sqlx": {"kind": "view", "refs": ["dwh__google_analytics_pageview_events"], "columns": ["date", "users", "sessions", "pageviews"]}
+  },
+  "wintermi-movielens": {
+   "definitions/LOAD/stg_genome_scores.sqlx": {"kind": "operations"},
+   "definitions/LOAD/stg_genome_tags.sqlx": {"kind": "operations"},
+   "definitions/LOAD/stg_links.sqlx": {"kind": "operations"},
+   "definitions/LOAD/stg_movies.sqlx": {"kind": "operations"},
+   "definitions/LOAD/stg_user_ratings.sqlx": {"kind": "operations"},
+   "definitions/LOAD/stg_user_tags.sqlx": {"kind": "operations"},
+   "definitions/LOAD_ASSERTIONS/stg_genome_scores_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_genome_scores"], "columns": ["movieId", "tagId", "index_row_count"]},
+   "definitions/LOAD_ASSERTIONS/stg_genome_tags_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_genome_tags"], "columns": ["tagId", "index_row_count"]},
+   "definitions/LOAD_ASSERTIONS/stg_links_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_links"], "columns": ["movieId", "index_row_count"]},
+   "definitions/LOAD_ASSERTIONS/stg_movies_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_movies"], "columns": ["movieId", "index_row_count"]},
+   "definitions/LOAD_ASSERTIONS/stg_user_ratings_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_user_ratings"], "columns": ["userId", "movieId", "index_row_count"]},
+   "definitions/LOAD_ASSERTIONS/stg_user_tags_uniqueKey.sqlx": {"kind": "assertion", "refs": ["stg_user_tags"], "columns": ["userId", "movieId", "tag", "index_row_count"]},
+   "definitions/TRANSFORM/movies.sqlx": {"kind": "table", "refs": ["stg_movies", "stg_links", "stg_genome_scores", "stg_genome_tags", "stg_user_ratings"], "config_dependencies": ["stg_movies_uniqueKey", "stg_links_uniqueKey", "stg_genome_scores_uniqueKey", "stg_genome_tags_uniqueKey", "stg_user_ratings_uniqueKey"], "columns": ["movie_id", "title", "production_year", "categories", "genome_tags", "aggregate_ratings", "imdb_id", "tmdb_id"]},
+   "definitions/TRANSFORM/user_tags.sqlx": {"kind": "table", "refs": ["stg_user_tags"], "config_dependencies": ["stg_user_tags_uniqueKey"], "columns": ["user_id", "movie_id", "tag", "time"]}
+  }
+ }
+}

@@ -1,0 +1,212 @@
+{
+  "about": "Counts of the offline sample: family -> split -> check -> outcome. Rewritten only by `--bless`.",
+  "cases": {
+    "bigquery_sql": {
+      "dev": 2,
+      "held_out": 1
+    },
+    "bq_edge": {
+      "dev": 48,
+      "held_out": 8
+    },
+    "bq_udf": {
+      "dev": 37,
+      "held_out": 12
+    },
+    "dataform": {
+      "dev": 24,
+      "held_out": 4
+    },
+    "engine": {
+      "dev": 85,
+      "held_out": 15
+    }
+  },
+  "counts": {
+    "bigquery_sql": {
+      "dev": {
+        "columns": {
+          "pass": 2
+        },
+        "format_reparse": {
+          "pass": 2
+        },
+        "parse": {
+          "pass": 2
+        },
+        "refs": {
+          "pass": 2
+        },
+        "rewrite": {
+          "handled (layout)": 2
+        },
+        "statement": {
+          "pass": 2
+        },
+        "types": {
+          "pass": 2
+        }
+      },
+      "held_out": {
+        "columns": {
+          "pass": 1
+        },
+        "format_reparse": {
+          "pass": 1
+        },
+        "parse": {
+          "pass": 1
+        },
+        "refs": {
+          "pass": 1
+        },
+        "rewrite": {
+          "handled (layout)": 1
+        },
+        "statement": {
+          "pass": 1
+        },
+        "types": {
+          "pass": 1
+        }
+      }
+    },
+    "bq_edge": {
+      "dev": {
+        "expected": {
+          "pass": 47,
+          "wrong": 1
+        },
+        "parse": {
+          "pass": 48
+        },
+        "rewrite_exec": {
+          "declined (semantic)": 52,
+          "handled (layout)": 90,
+          "handled (semantic)": 83
+        }
+      },
+      "held_out": {
+        "expected": {
+          "pass": 8
+        },
+        "parse": {
+          "pass": 8
+        },
+        "rewrite_exec": {
+          "declined (semantic)": 10,
+          "handled (layout)": 16,
+          "handled (semantic)": 14
+        }
+      }
+    },
+    "bq_udf": {
+      "dev": {
+        "expected": {
+          "excluded": 5,
+          "pass": 31,
+          "unsupported": 1
+        },
+        "parse": {
+          "pass": 32
+        },
+        "rewrite_exec": {
+          "handled (layout)": 4,
+          "handled (semantic)": 151
+        }
+      },
+      "held_out": {
+        "expected": {
+          "pass": 12
+        },
+        "parse": {
+          "pass": 12
+        },
+        "rewrite_exec": {
+          "handled (layout)": 2,
+          "handled (semantic)": 58
+        }
+      }
+    },
+    "dataform": {
+      "dev": {
+        "columns": {
+          "pass": 14
+        },
+        "config_deps": {
+          "pass": 2
+        },
+        "format_reparse": {
+          "pass": 14,
+          "unsupported": 6
+        },
+        "kind": {
+          "pass": 24
+        },
+        "parse": {
+          "pass": 20
+        },
+        "refs": {
+          "pass": 14
+        },
+        "rewrite": {
+          "declined": 6,
+          "handled (layout)": 14
+        },
+        "types": {
+          "excluded": 6,
+          "pass": 14
+        }
+      },
+      "held_out": {
+        "columns": {
+          "pass": 3
+        },
+        "format_reparse": {
+          "pass": 3
+        },
+        "kind": {
+          "pass": 4
+        },
+        "parse": {
+          "pass": 3
+        },
+        "refs": {
+          "pass": 3
+        },
+        "rewrite": {
+          "handled (layout)": 3
+        },
+        "types": {
+          "pass": 3
+        }
+      }
+    },
+    "engine": {
+      "dev": {
+        "expected": {
+          "pass": 85
+        },
+        "parse": {
+          "pass": 85
+        },
+        "rewrite_exec": {
+          "handled (layout)": 116,
+          "handled (semantic)": 309
+        }
+      },
+      "held_out": {
+        "expected": {
+          "pass": 15
+        },
+        "parse": {
+          "pass": 15
+        },
+        "rewrite_exec": {
+          "handled (layout)": 24,
+          "handled (semantic)": 51
+        }
+      }
+    }
+  }
+}
