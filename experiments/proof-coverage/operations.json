@@ -305,5 +305,9 @@
     "TIME": "For a resolved TIME column, verify that fractional seconds remain in the declared time domain.",
     "TIMESTAMP": "For a resolved TIMESTAMP column, verify that instant values retain a non-floating representation.",
     "INTERVAL": "For a resolved INTERVAL column, verify that duration components do not use floating-point seconds."
+  },
+  "prover/schema:ScopedUniqueKey::text": {
+    "DeterminantMatching::NullSafe": "Preserve the full scoped key and require uniqueness for every qualifying key, including NULL keys.",
+    "DeterminantMatching::Sql": "Preserve the NULL exemption and never apply this declaration to a comparison that equates NULL keys."
   }
 }

@@ -305,6 +305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--admission") => return admission::run(),
         Some("--verdict") => return admission::verdict::run(),
         Some("--float") => return admission::float::run(),
+        Some("--registry") => return admission::registry::run(),
         Some("--filters") => return admission::containment::filter::run(),
         Some("--containment") => return admission::containment::run(),
         Some("--readonly") => return admission::readonly::run(),
