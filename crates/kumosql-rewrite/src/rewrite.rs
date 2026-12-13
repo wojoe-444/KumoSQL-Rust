@@ -421,6 +421,22 @@ impl ProofNotes {
     }
 }
 
+// Input::pair binds references only when both documents have the same
+// interpolation set. A rewrite can legitimately remove the last use of
+// a relation (e.g. dropping an unused CTE). Keep comparing the opaque
+// content sentinels for such edits.
+fn same_references((left, right): (&str, &str)) -> bool {
+    let names = |sql: &str| {
+        kumosql_sql::mask_sqlx(sql).ok().map(|m| {
+            m.restorations
+                .into_iter()
+                .map(|r| r.original)
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+    };
+    matches!((names(left), names(right)), (Some(a), Some(b)) if a == b)
+}
+
 fn verify_sql(
     before: &str,
     after: &str,
@@ -494,7 +510,8 @@ fn verify_sql(
                 if left.len() == 1
                     && !left_script
                     && !right_script
-                    && matches!((old, new), (Statement::Query(_), Statement::Query(_))) =>
+                    && matches!((old, new), (Statement::Query(_), Statement::Query(_)))
+                    && same_references(pair) =>
             {
                 pair
             }

@@ -225,13 +225,25 @@ def ordered(tmp):
         if len(cases) != 6 * 4**2 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
             sys.exit(f"Incomplete comparison evidence replay for {tag}")
         examples.extend(cases)
+        flips = re.findall(rf"\bFLIP{tag} (example : ProofAdmission\.flip .+)", result.stdout)
+        if len(flips) != 4 * 6 * 3**2 or len({c.partition(" = ")[0] for c in flips}) != len(flips):
+            sys.exit(f"Incomplete comparison authorization replay for {tag}")
+        examples.extend(flips)
+    policies = re.findall(r"\bPOLICY (example : permits .+)", result.stdout)
+    if len(policies) != 2 * 4 * 6 * 4**2:
+        sys.exit("Incomplete admission policy replay")
+    labels = re.findall(r"\bLABEL (example : (?:bare|trusted) .+)", result.stdout)
+    if len(labels) != 15 or len({c.partition(" = ")[0] for c in labels}) != len(labels):
+        sys.exit("Incomplete verification label replay")
     src = tmp / "EvidenceExamples.lean"
     src.write_text(
-        "import OrderedEvidence\nopen OrderedSQL\n" + "\n".join(examples) + "\n",
+        "import ProofAdmission\nopen OrderedSQL ProofAdmission\n"
+        + "\n".join(examples + policies + labels) + "\n",
         encoding="utf-8",
     )
     compile_module(src, tmp, [tmp])
-    print(f"Lean checked {len(examples)} SQL and SQLX comparison evidence records")
+    print(f"Lean checked {len(examples)} comparison evidence and flip cases, "
+          f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
 def containment(tmp):

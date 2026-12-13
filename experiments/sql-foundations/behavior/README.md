@@ -62,6 +62,14 @@ declarations must be disclosed, which additional column facts suffice
 and when a zero violation count establishes the needed premise on every
 row. The filter theorem preserves order and duplicates.
 
+[ProofAdmission](ProofAdmission.lean) checks the
+[automatic decision](../../../crates/kumosql-prover/src/admission.rs)
+given a classified assessment. It proves the exact requirements on
+outcome, names, order, determinism, missing conditions and every premise.
+The default policy accepts only inputs and discharged premises. Authorizing
+declared facts cannot fill a missing condition. For the isolated comparison
+rule an authorized flip is valid using just the authorized declarations.
+
 These proofs start with comparable values, stable evaluations and
 resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
@@ -158,13 +166,17 @@ equal final ORDER BY and an accepted equivalence proof. SQLX verification
 preserves section kinds and exact block texts. A changed SQL section,
 unless both sides are blank, requires successful static masks on both
 sides and an accepted SQL comparison. A mask ID identifies both the
-masked and original section. For a single interpolated query, the Rust
-verifier checks the masked structure and passes the original sections
+masked and original section. For a single interpolated query with the
+same set of references, the Rust verifier checks the masked structure
+and passes the original sections
 to the prover so that literal references retain their schema bindings.
-Scripts and statements wrapping a query still use extracted queries.
+Scripts, statements wrapping a query and changes to the reference set
+(such as removing an unused CTE) still use extracted masked queries.
 
 [RewriteEvidence](RewriteEvidence.lean) characterizes the five status
-labels and when a result is trusted. A planner pass alone cannot establish
+labels eligible for trust. [ProofAdmission](ProofAdmission.lean) proves
+that trust also requires permission. Only an unchanged label carries
+that permission on its own. A planner pass alone cannot establish
 equivalence. A planner failure prevents trust even if the texts are equal.
 No sequence of planner record replacements can promote an untrusted result
 to a trusted one.
@@ -580,9 +592,12 @@ fixture needs an explicit expectation and corresponding replay count.
   include three NaN bit patterns, signed zeros, subnormals, adjacent
   values and infinities. The [evidence replay](../../../crates/kumosql-rewrite/tests/lean_ordered.rs)
   checks six operators on 16 combinations of operand evidence for each
-  of SQL and SQLX. Rust checks that the public prover and verifier agree
-  on acceptance and report the same assumptions or outstanding conditions.
-  A regression executes the generated SQLX violation query locally.
+  of SQL and SQLX. Lean checks 192 proof records and 768 decisions across
+  all four policy settings. For the 432 direct-column decisions it also
+  checks authorization from the operand classes alone. Another 15 cases
+  check bare labels and both possible admission decisions per label.
+  Rust compares disclosed premises and conditions, and a regression
+  executes the generated SQLX violation query locally.
 * The [containment replay](../../../crates/kumosql-prover/src/search/lean.rs)
   checks 294 comparisons from seven concrete row lists, two arity cases
   and three comparison modes. For SQL and static SQLX it independently

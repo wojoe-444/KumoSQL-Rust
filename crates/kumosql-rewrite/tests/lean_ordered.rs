@@ -1,8 +1,42 @@
 //! Offline comparison certificates for experiments/check_lean.py.
+use kumosql_prover::admission::{assess, Discharge, PremiseKind, ProofAssessment, ProofOutcome};
 use kumosql_prover::{
     prove_equivalent, ConditionKind, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
-use kumosql_rewrite::{verify_rewrite_with, VerificationStatus};
+use kumosql_rewrite::{
+    verify_rewrite_admitting, verify_rewrite_with, Admission, AdmissionPolicy, Verification,
+    VerificationStatus,
+};
+
+fn term(a: &ProofAssessment) -> String {
+    let outcome = match a.outcome {
+        ProofOutcome::Unconditional => ".unconditional",
+        ProofOutcome::Scoped => ".scoped",
+        ProofOutcome::Conditional => ".conditional",
+        ProofOutcome::WitnessedDifference => ".witness",
+        ProofOutcome::Unresolved => ".unresolved",
+    };
+    let premises = a
+        .premises
+        .iter()
+        .map(|p| match p.discharge {
+            Discharge::Input => ".input",
+            Discharge::Proved(_) => ".proved",
+            Discharge::Scope => ".scope",
+            Discharge::External if p.kind == PremiseKind::DeclaredFact => ".fact",
+            Discharge::External => ".external",
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "⟨{outcome},{},{},{},{},{},[{premises}]⟩",
+        a.observation.names,
+        a.observation.order_change_ignored,
+        a.deterministic,
+        a.deterministic_given_facts,
+        a.missing.len()
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
@@ -55,6 +89,29 @@ fn options(a: Source, b: Source) -> ProveOptions {
 #[test]
 #[ignore = "consumed by experiments/check_lean.py"]
 fn replay_evidence() {
+    for (status, name) in [
+        (VerificationStatus::Unchanged, ".unchanged"),
+        (VerificationStatus::Proven, ".proven"),
+        (VerificationStatus::Failed, ".failed"),
+        (VerificationStatus::PlannerChecked, ".plannerChecked"),
+        (VerificationStatus::Unproven, ".unproven"),
+    ] {
+        let v = Verification::new(status, "test");
+        println!(
+            "LABEL example : bare {name} = {} := by decide +kernel",
+            v.trusted()
+        );
+        for permitted in [false, true] {
+            let decision = Admission {
+                permitted,
+                reasons: vec![],
+            };
+            println!(
+                "LABEL example : trusted {name} {permitted} = {} := by decide +kernel",
+                v.clone().with_admission(decision).trusted()
+            );
+        }
+    }
     let sources = [
         Source::Known,
         Source::Declared,
@@ -86,7 +143,7 @@ fn replay_evidence() {
                         .find(|c| c.kind == "equivalence_proof")
                         .unwrap()
                         .evidence;
-                    if ok {
+                    if gate.trusted() {
                         assert_eq!(
                             evidence["assumptions"],
                             serde_json::json!(proof.assumptions)
@@ -126,15 +183,37 @@ fn replay_evidence() {
                     });
                     println!("{tag} example : plan .{op} {} {} = ({ok}, ({}, {}), ({}, {})) := by decide +kernel",
                         a.term(), b.term(), used[0], used[1], missing[0], missing[1]);
-                    assert_eq!(gate.trusted(), ok, "{tag} {op} {a:?} {b:?}: {gate:?}");
-                    assert_eq!(
-                        gate.status,
-                        if ok {
-                            VerificationStatus::Proven
-                        } else {
-                            VerificationStatus::Unproven
+                    let assessment = assess(&left, &right, &proof, &opts);
+                    for authorized_facts in [false, true] {
+                        for accept_error_scope in [false, true] {
+                            let policy = AdmissionPolicy {
+                                authorized_facts,
+                                accept_error_scope,
+                            };
+                            let v = verify_rewrite_admitting(&left, &right, None, &opts, &policy);
+                            let permitted = v.trusted();
+                            if !authorized_facts && !accept_error_scope {
+                                assert_eq!(permitted, gate.trusted());
+                            }
+                            let record = &v.checks[0].evidence["proofs"][0];
+                            assert_eq!(record["permitted"], permitted);
+                            assert_eq!(record["premises"], serde_json::json!(assessment.premises));
+                            assert!(!permitted || ok);
+                            assert_eq!(
+                                v.status,
+                                if permitted {
+                                    VerificationStatus::Proven
+                                } else {
+                                    VerificationStatus::Unproven
+                                }
+                            );
+                            let p = format!("⟨{authorized_facts},{accept_error_scope}⟩");
+                            println!("POLICY example : permits {p} {} = {permitted} := by decide +kernel",term(&assessment));
+                            if a != Source::Computed && b != Source::Computed {
+                                println!("FLIP{tag} example : ProofAdmission.flip {p} .{op} {} {} = {permitted} := by decide +kernel", a.term(), b.term());
+                            }
                         }
-                    );
+                    }
                 }
             }
         }

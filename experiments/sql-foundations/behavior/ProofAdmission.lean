@@ -62,6 +62,22 @@ theorem strict {a : Assessment} (h : permits ⟨false, false⟩ a = true) :
     have ok := h.2.2.2.2.2.2 q hq
     cases q <;> simp [allowed] at *
 
+-- Bare labels and independently supplied admissions (Verification::trusted).
+def trusted (status : RewriteEvidence.Status) (decision : Bool) : Bool :=
+  decision && RewriteEvidence.trusted status
+
+def bare (status : RewriteEvidence.Status) : Bool :=
+  trusted status (status == .unchanged)
+
+theorem decision_required (status : RewriteEvidence.Status) (decision : Bool) :
+    trusted status decision = true ↔
+      decision = true ∧ (status = .unchanged ∨ status = .proven) := by
+  simp [trusted, RewriteEvidence.trusted_iff]
+
+theorem bare_iff (status : RewriteEvidence.Status) :
+    bare status = true ↔ status = .unchanged := by
+  cases status <;> decide
+
 def verified (p : Policy) (statements : List Assessment)
     (success independent : Bool) (planner : RewriteEvidence.Plan) :=
   RewriteEvidence.verify false success independent (statements.all (permits p)) planner
@@ -88,6 +104,8 @@ theorem authorized {p : Policy} {op : Op} {l r : Source} (h : flip p op l r = tr
 #print axioms criteria
 #print axioms refused
 #print axioms strict
+#print axioms decision_required
+#print axioms bare_iff
 #print axioms every_statement
 #print axioms authorized
 end ProofAdmission
