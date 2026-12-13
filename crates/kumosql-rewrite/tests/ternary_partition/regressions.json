@@ -1,0 +1,103 @@
+{
+  "format": "kumosql.ternary_partition.regressions.v1",
+  "regressions": [
+    {
+      "id": "planted-nan-blind-negation-computed-nan",
+      "kind": "unsafe_marked_safe",
+      "left_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 > SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (NOT (0.0 > SAFE_CAST(t.s AS FLOAT64))) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 > SAFE_CAST(t.s AS FLOAT64)) IS NULL)",
+      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. The NaN comes from SAFE_CAST('NaN' AS FLOAT64), not from stored data. The prover's proof discloses the NaN assumption, so this is unsafe_marked_safe, not a false proof.",
+      "origin": {
+        "budget": "smoke",
+        "case_seed": "9387088074774581324"
+      },
+      "prover": {
+        "assumptions": [
+          "FLOAT64 values are never NaN",
+          "runtime errors (division by zero, overflow, failed casts) are not modeled"
+        ],
+        "label": "proven_under_violated_assumption",
+        "nan_reachable": true
+      },
+      "right_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 > SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 <= SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 > SAFE_CAST(t.s AS FLOAT64)) IS NULL)",
+      "rule": "nan_blind_negation",
+      "status": "planted",
+      "witness": {
+        "left_bag": [
+          [
+            0,
+            0,
+            "0.0",
+            "0",
+            "NaN",
+            "2000-01-01",
+            false
+          ]
+        ],
+        "right_bag": [],
+        "tables": {
+          "t": [
+            {
+              "b": false,
+              "d": "2000-01-01",
+              "f": "0.0",
+              "i": 0,
+              "j": 0,
+              "n": "0",
+              "s": "NaN"
+            }
+          ],
+          "u": []
+        }
+      }
+    },
+    {
+      "id": "planted-nan-blind-negation-stored-nan",
+      "kind": "unsafe_marked_safe",
+      "left_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 < t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (NOT (0.0 < t.f)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 < t.f) IS NULL)",
+      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. One stored FLOAT64 NaN separates the sides. The prover's proof discloses the NaN assumption, so this is unsafe_marked_safe, not a false proof.",
+      "origin": {
+        "budget": "smoke",
+        "case_seed": "1653511432966488200"
+      },
+      "prover": {
+        "assumptions": [
+          "FLOAT64 values are never NaN",
+          "runtime errors (division by zero, overflow, failed casts) are not modeled"
+        ],
+        "label": "proven_under_violated_assumption",
+        "nan_reachable": true
+      },
+      "right_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 < t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 >= t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 < t.f) IS NULL)",
+      "rule": "nan_blind_negation",
+      "status": "planted",
+      "witness": {
+        "left_bag": [
+          [
+            0,
+            0,
+            "NaN",
+            "0",
+            "",
+            "2000-01-01",
+            false
+          ]
+        ],
+        "right_bag": [],
+        "tables": {
+          "t": [
+            {
+              "b": false,
+              "d": "2000-01-01",
+              "f": "NaN",
+              "i": 0,
+              "j": 0,
+              "n": "0",
+              "s": ""
+            }
+          ],
+          "u": []
+        }
+      }
+    }
+  ]
+}

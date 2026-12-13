@@ -523,6 +523,37 @@ fn nondeterminism_is_reported() {
 // --- windows --------------------------------------------------------------------------------------------------
 
 #[test]
+fn window_extreme_numeric_range() {
+    // Both keys fit NUMERIC. The extreme frame endpoints exceed i128 when scaled.
+    let query = "SELECT
+        COUNT(*) OVER (ORDER BY x RANGE BETWEEN NUMERIC '90000000000000000000000000000' PRECEDING AND CURRENT ROW),
+        COUNT(*) OVER (ORDER BY x RANGE BETWEEN CURRENT ROW AND NUMERIC '90000000000000000000000000000' FOLLOWING)
+        FROM UNNEST([NUMERIC '-90000000000000000000000000000', NUMERIC '0', NUMERIC '90000000000000000000000000000']) AS x
+        ORDER BY x";
+    assert_eq!(
+        rows(query),
+        vec![vec![i(1), i(2)], vec![i(2), i(2)], vec![i(2), i(1)]]
+    );
+}
+
+#[test]
+fn window_extreme_offsets() {
+    let result = rows(
+        "SELECT LEAD(id, 9223372036854775807, -1) OVER (ORDER BY id),
+                LAG(id, 9223372036854775807, -2) OVER (ORDER BY id),
+                NTILE(4294967296) OVER (ORDER BY id),
+                COUNT(*) OVER (ORDER BY id ROWS BETWEEN 4294967296 FOLLOWING AND UNBOUNDED FOLLOWING)
+         FROM proj.ds.t ORDER BY id",
+    );
+    assert_eq!(
+        result,
+        (1..=5)
+            .map(|id| vec![i(-1), i(-2), i(id), i(0)])
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn window_functions() {
     assert_eq!(
         rows("SELECT id, ROW_NUMBER() OVER (ORDER BY id DESC) AS rn, RANK() OVER (ORDER BY grp) AS rk FROM proj.ds.t ORDER BY id"),
