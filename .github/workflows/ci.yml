@@ -63,6 +63,39 @@ jobs:
       - name: Exercise the public API from an independent Cargo workspace
         run: cargo run --manifest-path examples/kumo-query/Cargo.toml --target-dir target
 
+  # The `kumosql` feature profiles (docs/feature-profiles.md): default features, each feature
+  # alone, the example applications inside and outside the workspace, dependency counts, the
+  # crates each profile must not build, and release sizes.
+  feature-profiles:
+    name: feature profiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: feature-profiles
+      - name: Test the facade with default features
+        run: cargo test --locked -p kumosql
+      - name: Test the example applications, each with only its profile
+        run: cargo test --locked -p kumosql-profile-parser -p kumosql-profile-proof -p kumosql-profile-project
+      - name: Dependency counts and forbidden crates
+        run: |
+          {
+            echo "### Feature profiles: dependencies"
+            scripts/check-feature-profiles.sh deps
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Each feature alone
+        run: scripts/check-feature-profiles.sh features
+      - name: Examples as independent projects
+        run: scripts/check-feature-profiles.sh independent
+      - name: Release sizes
+        run: |
+          {
+            echo "### Feature profiles: release binaries (Linux)"
+            scripts/check-feature-profiles.sh sizes
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Pull requests run Ubuntu only; Windows MSVC runs on main and manual runs.
   test-windows-msvc:
     name: test (windows-msvc)

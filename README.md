@@ -44,6 +44,8 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 
 In builds from this source, use `kumosql to-sqlx workbook.sql` or `kumosql.to_sqlx(sql="CREATE TABLE ds.t AS SELECT 1 AS id")` in Python. Both return proposed files and warnings without writing files. Review [conversion limits](docs/cli.md#kumosql-to-sqlx-sql-file) before deploying.
 
+The default features include every module above except `mcp`. To build only what an application uses, turn them off and name a profile, for example `default-features = false, features = ["parser", "formatter"]`, `["proof"]` or `["dataform", "lineage"]`. See [feature profiles](docs/feature-profiles.md) for the modules each feature exposes, dependency counts and migration notes.
+
 ## Use from the command line
 
 The published `kumosql` CLI prints offline JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment.

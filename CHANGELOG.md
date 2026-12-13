@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- `workflow_configs::scheduled_models` no longer lists disabled actions, and `resolve_schedules` applies each schedule's release compilation overrides and reports unresolved cases. See [production schedules](docs/pipeline-analysis.md#production-schedules).
+- `Model::policy_tags` keeps the BigQuery policy tags declared on columns and nested fields, and `diff_pipelines` reports tag-only changes. See [policy tags](docs/pipeline-analysis.md#policy-tags).
+- A unique contract limited to some rows (say, active customers) now reaches the prover as a [scoped key](docs/contracts.md#keys-unique-within-a-scope) (#401). A `LEFT JOIN` whose `ON` pins the key and applies exactly the contract's filter can be removed; the proof names the scoped key, and `ApplyReport::sources_of` traces it to the contract. The key is never used as a table key. Counterexample search and the synthetic oracle discard databases that break it.
+
+### Migrating from 0.3.2
+
+- `ProverBridge` converts an admitted scoped unique fact with an exact SQL filter instead of carrying it. `ProverFact::ScopedUniqueKey`, `TableSchema::scoped_unique_keys` and `search::TableSpec::scoped_unique_keys` are new: exhaustive matches and struct literals need updating.
+- Rust struct literals of `pipeline::Model`, `TableDiff` and `ReleaseConfig` need the new fields; use `..Default::default()` where available.
+
+- Each module of the `kumosql` crate has a Cargo feature, with profiles for applications that only parse and format SQL (`parser`, `formatter`), prove queries (`proof`), or read Dataform projects and lineage (`dataform`, `lineage`). The default `local` feature keeps every module except `mcp`. See [feature profiles](docs/feature-profiles.md).
+
+### Migrating
+
+- `kumosql` with `default-features = false` now exposes only `kumosql::core`. Add the features you use, or `local` for every module.
+- `kumosql-bq` builds its RS256 signer with the new `rs256` feature, which its defaults and `reqwest-transport` turn on. With `default-features = false` and without `rs256`, `Authenticator::new` refuses service-account keys unless a signer is supplied with `with_signer`.
+
 ## 0.3.2
 
 - The [offline CLI](docs/cli.md) now supports formatting, verified rewrites, proof and containment decisions, lineage, asset inspection, project comparisons, local MCP tools and contract checks.
