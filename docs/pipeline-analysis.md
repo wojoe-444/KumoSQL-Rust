@@ -59,11 +59,41 @@ An argument may be a literal, a script variable or another expression without a 
 
 - `Pipeline::from_sql` keeps the `CALL` as an unnamed `query` model.
 - Job SQL reports the `CALL` as a `job_call_not_inlined` diagnostic with its statement number and reason. Later steps keep the `CALL` as written. `job_sql::script_call_gaps` lists these gaps for one script.
-- `EXECUTE IMMEDIATE` is not expanded here either. Its statement stays visible as a gap, and the models around it load.
+- An `EXECUTE IMMEDIATE` whose text is not known before the script runs is not expanded either. Its statement stays visible as a gap, and the models around it load. See [Dynamic SQL in scripts](#dynamic-sql-in-scripts) for the text that is read.
 
 None of this runs SQL or contacts BigQuery. Procedure texts come only from the script, the other loaded job files, or the `ProcedureSet` you pass.
 
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
+
+## Dynamic SQL in scripts
+
+`kumosql_sql::scripts::analyse_script` reads an `EXECUTE IMMEDIATE` statement as the statement it runs when that text is known before the script runs. Nothing is executed and no value is guessed. The text is known when it is built from these parts:
+
+- string and integer literals;
+- `DECLARE` defaults and `SET name = …` values that are themselves known;
+- `||`, `CONCAT` of strings, `REPLACE` of strings, and `FORMAT` with only `%s`, `%d`, `%i` and `%%` and exactly as many arguments as the pattern uses.
+
+A variable has a known value only if its declared or inferred type is `STRING` or `INT64` and every path that reaches the statement agrees on that value. Analysis merges `IF` and `CASE` branches. A missing `ELSE` counts as a path that leaves the value unchanged. An assignment inside a loop is uncertain unless it gives the variable the value it already has. A variable declared inside the loop's own block is the exception. An exception handler starts from the values before its block for any variable the block assigns. After the block, either path may have run. A procedure body cannot see the caller's values.
+
+The text stays unknown, and the statement stays `Unknown` with reason `dynamic SQL text`, in these cases:
+
+- it reads a table, a query parameter (`@x`, `?`), a system variable (`@@…`), the clock, or another function such as `LOWER` or `CAST`;
+- it uses a `NULL` or undeclared variable, a struct field, a tuple `SET`, or a value filled by `INTO`;
+- it uses another `FORMAT` directive, width or precision;
+- it uses `CONCAT` or `||` with a number;
+- any intermediate value exceeds `MAX_DYNAMIC_SQL_BYTES` (1,000,000 bytes).
+
+`USING` values still bind the text's `@name` and `?` parameters, as for literal text.
+
+`ScriptAnalysis::dynamic_sql` lists each resolved `EXECUTE IMMEDIATE` statement written directly in the script, together with its byte range and the SQL text it runs. It omits statements inside procedure bodies and nested dynamic SQL. This field contains SQL text, and string constants in the text may be sensitive. `ScriptAnalysis::report`, `ScriptAnalysis::summary` and statement reasons do not include it, and callers should keep it out of logs.
+
+Scheduled jobs use the same resolution. In `job_sql::script_steps`, a known `EXECUTE IMMEDIATE` that writes a table becomes a step. This applies to literal text too. The step's SQL replaces the statement with its resolved text. Table names in that text are qualified with the job's project and dataset. The text is printed on one line, and the original line breaks are kept. Column lineage and `Pipeline::trace_column` can then continue through it. When the text is unknown, the statement stays in the SQL of every later step, so their analysis reports it as unread. A job-history script whose dynamic text is known is read from its own text, not from its child jobs.
+
+Analysis has these limits:
+
+- In the job path, a statement with `USING` or `INTO` is never replaced by its text because that would drop the bindings. A statement whose text holds more than one statement is not replaced either.
+- Inline Dataform models still use only top-level statements for the model's output query. A model that consists only of `EXECUTE IMMEDIATE` stays opaque there, but whole-script reads and writes include the resolved statement.
+- When `analyse_script` expands a `CALL`, procedure arguments do not carry values into the procedure body. In job SQL, an inlined procedure body declares each parameter with the call's argument as its default. As a result, a literal argument can build the body's dynamic SQL there.
 
 ## Production schedules
 
