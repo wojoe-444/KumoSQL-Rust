@@ -87,7 +87,7 @@ Of the 48 unsupported queries, 44 are parse errors. The most common is `expected
 
 ### Held-out split
 
-KumoSQL-Rust was measured once on the held-out files on 2026-12-12, after the benchmark code was frozen. Only aggregate counts were printed, and no held-out case was opened. This is the Rust implementation's first look. The Python checker's single measurement on 2026-10-05 (`Scheme::Types.exposure()`) was of another implementation.
+The table records the first KumoSQL-Rust measurement on 2026-12-12, after the benchmark code was frozen. That run printed only aggregate counts and opened no individual held-out case. Later that day, work on #311 exposed some held-out SQL. **Subsequent Rust runs count as tuned on test** under the [held-out rules](#held-out-discipline). The Python checker's measurement on 2026-10-05 (`Scheme::Types.exposure()`) applies to a separate implementation.
 
 | Held-out columns | Total | Correct | Incorrect | Unknown | Unverifiable | Unsupported | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -179,6 +179,8 @@ KUMOSQL_TYPES_SQLGLOT_RESULTS=/tmp/types-bench/sqlglot-results.json \
 Run the same command with `KUMOSQL_TYPES_BENCH_OUT=<dir>`, read the guard's report, and copy `<dir>/sample.json`, `dev.json` or `sqlglot-dev.json` over the file in `baseline/`. Update the tables above in the same change. Bump `SCORER_VERSION` in `bench.rs` when a scoring rule changes, which invalidates every record. A record never moves to cover a new incorrect column. Fix the cause, or state why the label is wrong.
 
 ## Held-out discipline
+
+On 2026-12-12, while scoping the [signature study](../experiments/googlesql-signatures/README.md), the investigator listed fixture names and printed about 40 lines of SQL from `arithmetic_functions.test` without expected results. The study scored only development fixtures. This exposure changes the status of future Rust measurements to *tuned on test*. The original counts and hashed baseline above are unchanged.
 
 1. Develop against the development split only. `full_heldout` prints counts and never case names. `replay` refuses a held-out case ID by its file stem, before reading anything, unless `KUMOSQL_TYPES_BENCH_HELDOUT=tuned-on-test` is set.
 2. The 2026-12-12 measurement is the first aggregate Rust result on this split. The files are public, the earlier Python work examined them and some SQL overlaps the development split. Interpret the result with those limitations.

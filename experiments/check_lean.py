@@ -133,6 +133,26 @@ def targets(tmp):
     print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
 
 
+def operators(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
+    # Binary powers, each binary pair parsed and built in both associations,
+    # prefix/binary and prefix pairs, predicates, grouping and rejected inputs.
+    expected = 18 + 3 * 18**2 + 2 * 18 * 4 + 4**2 + 2 * 12 + 8 + 10
+    if len(examples) != expected or len(set(examples)) != expected:
+        sys.exit("Incomplete operator replay")
+    for i in range(0, len(examples), 200):
+        src = tmp / f"OperatorReplay{i}.lean"
+        src.write_text("import OperatorTokens\nopen Climb SqlOps\n"
+                       + "\n".join(examples[i:i + 200]) + "\n", encoding="utf-8")
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} operator precedence, parsing and printing examples")
+
+
 def literals(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
@@ -150,6 +170,49 @@ def literals(tmp):
     src.write_text("import LiteralReader\nopen Quoted\n" + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
+
+
+def sentinels(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
+    # Three ordinals, three choices on either side, three positions and six controls.
+    if len(examples) != 3**4 + 6 or len(set(examples)) != len(examples):
+        sys.exit("Incomplete SQLX sentinel replay")
+    rewrites = re.findall(r"REWRITTEN (example : undo .+)", result.stdout)
+    if len(rewrites) != 12 or len(set(rewrites)) != 12:
+        sys.exit("Incomplete SQLX rewrite replay")
+    src = tmp / "SentinelReplay.lean"
+    src.write_text("import SentinelRestore\nopen Sentinel\n" + "\n".join(examples + rewrites) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
+
+
+def scanner(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
+    scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
+    # Three choices of outer, inner and closing delimiters with four atoms.
+    if len(groups) != 3**3 * 4 or len(set(groups)) != len(groups):
+        sys.exit("Incomplete JavaScript group replay")
+    if len(scans) != 9 * 5 + 6 + 4 + 3 or len(set(scans)) != len(scans):
+        sys.exit("Incomplete SQLX scanner replay")
+    arguments = re.findall(r"ARGUMENT (example : JsArguments.split .+)", result.stdout)
+    if len(arguments) != 18 or len(set(arguments)) != 18:
+        sys.exit("Incomplete JavaScript argument replay")
+    src = tmp / "ScannerReplay.lean"
+    src.write_text("import CommentTemplates\nimport JsArguments\nopen CommentTemplates JsGroup\n"
+                   + "\n".join(groups + scans + arguments) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(groups)} JS groups, {len(arguments)} argument lists and {len(scans)} SQLX scans")
 
 
 def check(tmp):
@@ -175,7 +238,10 @@ def check(tmp):
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
+    operators(tmp)
     literals(tmp)
+    sentinels(tmp)
+    scanner(tmp)
 
 
 if __name__ == "__main__":
