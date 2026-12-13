@@ -35,6 +35,45 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Query containment
+
+The [containment prover](../../../crates/kumosql-prover/src/containment.rs)
+asks whether every row of the narrow query appears in the broad one.
+Bag containment also requires at least as many copies in the broad result.
+
+* [ContainmentCounts](ContainmentCounts.lean) proves that inspecting the
+  keys of the narrow result suffices to find an excess. It covers the
+  column-count guard, bag equality, sub-bag and subset comparisons, and
+  set comparison by applying DISTINCT to the finished results. The key
+  type represents the grouping classes, including NULL. The model takes
+  key equality as input.
+* [ContainmentFilter](ContainmentFilter.lean) proves that narrowing a
+  filter by implication of its TRUE rows preserves a subsequence. The
+  proof admits arbitrary deterministic grouping and window operations
+  when both sides supply the same input to each such operation. It
+  covers projection collisions and optional DISTINCT.
+  [ContainmentStages](ContainmentStages.lean) applies the proof to
+  nullable integer thresholds at WHERE, HAVING and QUALIFY. Counterexamples
+  show why LIMIT can break narrowing and why moving DISTINCT before LIMIT
+  can change the observed set.
+* [ContainmentRules](ContainmentRules.lean) proves the directional
+  INTERSECT and EXCEPT rules on the narrow side and the UNION rules
+  on the broad side. It checks recursive certificates at any search depth
+  over aligned, unwrapped set operations and threshold selections.
+  DISTINCT on the narrow side of INTERSECT or EXCEPT lets a membership
+  proof establish bag containment. A branch of UNION DISTINCT on the
+  broad side suffices only for membership.
+* [ContainmentReplay](ContainmentReplay.lean) checks single-source
+  refutations on nullable integer rows. It proves the reported result
+  counts agree with evaluation for **every** key, including keys absent
+  from the input and output, and that the claimed containment fails.
+
+These results assume successful evaluation, compatible column domains,
+stable expressions, aligned sources and grouping keys. Rust parsing,
+SQLX binding, query alignment, general predicate inference, numeric
+coercion, row-key encoding and search completeness remain separate
+obligations. A failed certificate alone gives no semantic verdict.
+
 ### Exact arithmetic in query equivalence
 
 [ExactPolynomial](ExactPolynomial.lean) models the exact arithmetic option
@@ -499,6 +538,14 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [containment replay](../../../crates/kumosql-prover/src/search/lean.rs)
+  checks 294 comparisons from seven concrete row lists, two arity cases
+  and three comparison modes. For SQL and static SQLX it independently
+  certifies 116 positive decisions and recomputes 64 counterexamples from
+  the public API. The adapter builds SQL and structural terms together.
+  Another 16 stage cases cover eight stronger-filter proofs and eight
+  rejected applications of the rule. Rust also checks refusals for
+  mismatched references, dynamic SQLX and changed configuration.
 * The [arithmetic replay](../../../crates/kumosql-prover/src/exact/lean.rs)
   sends 255 input/output AST pairs from the Rust normalizer and 12
   projection pairs proved through each of SQL and static SQLX to Lean.
