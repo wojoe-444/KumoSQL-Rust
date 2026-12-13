@@ -41,6 +41,37 @@ fn a_token_cannot_borrow_underscores_from_a_neighbor() {
 }
 
 #[test]
+fn overlapping_copies_in_rewritten_sql_are_ambiguous() {
+    for original in ["${x}", "${ref('t')}"] {
+        let masked = mask_sqlx(original).unwrap();
+        let token = &masked.restorations[0].token;
+        for shared in [1, 2] {
+            let joined = format!("{token}{}", &token[shared..]);
+            assert!(restore_sqlx(&masked, &joined).is_err(), "{joined}");
+            assert!(restore_sqlx_after_rewrite(&masked, &joined).is_err());
+        }
+    }
+}
+
+#[test]
+fn reserved_interiors_cover_long_ordinals_and_edited_gaps() {
+    let occupied = (0..1000)
+        .map(|n| format!("sqlx_token_{n:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sql = format!("/*{occupied}*/ SELECT '${{x}}', ${{y}}");
+    let masked = round_trip(&sql);
+    assert_eq!(masked.restorations[0].token, "__sqlx_token_1000__");
+    assert_eq!(masked.restorations[1].token, "__sqlx_token_1001__");
+    let rewritten = masked
+        .masked
+        .replace("SELECT '", "SELECT 'é_")
+        .replace("', ", "', 1 + ");
+    let expected = format!("/*{occupied}*/ SELECT 'é_${{x}}', 1 + ${{y}}");
+    assert_eq!(restore_sqlx(&masked, &rewritten).unwrap(), expected);
+}
+
+#[test]
 fn sections_ignore_decoy_headers_and_preserve_exact_bytes() {
     let decoys = "/*\nconfig {\njs {\npre_operations {\npost_operations {\ninput 'a' {\n*/\nSELECT r'''é\nconfig {\n''', \"\"\"\njs {\n\"\"\"";
     assert!(!looks_like_sqlx(decoys));

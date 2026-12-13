@@ -515,6 +515,9 @@ fn clause_keywords(body: &str, prefix: &str) -> Option<(String, bool)> {
 /// to restore it. An interpolation that opens or continues a condition
 /// (`${when(incremental(), "WHERE x > 1")}`) is masked with the clause keyword beside it so the
 /// masked text still parses.
+///
+/// Ordinals can skip values. The interior of each sentinel (for example,
+/// `sqlx_token_000`) must be absent from the entire input, even in comments.
 pub fn mask_sqlx(sql: &str) -> Result<MaskedSqlx> {
     mask_recording(sql, |_, _| {})
 }
@@ -665,6 +668,7 @@ pub fn restore_sqlx_interpolations(sql: &str, restorations: &[SqlxRestoration]) 
 
 /// An AST rewrite may remove or duplicate a standalone literal relation call.
 /// Dynamic expressions and synthetic clauses must still survive exactly once.
+/// Overlapping copies are ambiguous and always produce a restoration error.
 pub fn restore_sqlx_after_rewrite(masked: &MaskedSqlx, rewritten: &str) -> Result<String> {
     let restored = restore_interpolations(rewritten, &masked.restorations, true)?;
     static SENTINEL: OnceLock<Regex> = OnceLock::new();
@@ -681,6 +685,30 @@ pub fn restore_sqlx_after_rewrite(masked: &MaskedSqlx, rewritten: &str) -> Resul
     Ok(restored)
 }
 
+// str::matches skips overlapping occurrences. A rewritten expression can
+// make two copies share underscores, which cannot be replaced independently.
+fn placeholder_count(sql: &str, token: &str) -> Result<usize> {
+    let first = token
+        .chars()
+        .next()
+        .ok_or_else(|| SqlError::SqlxRestoration("empty SQLX placeholder".into()))?;
+    let mut count = 0;
+    let mut cursor = 0;
+    let mut end = 0;
+    while let Some(offset) = sql[cursor..].find(token) {
+        let start = cursor + offset;
+        if start < end {
+            return Err(SqlError::SqlxRestoration(
+                "overlapping SQLX interpolation placeholders".into(),
+            ));
+        }
+        count += 1;
+        end = start + token.len();
+        cursor = start + first.len_utf8();
+    }
+    Ok(count)
+}
+
 fn restore_interpolations(
     sql: &str,
     restorations: &[SqlxRestoration],
@@ -688,7 +716,7 @@ fn restore_interpolations(
 ) -> Result<String> {
     let mut restored = sql.to_string();
     for item in restorations {
-        let count = sql.matches(item.token.as_str()).count();
+        let count = placeholder_count(sql, &item.token)?;
         if count != 1 && (!rewrite || item.whole || !is_table_reference(&item.original)) {
             return Err(SqlError::SqlxRestoration(format!(
                 "SQLX interpolation placeholder was lost or duplicated during rewriting ({count} copies found; expected one)"

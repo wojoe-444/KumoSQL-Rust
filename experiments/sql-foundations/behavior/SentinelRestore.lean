@@ -129,7 +129,7 @@ def table (es : List Edit) : Table := es.map fun e => (frame (core e.ordinal), e
 def undo (masked text : Bytes) : Table → Option Bytes
   | [] => some text
   | (k,orig) :: rest => do
-    let _ ← once k masked
+    if starts k masked != 1 then none else
     let (l,r) ← once k text
     undo masked (l ++ (orig ++ r)) rest
 
@@ -148,7 +148,7 @@ theorem restore_step (es : List Edit) (pre tail initial : Bytes)
     have eq : pre ++ flat tail (e :: es) =
         (pre ++ e.gap) ++ (frame (core e.ordinal) ++ flat tail es) := by simp [flat]
     have nonempty : frame (core e.ordinal) ≠ [] := by simp [frame]
-    have prior := once_unique _ _ _ _ nonempty (exact_match cnt)
+    have prior := (single_iff _ _).mpr ⟨l,r,exact_match cnt⟩
     have current := once_unique _ _ _ _ nonempty (exact_match here)
     obtain ⟨ha,hb⟩ := (exact_match here).2 _ _ eq
     subst a b
@@ -175,6 +175,86 @@ theorem round_trip (xs : List (Bytes × Bytes)) (tail : Bytes) :
   have count (n : Nat) (mem : n ∈ keys es) : ∃ a b, located n (flat tail es) a b :=
     (hits n es [] tail nd (free n mem)).2 mem
   exact (restore_step es [] tail _ nd free count).trans (congrArg some eq)
+
+/-- A first-match search cannot discard any of the suffix after
+    a given occurrence, even if it matched earlier. -/
+private theorem first_cut (k l r : Bytes) :
+    ∃ a z, cut k (l ++ (k ++ r)) = some (a,z ++ r) := by
+  induction l with
+  | nil =>
+    refine ⟨[],[],?_⟩
+    cases k <;> cases r <;> simp [cut]
+  | cons x xs ih =>
+    rw [cons_append, cut]
+    split
+    · refine ⟨[],((x :: xs) ++ k).drop k.length,?_⟩
+      rw [← cons_append, ← append_assoc, drop_append_of_le_length (by simp; omega)]
+    · obtain ⟨a,z,eq⟩ := ih
+      exact ⟨x :: a,z,by simp [eq]⟩
+
+theorem duplicate (k l middle r : Bytes) :
+    once k (l ++ (k ++ (middle ++ (k ++ r)))) = none := by
+  obtain ⟨a,z,eq⟩ := first_cut k l (middle ++ (k ++ r))
+  obtain ⟨b,w,h⟩ := first_cut k (z ++ middle) r
+  rw [append_assoc] at h
+  simp [once,eq,h]
+
+theorem missing (k text : Bytes) (absent : ¬ k <:+: text) : once k text = none := by
+  simp [once,(cut_none _ _).mpr absent]
+
+/-- Any missing or duplicated key rejects strict restoration regardless
+    of where its entry appears in the restoration table. -/
+theorem reject (masked text : Bytes) (entries : Table) (k orig : Bytes)
+    (member : (k,orig) ∈ entries) (bad : starts k masked ≠ 1) :
+    undo masked text entries = none := by
+  induction entries generalizing text with
+  | nil => contradiction
+  | cons e es ih =>
+    rcases mem_cons.mp member with eq | later
+    · subst e
+      simp [undo,bad]
+    · obtain ⟨key,value⟩ := e
+      by_cases h : starts key masked = 1 <;> cases g : once key text <;>
+        simp [undo,h,g,ih _ later]
+
+/-- A strict rewrite can edit all literal gaps and the final suffix.
+    It must preserve the ordered restoration table and keep the name
+    interiors absent from the new unmasked source. -/
+theorem rewrite_gaps (es changed : List Edit) (tail : Bytes)
+    (nd : (keys es).Nodup) (same : table changed = table es)
+    (safe : ∀ n ∈ keys changed, ¬ core n <:+: source tail changed) :
+    undo (flat tail changed) (flat tail changed) (table es) = some (source tail changed) := by
+  have injective {i j : Nat} (eq : frame (core i) = frame (core j)) : i = j :=
+    names.unique (append_cancel_left (append_cancel_right eq))
+  have sameKeys : keys changed = keys es := by
+    have e := congrArg (List.map Prod.fst) same
+    simp only [table, List.map_map] at e
+    clear same nd safe
+    induction changed generalizing es with
+    | nil =>
+      cases es <;> simp_all [keys]
+    | cons c cs ih =>
+      cases es with
+      | nil => contradiction
+      | cons d ds =>
+        obtain ⟨heads,tails⟩ := List.cons.inj e
+        rw [show keys (c :: cs) = c.ordinal :: keys cs from rfl,
+          show keys (d :: ds) = d.ordinal :: keys ds from rfl,
+          injective heads, ih ds tails]
+  have distinct : (keys changed).Nodup := sameKeys.symm ▸ nd
+  have count (n : Nat) (mem : n ∈ keys changed) : ∃ a b, located n (flat tail changed) a b :=
+    (hits n changed [] tail distinct (safe n mem)).2 mem
+  rw [← same]
+  exact restore_step changed [] tail _ distinct safe count
+
+#print axioms duplicate
+#print axioms reject
+#print axioms rewrite_gaps
+
+def inspectMask (xs : List (Bytes × Bytes)) (tail : Bytes) :=
+  let es := allocate (input tail xs) 0 xs
+  let text := flat tail es
+  (keys es, text, undo text text (table es))
 
 #print axioms hits
 #print axioms round_trip

@@ -5,20 +5,45 @@ import Sqlx
 namespace Sentinel
 open Sqlx List
 
+/-- ASCII for `sqlx_token_`. Byte 115 is s and 95 is underscore. -/
 def stem : Bytes := [115,113,108,120,95,116,111,107,101,110,95]
-def core (n : Nat) : Bytes := stem ++ (digits n 3).reverse
+
+/-- Structural recursion lets the kernel evaluate the decimal spelling. -/
+def decimal (n width : Nat) : Nat → Bytes
+  | 0 => []
+  | f+1 =>
+    let d := UInt8.ofNat (48 + n % 10)
+    if n < 10 ∧ width ≤ 1 then [d]
+    else d :: decimal (n / 10) (width - 1) f
+
+theorem decimal_eq (n width fuel : Nat) (bound : n + width < fuel) :
+    decimal n width fuel = digits n width := by
+  induction fuel generalizing n width with
+  | zero => omega
+  | succ f ih =>
+    rw [decimal, digits]
+    split
+    · rfl
+    · rw [ih _ _ (by omega)]
+
+def core (n : Nat) : Bytes := stem ++ (decimal n 3 (n+4)).reverse
+
+theorem core_eq (n : Nat) : core n = stem ++ (digits n 3).reverse := by
+  rw [core,decimal_eq _ _ _ (by omega)]
+
 def frame (k : Bytes) : Bytes := [95,95] ++ k ++ [95,95]
 
 def names : Spelling where
   token := core
   unique := by
     intro i j eq
+    rw [core_eq,core_eq] at eq
     have same := congrArg List.reverse (List.append_cancel_left (show
       stem ++ (digits i 3).reverse = stem ++ (digits j 3).reverse from eq))
     simpa only [reverse_reverse, value_digits] using congrArg value same
 
 theorem spelling (n : Nat) : frame (core n) = sqlx.token n := by
-  unfold frame core
+  rw [frame, core_eq]
   rw [← append_assoc]
   rfl
 
@@ -44,6 +69,7 @@ decreasing_by omega
 
 private theorem first_only (n : Nat) :
     ∃ t, core n = 115 :: t ∧ (115 : UInt8) ∉ t := by
+  rw [core_eq]
   refine ⟨stem.tail ++ (digits n 3).reverse, rfl, ?_⟩
   intro mem
   rcases mem_append.mp mem with bad | hit
@@ -55,15 +81,14 @@ private theorem last_digit (n : Nat) : ∃ t d, core n = t ++ [d] ∧ d ≠ 95 :
   cases h : digits n 3 with
   | nil => contradiction
   | cons d ds =>
-    refine ⟨stem ++ ds.reverse, d, by simp [core, h], ?_⟩
+    refine ⟨stem ++ ds.reverse, d, by simp [core_eq, h], ?_⟩
     exact (digit_safe n 3 _ (by rw [h]; simp)).1
 
 private theorem strip (n : Nat) (l : Bytes) (hit : core n <:+: l ++ [95]) :
     core n <:+: l := by
   obtain ⟨a,b,eq⟩ := hit
   rcases eq_nil_or_concat b with rfl | ⟨u,c,rfl⟩
-  ·
-    obtain ⟨t,d,h,ne⟩ := last_digit n
+  · obtain ⟨t,d,h,ne⟩ := last_digit n
     rw [append_nil, h, ← append_assoc] at eq
     have hrev := congrArg List.reverse eq
     simp at hrev
@@ -96,11 +121,13 @@ private theorem align_digits {xs ys a b : Bytes}
 
 private theorem align {i j : Nat} {a b : Bytes}
     (eq : core i ++ 95 :: a = core j ++ 95 :: b) : i = j ∧ a = b := by
-  simp only [core, append_assoc, append_cancel_left_eq] at eq
+  simp only [core_eq, append_assoc, append_cancel_left_eq] at eq
   have clean (n : Nat) : (95 : UInt8) ∉ (digits n 3).reverse :=
     fun h => (digit_safe n 3 _ (mem_reverse.mp h)).1 rfl
   obtain ⟨h,rest⟩ := align_digits (clean i) (clean j) eq
-  exact ⟨names.unique (congrArg (stem ++ ·) h), rest⟩
+  refine ⟨names.unique ?_, rest⟩
+  change core i = core j
+  rw [core_eq, core_eq, h]
 
 /-- A match of the interior followed by an underscore either starts
     inside literal text or coincides with the inserted ordinal. -/

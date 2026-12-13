@@ -133,6 +133,80 @@ theorem fresh_spec (src : Bytes) (start : Nat) :
       induction xs <;> simp_all [Nat.add_mul, Nat.add_comm]
     simp [substrings, length_flatMap, total]
 
+/-- Count every start, including those inside an earlier match. Positional
+    placeholders are ASCII, so advancing a single byte after a match
+    advances a complete UTF-8 character. -/
+def starts (k : Bytes) : Bytes → Nat
+  | [] => if k.isEmpty then 1 else 0
+  | c :: cs => (if k.isPrefixOf (c :: cs) then 1 else 0) + starts k cs
+
+theorem zero_iff (k text : Bytes) : starts k text = 0 ↔ ¬ k <:+: text := by
+  rw [← cut_none]
+  induction text with
+  | nil => cases k <;> simp [starts,cut]
+  | cons c cs ih =>
+    rw [starts, cut]
+    split <;> simp [ih]
+
+theorem single_iff (k text : Bytes) :
+    starts k text = 1 ↔ ∃ l r, uniqueAt k text l r := by
+  induction text with
+  | nil =>
+    cases k with
+    | nil => exact ⟨fun _ => ⟨[],[],rfl,by simp⟩, fun _ => rfl⟩
+    | cons => simp [starts, uniqueAt]
+  | cons c cs ih =>
+    rw [starts]
+    split
+    · rename_i matchHead
+      obtain ⟨t,eq⟩ := isPrefixOf_iff_prefix.mp matchHead
+      have pos : 1 + starts k cs = 1 ↔ ¬ k <:+: cs := by rw [← zero_iff]; omega
+      rw [pos]
+      constructor
+      · intro free
+        refine ⟨[],t,eq.symm,?_⟩
+        intro a b same
+        cases a with
+        | nil => exact ⟨rfl,append_cancel_left (eq.trans same) |>.symm⟩
+        | cons x xs =>
+          rw [cons_append] at same
+          exact False.elim (free ⟨xs,b, by rw [append_assoc]; exact (cons.inj same).2.symm⟩)
+      · rintro ⟨l,r,u⟩ ⟨a,b,hit⟩
+        have h := (u.2 [] t eq.symm).1
+        have bad := (u.2 (c :: a) b (by rw [cons_append, ← append_assoc,hit])).1
+        rw [← h] at bad
+        contradiction
+    · rename_i notHead
+      simp only [Nat.zero_add, ih]
+      constructor
+      · rintro ⟨l,r,u⟩
+        refine ⟨c :: l,r,by simp [u.1],?_⟩
+        intro a b same
+        cases a with
+        | nil => exact False.elim (notHead (isPrefixOf_iff_prefix.mpr ⟨b,same.symm⟩))
+        | cons x xs =>
+          rw [cons_append] at same
+          obtain ⟨head,tail⟩ := cons.inj same
+          obtain ⟨ha,hb⟩ := u.2 _ _ tail
+          exact ⟨by rw [head,ha],hb⟩
+      · rintro ⟨l,r,u⟩
+        cases l with
+        | nil => exact False.elim (notHead (isPrefixOf_iff_prefix.mpr ⟨r,u.1.symm⟩))
+        | cons x xs =>
+          refine ⟨xs,r,(cons.inj u.1).2,?_⟩
+          intro a b eq
+          have same := u.2 (c :: a) b (by rw [cons_append,← eq])
+          exact ⟨(cons.inj same.1).2,same.2⟩
+
+theorem ambiguous {k text a b l r : Bytes} (one : text = a ++ (k ++ b))
+    (two : text = l ++ (k ++ r)) (distinct : a ≠ l) : starts k text ≠ 1 := by
+  intro count
+  obtain ⟨_,_,u⟩ := (single_iff k text).mp count
+  exact distinct ((u.2 a b one).1.trans (u.2 l r two).1.symm)
+
+#print axioms single_iff
+#print axioms ambiguous
+
 #print axioms fresh_spec
 #print axioms once_unique
 end Sentinel
