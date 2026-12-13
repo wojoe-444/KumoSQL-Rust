@@ -11,6 +11,7 @@ ROOT = HERE.parents[1]
 BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
+CLASSIFIER = BEHAVIOR / "AdmissionClassification.lean"
 ADMISSION = "crates/kumosql-prover/src/admission.rs"
 REWRITE = "crates/kumosql-rewrite/src/rewrite.rs"
 
@@ -56,7 +57,19 @@ def challenge(lean, compiled):
         (ADMISSION, "check_premises(&assessment.premises, policy, &mut refusals, &mut relied);",
          "refusals.clear();", None),
     ]
-    proof = PROOF.read_text(encoding="utf-8")
+    verify_mutations(lean, compiled, sources, mutations, PROOF)
+    verify_mutations(lean, compiled, sources, [
+        (ADMISSION, "if p.kind == PremiseKind::DeclaredFact && p.discharge == Discharge::External",
+         "if p.discharge == Discharge::External", "unknown_external"),
+        (ADMISSION, "PremiseKind::NoNan if structure.no_float",
+         "PremiseKind::NoNan if structure.cannot_fail", "discharge_agrees"),
+        (ADMISSION, "if !consumes_fact {", "if consumes_fact {", "kind_agrees"),
+    ], CLASSIFIER)
+    print("Admission controls rejected seven translated mutations and one unsupported bypass")
+
+
+def verify_mutations(lean, compiled, sources, mutations, module):
+    proof = module.read_text(encoding="utf-8")
     for path, old, new, theorem in mutations:
         with TemporaryDirectory(prefix="kumosql-admission-") as directory:
             tmp = Path(directory)
@@ -76,16 +89,15 @@ def challenge(lean, compiled):
             (tmp / OUTPUT.name).write_bytes(result.stdout.encode())
             subprocess.run([lean, "-j1", "-DwarningAsError=true", "-o", "RustAdmission.olean",
                             OUTPUT.name], env=env, cwd=tmp, check=True, timeout=120)
-            (tmp / PROOF.name).write_bytes(proof.encode())
-            rejected = subprocess.run([lean, "-j1", PROOF.name], env=env, cwd=tmp,
+            (tmp / module.name).write_bytes(proof.encode())
+            rejected = subprocess.run([lean, "-j1", module.name], env=env, cwd=tmp,
                                       capture_output=True, encoding="utf-8", timeout=120)
             report = rejected.stdout + rejected.stderr
-            first = re.search(r"AdmissionCorrespondence\.lean:(\d+):\d+: error:", report)
+            first = re.search(re.escape(module.name) + r":(\d+):\d+: error:", report)
             line = int(first[1]) if first else 0
             declarations = re.findall(r"^theorem (\w+)", "\n".join(proof.splitlines()[:line]), re.M)
             if rejected.returncode != 1 or declarations[-1:] != [theorem]:
                 raise ValueError(f"expected {theorem} to reject {old}: {report[:500]}")
-    print("Admission controls rejected four translated mutations and one unsupported bypass")
 
 
 if __name__ == "__main__":

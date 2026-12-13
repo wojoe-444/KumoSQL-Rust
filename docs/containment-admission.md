@@ -121,8 +121,9 @@ database.
   a FLOAT64 value (`admission::query_has_no_float`). That requires every
   table to be declared with a complete column list of known types.
   `stronger filter over the same rows` always records this note.
-* `DECLARED_FACTS_NOTE` is discharged when no declared key, foreign key, NOT
-  NULL or no-NaN fact is consumed.
+* A recognized `DECLARED_FACTS_NOTE` is discharged when no declared key,
+  foreign key, NOT NULL or no-NaN fact is consumed. Without a schema the
+  note stays unrecognized and external.
 * Declared types and column lists are inputs.
 
 Containment does not use the equivalence discharge for queries that parse to

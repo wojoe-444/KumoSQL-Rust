@@ -9,12 +9,12 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 128 Lean source files, 87 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 129 Lean source files, 87 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 9,176 functions, 224 have individual links and 8,952 have only a family obligation. Of 9,304 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Establish premise classification and compose verdict soundness through rewrite authorization and containment.
+1. Verify registry construction, premise completeness and structural discharge inputs. Compose verdict soundness through rewrite authorization and containment.
 2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.
 3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. Independently establish parser and visitor properties.
 4. Expand evaluator and parser review by operation, including failure behavior.
@@ -138,15 +138,17 @@ Caller declarations, propagation, selection policy and schema rebinding remain e
 
 Every successful proof yields a complete premise list with sound discharge classifications.
 
-Rust interprets labels and decides same-query, infallibility, determinism and absence of floating-point inputs.
+Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.
 
+- **Source projection** `prover/admission:premise`, `prover/admission:classify`
+- **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
 - **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.statements`, `proof.search`, `proof.backend`
 
 ### proof.authorize
 
 Approval requires a permitted outcome, shape, determinism and all necessary premise discharges.
 
-The translated decision starts at classified inputs. Rust supplies the premise list, discharge, facts, missing conditions and observation flags. The source translator and its abstraction of vectors and diagnostics are trusted.
+The classifier and policy compose for supplied text lists, registry and structural judgments. Completeness, observation flags, missing conditions, the translator and its abstraction of vectors and diagnostics are trusted.
 
 - **Source projection** `prover/admission:check_premises`, `prover/admission:decide`, `prover/admission:Admission::refuse`
 - **Model theorems** `ProofAdmission.criteria`, `ProofAdmission.strict`, `ProofAdmission.authorized`, `AdmissionCorrespondence.step_agrees`, `AdmissionCorrespondence.loop_agrees`, `AdmissionCorrespondence.admission_agrees`
@@ -188,8 +190,9 @@ Rust selects branches, verifies stage guards and supplies equality and filter im
 
 The direction, multiplicity and assumptions of a containment claim justify its intended use.
 
-Direction, observation kind, external facts and premise classifications are supplied by Rust.
+The shared classifier forces a refusal for unrecognized text. Direction, observation kind, external facts, structural inputs and the containment-specific caller still need verification.
 
+- **Model theorems** `AdmissionClassification.unknown_adds_refusal`
 - **Open prerequisites** `containment.rules`, `proof.authorize`
 
 ### sqlx.sections

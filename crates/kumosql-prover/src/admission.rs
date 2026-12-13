@@ -689,13 +689,14 @@ impl Structure {
             }
         }
         // The note that declared facts hold in the data accompanies any declared text, types
-        // included. With no declared fact consumed, it asserts nothing.
+        // included. With no declared fact consumed, a recognized note asserts nothing.
+        // Without the corresponding registry entry the text must stay external.
         let consumes_fact = out
             .iter()
             .any(|p| p.kind == PremiseKind::DeclaredFact && p.text != DECLARED_FACTS_NOTE);
         if !consumes_fact {
             for p in out.iter_mut().filter(|p| p.text == DECLARED_FACTS_NOTE) {
-                if p.discharge == Discharge::External {
+                if p.kind == PremiseKind::DeclaredFact && p.discharge == Discharge::External {
                     p.discharge = Discharge::Proved(
                         "no declared key, foreign key, NOT NULL or no-NaN fact is consumed"
                             .to_string(),

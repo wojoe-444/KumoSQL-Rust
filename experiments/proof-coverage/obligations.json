@@ -160,7 +160,7 @@
         "prover/admission:classify"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Rust interprets labels and decides same-query, infallibility, determinism and absence of floating-point inputs.",
+      "trust": "Source translation now covers lookup, discharge, duplicate removal and the declared-facts note exception. The premise list, registry construction, same-query, infallibility, determinism and absence of floating-point inputs still come from Rust.",
       "requires": [
         "proof.identity",
         "proof.closed",
@@ -169,10 +169,23 @@
         "proof.search",
         "proof.backend"
       ],
-      "model": [],
+      "model": [
+        "AdmissionClassification.discharge_agrees",
+        "AdmissionClassification.dedup_unique",
+        "AdmissionClassification.fact_detection",
+        "AdmissionClassification.unknown_external",
+        "AdmissionClassification.classified_iff",
+        "AdmissionClassification.missing_refused",
+        "AdmissionClassification.unknown_adds_refusal",
+        "AdmissionClassification.fact_needs_authority"
+      ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/admission:premise",
+        "prover/admission:classify"
+      ]
     },
     {
       "id": "proof.authorize",
@@ -182,7 +195,7 @@
         "prover/admission:Admission::refuse"
       ],
       "rule": "Approval requires a permitted outcome, shape, determinism and all necessary premise discharges.",
-      "trust": "The translated decision starts at classified inputs. Rust supplies the premise list, discharge, facts, missing conditions and observation flags. The source translator and its abstraction of vectors and diagnostics are trusted.",
+      "trust": "The classifier and policy compose for supplied text lists, registry and structural judgments. Completeness, observation flags, missing conditions, the translator and its abstraction of vectors and diagnostics are trusted.",
       "requires": [
         "proof.assess"
       ],
@@ -292,12 +305,14 @@
         "prover/containment:decide_containment"
       ],
       "rule": "The direction, multiplicity and assumptions of a containment claim justify its intended use.",
-      "trust": "Direction, observation kind, external facts and premise classifications are supplied by Rust.",
+      "trust": "The shared classifier forces a refusal for unrecognized text. Direction, observation kind, external facts, structural inputs and the containment-specific caller still need verification.",
       "requires": [
         "containment.rules",
         "proof.authorize"
       ],
-      "model": [],
+      "model": [
+        "AdmissionClassification.unknown_adds_refusal"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
