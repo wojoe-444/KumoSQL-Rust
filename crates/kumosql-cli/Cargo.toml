@@ -18,12 +18,16 @@ path = "src/lib.rs"
 name = "kumosql"
 path = "src/main.rs"
 
+[features]
+lsp = ["dep:kumosql"]
+
 [dependencies]
+serde_json.workspace = true
+kumosql = { path = "../kumosql", version = "0.3.2", optional = true }
 kumosql-api = { workspace = true, features = ["cli"] }
 clap.workspace = true
 
 [dev-dependencies]
 kumosql-prover.workspace = true
 kumosql-analysis.workspace = true
-serde_json.workspace = true
 jsonschema = { version = "0.64", default-features = false }

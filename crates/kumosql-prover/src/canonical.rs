@@ -2630,11 +2630,27 @@ impl<'a> Canon<'a> {
                         }
                     }
                 }
-                let key = b_table.key_within(&pinned)?;
-                facts.push(format!(
-                    "({}) is unique in {b_key} (declared key)",
-                    key.join(", ")
-                ));
+                if let Some(key) = b_table.key_within(&pinned) {
+                    facts.push(format!(
+                        "({}) is unique in {b_key} (declared key)",
+                        key.join(", ")
+                    ));
+                    return Some(facts);
+                }
+                // A key unique only within a scope: every matched row of b must be in scope, so
+                // the ON applies each scope conjunct, verbatim up to canonical form, to b alone.
+                // The `=` pins never match a NULL key, so SQL matching suffices as well.
+                let own: HashSet<String> = split_conjuncts(on)
+                    .iter()
+                    .filter_map(|c| crate::fd::own_conjunct_text(c, b))
+                    .collect();
+                let scoped = b_table.scoped_unique_keys.iter().find(|k| {
+                    k.columns.iter().all(|c| pinned.contains(c))
+                        && k.scope.iter().all(|c| {
+                            crate::fd::canonical_scope_text(c).is_some_and(|t| own.contains(&t))
+                        })
+                })?;
+                facts.push(scoped.text(&b_key));
                 Some(facts)
             }
             JoinKind::Inner => {

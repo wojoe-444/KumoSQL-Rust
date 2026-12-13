@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+# examples/profiles: minimal consumer applications of one `kumosql` feature profile each
+# (publish = false). See docs/feature-profiles.md.
+members = ["crates/*", "examples/profiles/*"]
 # bindings/python is its own workspace (PyO3 needs Python to link), built by wheels.yml.
 exclude = ["bindings"]
 

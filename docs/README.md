@@ -6,6 +6,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 
 | Guide | What you can do |
 | --- | --- |
+| [Feature profiles](feature-profiles.md) | Build only the parser, formatter, proof, Dataform or rewrite modules an application uses |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
 | [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
 | [Local proof replay](proof-certificates.md) | Check a supported certificate against independently supplied queries and options |
