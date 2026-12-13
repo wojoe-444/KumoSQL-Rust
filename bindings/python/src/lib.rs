@@ -240,6 +240,11 @@ fn containment_values(
 }
 
 #[pyfunction]
+fn request_json(py: Python<'_>, request: String) -> String {
+    py.detach(move || kumosql_protocol::dispatch(request.as_bytes()).to_string())
+}
+
+#[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
     run(py, Request::Format { sql }, None)
 }
@@ -402,6 +407,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_CONTAINMENT_BYTES", kumosql_api::MAX_CONTAINMENT_BYTES)?;
     m.add_function(wrap_pyfunction!(containment_json, m)?)?;
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
+    m.add_function(wrap_pyfunction!(request_json, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
