@@ -64,6 +64,45 @@ lowercasing function as a parameter. The synthetic query model uses ASCII
 case conversion and a single complete table factor without CTEs. Its
 tables have distinct normalized keys and one integer marker row each.
 
+### Exact decimals
+
+The models use scaled integers. NUMERIC has scale 9 and magnitude below
+`10^38`. BIGNUMERIC has scale 38 and the signed 256-bit range.
+
+* [DecimalRounding](DecimalRounding.lean) proves the nearest-integer
+  interval and the half-away and half-even tie rules. It also proves
+  bounds for floor and ceiling, the direction of truncation, and the
+  equivalence of comparing a remainder to its complement and comparing
+  twice the remainder to the unit. The complement fits even at `10^38`.
+  For text conversion the first discarded digit decides whether to
+  increment the retained magnitude. Widening the signed exponent before
+  combining it with byte lengths and scale keeps the shift in range.
+* [DecimalWide](DecimalWide.lean) models the unsigned intermediate
+  arithmetic in [value.rs](../../../crates/kumosql-eval/src/value.rs).
+  It reconstructs the product from four half-word products, proves the
+  quotient and remainder invariant across the 128 division steps, and
+  proves that the two range checks accept exactly the rounded magnitudes
+  below the NUMERIC limit.
+* [DecimalSQL](DecimalSQL.lean) connects those calculations to signed
+  NUMERIC multiplication and division. It relates the signed quotient
+  and remainder algorithm in [numeric.rs](../../../crates/kumosql-eval/src/numeric.rs)
+  to magnitude rounding, proves that NUMERIC widens and converts back
+  exactly, and justifies the extreme-exponent shortcuts. For
+  [SUM and AVG](../../../crates/kumosql-eval/src/aggregates.rs), the
+  model checks every nonempty prefix after NULL removal. The NUMERIC
+  accumulator can exceed i128, which produces an unsupported result.
+  Otherwise SUM reports a runtime error on final overflow. A prefix
+  outside the decimal range with a representable total makes SUM
+  unsupported. AVG requires all prefixes to fit the decimal range.
+
+Text proofs start after sign, digit and exponent recognition. They
+assume the supplied magnitude and significant digit count are correct.
+The wide calculation represents bit extraction and shifts with division,
+remainder and multiplication on natural numbers. The proofs do not cover
+the Rust compiler, the BigInt library, decimal formatting, floating-point
+conversions or general argument coercion. Aggregate inputs follow any
+DISTINCT step and the given iteration order.
+
 ### Analytic windows
 
 These proofs start with one ordered partition in
@@ -141,6 +180,13 @@ fixture needs an explicit expectation and corresponding replay count.
   and 32 integer sums across plain table names, ref, resolve and self.
   The test uses zero as a NULL marker and uses nonzero integers for
   present values. The empty, duplicated and overflow cases are deliberate.
+* The [decimal replay](../../../crates/kumosql-eval/tests/lean_behavior/decimals.rs)
+  compares 240 exact results with Lean. Each case runs against plain SQL
+  and SQLX with a literal ref. The cases cover the four binary operations,
+  five rounding modes, SUM, AVG and text casts. Rust also checks the
+  NUMERIC SAFE arithmetic wrappers, including NULL on arithmetic errors.
+  Separate Rust tests compare the 256-bit intermediates with BigUint
+  and exercise very long fractional tails and the two i64 exponent limits.
 * The [window replay](../../../crates/kumosql-eval/tests/lean_behavior/windows.rs)
   runs the same nine offsets on plain SQL and SQLX with a literal ref.
   Each checks LEAD, LAG, two ROWS counts and NTILE. Two more observations

@@ -1154,6 +1154,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decimal_wide_intermediates_match_biguint() {
+        use num_bigint::BigUint;
+        use num_traits::ToPrimitive;
+
+        // Include carries beyond the top bit, and quotient overflow before
+        // the SQL range check. Compare the actual limbs before rounding.
+        let words = [
+            0,
+            1,
+            99_690,
+            NUM_ONE as u128,
+            u64::MAX as u128,
+            1 << 64,
+            NUM_LIMIT as u128 - 1,
+            1 << 127,
+            u128::MAX - 1,
+            u128::MAX,
+        ];
+        for a in words {
+            for b in words {
+                let product = mul_u128(a, b);
+                let exact = BigUint::from(a) * b;
+                assert_eq!((BigUint::from(product.hi) << 128usize) + product.lo, exact);
+                for d in words.into_iter().filter(|&d| d != 0) {
+                    let expected = (&exact / d)
+                        .to_u128()
+                        .map(|q| (q, (&exact % d).to_u128().unwrap()));
+                    assert_eq!(divrem_u256(product, d), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn decimal_boundary_rounding() {
         // For a negative input just below zero the Euclidean remainder is
         // almost 10^38. Doubling that remainder exceeds i128::MAX.

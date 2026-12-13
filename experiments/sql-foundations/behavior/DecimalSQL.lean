@@ -72,6 +72,64 @@ def arithmetic (k : Kind) (op : Op) (a b : Int) : Result :=
     if b = 0 then .runtime
     else check k (ratio ((if b < 0 then -a else a) * unit k) b.natAbs)
 
+/-- Connect the wide unsigned calculation to a signed SQL result.
+    A zero product may have either sign in the magnitude algorithm. -/
+def signedResult (neg : Bool) : Option Nat → Result
+  | none => .runtime
+  | some m => .value (signed neg m)
+
+theorem wide_ratio (a b d : Nat) (x : Int) (neg : Bool)
+    (ha : a < DecimalWide.W) (hb : b < DecimalWide.W)
+    (hd : 0 < d) (lim : d < DecimalWide.W)
+    (magnitude : x.natAbs = a*b) (sign : x ≠ 0 → neg = decide (x < 0)) :
+    signedResult neg (DecimalWide.mulDiv a b d) = check .num (ratio x d) := by
+  rw [DecimalWide.mulDiv_exact _ _ _ ha hb hd lim, ← magnitude]
+  by_cases zero : x = 0
+  · subst x
+    have tiny := Nat.eq_zero_of_le_zero (nearest_le 0 d hd)
+    cases neg <;> simp [tiny, signedResult, signed, check, within, ratio]
+  rw [sign zero]
+  simp only [check, within, ratio, decide_eq_true_eq]
+  split <;> simp only [signedResult, signed, decide_eq_true_eq] <;>
+    repeat' first | split | rfl | omega
+
+theorem wide_mul (a b : Int) (ha : within .num a = true) (hb : within .num b = true) :
+    signedResult (decide (a < 0) != decide (b < 0))
+      (DecimalWide.mulDiv a.natAbs b.natAbs (unit .num)) = arithmetic .num .mul a b := by
+  apply wide_ratio
+  · simp only [within, decide_eq_true_eq] at ha; unfold DecimalWide.W; omega
+  · simp only [within, decide_eq_true_eq] at hb; unfold DecimalWide.W; omega
+  · decide
+  · decide
+  · exact Int.natAbs_mul _ _
+  · intro nz
+    have na : a ≠ 0 := by intro e; simp [e] at nz
+    have nb : b ≠ 0 := by intro e; simp [e] at nz
+    by_cases sa : a < 0 <;> by_cases sb : b < 0
+    · have h := Int.mul_pos_of_neg_of_neg sa sb
+      simp [sa, sb, show ¬a*b < 0 by omega]
+    · simp [sa, sb, Int.mul_neg_of_neg_of_pos sa (show 0 < b by omega)]
+    · simp [sa, sb, Int.mul_neg_of_pos_of_neg (show 0 < a by omega) sb]
+    · have h := Int.mul_nonneg (Int.not_lt.mp sa) (Int.not_lt.mp sb)
+      simp [sa, sb, Int.not_lt.mpr h]
+
+theorem wide_div (a b : Int) (ha : within .num a = true) (hb : within .num b = true)
+    (nonzero : b ≠ 0) :
+    signedResult (decide (a < 0) != decide (b < 0))
+      (DecimalWide.mulDiv a.natAbs (unit .num) b.natAbs) = arithmetic .num .div a b := by
+  rw [arithmetic, if_neg nonzero]
+  apply wide_ratio
+  · simp only [within, decide_eq_true_eq] at ha; unfold DecimalWide.W; omega
+  · decide
+  · exact Int.natAbs_pos.mpr nonzero
+  · simp only [within, decide_eq_true_eq] at hb; unfold DecimalWide.W; omega
+  · rw [Int.natAbs_mul, Int.natAbs_natCast]
+    split <;> simp
+  · intro nz
+    simp only [unit, scale] at *
+    by_cases neg : b < 0 <;> simp only [neg, ↓reduceIte, decide_true, decide_false] at * <;>
+      by_cases lt : a < 0 <;> simp [lt] <;> omega
+
 theorem division_zero (k : Kind) (a : Int) : arithmetic k .div a 0 = .runtime := by
   simp [arithmetic]
 
@@ -114,6 +172,48 @@ def textValue (k : Kind) (negative : Bool) (n len : Nat) (shift : Int) : Result 
 theorem underflow (n len : Nat) (shift : Int) (digits : n < 10^len)
     (h : (len : Int) + shift < 0) : nearest n (10^(-shift).toNat) = 0 :=
   discarded_all n len (-shift).toNat digits (by omega)
+
+/-- Validate both early exits of the parser against an exact power of
+    ten, without needing to compute that power on extreme inputs. -/
+theorem text_exact (k : Kind) (neg : Bool) (n len : Nat) (shift : Int)
+    (lo : n = 0 ∨ 10^(len - 1) ≤ n) (hi : n < 10^len) :
+    textValue k neg n len shift =
+      check k (signed neg (if shift ≥ 0 then n * 10^shift.toNat
+                            else nearest n (10^(-shift).toNat))) := by
+  have zero : check k (signed neg 0) = .value 0 := by cases k <;> cases neg <;> decide +kernel
+  by_cases nz : n = 0
+  · subst n
+    have tiny : nearest 0 (10^(-shift).toNat) = 0 :=
+      Nat.eq_zero_of_le_zero (nearest_le _ _ (Nat.pow_pos (by decide)))
+    simp [textValue, tiny, zero]
+  unfold textValue
+  dsimp only
+  split
+  · rename_i h
+    have small : (len : Int) + shift < 0 := h.resolve_left nz
+    rw [if_neg (by omega : ¬shift ≥ 0), underflow n len shift hi small, zero]
+  split
+  · rename_i many
+    have lower := lo.resolve_left nz
+    have overflow (v : Nat) (large : 10^200 ≤ v) : check k (signed neg v) = .runtime := by
+      have outside : ¬within k (signed neg v) = true := by
+        cases k <;> simp only [signed, within, decide_eq_true_eq] <;> split <;> omega
+      exact if_neg outside
+    symm
+    apply overflow
+    split
+    · have p := Nat.pow_le_pow_right (by decide : 0 < 10)
+        (show 200 ≤ len - 1 + shift.toNat by omega)
+      rw [Nat.pow_add] at p
+      exact Nat.le_trans p (Nat.mul_le_mul_right _ lower)
+    · have p := Nat.pow_le_pow_right (by decide : 0 < 10)
+        (show 200 + (-shift).toNat ≤ len - 1 by omega)
+      rw [Nat.pow_add] at p
+      have q := (Nat.le_div_iff_mul_le (Nat.pow_pos (by decide : 0 < 10))).mpr
+        (Nat.le_trans p lower)
+      simp only [nearest]
+      omega
+  · split <;> rfl
 
 def storage : Kind → Int → Bool
   | .num, x => decide (-(2^127) ≤ x ∧ x < 2^127)
@@ -189,6 +289,9 @@ theorem aggregate_null (k : Kind) (avg : Bool) (rows : List (Option Int)) :
   simp only [h]
   split <;> simp <;> split <;> simp
 
+#print axioms wide_mul
+#print axioms wide_div
+#print axioms text_exact
 #print axioms checked_i128
 #print axioms ratio_truncated
 #print axioms ratio_fits

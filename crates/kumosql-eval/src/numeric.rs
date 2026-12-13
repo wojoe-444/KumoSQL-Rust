@@ -551,6 +551,21 @@ mod tests {
     }
 
     #[test]
+    fn decimal_long_fraction_rounds_once() {
+        for scale in [Numeric::SCALE, BigNumeric::SCALE] {
+            let zeros = "0".repeat(scale as usize);
+            let tail = "9".repeat(4096);
+            for (digit, expected) in [('4', 0), ('5', -1)] {
+                let text = format!("-0.{zeros}{digit}{tail}");
+                let Parsed::Value(n) = parse_decimal(&text, scale) else {
+                    panic!("expected a rounded fraction")
+                };
+                assert_eq!(n, BigInt::from(expected));
+            }
+        }
+    }
+
+    #[test]
     fn decimal_boundary_text() {
         for s in ["1e9223372036854775807", "1e9223372036854775798"] {
             assert!(s.parse::<Numeric>().is_err());
