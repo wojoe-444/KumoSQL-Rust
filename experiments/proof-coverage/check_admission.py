@@ -17,6 +17,8 @@ FILTER = BEHAVIOR / "RustFilter.lean"
 VERDICT = BEHAVIOR / "RustVerdict.lean"
 FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
+SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
+COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
 SCHEMA = "crates/kumosql-prover/src/schema.rs"
@@ -24,7 +26,7 @@ SMT = "crates/kumosql-prover/src/smt.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
-            REGISTRY: "--registry"}
+            REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -125,6 +127,25 @@ def challenge(lean, compiled):
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
     challenge_registry(lean, compiled)
+    challenge_schema(lean, compiled)
+
+
+def challenge_schema(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8")
+               for name in (ADMISSION, SCHEMA, COMPARISON, AST)}
+    verify_mutations(lean, compiled, sources, [
+        (SCHEMA, '"FLOAT64" | "FLOAT" | "DOUBLE" => "FLOAT64".to_string()',
+         '"FLOAT64" | "FLOAT" | "DOUBLE" => "INT64".to_string()', "alias_table"),
+        (SCHEMA, "matches.next().is_none().then_some(first)", "Some(first)", "resolution"),
+        (COMPARISON, '"BOOL" => Bool,', '"BOOL" => Unknown,', "eligible_iff"),
+        (COMPARISON, '"FLOAT64" => Float64,', '"FLOAT64" => Int64,', "floating_alias"),
+        (ADMISSION, "if !table.columns.is_empty() {", "if table.columns.is_empty() {", "column_row"),
+        (ADMISSION, "Domain::Unknown | Domain::Float64", "Domain::Unknown", "floating_alias"),
+        (ADMISSION, "Domain::Unknown | Domain::Float64", "Domain::Float64", "eligible_iff"),
+        (ADMISSION, 'matches!(t.as_str(), "NUMERIC" | "BIGNUMERIC")',
+         'matches!(t.as_str(), "NUMERIC")', "decimal_iff"),
+    ], BEHAVIOR / "SchemaProof.lean", SCHEMA_OUTPUT)
+    print("Schema controls rejected eight translated mutations")
 
 
 def challenge_registry(lean, compiled):

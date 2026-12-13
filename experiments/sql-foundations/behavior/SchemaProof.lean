@@ -89,4 +89,183 @@ theorem parent_source (db : Catalog) (f : Foreign) :
     obtain ⟨v,h⟩ := List.length_eq_one_iff.mp one
     exact miss v (.inr ⟨absent,h⟩)
 
+def TypeSource (key : String) (ct : String × String) (label : String) : Prop :=
+  let b := baseType ct.2
+  let name := key ++ "." ++ ct.1
+  (b ∈ permitted ∧ name ++ " holds " ++ b ++ " values (declared type)" = label) ∨
+  ((b = "NUMERIC" ∨ b = "BIGNUMERIC") ∧
+    name ++ " holds exact NUMERIC values (declared type)" = label)
+
+def Declared (t : Table) (label : String) : Prop :=
+  (t.columns ≠ [] ∧ t.name ++ " has exactly its declared columns (declared)" = label) ∨
+  ∃ ct ∈ t.types, TypeSource t.name ct label
+
+def scopeText (key : String) (s : Scoped) : String :=
+  "(" ++ String.intercalate ", " s.columns ++ ") is unique in " ++ key ++
+    " among the rows where " ++ String.intercalate " AND " s.scope ++
+    (if s.sqlEquality then " (declared scoped key, rows with a NULL key column exempt)"
+     else " (declared scoped key)")
+
+def foreignText (db : Catalog) (key : String) (f : Foreign) : String :=
+  key ++ "(" ++ String.intercalate ", " f.columns ++ ") references " ++ parent db f ++
+    "(" ++ String.intercalate ", " f.parentColumns ++ ") (declared foreign key)"
+
+def Fact (db : Catalog) (t : Table) (label : String) : Prop :=
+  (∃ c ∈ t.notNull, t.name ++ "." ++ c ++ " is NOT NULL (declared)" = label) ∨
+  (∃ c ∈ t.notNan, t.name ++ "." ++ c ++ " is not NaN (declared)" = label) ∨
+  (∃ k ∈ t.keys, "(" ++ String.intercalate ", " k ++ ") is unique in " ++ t.name ++
+    " (declared key)" = label) ∨
+  (∃ s ∈ t.scopedKeys, scopeText t.name s = label) ∨
+  (∃ f ∈ t.foreignKeys, foreignText db t.name f = label)
+
+theorem scope_text (key : String) (s : Scoped) :
+    row (scopedWrite key s) = (scopeText key s, .DeclaredFact) := by
+  cases h : s.sqlEquality <;> simp [scopeText, scopedWrite, row, suffix, h]
+
+theorem foreign_text (db : Catalog) (key : String) (f : Foreign) :
+    row (foreignWrite db key f) = (foreignText db key f, .DeclaredFact) := by rfl
+
+theorem type_rows (key : String) (ct : String × String) (label : String) (k : Kind) :
+    (label,k) ∈ (typeWrites key ct).map row ↔ TypeSource key ct label ∧ k = .DeclaredType := by
+  simp only [typeWrites, TypeSource, List.map_append, List.mem_append, eligible_iff, decimal_iff]
+  split <;> split <;> simp_all [row, suffix, eq_comm] <;> grind
+
+theorem column_row (t : Table) (label : String) (k : Kind) :
+    (label,k) ∈ (columnWrites t).map row ↔
+      (t.columns ≠ [] ∧ t.name ++ " has exactly its declared columns (declared)" = label) ∧
+      k = .DeclaredType := by
+  cases h : t.columns <;> simp [columnWrites, h, row, suffix, eq_comm]
+
+theorem table_rows (db : Catalog) (t : Table) (label : String) (k : Kind) :
+    (label,k) ∈ (tableWrites db t).map row ↔
+      (Declared t label ∧ k = .DeclaredType) ∨ (Fact db t label ∧ k = .DeclaredFact) := by
+  simp only [tableWrites, List.map_append, List.mem_append, column_row,
+    List.map_flatMap, List.mem_flatMap, type_rows, List.map_map]
+  simp only [List.mem_map, Function.comp_apply, scope_text, foreign_text, Declared, Fact]
+  simp only [row, suffix, Prod.mk.injEq, ← and_assoc, exists_and_right, or_and_right, or_assoc,
+    eq_comm (a := k)]
+
+def Origin (db : Catalog) (label : String) (k : Kind) : Prop :=
+  ∃ t ∈ db, (Declared t label ∧ k = .DeclaredType) ∨ (Fact db t label ∧ k = .DeclaredFact)
+
+theorem event_iff (db : Catalog) (label : String) (k : Kind) :
+    (label,k) ∈ (events db).map row ↔ Origin db label k := by
+  simp only [events, List.map_flatMap, List.mem_flatMap, table_rows, Origin]
+
+def Registered (schema : Option Catalog) (label : String) (k : Kind) : Prop :=
+  (label,k) ∈ expected ∨ ∃ db, schema = some db ∧
+    ((label,k) = (note,Kind.DeclaredFact) ∨ Origin db label k)
+
+theorem lookup_iff (schema : Option Catalog) (label : String) (k : Kind) :
+    build (trace schema) label = some k ↔ Registered schema label k := by
+  rw [registered]
+  cases schema <;> simp [trace, writes, fixed_kinds, Registered, event_iff]
+
+theorem declared_iff (schema : Option Catalog) (label : String) :
+    build (trace schema) label = some .DeclaredType ↔
+      ∃ db, schema = some db ∧ ∃ t ∈ db, Declared t label := by
+  have ne : (label,Kind.DeclaredType) ∉ expected := by
+    have h : Kind.DeclaredType ∉ expected.map Prod.snd := by decide
+    exact fun m => h (List.mem_map.mpr ⟨_,m,rfl⟩)
+  rw [lookup_iff, Registered, or_iff_right ne]
+  simp [Origin]
+
+theorem fact_iff (schema : Option Catalog) (label : String) (real : label ≠ note) :
+    build (trace schema) label = some .DeclaredFact ↔
+      ∃ db, schema = some db ∧ ∃ t ∈ db, Fact db t label := by
+  have ne : (label,Kind.DeclaredFact) ∉ expected := by
+    have h : Kind.DeclaredFact ∉ expected.map Prod.snd := by decide
+    exact fun m => h (List.mem_map.mpr ⟨_,m,rfl⟩)
+  rw [lookup_iff, Registered, or_iff_right ne]
+  simp [Origin, real]
+
+theorem fact_event {db : Catalog} {t : Table} {label : String}
+    (mem : t ∈ db) (h : Fact db t label) :
+    ∃ e ∈ events db, (row e).1 = label ∧ intended e.1 = .DeclaredFact := by
+  have source := (event_iff db label .DeclaredFact).mpr ⟨t,mem,.inr ⟨h,rfl⟩⟩
+  obtain ⟨e,inDb,eq⟩ := List.mem_map.mp source
+  have text := congrArg Prod.fst eq
+  exact ⟨e,inDb,text,(schema_kinds e.1).symm.trans (congrArg Prod.snd eq)⟩
+
+theorem requires_authority {db : Catalog} {t : Table} {label : String}
+    {p : Policy} {a : Input} {s : Signals} {labels : List String}
+    (mem : t ∈ db) (h : Fact db t label) (used : label ∈ labels) (distinct : s.sameQuery = false)
+    (pass : admitUse p {a with
+      premises := classify s (build (trace (some db))) note labels} = true) :
+    p.facts = true := by
+  obtain ⟨e,_,rfl,kind⟩ := fact_event mem h
+  exact (fact_policy used kind distinct pass).1
+
+theorem fact_not_note {db : Catalog} {t : Table} {label : String}
+    (mem : t ∈ db) (h : Fact db t label) : label ≠ note := by
+  obtain ⟨e,_,rfl,_⟩ := fact_event mem h
+  intro eq
+  have clash := independent e
+  rw [eq, distinct_labels.2.2] at clash
+  contradiction
+
+theorem containment_authority {db : Catalog} {t : Table} {label : String}
+    {p : Directional.Request} {pair : Option Directional.Shape} {r : Directional.Report}
+    (mem : t ∈ db) (h : Fact db t label) (used : label ∈ r.assumptions)
+    (pass : Directional.usable p (build (trace (some db))) note pair r = true) :
+    p.admission.facts = true := by
+  have real := fact_not_note mem h
+  exact Directional.facts_required pass used
+    ((fact_iff _ _ real).mpr ⟨db,rfl,t,mem,h⟩) real
+
+/-- Both directions matter. Each restored entry has an origin, and every
+    required label survives restoration under its original kind. -/
+theorem sqlx_iff {schema : Option Catalog} {l r : RustSqlx.Prepared} {rows : Rows}
+    (ok : check (trace schema) l r rows = true) (raw : String) (k : Kind) :
+    RustSqlx.registry l.names rows raw = some k ↔
+      ∃ label, Registered schema label k ∧ RustSqlx.restore r.names label = raw := by
+  constructor
+  · intro hit
+    simp only [check, Bool.and_eq_true] at ok
+    have names := (RustSqlx.same_inputs ok.2).2.2.2.2.2.1
+    unfold RustSqlx.registry at hit
+    obtain ⟨before,after,split,_⟩ := List.lookup_eq_some_iff.mp hit
+    have mem : (raw,k) ∈ rows.reverse.map (fun e => (RustSqlx.restore l.names e.label,e.kind)) :=
+      by simp [split]
+    obtain ⟨e,h,eq⟩ := List.mem_map.mp mem
+    obtain ⟨text,kind⟩ := Prod.mk.inj eq
+    rw [names] at text
+    exact ⟨e.label,(lookup_iff ..).mp ((exact_iff ok.1.1.1 ..).mpr
+      ⟨e,List.mem_reverse.mp h,rfl,kind⟩),text⟩
+  · rintro ⟨label,known,rfl⟩
+    exact (transfer ok ((lookup_iff ..).mpr known)).1
+
+theorem sqlx_authority {db : Catalog} {t : Table} {label : String}
+    {l r : RustSqlx.Prepared} {rows : Rows} {p : Policy} {a : Input} {s : Signals}
+    {labels : List String} (ok : check (trace (some db)) l r rows = true)
+    (mem : t ∈ db) (h : Fact db t label) (used : RustSqlx.restore r.names label ∈ labels)
+    (distinct : s.sameQuery = false)
+    (pass : admitUse p {a with
+      premises := classify s (RustSqlx.registry l.names rows) note labels} = true) :
+    p.facts = true := by
+  obtain ⟨e,occurs,rfl,kind⟩ := fact_event mem h
+  exact restored_fact (es := events db) ok occurs kind used distinct pass
+
+#print axioms alias_table
+#print axioms canonical
+#print axioms floating_alias
+#print axioms eligible_iff
+#print axioms decimal_iff
+#print axioms resolution
+#print axioms parent_source
+#print axioms scope_text
+#print axioms foreign_text
+#print axioms type_rows
+#print axioms column_row
+#print axioms table_rows
+#print axioms event_iff
+#print axioms lookup_iff
+#print axioms declared_iff
+#print axioms fact_iff
+#print axioms fact_event
+#print axioms requires_authority
+#print axioms fact_not_note
+#print axioms containment_authority
+#print axioms sqlx_iff
+#print axioms sqlx_authority
 end BoundSchema

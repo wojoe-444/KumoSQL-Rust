@@ -309,8 +309,20 @@ def partStep (p : Parts) (c : Char) : Parts :=
   else if space c && !p.quoted then p
   else {{ p with part := p.part.push c }}
 
+def joinDots : List String → String
+  | [] => ""
+  | x :: xs => xs.foldl (fun a b => a ++ "." ++ b) x
+
+/-- Pop the name, then the dataset. Combine any remaining project parts. -/
+def dotted (parts : List String) :=
+  match parts.reverse with
+  | [] => joinDots [""]
+  | [name] => joinDots [name]
+  | [name, dataset] => joinDots [dataset, name]
+  | name :: dataset :: p :: ps => joinDots [joinDots (p :: ps).reverse, dataset, name]
+
 def normalize (s : String) :=
-  String.intercalate "." (((trim s.toList).foldl partStep {{}}).flush.done)
+  dotted (((trim s.toList).foldl partStep {{}}).flush.done)
 
 def resolve (keys : List String) (wanted : String) :=
   if wanted ∈ keys then some wanted
@@ -336,8 +348,11 @@ def foreignWrite (db : Catalog) (key : String) (f : Foreign) : Event :=
   (.foreignKey, key ++ "(" ++ String.intercalate ", " f.columns ++ ") references " ++
     parent db f ++ "(" ++ String.intercalate ", " f.parentColumns)
 
+def columnWrites (t : Table) : List Event :=
+  if {columns} then [(.columns, t.name)] else []
+
 def tableWrites (db : Catalog) (t : Table) : List Event :=
-  (if {columns} then [(.columns, t.name)] else []) ++
+  columnWrites t ++
   t.types.flatMap (typeWrites t.name) ++
   t.notNull.map (fun c => (.nonnull, t.name ++ "." ++ c)) ++
   t.notNan.map (fun c => (.nonnan, t.name ++ "." ++ c)) ++
