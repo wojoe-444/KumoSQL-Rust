@@ -2991,8 +2991,9 @@ fn visit_query_tables_mut(
         false
     };
     visit_set_expr_tables_mut(&mut query.body, scopes, f);
-    for o in &mut query.order_by {
-        visit_expr_tables_mut(&mut o.expr, scopes, f);
+    visit_order_tables_mut(&mut query.order_by, scopes, f);
+    if let Some(limit) = &mut query.limit {
+        visit_limit_tables_mut(limit, scopes, f);
     }
     for pipe in &mut query.pipes {
         match pipe {
@@ -3010,13 +3011,7 @@ fn visit_query_tables_mut(
             PipeOperator::Where(e) => visit_expr_tables_mut(e, scopes, f),
             PipeOperator::Select { items, .. }
             | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    if let SelectItem::Expr { expr, .. } = item {
-                        visit_expr_tables_mut(expr, scopes, f);
-                    }
-                }
-            }
+            | PipeOperator::Window(items) => visit_items_tables_mut(items, scopes, f),
             PipeOperator::Aggregate {
                 items, group_by, ..
             } => {
@@ -3030,11 +3025,156 @@ fn visit_query_tables_mut(
                 }
             }
             PipeOperator::Call { function, .. } => visit_function_tables_mut(function, scopes, f),
-            _ => {}
+            PipeOperator::OrderBy(items) => visit_order_tables_mut(items, scopes, f),
+            PipeOperator::Limit(limit) => visit_limit_tables_mut(limit, scopes, f),
+            PipeOperator::TableSample(sample) => visit_expr_tables_mut(&mut sample.size, scopes, f),
+            PipeOperator::Pivot {
+                aggregates,
+                value_column,
+                values,
+                ..
+            } => {
+                visit_pivot_tables_mut(aggregates, value_column, values, scopes, f);
+            }
+            PipeOperator::Unpivot { columns, .. } => visit_unpivot_tables_mut(columns, scopes, f),
+            PipeOperator::Assert { condition, payload } => {
+                visit_expr_tables_mut(condition, scopes, f);
+                for e in payload {
+                    visit_expr_tables_mut(e, scopes, f);
+                }
+            }
+            PipeOperator::MatchRecognize { spec, .. } => {
+                for e in spec.exprs_mut() {
+                    visit_expr_tables_mut(e, scopes, f);
+                }
+            }
+            PipeOperator::Align { spec, .. } => {
+                for e in spec.exprs_mut() {
+                    visit_expr_tables_mut(e, scopes, f);
+                }
+            }
+            PipeOperator::Drop(_)
+            | PipeOperator::Rename(_)
+            | PipeOperator::As(_)
+            | PipeOperator::Distinct => {}
         }
     }
     if pushed {
         scopes.pop();
+    }
+}
+
+fn visit_order_tables_mut(
+    orders: &mut [OrderByExpr],
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    for order in orders {
+        visit_expr_tables_mut(&mut order.expr, scopes, f);
+        if let Some(collation) = &mut order.collate {
+            visit_expr_tables_mut(collation, scopes, f);
+        }
+    }
+}
+
+fn visit_limit_tables_mut(
+    limit: &mut Limit,
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    visit_expr_tables_mut(&mut limit.count, scopes, f);
+    if let Some(offset) = &mut limit.offset {
+        visit_expr_tables_mut(offset, scopes, f);
+    }
+}
+
+fn visit_items_tables_mut(
+    items: &mut [SelectItem],
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    for item in items {
+        let options = match item {
+            SelectItem::Expr { expr, .. } => {
+                visit_expr_tables_mut(expr, scopes, f);
+                continue;
+            }
+            SelectItem::Wildcard(options) => options,
+            SelectItem::QualifiedWildcard { qualifier, options } => {
+                visit_expr_tables_mut(qualifier, scopes, f);
+                options
+            }
+        };
+        for replacement in &mut options.replace {
+            visit_expr_tables_mut(&mut replacement.expr, scopes, f);
+        }
+    }
+}
+
+fn visit_group_tables_mut(
+    item: &mut GroupByItem,
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    match item {
+        GroupByItem::Expr(e) => visit_expr_tables_mut(e, scopes, f),
+        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
+            for e in es {
+                visit_expr_tables_mut(e, scopes, f);
+            }
+        }
+        GroupByItem::GroupingSets(items) => {
+            for item in items {
+                visit_group_tables_mut(item, scopes, f);
+            }
+        }
+        GroupByItem::Empty => {}
+    }
+}
+
+fn visit_window_tables_mut(
+    spec: &mut WindowSpec,
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    for e in &mut spec.partition_by {
+        visit_expr_tables_mut(e, scopes, f);
+    }
+    visit_order_tables_mut(&mut spec.order_by, scopes, f);
+    if let Some(frame) = &mut spec.frame {
+        for bound in std::iter::once(&mut frame.start).chain(frame.end.iter_mut()) {
+            if let FrameBound::Preceding(e) | FrameBound::Following(e) = bound {
+                visit_expr_tables_mut(e, scopes, f);
+            }
+        }
+    }
+}
+
+fn visit_pivot_tables_mut(
+    aggregates: &mut [ExprWithAlias],
+    value_column: &mut Expr,
+    values: &mut [ExprWithAlias],
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    for a in aggregates {
+        visit_expr_tables_mut(&mut a.expr, scopes, f);
+    }
+    visit_expr_tables_mut(value_column, scopes, f);
+    for v in values {
+        visit_expr_tables_mut(&mut v.expr, scopes, f);
+    }
+}
+
+fn visit_unpivot_tables_mut(
+    columns: &mut [UnpivotColumns],
+    scopes: &mut Vec<Vec<String>>,
+    f: &mut dyn FnMut(&mut TableFactor, bool),
+) {
+    for column in columns {
+        if let Some(key) = &mut column.alias {
+            visit_expr_tables_mut(key, scopes, f);
+        }
     }
 }
 
@@ -3045,16 +3185,7 @@ fn visit_set_expr_tables_mut(
 ) {
     match body {
         SetExpr::Select(select) => {
-            for item in &mut select.projection {
-                match item {
-                    SelectItem::Expr { expr, .. } => visit_expr_tables_mut(expr, scopes, f),
-                    SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
-                        for r in &mut o.replace {
-                            visit_expr_tables_mut(&mut r.expr, scopes, f);
-                        }
-                    }
-                }
-            }
+            visit_items_tables_mut(&mut select.projection, scopes, f);
             for t in &mut select.from {
                 visit_twj_tables_mut(t, scopes, f);
             }
@@ -3068,10 +3199,11 @@ fn visit_set_expr_tables_mut(
             }
             if let Some(GroupBy::Items(items)) = &mut select.group_by {
                 for item in items {
-                    if let GroupByItem::Expr(e) = item {
-                        visit_expr_tables_mut(e, scopes, f);
-                    }
+                    visit_group_tables_mut(item, scopes, f);
                 }
+            }
+            for window in &mut select.window {
+                visit_window_tables_mut(&mut window.spec, scopes, f);
             }
         }
         SetExpr::Query(q) => visit_query_tables_mut(q, scopes, f),
@@ -3107,21 +3239,62 @@ fn visit_factor_tables_mut(
     f: &mut dyn FnMut(&mut TableFactor, bool),
 ) {
     match factor {
-        TableFactor::Table { name, .. } => {
+        TableFactor::Table {
+            name,
+            system_time,
+            sample,
+            ..
+        } => {
+            // Walk the original children before the callback can replace the factor.
+            if let Some(time) = system_time {
+                visit_expr_tables_mut(time, scopes, f);
+            }
+            if let Some(sample) = sample {
+                visit_expr_tables_mut(&mut sample.size, scopes, f);
+            }
             let is_cte = bound(scopes, &name.table_name());
             f(factor, is_cte);
         }
-        TableFactor::Derived { subquery, .. } => visit_query_tables_mut(subquery, scopes, f),
+        TableFactor::Derived {
+            subquery, sample, ..
+        } => {
+            visit_query_tables_mut(subquery, scopes, f);
+            if let Some(sample) = sample {
+                visit_expr_tables_mut(&mut sample.size, scopes, f);
+            }
+        }
         TableFactor::Unnest { array, .. } => visit_expr_tables_mut(array, scopes, f),
         TableFactor::TableFunction { function, .. } => {
             visit_function_tables_mut(function, scopes, f);
             f(factor, false);
         }
         TableFactor::NestedJoin { table, .. } => visit_twj_tables_mut(table, scopes, f),
-        TableFactor::Pivot { table, .. }
-        | TableFactor::Unpivot { table, .. }
-        | TableFactor::MatchRecognize { table, .. }
-        | TableFactor::Align { table, .. } => visit_factor_tables_mut(table, scopes, f),
+        TableFactor::Pivot {
+            table,
+            aggregates,
+            value_column,
+            values,
+            ..
+        } => {
+            visit_factor_tables_mut(table, scopes, f);
+            visit_pivot_tables_mut(aggregates, value_column, values, scopes, f);
+        }
+        TableFactor::Unpivot { table, columns, .. } => {
+            visit_factor_tables_mut(table, scopes, f);
+            visit_unpivot_tables_mut(columns, scopes, f);
+        }
+        TableFactor::MatchRecognize { table, spec, .. } => {
+            visit_factor_tables_mut(table, scopes, f);
+            for e in spec.exprs_mut() {
+                visit_expr_tables_mut(e, scopes, f);
+            }
+        }
+        TableFactor::Align { table, spec, .. } => {
+            visit_factor_tables_mut(table, scopes, f);
+            for e in spec.exprs_mut() {
+                visit_expr_tables_mut(e, scopes, f);
+            }
+        }
     }
 }
 
@@ -3130,6 +3303,9 @@ fn visit_function_tables_mut(
     scopes: &mut Vec<Vec<String>>,
     f: &mut dyn FnMut(&mut TableFactor, bool),
 ) {
+    if let Some(h) = &mut function.having {
+        visit_expr_tables_mut(&mut h.expr, scopes, f);
+    }
     for arg in &mut function.args {
         match arg {
             FunctionArg::Expr(e) => visit_expr_tables_mut(e, scopes, f),
@@ -3142,8 +3318,15 @@ fn visit_function_tables_mut(
                     *name = renamed;
                 }
             }
-            _ => {}
+            FunctionArg::Wildcard | FunctionArg::Model(_) => {}
         }
+    }
+    visit_order_tables_mut(&mut function.order_by, scopes, f);
+    if let Some(limit) = &mut function.limit {
+        visit_expr_tables_mut(limit, scopes, f);
+    }
+    if let Some(WindowType::Spec(spec)) = &mut function.over {
+        visit_window_tables_mut(spec, scopes, f);
     }
 }
 
@@ -3172,11 +3355,9 @@ fn visit_expr_tables_mut(
                 }
             }
         }
-        Expr::Function(function) => {
-            if let Some(h) = &mut function.having {
-                visit_expr_tables_mut(&mut h.expr, scopes, f);
-            }
-            visit_function_tables_mut(function, scopes, f)
+        Expr::Function(function) => visit_function_tables_mut(function, scopes, f),
+        Expr::Literal(Literal::Interval(interval)) => {
+            visit_expr_tables_mut(&mut interval.value, scopes, f)
         }
         Expr::UnaryOp { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -3225,8 +3406,28 @@ fn visit_expr_tables_mut(
                 visit_expr_tables_mut(e, scopes, f);
             }
         }
-        Expr::Cast { expr, .. } => visit_expr_tables_mut(expr, scopes, f),
-        Expr::Extract { expr, .. } => visit_expr_tables_mut(expr, scopes, f),
+        Expr::Cast {
+            expr,
+            format,
+            time_zone,
+            ..
+        } => {
+            visit_expr_tables_mut(expr, scopes, f);
+            for e in format.iter_mut().chain(time_zone.iter_mut()) {
+                visit_expr_tables_mut(e, scopes, f);
+            }
+        }
+        Expr::Extract {
+            part,
+            expr,
+            time_zone,
+        } => {
+            visit_expr_tables_mut(part, scopes, f);
+            visit_expr_tables_mut(expr, scopes, f);
+            if let Some(zone) = time_zone {
+                visit_expr_tables_mut(zone, scopes, f);
+            }
+        }
         Expr::Struct { fields, .. } => {
             for field in fields {
                 visit_expr_tables_mut(&mut field.expr, scopes, f);

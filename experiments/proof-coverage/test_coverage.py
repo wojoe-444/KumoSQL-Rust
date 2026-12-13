@@ -438,6 +438,27 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disconnected dynamic identity proof"):
             ledger.evidence(self.claims)
 
+    def test_read_tree_requires_scope_and_binding(self):
+        claim = self.by_id["sqlx.read_tree"]
+        for key, item, reason in [
+                ("requires", "sqlx.reads", "disconnected SQLX traversal proof"),
+                ("translated", "sql/ast:visit_query_tables_mut", "incomplete translation links"),
+                ("translated", "prover/sqlx:concrete", "incomplete translation links"),
+                ("model", "ReadTreeProof.direct_eq", "incomplete translation links"),
+                ("model", "ReadTreeProof.checked_pair", "incomplete translation links"),
+                ("model", "ReadTreeProof.admitted_alias", "incomplete translation links"),
+                ("model", "ReadTreeProof.binding_iff", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_read_tree_replay_link(self):
+        self.by_id["sqlx.read_tree"]["replay"].remove("read_tree")
+        self.by_id["sqlx.reads"]["replay"].append("read_tree")
+        with self.assertRaisesRegex(ValueError, "SQLX traversal replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_read_proof_requires_scope_and_authority(self):
         claim = self.by_id["sqlx.reads"]
         for name in ("visible_iff", "read_count", "dynamic_iff", "uncaptured", "admitted_read"):

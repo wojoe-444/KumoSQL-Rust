@@ -27,6 +27,15 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "sqlx.read_tree": ({"prover/sqlx:concrete", "sql/ast:MatchRecognize::exprs_mut",
+                        "sql/ast:Align::exprs_mut"} |
+                       {"sql/ast:visit_" + name + "_tables_mut" for name in (
+                           "query", "order", "limit", "items", "group", "window", "pivot",
+                           "unpivot", "set_expr", "twj", "factor", "function", "expr")},
+                       {"ReadTreeProof." + name for name in (
+                           "outer", "initial", "direct_eq", "lower_eq", "field_reads",
+                           "all_reads", "multiplicity", "static_iff", "static_read", "checked_pair",
+                           "admitted_alias", "binding_iff", "collision", "captured")}),
     "proof.float_walk": ({"prover/admission:query_has_no_float::<Check as Visitor>::visit_query"} |
                          {"sql/ast:" + name for name in (
                              "walk_query", "walk_order_by", "walk_pipe", "walk_set_expr",
@@ -383,6 +392,9 @@ def evidence(claims):
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
             {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
             "disconnected SQLX catalog proof")
+    require("sqlx.read_tree" in dependencies.get("proof.assess", set()) and
+            "sqlx.reads" in dependencies.get("sqlx.read_tree", set()),
+            "disconnected SQLX traversal proof")
     require("sqlx.reads" in dependencies.get("proof.assess", set()) and
             "sqlx.binding" in dependencies.get("sqlx.reads", set()),
             "disconnected SQLX read proof")
@@ -492,6 +504,8 @@ def evidence(claims):
                 "warehouse replay misassigned")
         require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
                 "dynamic replay misassigned")
+        require(("read_tree" in c["replay"]) == (key == "sqlx.read_tree"),
+                "SQLX traversal replay misassigned")
         require(("physical_reads" in c["replay"]) == (key == "sqlx.reads"),
                 f"{key}: physical read replay misassigned")
         require(set(c["certificate"]) == CERTIFICATE_CONTROLS.get(key, set()),
@@ -716,7 +730,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
-        "Verify mask construction, scope traversal, map iteration, computed targets "
+        "Verify mask construction, projection from parser nodes, concrete substitution, computed targets "
         "and restoration beyond the static assessment path.",
         "3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 "
         "byte scanning, URL and JSON correspondence, cell rendering and the termination "

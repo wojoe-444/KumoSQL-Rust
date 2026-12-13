@@ -324,6 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--sqlx") => return admission::sqlx::run(),
         Some("--schema-binding") => return admission::sqlx::schema_binding(),
         Some("--physical-reads") => return admission::sqlx::reads::run(),
+        Some("--read-tree") => return admission::read_tree::run(),
         Some("--volatility") => return admission::volatility::run(),
         Some("--identity") => return admission::identity::run(),
         Some(_) => return Err("unsupported inventory command".into()),

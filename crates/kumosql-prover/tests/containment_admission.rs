@@ -721,6 +721,28 @@ fn float_walk_checks_nested_inputs() {
 }
 
 #[test]
+fn nested_physical_reads_require_nonfloating_declarations() {
+    use kumosql_prover::admission::query_has_no_float;
+    let missing = typed();
+    let declared = |ty| {
+        typed().with_table(
+            "hidden",
+            TableSchema::new(Vec::<&str>::new()).with_types([("id", ty)]),
+        )
+    };
+    for sql in [
+        "SELECT SUM(a) OVER (PARTITION BY (SELECT MAX(id) FROM hidden)) FROM t",
+        "FROM t |> SELECT * REPLACE ((SELECT MAX(id) FROM hidden) AS a)",
+        "SELECT * FROM (SELECT a FROM t) TABLESAMPLE SYSTEM ((SELECT id FROM hidden) PERCENT)",
+    ] {
+        let q = kumosql_sql::parse_query(sql).unwrap();
+        assert!(!query_has_no_float(&q, Some(&missing)), "{sql}");
+        assert!(!query_has_no_float(&q, Some(&declared("FLOAT64"))), "{sql}");
+        assert!(query_has_no_float(&q, Some(&declared("INT64"))), "{sql}");
+    }
+}
+
+#[test]
 fn float_walk_keeps_supplied_nan_premises_external_on_either_side() {
     // Isolate admission with supplied evidence. The checker can also reject these
     // shapes earlier, before there is any successful verdict to assess.

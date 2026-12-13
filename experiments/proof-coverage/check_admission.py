@@ -30,6 +30,7 @@ FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
 BINDING = BEHAVIOR / "RustSchemaBinding.lean"
+READ_TREE = BEHAVIOR / "RustReadTree.lean"
 READS = BEHAVIOR / "RustReads.lean"
 VOLATILITY = BEHAVIOR / "RustVolatility.lean"
 IDENTITY = BEHAVIOR / "RustIdentity.lean"
@@ -44,7 +45,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             FLOAT_WALK: "--float-walk",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
-            READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
+            READ_TREE: "--read-tree", READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
@@ -163,6 +164,7 @@ def challenge(lean, compiled):
     challenge_schema(lean, compiled)
     challenge_binding(lean, compiled)
     challenge_reads(lean, compiled)
+    challenge_read_tree(lean, compiled)
     challenge_identity(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
@@ -211,6 +213,52 @@ def challenge_identity(lean, compiled):
          "FLOAT64 values are never NaN", "unregistered"),
     ], BEHAVIOR / "IdentityProof.lean", IDENTITY)
     print("Dynamic identity controls rejected seven translated mutations")
+
+
+def challenge_read_tree(lean, compiled):
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, INPUT)}
+    mutations = [
+        (AST, "visit_order_tables_mut(&mut query.order_by, scopes, f);",
+         "let _ = &mut query.order_by;", "lower_eq"),
+        (AST, "visit_limit_tables_mut(limit, scopes, f);",
+         "let _ = limit;", "lower_eq"),
+        (AST, "\n                for e in payload {",
+         "\n                for e in payload.iter_mut().take(0) {", "lower_eq"),
+        (AST, "visit_expr_tables_mut(collation, scopes, f);",
+         "let _ = collation;", "lower_eq"),
+        (AST, "visit_expr_tables_mut(offset, scopes, f);",
+         "let _ = offset;", "lower_eq"),
+        (AST, "visit_expr_tables_mut(&mut replacement.expr, scopes, f);",
+         "let _ = &mut replacement.expr;", "lower_eq"),
+        (AST, "\n                visit_group_tables_mut(item, scopes, f);",
+         "\n                let _ = item;", "lower_eq"),
+        (AST, "std::iter::once(&mut frame.start).chain(frame.end.iter_mut())",
+         "std::iter::once(&mut frame.start).chain(frame.end.iter_mut().take(0))", "lower_eq"),
+        (AST, "visit_expr_tables_mut(&mut v.expr, scopes, f);",
+         "let _ = &mut v.expr;", "lower_eq"),
+        (AST, "visit_expr_tables_mut(key, scopes, f);",
+         "let _ = key;", "lower_eq"),
+        (AST, "visit_window_tables_mut(&mut window.spec, scopes, f);",
+         "let _ = &mut window.spec;", "lower_eq"),
+        (AST, "visit_expr_tables_mut(time, scopes, f);",
+         "let _ = time;", "lower_eq"),
+        (AST, "visit_window_tables_mut(spec, scopes, f);",
+         "let _ = spec;", "lower_eq"),
+        (AST, "visit_expr_tables_mut(zone, scopes, f);",
+         "let _ = zone;", "lower_eq"),
+        (INPUT, "original.contains_key(target)",
+         "false", "binding_iff"),
+        (INPUT, "reads.get(target) != Some(&count)",
+         "reads.get(target) == Some(&count)", "binding_iff"),
+    ]
+    module = BEHAVIOR / "ReadTreeProof.lean"
+    verify_mutations(lean, compiled, sources, mutations, module, READ_TREE)
+    verify_mutations(lean, compiled, sources, [
+        (AST, "scopes.push(visible);", "scopes.push(vec![]);", None),
+        (AST, "visit_query_tables_mut(&mut with.ctes[index].query, scopes, f);", "", None),
+        (AST, "visit_set_expr_tables_mut(&mut query.body, scopes, f);", "", None),
+    ], module, READ_TREE, "unsupported Rust in read walker query")
+    print(f"Read traversal rejected {len(mutations)} translated mutations and three scope bypasses")
 
 
 def challenge_reads(lean, compiled):
