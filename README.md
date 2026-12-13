@@ -7,7 +7,7 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 Add the library from crates.io with Rust 1.90 or newer.
 
 ```sh
-cargo add kumosql@0.3
+cargo add kumosql@0.3.2
 ```
 
 ```rust
@@ -22,7 +22,7 @@ fn main() {
 
 By default, the prover compares column names and counts duplicate rows, but ignores row order. Review the assumptions behind a proof before changing production SQL. `Unknown` means the prover could not decide, not that the queries differ.
 
-See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.3.0), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
+See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.3.2), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
 
 | Task | Rust module |
 | --- | --- |
@@ -46,11 +46,11 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 The published `kumosql` CLI prints offline JSON reports for Dataform actions, Malloy sources and field paths, table transforms, Malloy serving checks, and profile value containment.
 
 ```sh
-cargo install kumosql-cli --version '=0.3.0' --locked
+cargo install kumosql-cli --version '=0.3.2' --locked
 kumosql actions my_dataform_project --pretty
 ```
 
-Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). Try the [0.3.0 examples](docs/testing-0.3.md). For `lineage`, `facts`, `checks`, `prove` and other unreleased commands, [build the CLI from a checkout](docs/cli.md#unreleased-commands-on-main).
+Every document starts with a versioned `schema` key and has a JSON Schema (`kumosql schema actions`). Try the [0.3.2 examples](docs/testing-0.3.md). See the [CLI guide](docs/cli.md) for lineage, proof admission and contract checks.
 
 ## Use from Python
 

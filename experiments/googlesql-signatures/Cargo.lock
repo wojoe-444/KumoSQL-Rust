@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-bq"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "indexmap",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-core"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "dirs",
  "hex",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-googlesql-fixtures"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-sql"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-types"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",

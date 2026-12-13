@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-bq"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "indexmap",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-core"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "dirs",
  "hex",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-facts"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "serde",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-pipeline"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-prover"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "indexmap",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-sql"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-types"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",

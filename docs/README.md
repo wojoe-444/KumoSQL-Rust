@@ -1,6 +1,6 @@
 # KumoSQL-Rust documentation
 
-[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.3.0) describes the available Rust functions, types, and options.
+[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.3.2) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |
