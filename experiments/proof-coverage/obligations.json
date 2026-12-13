@@ -384,7 +384,7 @@
         "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. Binding, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.",
+      "trust": "Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. The static SQLX arm has a conditional caller catalog proof. Masking, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.",
       "requires": [
         "proof.identity",
         "proof.closed",
@@ -395,7 +395,8 @@
         "proof.statements",
         "proof.search",
         "proof.backend",
-        "sqlx.registry"
+        "sqlx.registry",
+        "sqlx.binding"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
@@ -744,7 +745,7 @@
         "prover/sqlx:schema"
       ],
       "rule": "Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.",
-      "trust": "The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Binding, masks, span provenance, map semantics, caller paths and enforcement in production remain open.",
+      "trust": "The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Caller binding is checked separately for literal targets. Masks, span provenance, map semantics, caller paths and enforcement in production remain open.",
       "requires": [
         "sqlx.pair",
         "proof.facts",
@@ -767,6 +768,40 @@
       "implementation": [],
       "translated": [
         "prover/sqlx:restore"
+      ]
+    },
+    {
+      "id": "sqlx.binding",
+      "entry": [
+        "prover/sqlx:bindings",
+        "prover/sqlx:schema",
+        "prover/admission:assess"
+      ],
+      "rule": "Static assessment retains caller declarations and adds only copies of original target payloads in order. On checked literal pairs every restored declared fact except the general note has a unique masked source from the caller catalog. Every admitted label outside the fixed list and general note must originate in a caller declaration. Facts require authority for distinct queries.",
+      "trust": "Projection covers the optional clone loop, schema wrapper and static schema selection. It assumes prepared pairs, unique IndexMap keys, faithful ordered iteration and clone, string and lookup semantics. The development checker requires exact literal targets, label separation and decompositions. External truth, mask provenance, structural flags and completeness of reported facts remain open.",
+      "requires": [
+        "proof.schema",
+        "sqlx.pair",
+        "sqlx.registry"
+      ],
+      "model": [
+        "SchemaBinding.ordered",
+        "SchemaBinding.selected",
+        "SchemaBinding.effective",
+        "SchemaBinding.checked_iff",
+        "SchemaBinding.caller_binding",
+        "SchemaBinding.caller_authority",
+        "SchemaBinding.supplied",
+        "SchemaBinding.provenance",
+        "SchemaBinding.admitted_source"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/sqlx:bindings",
+        "prover/sqlx:schema",
+        "prover/admission:assess"
       ]
     },
     {

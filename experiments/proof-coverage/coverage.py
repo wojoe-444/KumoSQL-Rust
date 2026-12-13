@@ -93,6 +93,10 @@ TRANSLATED = {
         "pair", "interpolated", "static_query", "bindings")},
         {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
          "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
+    "sqlx.binding": ({"prover/sqlx:bindings", "prover/sqlx:schema", "prover/admission:assess"},
+                     {"SchemaBinding." + name for name in (
+                         "ordered", "selected", "effective", "checked_iff", "caller_binding",
+                         "caller_authority", "supplied", "provenance", "admitted_source")}),
     "sqlx.registry": ({"prover/sqlx:restore"},
                       {"SqlxBinding.restore_step", "SqlxRegistry.same_inputs",
                        "SqlxRegistry.restored", "SqlxRegistry.collision_refused",
@@ -216,6 +220,10 @@ def model_index(claims, vi):
 
 def evidence(claims):
     verify_graph(claims)
+    dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require("sqlx.binding" in dependencies.get("proof.assess", set()) and
+            {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
+            "disconnected SQLX catalog proof")
     reviewed = set()
     require(TRANSLATED.keys() <= {c["id"] for c in claims}, "missing translation obligation")
     require(CERTIFICATE_CONTROLS.keys() <= {c["id"] for c in claims},
@@ -482,11 +490,12 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "[specific open rules](operations.json). The rest still need operation-level review.",
         "",
         "## Next priorities", "",
-        "1. Check catalog binding and verify premise completeness and structural discharges. "
+        "1. Verify premise completeness and structural discharges from successful proof producers. "
         "Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. "
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
-        "2. Connect SQLX table identity checks to actual map iteration, mask construction, physical reads, "
+        "2. Connect the [caller catalog proof](TRANSLATION.md#sqlx-binding-and-premise-restoration) "
+        "to actual map iteration, mask construction, physical reads, "
         "scope, computed targets and evidence restoration beyond the static assessment path.",
         "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
         "tokenization, visitor traces and the warehouse dry-run checks.",
