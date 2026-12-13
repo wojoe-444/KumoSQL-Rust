@@ -1,0 +1,329 @@
+{
+  "profile": "release",
+  "queries": [
+    [
+      "aggregate",
+      "SELECT k, COUNT(*) AS n, SUM(v) AS s FROM big GROUP BY k"
+    ],
+    [
+      "join",
+      "SELECT d.w, COUNT(*) AS n, SUM(b.v) AS s FROM big AS b JOIN dim AS d ON b.k = d.k GROUP BY d.w"
+    ]
+  ],
+  "runs": [
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 1000,
+        "s": 4061
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 0.2,
+      "median_ms": 1.92,
+      "query": "aggregate",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 7,
+        "s": 4061
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 0.2,
+      "median_ms": 266.21,
+      "query": "join",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 1000,
+        "s": 6578
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 0.7,
+      "median_ms": 13.57,
+      "query": "aggregate",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 7,
+        "s": 6578
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 0.7,
+      "median_ms": 2448.48,
+      "query": "join",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 1000,
+        "s": 4918
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 7.2,
+      "median_ms": 124.2,
+      "query": "aggregate",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 7,
+        "s": 4918
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 7.2,
+      "median_ms": 24584.86,
+      "query": "join",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 1000,
+        "s": 7208
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 68.5,
+      "median_ms": 1343.32,
+      "query": "aggregate",
+      "rows": 1000000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 7,
+        "s": 7208
+      },
+      "engine": "kumosql-eval",
+      "load_ms": 68.5,
+      "median_ms": 223651.8,
+      "query": "join",
+      "rows": 1000000
+    },
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 1000,
+        "s": 4061
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 35.3,
+      "median_ms": 80.0,
+      "query": "aggregate",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 7,
+        "s": 4061
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 35.3,
+      "median_ms": 73.98,
+      "query": "join",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 1000,
+        "s": 6578
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 32.8,
+      "median_ms": 75.67,
+      "query": "aggregate",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 7,
+        "s": 6578
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 32.8,
+      "median_ms": 88.21,
+      "query": "join",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 1000,
+        "s": 4918
+      },
+      "database_bytes": 1060864,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 38.0,
+      "median_ms": 77.63,
+      "query": "aggregate",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 7,
+        "s": 4918
+      },
+      "database_bytes": 1060864,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 38.0,
+      "median_ms": 86.27,
+      "query": "join",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 1000,
+        "s": 7208
+      },
+      "database_bytes": 4730880,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 90.3,
+      "median_ms": 78.61,
+      "query": "aggregate",
+      "rows": 1000000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 7,
+        "s": 7208
+      },
+      "database_bytes": 4730880,
+      "engine": "duckdb-1.5.6",
+      "load_ms": 90.3,
+      "median_ms": 76.52,
+      "query": "join",
+      "rows": 1000000
+    },
+    {
+      "engine": "duckdb-1.5.6",
+      "median_ms": 71.74,
+      "query": "SELECT 1"
+    },
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 1000,
+        "s": 4061
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 128.2,
+      "median_ms": 113.52,
+      "query": "aggregate",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 1000,
+        "rows": 7,
+        "s": 4061
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 128.2,
+      "median_ms": 114.11,
+      "query": "join",
+      "rows": 1000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 1000,
+        "s": 6578
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 204.7,
+      "median_ms": 114.61,
+      "query": "aggregate",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 10000,
+        "rows": 7,
+        "s": 6578
+      },
+      "database_bytes": 798720,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 204.7,
+      "median_ms": 126.52,
+      "query": "join",
+      "rows": 10000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 1000,
+        "s": 4918
+      },
+      "database_bytes": 1060864,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 212.2,
+      "median_ms": 123.43,
+      "query": "aggregate",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 100000,
+        "rows": 7,
+        "s": 4918
+      },
+      "database_bytes": 1060864,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 212.2,
+      "median_ms": 130.55,
+      "query": "join",
+      "rows": 100000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 1000,
+        "s": 7208
+      },
+      "database_bytes": 4730880,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 328.7,
+      "median_ms": 118.41,
+      "query": "aggregate",
+      "rows": 1000000
+    },
+    {
+      "checksum": {
+        "n": 1000000,
+        "rows": 7,
+        "s": 7208
+      },
+      "database_bytes": 4730880,
+      "engine": "duckdb-2.0.1",
+      "load_ms": 328.7,
+      "median_ms": 117.2,
+      "query": "join",
+      "rows": 1000000
+    },
+    {
+      "engine": "duckdb-2.0.1",
+      "median_ms": 125.48,
+      "query": "SELECT 1"
+    }
+  ]
+}

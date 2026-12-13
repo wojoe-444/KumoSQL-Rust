@@ -1,0 +1,1876 @@
+{
+  "cases": [
+    {
+      "case": "select_bag",
+      "class": "agree",
+      "median_ms": 87.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "distinct",
+      "class": "agree",
+      "median_ms": 82.1,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            3
+          ],
+          [
+            null
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "case": "union_all",
+      "class": "agree",
+      "median_ms": 88.6,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            3
+          ],
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "case": "except_distinct",
+      "class": "agree",
+      "median_ms": 95.2,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "intersect_distinct",
+      "class": "agree",
+      "median_ms": 89.1,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            2
+          ],
+          [
+            1
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "count_distinct",
+      "class": "agree",
+      "median_ms": 89.6,
+      "outcome": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "group_nulls",
+      "class": "type_difference",
+      "median_ms": 91.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "nv",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            2,
+            1,
+            7
+          ],
+          [
+            1,
+            2,
+            2,
+            20
+          ],
+          [
+            2,
+            1,
+            0,
+            null
+          ],
+          [
+            3,
+            1,
+            1,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "inner_join_nulls",
+      "class": "agree",
+      "median_ms": 87.9,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "case": "left_join",
+      "class": "agree",
+      "median_ms": 86.9,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            null,
+            7,
+            null
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -4,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "full_join",
+      "class": "agree",
+      "median_ms": 84.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "tk",
+            "type": "INT64"
+          },
+          {
+            "name": "uk",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ],
+          [
+            null,
+            5
+          ],
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "not_in_null",
+      "class": "agree",
+      "median_ms": 89.4,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": []
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         PROJECTION        │\r\n│    ────────────────────   │\r\n│             #0            │\r\n│                           │\r\n│           ~1 row          │\r\n└─────────────┬─────────────┘\r\n┌─────────────┴─────────────┐\r\n│           FILTER          │\r\n│    ────────────────────   │\r\n│       (NOT SUBQUERY)      │\r\n│                           │\r\n│           ~1 row          │\r\n└─────────────┬─────────────┘\r\n┌─────────────┴─────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: MARK      │\r\n│     Conditions: k = #0    ├──────────────┐\r\n│                           │              │\r\n│          ~6 rows          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││          SEQ_SCAN         │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.t   ││    Table: corpus.main.u   │\r\n│   Type: Sequential Scan   ││   Type: Sequential Scan   │\r\n│       Projections: k      ││       Projections: k      │\r\n│                           ││                           │\r\n│          ~6 rows          ││          ~5 rows          │\r\n└───────────────────────────┘└───────────────────────────┘\r\n"
+    },
+    {
+      "case": "in_list_null",
+      "class": "agree",
+      "median_ms": 89.1,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "hit",
+            "type": "BOOL"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "three_valued_not",
+      "class": "agree",
+      "median_ms": 83.9,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "empty_aggregate",
+      "class": "type_difference",
+      "median_ms": 89.1,
+      "outcome": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            0,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "having",
+      "class": "type_difference",
+      "median_ms": 89.4,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            20
+          ]
+        ]
+      }
+    },
+    {
+      "case": "coalesce",
+      "class": "agree",
+      "median_ms": 91.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            -1
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            -1
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "exists_correlated",
+      "class": "agree",
+      "median_ms": 90.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: SEMI      │\r\n│                           │\r\n│        Conditions:        ├──────────────┐\r\n│  k IS NOT DISTINCT FROM k │              │\r\n│                           │              │\r\n│           ~1 row          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││           FILTER          │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.t   ││      (k IS NOT NULL)      │\r\n│   Type: Sequential Scan   ││                           │\r\n│       Projections: k      ││                           │\r\n│                           ││                           │\r\n│          ~6 rows          ││           ~1 row          │\r\n└───────────────────────────┘└─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │          SEQ_SCAN         │\r\n                             │    ────────────────────   │\r\n                             │    Table: corpus.main.u   │\r\n                             │   Type: Sequential Scan   │\r\n                             │       Projections: k      │\r\n                             │                           │\r\n                             │          ~5 rows          │\r\n                             └───────────────────────────┘\r\n"
+    },
+    {
+      "case": "scalar_subquery",
+      "class": "agree",
+      "median_ms": 88.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "m",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: LEFT      │\r\n│                           │\r\n│        Conditions:        ├──────────────┐\r\n│  k IS NOT DISTINCT FROM k │              │\r\n│                           │              │\r\n│          ~6 rows          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││         PROJECTION        │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.t   ││           max(w)          │\r\n│   Type: Sequential Scan   ││             k             │\r\n│       Projections: k      ││                           │\r\n│                           ││                           │\r\n│          ~6 rows          ││          ~0 rows          │\r\n└───────────────────────────┘└─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │         PROJECTION        │\r\n                             │    ────────────────────   │\r\n                             │__internal_decompress_integ│\r\n                             │     ral_bigint(#0, 1)     │\r\n                             │             #1            │\r\n                             │                           │\r\n                             │          ~0 rows          │\r\n                             └─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │   PERFECT_HASH_GROUP_BY   │\r\n                             │    ────────────────────   │\r\n                             │         Groups: #0        │\r\n                             │    Aggregates: max(#1)    │\r\n                             └─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │         PROJECTION        │\r\n                             │    ────────────────────   │\r\n                             │             k             │\r\n                             │             w             │\r\n                             │                           │\r\n                             │           ~1 row          │\r\n                             └─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │         PROJECTION        │\r\n                             │    ────────────────────   │\r\n                             │__internal_compress_integra│\r\n                             │     l_utinyint(#0, 1)     │\r\n                             │             #1            │\r\n                             │                           │\r\n                             │           ~1 row          │\r\n                             └─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │           FILTER          │\r\n                             │    ────────────────────   │\r\n                             │      (k IS NOT NULL)      │\r\n                             │                           │\r\n                             │           ~1 row          │\r\n                             └─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │          SEQ_SCAN         │\r\n                             │    ────────────────────   │\r\n                             │    Table: corpus.main.u   │\r\n                             │   Type: Sequential Scan   │\r\n                             │                           │\r\n                             │        Projections:       │\r\n                             │             k             │\r\n                             │             w             │\r\n                             │                           │\r\n                             │          ~5 rows          │\r\n                             └───────────────────────────┘\r\n"
+    },
+    {
+      "case": "window_sum",
+      "class": "type_difference",
+      "median_ms": 78.9,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            7,
+            7
+          ],
+          [
+            null,
+            null,
+            7
+          ],
+          [
+            3,
+            -4,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "qualify_first",
+      "class": "agree",
+      "median_ms": 81.3,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            3,
+            -4
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "countif",
+      "class": "agree",
+      "median_ms": 83.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "if_function",
+      "class": "agree",
+      "median_ms": 88.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            "hi"
+          ],
+          [
+            1,
+            "hi"
+          ],
+          [
+            2,
+            "lo"
+          ],
+          [
+            null,
+            "hi"
+          ],
+          [
+            null,
+            "lo"
+          ],
+          [
+            3,
+            "lo"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "avg_int",
+      "class": "agree",
+      "median_ms": 84.8,
+      "outcome": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "5.75"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "sum_type",
+      "class": "type_difference",
+      "median_ms": 89.3,
+      "outcome": {
+        "columns": [
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            23
+          ]
+        ]
+      }
+    },
+    {
+      "case": "add_overflow",
+      "class": "both_error",
+      "median_ms": 92.9,
+      "message": "DuckDB rejected the query: Out of Range Error: Overflow in addition of INT64 (9223372036854775807 + 1)!",
+      "outcome": {
+        "message": "DuckDB rejected the query: Out of Range Error: Overflow in addition of INT64 (9223372036854775807 + 1)!",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "sum_overflow",
+      "class": "missed_error",
+      "median_ms": 97.4,
+      "outcome": {
+        "columns": [
+          {
+            "name": "s",
+            "type": "HUGEINT"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            {
+              "other": "9223372036854775808"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "case": "negate_min",
+      "class": "both_error",
+      "median_ms": 96.8,
+      "message": "DuckDB rejected the query: Out of Range Error: Overflow in negation of numeric value!",
+      "outcome": {
+        "message": "DuckDB rejected the query: Out of Range Error: Overflow in negation of numeric value!",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "min_max_bounds",
+      "class": "agree",
+      "median_ms": 84.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "lo",
+            "type": "INT64"
+          },
+          {
+            "name": "hi",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            -9223372036854775808,
+            9223372036854775807
+          ]
+        ]
+      }
+    },
+    {
+      "case": "int_division",
+      "class": "unsupported",
+      "median_ms": 0.1,
+      "message": "translation: the function DIV",
+      "outcome": {
+        "message": "translation: the function DIV",
+        "outcome": "unsupported"
+      }
+    },
+    {
+      "case": "slash_division",
+      "class": "agree",
+      "median_ms": 87.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "3.5"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "divide_by_zero",
+      "class": "both_error",
+      "median_ms": 89.6,
+      "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+      "outcome": {
+        "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "float_divide_by_zero",
+      "class": "both_error",
+      "median_ms": 90.9,
+      "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+      "outcome": {
+        "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "cast_round",
+      "class": "agree",
+      "median_ms": 84.5,
+      "outcome": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -3
+          ]
+        ]
+      }
+    },
+    {
+      "case": "cast_string_fails",
+      "class": "both_error",
+      "median_ms": 91.7,
+      "message": "DuckDB rejected the query: Conversion Error: Could not convert string \"x\" to DECIMAL(38,0)",
+      "outcome": {
+        "message": "DuckDB rejected the query: Conversion Error: Could not convert string \"x\" to DECIMAL(38,0)",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "safe_cast",
+      "class": "agree",
+      "median_ms": 87.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "nan_greater_equal",
+      "class": "wrong_result",
+      "median_ms": 88.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│          SEQ_SCAN         │\r\n│    ────────────────────   │\r\n│    Table: corpus.main.f   │\r\n│   Type: Sequential Scan   │\r\n│      Projections: id      │\r\n│      Filters: x>=1.0      │\r\n│                           │\r\n│           ~1 row          │\r\n└───────────────────────────┘\r\n"
+    },
+    {
+      "case": "nan_not_less",
+      "class": "agree",
+      "median_ms": 80.6,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│          SEQ_SCAN         │\r\n│    ────────────────────   │\r\n│    Table: corpus.main.f   │\r\n│   Type: Sequential Scan   │\r\n│      Projections: id      │\r\n│      Filters: x>=1.0      │\r\n│                           │\r\n│           ~1 row          │\r\n└───────────────────────────┘\r\n"
+    },
+    {
+      "case": "nan_self_equal",
+      "class": "wrong_result",
+      "median_ms": 73.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "same",
+            "type": "BOOL"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            true
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            null
+          ],
+          [
+            6,
+            true
+          ],
+          [
+            7,
+            true
+          ],
+          [
+            8,
+            true
+          ]
+        ]
+      }
+    },
+    {
+      "case": "signed_zero_group",
+      "class": "agree",
+      "median_ms": 76.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "x",
+            "type": "FLOAT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "2.5",
+            1
+          ],
+          [
+            null,
+            1
+          ],
+          [
+            "Infinity",
+            1
+          ],
+          [
+            "-0.0",
+            2
+          ],
+          [
+            "1.0",
+            1
+          ],
+          [
+            "NaN",
+            1
+          ],
+          [
+            "-Infinity",
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "float_min_max",
+      "class": "native_unsupported",
+      "median_ms": 73.8,
+      "outcome": {
+        "columns": [
+          {
+            "name": "lo",
+            "type": "FLOAT64"
+          },
+          {
+            "name": "hi",
+            "type": "FLOAT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            "-Infinity",
+            "NaN"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "float_order",
+      "class": "wrong_result",
+      "median_ms": 73.8,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            5
+          ],
+          [
+            7
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ],
+          [
+            4
+          ],
+          [
+            8
+          ],
+          [
+            6
+          ],
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_nulls_asc",
+      "class": "agree",
+      "median_ms": 76.8,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_nulls_desc",
+      "class": "agree",
+      "median_ms": 87.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            3,
+            -4
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "order_strings",
+      "class": "agree",
+      "median_ms": 82.8,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "name",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            ""
+          ],
+          [
+            2,
+            "B"
+          ],
+          [
+            1,
+            "a"
+          ],
+          [
+            3,
+            "b"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "limit_offset",
+      "class": "agree",
+      "median_ms": 89.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ]
+        ]
+      }
+    },
+    {
+      "case": "concat_null",
+      "class": "agree",
+      "median_ms": 76.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            "ax"
+          ],
+          [
+            2,
+            "Bx"
+          ],
+          [
+            3,
+            "bx"
+          ],
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            "x"
+          ]
+        ]
+      }
+    },
+    {
+      "case": "string_length",
+      "class": "agree",
+      "median_ms": 74.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "case": "string_compare",
+      "class": "agree",
+      "median_ms": 74.1,
+      "outcome": {
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            2
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "case": "unnest_array",
+      "class": "unsupported",
+      "median_ms": 0.1,
+      "message": "translation: UNNEST",
+      "outcome": {
+        "message": "translation: UNNEST",
+        "outcome": "unsupported"
+      }
+    },
+    {
+      "case": "p_push_original",
+      "class": "agree",
+      "median_ms": 74.2,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         PROJECTION        │\r\n│    ────────────────────   │\r\n│             k             │\r\n│             v             │\r\n│             w             │\r\n│                           │\r\n│          ~5 rows          │\r\n└─────────────┬─────────────┘\r\n┌─────────────┴─────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: RIGHT     │\r\n│     Conditions: k = k     ├──────────────┐\r\n│                           │              │\r\n│          ~5 rows          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││          SEQ_SCAN         │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.u   ││    Table: corpus.main.t   │\r\n│   Type: Sequential Scan   ││   Type: Sequential Scan   │\r\n│                           ││                           │\r\n│        Projections:       ││        Projections:       │\r\n│             k             ││             k             │\r\n│             w             ││             v             │\r\n│                           ││                           │\r\n│                           ││        Filters: v>5       │\r\n│                           ││                           │\r\n│          ~5 rows          ││           ~1 row          │\r\n└───────────────────────────┘└───────────────────────────┘\r\n"
+    },
+    {
+      "case": "p_push_candidate",
+      "class": "agree",
+      "median_ms": 74.5,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_outer_original",
+      "class": "agree",
+      "median_ms": 75.7,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: INNER     │\r\n│     Conditions: k = k     ├──────────────┐\r\n│                           │              │\r\n│          ~2 rows          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││           FILTER          │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.t   ││          (k <= 3)         │\r\n│   Type: Sequential Scan   ││                           │\r\n│       Projections: k      ││                           │\r\n│                           ││                           │\r\n│          ~6 rows          ││           ~1 row          │\r\n└───────────────────────────┘└─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │          SEQ_SCAN         │\r\n                             │    ────────────────────   │\r\n                             │    Table: corpus.main.u   │\r\n                             │   Type: Sequential Scan   │\r\n                             │                           │\r\n                             │        Projections:       │\r\n                             │             k             │\r\n                             │             w             │\r\n                             │                           │\r\n                             │        Filters: w>0       │\r\n                             │                           │\r\n                             │           ~1 row          │\r\n                             └───────────────────────────┘\r\n"
+    },
+    {
+      "case": "p_outer_candidate",
+      "class": "agree",
+      "median_ms": 76.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_error_original",
+      "class": "engine_error",
+      "median_ms": 78.3,
+      "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+      "outcome": {
+        "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+        "outcome": "error"
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         HASH_JOIN         │\r\n│    ────────────────────   │\r\n│      Join Type: LEFT      │\r\n│     Conditions: k = k     ├──────────────┐\r\n│                           │              │\r\n│          ~3 rows          │              │\r\n└─────────────┬─────────────┘              │\r\n┌─────────────┴─────────────┐┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         ││           FILTER          │\r\n│    ────────────────────   ││    ────────────────────   │\r\n│    Table: corpus.main.r   ││ ((10.0 / CAST(CASE  WHEN (│\r\n│   Type: Sequential Scan   ││ (w = 0)) THEN (CAST(\"error│\r\n│                           ││  \"('division by zero') AS │\r\n│        Projections:       ││   BIGINT)) ELSE w END AS  │\r\n│             k             ││       DOUBLE)) = 5.0)     │\r\n│             v             ││                           │\r\n│                           ││                           │\r\n│          ~3 rows          ││           ~1 row          │\r\n└───────────────────────────┘└─────────────┬─────────────┘\r\n                             ┌─────────────┴─────────────┐\r\n                             │          SEQ_SCAN         │\r\n                             │    ────────────────────   │\r\n                             │    Table: corpus.main.z   │\r\n                             │   Type: Sequential Scan   │\r\n                             │                           │\r\n                             │        Projections:       │\r\n                             │             k             │\r\n                             │             w             │\r\n                             │                           │\r\n                             │          ~4 rows          │\r\n                             └───────────────────────────┘\r\n"
+    },
+    {
+      "case": "p_error_candidate",
+      "class": "both_error",
+      "median_ms": 91.7,
+      "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+      "outcome": {
+        "message": "DuckDB rejected the query: Invalid Input Error: division by zero",
+        "outcome": "error"
+      }
+    },
+    {
+      "case": "p_cse_original",
+      "class": "agree",
+      "median_ms": 83.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      },
+      "plan": "\r\n┌─────────────────────────────┐\r\n│┌───────────────────────────┐│\r\n││       Physical Plan       ││\r\n│└───────────────────────────┘│\r\n└─────────────────────────────┘\r\n┌───────────────────────────┐\r\n│         PROJECTION        │\r\n│    ────────────────────   │\r\n│             k             │\r\n│             a             │\r\n│             b             │\r\n│                           │\r\n│          ~6 rows          │\r\n└─────────────┬─────────────┘\r\n┌─────────────┴─────────────┐\r\n│         PROJECTION        │\r\n│    ────────────────────   │\r\n│             k             │\r\n│             a             │\r\n│                           │\r\n│          ~6 rows          │\r\n└─────────────┬─────────────┘\r\n┌─────────────┴─────────────┐\r\n│          SEQ_SCAN         │\r\n│    ────────────────────   │\r\n│    Table: corpus.main.t   │\r\n│   Type: Sequential Scan   │\r\n│                           │\r\n│        Projections:       │\r\n│             k             │\r\n│             v             │\r\n│                           │\r\n│          ~6 rows          │\r\n└───────────────────────────┘\r\n"
+    },
+    {
+      "case": "p_cse_candidate",
+      "class": "agree",
+      "median_ms": 84.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_semi_candidate",
+      "class": "agree",
+      "median_ms": 86.6,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "case": "p_stats_candidate",
+      "class": "agree",
+      "median_ms": 77.0,
+      "outcome": {
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "outcome": "rows",
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    }
+  ],
+  "engine": "duckdb",
+  "open_ms": 43.1,
+  "path": "kumosql_duckdb::translate_sql, then DuckDb::run (read-only, external access off)",
+  "repeat": 3,
+  "setup_ms": 941.0,
+  "tally": {
+    "agree": 40,
+    "both_error": 6,
+    "engine_error": 1,
+    "missed_error": 1,
+    "native_unsupported": 1,
+    "type_difference": 5,
+    "unsupported": 2,
+    "wrong_result": 3
+  },
+  "version": "1.5.6"
+}

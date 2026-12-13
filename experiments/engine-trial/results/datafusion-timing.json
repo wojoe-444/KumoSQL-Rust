@@ -1,0 +1,197 @@
+{
+  "engine": "datafusion",
+  "version": "55.0.0",
+  "python": "3.12.16",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "import_ms": 144.5,
+  "context_ms": 1.12,
+  "load_corpus_ms": 0.58,
+  "repeat": 5,
+  "cases": {
+    "select_bag": {
+      "literal_ms": 0.239
+    },
+    "distinct": {
+      "literal_ms": 0.452
+    },
+    "union_all": {
+      "literal_ms": 0.287
+    },
+    "except_distinct": {
+      "literal_ms": 0.429
+    },
+    "intersect_distinct": {
+      "literal_ms": 0.52
+    },
+    "count_distinct": {
+      "literal_ms": 0.551
+    },
+    "group_nulls": {
+      "literal_ms": 0.669
+    },
+    "inner_join_nulls": {
+      "literal_ms": 0.317
+    },
+    "left_join": {
+      "literal_ms": 0.339
+    },
+    "full_join": {
+      "literal_ms": 0.38
+    },
+    "not_in_null": {
+      "literal_ms": 0.303
+    },
+    "in_list_null": {
+      "literal_ms": 0.317
+    },
+    "three_valued_not": {
+      "literal_ms": 0.29
+    },
+    "empty_aggregate": {
+      "literal_ms": 0.44
+    },
+    "having": {
+      "literal_ms": 0.62
+    },
+    "coalesce": {
+      "literal_ms": 0.26
+    },
+    "exists_correlated": {
+      "literal_ms": 0.297
+    },
+    "scalar_subquery": {
+      "literal_ms": 0.775
+    },
+    "window_sum": {
+      "literal_ms": 0.397
+    },
+    "qualify_first": {
+      "literal_ms": 0.48
+    },
+    "countif": {
+      "literal_ms": 0.068,
+      "spelled_ms": 0.308
+    },
+    "if_function": {
+      "literal_ms": 0.055,
+      "spelled_ms": 0.301
+    },
+    "avg_int": {
+      "literal_ms": 0.327
+    },
+    "sum_type": {
+      "literal_ms": 0.374
+    },
+    "add_overflow": {
+      "literal_ms": 0.316
+    },
+    "sum_overflow": {
+      "literal_ms": 0.577
+    },
+    "negate_min": {
+      "literal_ms": 0.468
+    },
+    "min_max_bounds": {
+      "literal_ms": 0.395
+    },
+    "int_division": {
+      "literal_ms": 0.162,
+      "spelled_ms": 0.345
+    },
+    "slash_division": {
+      "literal_ms": 0.252,
+      "spelled_ms": 0.284
+    },
+    "divide_by_zero": {
+      "literal_ms": 0.309
+    },
+    "float_divide_by_zero": {
+      "literal_ms": 0.332
+    },
+    "cast_round": {
+      "literal_ms": 0.025,
+      "spelled_ms": 0.216
+    },
+    "cast_string_fails": {
+      "literal_ms": 0.021,
+      "spelled_ms": 0.069
+    },
+    "safe_cast": {
+      "literal_ms": 0.021,
+      "spelled_ms": 0.18
+    },
+    "nan_greater_equal": {
+      "literal_ms": 0.25
+    },
+    "nan_not_less": {
+      "literal_ms": 0.262
+    },
+    "nan_self_equal": {
+      "literal_ms": 0.227
+    },
+    "signed_zero_group": {
+      "literal_ms": 0.448
+    },
+    "float_min_max": {
+      "literal_ms": 0.448
+    },
+    "float_order": {
+      "literal_ms": 0.355
+    },
+    "order_nulls_asc": {
+      "literal_ms": 0.231
+    },
+    "order_nulls_desc": {
+      "literal_ms": 0.294
+    },
+    "order_strings": {
+      "literal_ms": 0.24
+    },
+    "limit_offset": {
+      "literal_ms": 0.271
+    },
+    "concat_null": {
+      "literal_ms": 0.243
+    },
+    "string_length": {
+      "literal_ms": 0.321
+    },
+    "string_compare": {
+      "literal_ms": 0.314
+    },
+    "unnest_array": {
+      "literal_ms": 0.086,
+      "spelled_ms": 0.319
+    },
+    "p_push_original": {
+      "literal_ms": 0.6
+    },
+    "p_push_candidate": {
+      "literal_ms": 0.654
+    },
+    "p_outer_original": {
+      "literal_ms": 0.436
+    },
+    "p_outer_candidate": {
+      "literal_ms": 0.441
+    },
+    "p_error_original": {
+      "literal_ms": 0.446
+    },
+    "p_error_candidate": {
+      "literal_ms": 0.5
+    },
+    "p_cse_original": {
+      "literal_ms": 0.318
+    },
+    "p_cse_candidate": {
+      "literal_ms": 0.301
+    },
+    "p_semi_candidate": {
+      "literal_ms": 0.273
+    },
+    "p_stats_candidate": {
+      "literal_ms": 0.372
+    }
+  }
+}

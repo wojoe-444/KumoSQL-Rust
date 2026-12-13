@@ -1,0 +1,103 @@
+{
+  "engine": "datafusion",
+  "version": "55.0.0",
+  "config": {
+    "target_partitions": 2,
+    "memory_pool_bytes": 1073741824
+  },
+  "repeat": 5,
+  "queries": {
+    "aggregate": "SELECT k, COUNT(*) AS n, SUM(v) AS s FROM big GROUP BY k",
+    "join": "SELECT d.w, COUNT(*) AS n, SUM(b.v) AS s FROM big AS b JOIN dim AS d ON b.k = d.k GROUP BY d.w"
+  },
+  "runs": [
+    {
+      "rows": 1000,
+      "query": "aggregate",
+      "load_ms": 0.3,
+      "median_ms": 0.76,
+      "checksum": {
+        "rows": 1000,
+        "n": 1000,
+        "s": 4061
+      }
+    },
+    {
+      "rows": 1000,
+      "query": "join",
+      "load_ms": 0.3,
+      "median_ms": 0.96,
+      "checksum": {
+        "rows": 7,
+        "n": 1000,
+        "s": 4061
+      }
+    },
+    {
+      "rows": 10000,
+      "query": "aggregate",
+      "load_ms": 2.2,
+      "median_ms": 0.8,
+      "checksum": {
+        "rows": 1000,
+        "n": 10000,
+        "s": 6578
+      }
+    },
+    {
+      "rows": 10000,
+      "query": "join",
+      "load_ms": 2.2,
+      "median_ms": 0.95,
+      "checksum": {
+        "rows": 7,
+        "n": 10000,
+        "s": 6578
+      }
+    },
+    {
+      "rows": 100000,
+      "query": "aggregate",
+      "load_ms": 18.1,
+      "median_ms": 1.07,
+      "checksum": {
+        "rows": 1000,
+        "n": 100000,
+        "s": 4918
+      }
+    },
+    {
+      "rows": 100000,
+      "query": "join",
+      "load_ms": 18.1,
+      "median_ms": 1.64,
+      "checksum": {
+        "rows": 7,
+        "n": 100000,
+        "s": 4918
+      }
+    },
+    {
+      "rows": 1000000,
+      "query": "aggregate",
+      "load_ms": 214.6,
+      "median_ms": 4.48,
+      "checksum": {
+        "rows": 1000,
+        "n": 1000000,
+        "s": 7208
+      }
+    },
+    {
+      "rows": 1000000,
+      "query": "join",
+      "load_ms": 214.6,
+      "median_ms": 6.82,
+      "checksum": {
+        "rows": 7,
+        "n": 1000000,
+        "s": 7208
+      }
+    }
+  ]
+}

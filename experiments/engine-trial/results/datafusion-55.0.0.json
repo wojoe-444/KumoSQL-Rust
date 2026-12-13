@@ -1,0 +1,1909 @@
+{
+  "engine": "datafusion",
+  "version": "55.0.0",
+  "pyarrow": "26.0.1",
+  "config": {
+    "target_partitions": 2,
+    "memory_pool_bytes": 1073741824
+  },
+  "cases": {
+    "select_bag": {
+      "sql": "SELECT k, v FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    "distinct": {
+      "sql": "SELECT DISTINCT k FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            3
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    "union_all": {
+      "sql": "SELECT k FROM t UNION ALL SELECT k FROM u",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            3
+          ],
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    "except_distinct": {
+      "sql": "SELECT k FROM t EXCEPT DISTINCT SELECT k FROM u",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    "intersect_distinct": {
+      "sql": "SELECT k FROM t INTERSECT DISTINCT SELECT k FROM u",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    "count_distinct": {
+      "sql": "SELECT COUNT(DISTINCT k) AS n FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    "group_nulls": {
+      "sql": "SELECT k, COUNT(*) AS n, COUNT(v) AS nv, SUM(v) AS s FROM t GROUP BY k",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "nv",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            2,
+            2,
+            20
+          ],
+          [
+            3,
+            1,
+            1,
+            -4
+          ],
+          [
+            2,
+            1,
+            0,
+            null
+          ],
+          [
+            null,
+            2,
+            1,
+            7
+          ]
+        ]
+      }
+    },
+    "inner_join_nulls": {
+      "sql": "SELECT t.k, t.v, u.w FROM t JOIN u ON t.k = u.k",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ]
+        ]
+      }
+    },
+    "left_join": {
+      "sql": "SELECT t.k, t.v, u.w FROM t LEFT JOIN u ON t.k = u.k",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            2,
+            null,
+            1
+          ],
+          [
+            null,
+            7,
+            null
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -4,
+            null
+          ]
+        ]
+      }
+    },
+    "full_join": {
+      "sql": "SELECT t.k AS tk, u.k AS uk FROM t FULL JOIN u ON t.k = u.k",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "tk",
+            "type": "INT64"
+          },
+          {
+            "name": "uk",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            5
+          ]
+        ]
+      }
+    },
+    "not_in_null": {
+      "sql": "SELECT k FROM t WHERE k NOT IN (SELECT k FROM u)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": []
+      },
+      "plan": "LeftAnti Join: t.k = __correlated_sq_1.k null_aware\n  TableScan: t projection=[k]\n  SubqueryAlias: __correlated_sq_1\n    TableScan: u projection=[k]"
+    },
+    "in_list_null": {
+      "sql": "SELECT k, k IN (1, NULL) AS hit FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "hit",
+            "type": "BOOL"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      }
+    },
+    "three_valued_not": {
+      "sql": "SELECT k, v FROM t WHERE NOT (v > 5)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    "empty_aggregate": {
+      "sql": "SELECT COUNT(*) AS n, SUM(v) AS s FROM t WHERE FALSE",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            0,
+            null
+          ]
+        ]
+      }
+    },
+    "having": {
+      "sql": "SELECT k, SUM(v) AS s FROM t GROUP BY k HAVING SUM(v) > 5",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            null,
+            7
+          ],
+          [
+            1,
+            20
+          ]
+        ]
+      }
+    },
+    "coalesce": {
+      "sql": "SELECT k, COALESCE(v, -1) AS c FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            -1
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            -1
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    "exists_correlated": {
+      "sql": "SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      },
+      "plan": "LeftSemi Join: t.k = __correlated_sq_1.k\n  TableScan: t projection=[k]\n  SubqueryAlias: __correlated_sq_1\n    TableScan: u projection=[k]"
+    },
+    "scalar_subquery": {
+      "sql": "SELECT k, (SELECT MAX(w) FROM u WHERE u.k = t.k) AS m FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "m",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            null
+          ],
+          [
+            3,
+            null
+          ]
+        ]
+      },
+      "plan": "Projection: t.k, __scalar_sq_1.max(u.w) AS m\n  Left Join: t.k = __scalar_sq_1.k\n    TableScan: t projection=[k]\n    SubqueryAlias: __scalar_sq_1\n      Projection: max(u.w), u.k\n        Aggregate: groupBy=[[u.k]], aggr=[[max(u.w)]]\n          TableScan: u projection=[k, w]"
+    },
+    "window_sum": {
+      "sql": "SELECT k, v, SUM(v) OVER (PARTITION BY k) AS s FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            1,
+            10,
+            20
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            3,
+            -4,
+            -4
+          ],
+          [
+            null,
+            7,
+            7
+          ],
+          [
+            null,
+            null,
+            7
+          ]
+        ]
+      }
+    },
+    "qualify_first": {
+      "sql": "SELECT k, v FROM t WHERE TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) = 1",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            -4
+          ],
+          [
+            null,
+            7
+          ]
+        ]
+      }
+    },
+    "countif": {
+      "sql": "SELECT COUNTIF(v > 5) AS n FROM t",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "Error during planning: Invalid function 'countif'."
+      },
+      "spelled_sql": "SELECT COUNT(CASE WHEN v > 5 THEN 1 END) AS n FROM t",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    "if_function": {
+      "sql": "SELECT k, IF(v > 5, 'hi', 'lo') AS c FROM t",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "Error during planning: Invalid function 'if'."
+      },
+      "spelled_sql": "SELECT k, CASE WHEN v > 5 THEN 'hi' ELSE 'lo' END AS c FROM t",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            "hi"
+          ],
+          [
+            1,
+            "hi"
+          ],
+          [
+            2,
+            "lo"
+          ],
+          [
+            null,
+            "hi"
+          ],
+          [
+            null,
+            "lo"
+          ],
+          [
+            3,
+            "lo"
+          ]
+        ]
+      }
+    },
+    "avg_int": {
+      "sql": "SELECT AVG(v) AS a FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "rows": [
+          [
+            "5.75"
+          ]
+        ]
+      }
+    },
+    "sum_type": {
+      "sql": "SELECT SUM(v) AS s FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            23
+          ]
+        ]
+      }
+    },
+    "add_overflow": {
+      "sql": "SELECT id, i + 1 AS j FROM b",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "j",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            -9223372036854775808
+          ],
+          [
+            2,
+            -9223372036854775807
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            4,
+            null
+          ]
+        ]
+      }
+    },
+    "sum_overflow": {
+      "sql": "SELECT SUM(i) AS s FROM b WHERE i > 0",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "s",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            -9223372036854775808
+          ]
+        ]
+      }
+    },
+    "negate_min": {
+      "sql": "SELECT id, -i AS n FROM b WHERE id = 2",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            2,
+            -9223372036854775808
+          ]
+        ]
+      }
+    },
+    "min_max_bounds": {
+      "sql": "SELECT MIN(i) AS lo, MAX(i) AS hi FROM b",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "lo",
+            "type": "INT64"
+          },
+          {
+            "name": "hi",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            -9223372036854775808,
+            9223372036854775807
+          ]
+        ]
+      }
+    },
+    "int_division": {
+      "sql": "SELECT DIV(7, 2) AS a, DIV(-7, 2) AS b, MOD(-7, 2) AS c",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "Error during planning: Invalid function 'div'."
+      },
+      "spelled_sql": "SELECT 7 / 2 AS a, -7 / 2 AS b, -7 % 2 AS c",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3,
+            -3,
+            -1
+          ]
+        ]
+      }
+    },
+    "slash_division": {
+      "sql": "SELECT 7 / 2 AS a",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      },
+      "spelled_sql": "SELECT CAST(7 AS DOUBLE) / 2 AS a",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "FLOAT64"
+          }
+        ],
+        "rows": [
+          [
+            "3.5"
+          ]
+        ]
+      }
+    },
+    "divide_by_zero": {
+      "sql": "SELECT k, v / 0 AS r FROM t",
+      "literal": {
+        "outcome": "error",
+        "message": "DataFusion error: Arrow error: Divide by zero error"
+      }
+    },
+    "float_divide_by_zero": {
+      "sql": "SELECT id, x / 0 AS r FROM f",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "r",
+            "type": "FLOAT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            "NaN"
+          ],
+          [
+            2,
+            "NaN"
+          ],
+          [
+            3,
+            "NaN"
+          ],
+          [
+            4,
+            "Infinity"
+          ],
+          [
+            5,
+            null
+          ],
+          [
+            6,
+            "Infinity"
+          ],
+          [
+            7,
+            "-Infinity"
+          ],
+          [
+            8,
+            "Infinity"
+          ]
+        ]
+      }
+    },
+    "cast_round": {
+      "sql": "SELECT CAST(2.5 AS INT64) AS a, CAST(-2.5 AS INT64) AS b",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "This feature is not implemented: Unsupported SQL type INT64"
+      },
+      "spelled_sql": "SELECT CAST(2.5 AS BIGINT) AS a, CAST(-2.5 AS BIGINT) AS b",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            2,
+            -2
+          ]
+        ]
+      }
+    },
+    "cast_string_fails": {
+      "sql": "SELECT CAST('x' AS INT64) AS a",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "This feature is not implemented: Unsupported SQL type INT64"
+      },
+      "spelled_sql": "SELECT CAST('x' AS BIGINT) AS a",
+      "spelled": {
+        "outcome": "error",
+        "message": "DataFusion error: Optimizer rule 'simplify_expressions' failed"
+      }
+    },
+    "safe_cast": {
+      "sql": "SELECT SAFE_CAST('x' AS INT64) AS a",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "This feature is not implemented: Unsupported SQL type INT64"
+      },
+      "spelled_sql": "SELECT TRY_CAST('x' AS BIGINT) AS a",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "a",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    "nan_greater_equal": {
+      "sql": "SELECT id FROM f WHERE x >= 1.0",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      },
+      "plan": "Projection: f.id\n  Filter: f.x >= Float64(1)\n    TableScan: f projection=[id, x]"
+    },
+    "nan_not_less": {
+      "sql": "SELECT id FROM f WHERE NOT (x < 1.0)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            4
+          ],
+          [
+            6
+          ],
+          [
+            8
+          ]
+        ]
+      },
+      "plan": "Projection: f.id\n  Filter: f.x >= Float64(1)\n    TableScan: f projection=[id, x]"
+    },
+    "nan_self_equal": {
+      "sql": "SELECT id, x = x AS same FROM f",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "same",
+            "type": "BOOL"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            true
+          ],
+          [
+            2,
+            true
+          ],
+          [
+            3,
+            true
+          ],
+          [
+            4,
+            true
+          ],
+          [
+            5,
+            null
+          ],
+          [
+            6,
+            true
+          ],
+          [
+            7,
+            true
+          ],
+          [
+            8,
+            true
+          ]
+        ]
+      }
+    },
+    "signed_zero_group": {
+      "sql": "SELECT x, COUNT(*) AS n FROM f GROUP BY x",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "x",
+            "type": "FLOAT64"
+          },
+          {
+            "name": "n",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            "0.0",
+            2
+          ],
+          [
+            "1.0",
+            1
+          ],
+          [
+            "-Infinity",
+            1
+          ],
+          [
+            "2.5",
+            1
+          ],
+          [
+            "NaN",
+            1
+          ],
+          [
+            null,
+            1
+          ],
+          [
+            "Infinity",
+            1
+          ]
+        ]
+      }
+    },
+    "float_min_max": {
+      "sql": "SELECT MIN(x) AS lo, MAX(x) AS hi FROM f",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "lo",
+            "type": "FLOAT64"
+          },
+          {
+            "name": "hi",
+            "type": "FLOAT64"
+          }
+        ],
+        "rows": [
+          [
+            "-Infinity",
+            "NaN"
+          ]
+        ]
+      }
+    },
+    "float_order": {
+      "sql": "SELECT id FROM f ORDER BY x, id",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            7
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ],
+          [
+            4
+          ],
+          [
+            8
+          ],
+          [
+            6
+          ],
+          [
+            1
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    "order_nulls_asc": {
+      "sql": "SELECT k, v FROM t ORDER BY k, v",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            -4
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    "order_nulls_desc": {
+      "sql": "SELECT k, v FROM t ORDER BY k DESC, v DESC",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null
+          ],
+          [
+            null,
+            7
+          ],
+          [
+            3,
+            -4
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            10
+          ]
+        ]
+      }
+    },
+    "order_strings": {
+      "sql": "SELECT id, name FROM s ORDER BY name, id",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "name",
+            "type": "STRING"
+          }
+        ],
+        "rows": [
+          [
+            5,
+            ""
+          ],
+          [
+            2,
+            "B"
+          ],
+          [
+            1,
+            "a"
+          ],
+          [
+            3,
+            "b"
+          ],
+          [
+            4,
+            null
+          ]
+        ]
+      }
+    },
+    "limit_offset": {
+      "sql": "SELECT k, v FROM t ORDER BY k, v LIMIT 3 OFFSET 1",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            null
+          ],
+          [
+            3,
+            -4
+          ]
+        ]
+      }
+    },
+    "concat_null": {
+      "sql": "SELECT id, CONCAT(name, 'x') AS c FROM s",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "c",
+            "type": "STRING"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            "ax"
+          ],
+          [
+            2,
+            "Bx"
+          ],
+          [
+            3,
+            "bx"
+          ],
+          [
+            4,
+            "x"
+          ],
+          [
+            5,
+            "x"
+          ]
+        ]
+      }
+    },
+    "string_length": {
+      "sql": "SELECT id, LENGTH(name) AS n FROM s",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          },
+          {
+            "name": "n",
+            "type": "INT32"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            null
+          ],
+          [
+            5,
+            0
+          ]
+        ]
+      }
+    },
+    "string_compare": {
+      "sql": "SELECT id FROM s WHERE name < 'a'",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            2
+          ],
+          [
+            5
+          ]
+        ]
+      }
+    },
+    "unnest_array": {
+      "sql": "SELECT x FROM UNNEST([1, 2, NULL]) AS x",
+      "literal": {
+        "outcome": "unsupported",
+        "message": "Schema error: No field named x."
+      },
+      "spelled_sql": "SELECT unnest(make_array(1, 2, NULL)) AS x",
+      "spelled": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "x",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    "p_push_original": {
+      "sql": "SELECT t.k, t.v, u.w FROM t LEFT JOIN u ON t.k = u.k WHERE t.v > 5",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      },
+      "plan": "Projection: t.k, t.v, u.w\n  Left Join: t.k = u.k\n    Filter: t.v > Int64(5)\n      TableScan: t projection=[k, v]\n    TableScan: u projection=[k, w]"
+    },
+    "p_push_candidate": {
+      "sql": "SELECT t.k, t.v, u.w FROM (SELECT k, v FROM t WHERE v > 5) AS t LEFT JOIN u ON t.k = u.k",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "v",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            1,
+            10,
+            0
+          ],
+          [
+            1,
+            10,
+            2
+          ],
+          [
+            null,
+            7,
+            null
+          ]
+        ]
+      }
+    },
+    "p_outer_original": {
+      "sql": "SELECT t.k, u.w FROM t LEFT JOIN u ON t.k = u.k WHERE u.w > 0",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      },
+      "plan": "Projection: t.k, u.w\n  Inner Join: t.k = u.k\n    TableScan: t projection=[k]\n    Filter: u.w > Int64(0)\n      TableScan: u projection=[k, w]"
+    },
+    "p_outer_candidate": {
+      "sql": "SELECT t.k, u.w FROM t JOIN u ON t.k = u.k WHERE u.w > 0",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "w",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      }
+    },
+    "p_error_original": {
+      "sql": "SELECT r.k, r.v, z.w FROM r LEFT JOIN z ON r.k = z.k AND 10 / z.w = 5",
+      "literal": {
+        "outcome": "error",
+        "message": "DataFusion error: Arrow error: Divide by zero error"
+      },
+      "plan": "Projection: r.k, r.v, z.w\n  Left Join: r.k = z.k\n    TableScan: r projection=[k, v]\n    Filter: Int64(10) / z.w = Int64(5)\n      TableScan: z projection=[k, w]"
+    },
+    "p_error_candidate": {
+      "sql": "SELECT r.k, r.v, z.w FROM r LEFT JOIN (SELECT k, w FROM z WHERE 10 / w = 5) AS z ON r.k = z.k",
+      "literal": {
+        "outcome": "error",
+        "message": "DataFusion error: Arrow error: Divide by zero error"
+      }
+    },
+    "p_cse_original": {
+      "sql": "SELECT k, v + v AS a, (v + v) * 2 AS b FROM t",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      },
+      "plan": "Projection: t.k, __common_expr_1 AS a, __common_expr_1 * Int64(2) AS b\n  Projection: t.v + t.v AS __common_expr_1, t.k\n    TableScan: t projection=[k, v]"
+    },
+    "p_cse_candidate": {
+      "sql": "SELECT k, a, a * 2 AS b FROM (SELECT k, v + v AS a FROM t)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          },
+          {
+            "name": "a",
+            "type": "INT64"
+          },
+          {
+            "name": "b",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            1,
+            20,
+            40
+          ],
+          [
+            2,
+            null,
+            null
+          ],
+          [
+            null,
+            14,
+            28
+          ],
+          [
+            null,
+            null,
+            null
+          ],
+          [
+            3,
+            -8,
+            -16
+          ]
+        ]
+      }
+    },
+    "p_semi_candidate": {
+      "sql": "SELECT k FROM t WHERE k IN (SELECT k FROM u)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    },
+    "p_stats_candidate": {
+      "sql": "SELECT k FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k AND u.k <= 3)",
+      "literal": {
+        "outcome": "rows",
+        "columns": [
+          {
+            "name": "k",
+            "type": "INT64"
+          }
+        ],
+        "rows": [
+          [
+            1
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      }
+    }
+  }
+}

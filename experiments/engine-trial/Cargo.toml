@@ -1,0 +1,25 @@
+# Development experiment for #314. Not a workspace member and not published.
+# The empty [workspace] table keeps it out of the root workspace, so root builds,
+# tests, CI and releases never compile it.
+[workspace]
+
+[package]
+name = "engine-trial"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Trial of pinned DuckDB and DataFusion as independent executors and sources of rewrite proposals, checked against kumosql-eval and the #302 admission decision."
+
+# The engines are runtime programs (the DuckDB command-line program, a pinned DataFusion
+# wheel), never linked: no C or C++ is built here.
+[dependencies]
+kumosql-duckdb = { path = "../../crates/kumosql-duckdb" }
+kumosql-eval = { path = "../../crates/kumosql-eval" }
+kumosql-sql = { path = "../../crates/kumosql-sql" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[dev-dependencies]
+kumosql-prover = { path = "../../crates/kumosql-prover" }
+kumosql-rewrite = { path = "../../crates/kumosql-rewrite" }
