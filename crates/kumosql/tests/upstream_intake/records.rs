@@ -88,6 +88,10 @@ pub enum Exclusion {
     Exposure,
     /// The intended result could not be established offline.
     Unresolved,
+    /// The fix shows in parse acceptance, printing, name resolution, lineage, inferred types or
+    /// an analysis error, not in two valid queries with different results. `covered_by` names
+    /// the focused offline test that keeps it.
+    NotAPair,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,6 +118,10 @@ pub struct Candidate {
     /// confirm it. Never a fixture.
     #[serde(default)]
     pub probe: Option<Probe>,
+    /// The focused offline test that keeps an excluded candidate, relative to the repository
+    /// root. Required for `not_a_pair`; the test checks the file names the candidate id.
+    #[serde(default)]
+    pub covered_by: Option<String>,
     pub reason: String,
 }
 
@@ -278,7 +286,7 @@ pub fn review_problems(r: &Review) -> Vec<String> {
                 if c.case.is_none() {
                     p.push(at("an accepted candidate names its case file"));
                 }
-                if c.exclusion.is_some() || c.duplicate_of.is_some() {
+                if c.exclusion.is_some() || c.duplicate_of.is_some() || c.covered_by.is_some() {
                     p.push(at("an accepted candidate has no exclusion"));
                 }
                 if matches!(
@@ -301,9 +309,12 @@ pub fn review_problems(r: &Review) -> Vec<String> {
                             p.push(at("a duplicate names duplicate_of and its probe pair"));
                         }
                     }
-                    Some(_) => {
+                    Some(e) => {
                         if c.duplicate_of.is_some() {
                             p.push(at("duplicate_of belongs to a duplicate"));
+                        }
+                        if e == Exclusion::NotAPair && c.covered_by.is_none() {
+                            p.push(at("not_a_pair names the focused test in covered_by"));
                         }
                     }
                 }
