@@ -981,6 +981,44 @@
       "replay": [],
       "certificate": [],
       "implementation": []
+    },
+    {
+      "id": "checks.join_matches",
+      "entry": [
+        "checks/relational:RelationalCheck::validate",
+        "checks/relational:RelationalCheck::violation_sql",
+        "checks/relational:validate_sides",
+        "checks/relational:RelationalSql::standalone",
+        "checks/relational:JoinMatchCheck::validate",
+        "checks/relational:JoinMatchCheck::violation_sql",
+        "checks/relational:JoinMatchCheck::evaluate"
+      ],
+      "rule": "Report exactly the in-scope children whose parent match count lies outside the specified inclusive bounds, preserving counts and requested row identity.",
+      "trust": "Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.",
+      "requires": [],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "checks.disjoint",
+      "entry": [
+        "checks/relational:RelationalCheck::validate",
+        "checks/relational:RelationalCheck::violation_sql",
+        "checks/relational:validate_sides",
+        "checks/relational:RelationalSql::standalone",
+        "checks/relational:DisjointKeysCheck::validate",
+        "checks/relational:DisjointKeysCheck::violation_sql",
+        "checks/relational:DisjointKeysCheck::evaluate"
+      ],
+      "rule": "Report exactly the shared in-scope key tuples with the correct multiplicities on both sides.",
+      "trust": "Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.",
+      "requires": [],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
     }
   ],
   "verdict_routes": {
