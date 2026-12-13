@@ -5,16 +5,16 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 9,516 function sites in 382 source files, including 3,638 with explicit public visibility. It also records 2,154 enum variants, 190 public use declarations and 29 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 7 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 9 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 148 Lean source files, 95 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,516 functions, 292 have individual links and 9,224 have only a family obligation. Of 9,493 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 154 Lean source files, 97 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,516 functions, 298 have individual links and 9,218 have only a family obligation. Of 9,493 dispatch labels, 59 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Verify registry construction, premise completeness and structural discharge inputs. Check production equality, shallow call traversal, slot alignment and general predicate implications.
+1. Verify registry construction, premise completeness and structural discharge inputs. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
 2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 229 | 3 | 542 |
 | pipeline | 44 | 1414 | 502 | 1076 | 12 | 1402 |
 | protocol | 1 | 9 | 3 | 7 | 0 | 9 |
-| prover | 39 | 918 | 258 | 1495 | 164 | 754 |
+| prover | 39 | 918 | 258 | 1495 | 170 | 748 |
 | python | 3 | 35 | 1 | 0 | 1 | 34 |
 | refactor | 36 | 984 | 560 | 267 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 83 | 0 | 102 |
@@ -130,10 +130,11 @@ The Rust numeric domain, atom mapping and runtime error scope must justify the m
 
 Aligned filter pairs keep the same rows and value slots agree on applicable rows.
 
-Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.
+The translated alignment guard and zip consume supplied masked ASTs, printed text and streams. The translated predicate loop uses Rust slot kinds, identity, facts, decisions and labels. The development checker rebuilds slot order, source and output agreement for single-source nullable Boolean SELECTs. It checks projected values under WHERE for all databases in that model. Parsing, canonicalization, resolved column mapping, general slot extraction, row contracts, numeric theories, errors, joins and grouping remain open. Production does not require these certificates.
 
-- **Model theorems** `BoolCertificate.unsatisfiable`, `OrderedFormula.checked`
-- **Finite replay** `predicates`, `ordered`
+- **Source projection** `prover/smt:static_proof_with`, `prover/util:dedup`, `prover/smt:align_impl`
+- **Model theorems** `BoolCertificate.unsatisfiable`, `OrderedFormula.checked`, `VerdictProof.projection`, `VerdictProof.filter_step`, `VerdictProof.loop_success`, `VerdictProof.labels_mem`, `VerdictProof.disclosed`, `VerdictProof.projection_requires_value`, `VerdictProof.fact_required`, `VerdictBoolean.inverted`, `VerdictBoolean.lowers`, `VerdictBoolean.checked`, `VerdictRecheck.valid_pair`, `VerdictRecheck.checked_query`, `VerdictProof.aligned_iff`, `VerdictProof.aligned_slots`, `VerdictAlignment.recover`, `VerdictAlignment.run_slots`, `VerdictAlignment.checked_select`
+- **Finite replay** `predicates`, `ordered`, `predicate_verdicts`
 - **Open prerequisites** `proof.canonical`
 
 ### proof.facts
