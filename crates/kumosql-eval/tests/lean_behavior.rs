@@ -9,6 +9,9 @@ use kumosql_sql::{
 use std::path::Path;
 use std::process::Command;
 
+#[path = "lean_behavior/windows.rs"]
+mod windows;
+
 fn observe(file: usize, sql: &str) -> [usize; 5] {
     let sections = split_sqlx_sections(sql);
     let script = parse_script(sql);
