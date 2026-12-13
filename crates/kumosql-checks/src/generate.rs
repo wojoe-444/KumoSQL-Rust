@@ -42,9 +42,9 @@ pub(crate) struct Gen<'a> {
     deps: RefCell<BTreeSet<String>>,
 }
 
-const INDENT: &str = "  ";
+pub(crate) const INDENT: &str = "  ";
 
-fn indent(text: &str, levels: usize) -> String {
+pub(crate) fn indent(text: &str, levels: usize) -> String {
     let pad = INDENT.repeat(levels);
     text.lines()
         .map(|l| format!("{pad}{l}"))
@@ -52,7 +52,7 @@ fn indent(text: &str, levels: usize) -> String {
         .join("\n")
 }
 
-fn fresh(base: &str, taken: &BTreeSet<String>) -> String {
+pub(crate) fn fresh(base: &str, taken: &BTreeSet<String>) -> String {
     let mut s = base.to_owned();
     while taken.contains(&s) {
         s.push('_');
@@ -95,7 +95,7 @@ fn column_names(fact: &Fact) -> BTreeSet<String> {
     out
 }
 
-fn distinct_columns(columns: &[Column]) -> Vec<&Column> {
+pub(crate) fn distinct_columns(columns: &[Column]) -> Vec<&Column> {
     let mut seen = BTreeSet::new();
     columns.iter().filter(|c| seen.insert(*c)).collect()
 }
@@ -157,7 +157,7 @@ impl<'a> Gen<'a> {
     }
 
     /// A backtick-quoted identifier. Backtick and backslash are escaped.
-    fn ident(&self, name: &str) -> String {
+    pub(crate) fn ident(&self, name: &str) -> String {
         let mut out = String::with_capacity(name.len() + 2);
         out.push('`');
         for c in name.chars() {
@@ -172,11 +172,11 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn column(&self, alias: &str, column: &Column) -> String {
+    pub(crate) fn column(&self, alias: &str, column: &Column) -> String {
         format!("{alias}.{}", self.ident(column.as_str()))
     }
 
-    fn string_literal(&self, s: &str) -> String {
+    pub(crate) fn string_literal(&self, s: &str) -> String {
         let mut out = String::with_capacity(s.len() + 2);
         out.push('\'');
         for c in s.chars() {
@@ -265,7 +265,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn table(&self, relation: &Relation) -> Result<String, CheckError> {
+    pub(crate) fn table(&self, relation: &Relation) -> Result<String, CheckError> {
         let bound = self.opts.references.get(relation);
         match (self.mode, bound) {
             (_, Some(TableRef::Table(path))) => Ok(self.ident(path)),
@@ -313,7 +313,7 @@ impl<'a> Gen<'a> {
     }
 
     /// The `WHERE` terms that put only the scope's `TRUE` rows in play.
-    fn scope_conditions(&self, scope: &Scope, alias: &str) -> Vec<String> {
+    pub(crate) fn scope_conditions(&self, scope: &Scope, alias: &str) -> Vec<String> {
         if scope.filter.is_always() {
             Vec::new()
         } else {
@@ -321,7 +321,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn not_null_conditions(&self, alias: &str, columns: &[&Column]) -> Vec<String> {
+    pub(crate) fn not_null_conditions(&self, alias: &str, columns: &[&Column]) -> Vec<String> {
         columns
             .iter()
             .map(|c| format!("{} IS NOT NULL", self.column(alias, c)))
@@ -332,7 +332,7 @@ impl<'a> Gen<'a> {
     // shapes
     // ---------------------------------------------------------------------------------------
 
-    fn assemble(
+    pub(crate) fn assemble(
         select: &[String],
         from: &str,
         conditions: &[String],
@@ -507,7 +507,7 @@ impl<'a> Gen<'a> {
         self.row_level(&f.scope, violation, &refs, &t, taken)
     }
 
-    fn match_condition(&self, matching: Matching, left: &str, right: &str) -> String {
+    pub(crate) fn match_condition(&self, matching: Matching, left: &str, right: &str) -> String {
         match matching {
             Matching::Sql => format!("{left} = {right}"),
             Matching::NullSafe => format!("{left} IS NOT DISTINCT FROM {right}"),
@@ -559,7 +559,7 @@ impl<'a> Gen<'a> {
     /// Per-tuple counts of one side of a bag containment: key positions are `_k0, _k1, ...`
     /// (one per matched column pair, so a repeated column appears under each position) and the
     /// number of in-scope rows with that tuple is `_n`.
-    fn tuple_counts(
+    pub(crate) fn tuple_counts(
         &self,
         scope: &Scope,
         columns: &[Column],

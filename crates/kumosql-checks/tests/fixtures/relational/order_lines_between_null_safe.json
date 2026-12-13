@@ -1,0 +1,7 @@
+{
+  "check": "join_match",
+  "child": { "relation": "shop.sales.orders", "columns": ["region", "order_id"] },
+  "parent": { "relation": "shop.sales.order_lines", "columns": ["region", "order_id"] },
+  "matching": "null_safe",
+  "bounds": { "min": 1, "max": 50 }
+}
