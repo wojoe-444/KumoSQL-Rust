@@ -1,0 +1,49 @@
+name: Native C clients
+
+on:
+  pull_request:
+    paths:
+      - 'bindings/c/**'
+      - 'crates/kumosql-protocol/**'
+      - 'crates/kumosql-api/**'
+      - '.github/workflows/c-abi.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'bindings/c/**'
+      - 'crates/kumosql-protocol/**'
+      - 'crates/kumosql-api/**'
+      - '.github/workflows/c-abi.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hosts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        working-directory: bindings/c
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/c -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked
+      - name: Validate ownership and client results
+        run: |
+          export LD_LIBRARY_PATH="$PWD/target/debug"
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ownership.c -fsanitize=address -Ltarget/debug -lkumosql_c -o target/ownership
+          ASAN_OPTIONS=detect_leaks=1 ./target/ownership
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude examples/request.c -Ltarget/debug -lkumosql_c -o target/request
+          python3 -B tests/hosts.py "$PWD/target/debug/libkumosql_c.so" "$PWD/target/request"
