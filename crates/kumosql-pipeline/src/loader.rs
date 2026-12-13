@@ -36,6 +36,7 @@ use crate::error::{PipelineError, Result};
 use crate::js_project::{read_js, JsAction};
 use crate::lineage::LineageLimits;
 use crate::pipeline::Pipeline;
+use crate::policy_tags::{compiled_policy_tags, policy_tags_from_js};
 use crate::templates::{defuse_comment_templates, render, RefResolver};
 use crate::types::*;
 use crate::workflow_configs::{parse_dataform_json, parse_workflow_settings, ProjectSettings};
@@ -317,6 +318,7 @@ struct Asset {
     raw: String,
     docs_label: String,
     scope: AssertionScope,
+    origin: TargetOrigin,
 }
 
 #[derive(Default)]
@@ -458,6 +460,8 @@ impl Project {
         let resolver = self.resolver();
         let mut computed: Vec<&str> = Vec::new();
         let mut placed: Vec<&str> = Vec::new();
+        // identity keys read from the project's `vars` (a release with other vars may differ)
+        let mut from_vars: Vec<&str> = Vec::new();
         let mut identity: BTreeMap<&str, Option<String>> = BTreeMap::new();
         for (key, aliases, literal) in [
             ("database", ["database", "project"], config.database.clone()),
@@ -478,7 +482,10 @@ impl Project {
                     .as_deref()
                     .and_then(|e| resolver.project_value(e, key));
                 match from_project {
-                    Some(v) => value = Some(v),
+                    Some(v) => {
+                        value = Some(v);
+                        from_vars.push(key);
+                    }
                     None => {
                         computed.push(key);
                         if key != "name" {
@@ -499,6 +506,8 @@ impl Project {
         } else {
             self.settings.default_dataset.clone()
         };
+        let database_written = identity["database"].is_some() || !fallback.database.is_empty();
+        let schema_written = identity["schema"].is_some() || !fallback.schema.is_empty();
         let logical = Target::new(
             identity["database"].clone().unwrap_or_else(|| {
                 if fallback.database.is_empty() {
@@ -591,11 +600,25 @@ impl Project {
             offset,
         });
         let scope = scope_from_config(&config, place.as_ref(), sections.config_unreadable);
+        let origin = TargetOrigin {
+            logical,
+            database_written,
+            schema_written,
+            computed: from_vars
+                .iter()
+                .chain(&computed)
+                .map(|k| k.to_string())
+                .collect(),
+            project_suffix: self.settings.project_suffix.clone(),
+            dataset_suffix: self.settings.dataset_suffix.clone(),
+            name_prefix: self.settings.name_prefix.clone(),
+        };
         Some(Asset {
             relative: relative.to_string(),
             kind,
             target,
             scope,
+            origin,
             config,
             body: sections.body,
             pre: sections.pre,
@@ -813,6 +836,12 @@ impl Project {
             });
         }
         model.columns_doc = columns_doc;
+        model.policy_tags = config
+            .raw
+            .get("columns")
+            .map(policy_tags_from_js)
+            .unwrap_or_default();
+        model.target_origin = Some(asset.origin);
         model.config_reads = config_reads;
         model.config_reads_unread = config_reads_unread;
         self.insert_model(model);
@@ -1251,6 +1280,16 @@ fn build(
 
 /// Use table keys directly. There are no file names, settings or project discovery rules.
 pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) -> Pipeline {
+    load_named_sql_with(inputs, &LoadOptions::default()).0
+}
+
+/// [`load_named_sql`] with load options, also returning the input (index into `inputs`) that
+/// defined each model. A table defined twice belongs to its last definition, the one the loader
+/// keeps.
+pub(crate) fn load_named_sql_with<N: AsRef<str>, S: AsRef<str>>(
+    inputs: &[(N, S)],
+    options: &LoadOptions,
+) -> (Pipeline, BTreeMap<String, usize>) {
     enum Input<'a> {
         Sql(Target, &'a str),
         Sqlx(Box<Asset>),
@@ -1279,12 +1318,30 @@ pub(crate) fn load_named_sql<N: AsRef<str>, S: AsRef<str>>(inputs: &[(N, S)]) ->
             Input::Sqlx(asset) => project.second_step(*asset),
         }
     }
-    let mut pipeline = finish(project, &LoadOptions::default());
+    let mut pipeline = finish(project, options);
+    let mut origins: BTreeMap<String, usize> = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let origin = match &model.path {
+            Some(path) => inputs.iter().rposition(|(name, _)| name.as_ref() == path),
+            None => inputs.iter().rposition(|(name, text)| {
+                !crate::lineage_input::is_sqlx(text.as_ref())
+                    && Target::from_key(name.as_ref()).key() == *key
+            }),
+        };
+        if let Some(index) = origin {
+            origins.insert(key.clone(), index);
+        }
+    }
+    for (key, path) in &pipeline.source_paths {
+        if let Some(index) = inputs.iter().rposition(|(name, _)| name.as_ref() == path) {
+            origins.entry(key.clone()).or_insert(index);
+        }
+    }
     pipeline.source_paths.clear();
     for model in pipeline.models.values_mut() {
         model.path = None;
     }
-    pipeline
+    (pipeline, origins)
 }
 
 fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
@@ -1576,6 +1633,7 @@ pub fn load_compiled_graph_value(
             model.config_reads_unread = unread;
             let docs = compiled_columns(item);
             model.columns_doc = docs.0.clone();
+            model.policy_tags = compiled_policy_tags(item);
             book.keep(
                 &target.key(),
                 docs,
