@@ -32,7 +32,7 @@ See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0
 | Evaluate GoogleSQL on local data | `eval` |
 | Prove equivalence and verify rewrites | `prover`, `rewrite` |
 | Declare [facts](docs/facts.md) and select [contracts](docs/contracts.md) for proofs | `facts`, `contracts` |
-| Generate [violation queries and Dataform assertions](docs/violation-sql.md) without executing them | `checks` |
+| Generate [violation queries and Dataform assertions](docs/violation-sql.md), and [join match, disjoint key, period and invoice checks](docs/business-checks.md) (one request from the CLI or Python), without executing them | `checks` |
 | Load Dataform projects and trace lineage and impact | `pipeline` |
 | List Dataform actions, summarize how each table transforms its inputs, and read Malloy models and field paths | `pipeline` |
 | Profile data, check keys, and reconcile tables | `analysis` |

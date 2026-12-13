@@ -10,6 +10,8 @@ _Document: TypeAlias = tuple[str, str, list[tuple[str, str]]]
 
 VERSION: str
 MAX_CONTAINMENT_BYTES: int
+MAX_BUSINESS_CHECKS_BYTES: int
+BUSINESS_CHECKS_REQUEST: str
 MAX_SCHEMA_BYTES: int
 
 def request_json(request: str) -> str: ...
@@ -93,6 +95,8 @@ def facts(
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def business_checks(request: _Path) -> tuple[int, str]: ...
+def business_checks_json(json: str) -> tuple[int, str]: ...
 def prove(
     left: str,
     right: str,
