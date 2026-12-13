@@ -286,11 +286,16 @@
       "audit_refs": ["X-02", "X-07"],
       "obligations": [
         {"id": "VP-02.O1", "statement": "The closed-query whitelist (INT64, BOOL, STRING and NULL literals; + - *; comparisons; AND, OR, NOT; IS NULL; derived tables; UNION ALL) is evaluated exactly as BigQuery evaluates it, overflow errors included.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "fn closed_expr(e: &Expr) -> bool {"}], "lean": {"level": "absent"}},
-        {"id": "VP-02.O2", "statement": "The inferred output column types equal BigQuery's, including the rule that an untyped NULL column becomes INT64, and the result bags compare by BigQuery equality.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "/// BigQuery assigns untyped `NULL` output columns the type `INT64`."}], "lean": {"level": "absent"}},
+        {"id": "VP-02.O2", "statement": "The inferred output column types equal BigQuery's, including the rule that an untyped NULL column becomes INT64, and the result bags compare by BigQuery equality.", "source_anchors": [{"file": "crates/kumosql-prover/src/closed.rs", "contains": "/// BigQuery assigns untyped `NULL` output columns the type `INT64`."}], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "finalized_eq"},
+          {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "prove_iff"},
+          {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "recheck_iff"},
+          {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "collision_refused"}
+        ], "gap": "For supplied schemas and closed cells the projection compares finalized types and typed bags assuming faithful formatting and map primitives. A separate Lean checker compares typed rows directly. Establishing closure, inference, evaluator fidelity, SQL equality and compiled Rust behavior remains open."}},
         {"id": "VP-02.O3", "statement": "No success is reported after the deadline has passed.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "absent"}}
       ],
       "high_risk_boundaries": ["STRING comparisons in closed queries depend on the evaluator's string order matching BigQuery's byte order. No collation is possible in a closed query.", "Evaluator fidelity is trusted: a shared evaluator bug would affect both sides alike and could hide a difference."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Only with ignore_row_order. Ordered closed pairs go on to VP-03 or VP-04."
     },
     {

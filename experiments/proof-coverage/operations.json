@@ -1,4 +1,30 @@
 {
+  "prover/closed:ClosedType::finalized": {
+    "ClosedType::Null": "Finalize an untyped NULL output as INT64 even when no rows remain."
+  },
+  "prover/value:Value::is_null": {
+    "Value::Null": "Exclude NULL cells when collecting the runtime type set."
+  },
+  "prover/value:Value::type_name": {
+    "Value::Null": "Exclude the NULL label from observed kinds.",
+    "Value::Bool": "Record BOOL independently of the Boolean value.",
+    "Value::Int": "Record INT64 including negative values.",
+    "Value::Str": "Record STRING including empty values.",
+    "Value::Float": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Numeric": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Date": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Array": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain."
+  },
+  "prover/value:Value::group_key": {
+    "Value::Null": "Use one nonempty NULL key distinct from all typed values.",
+    "Value::Bool": "Prefix the two Boolean spellings with B.",
+    "Value::Int": "Prefix decimal text with # and require injectivity and separator exclusion.",
+    "Value::Str": "Prefix Debug text with S and require injectivity and separator exclusion.",
+    "Value::Float": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Numeric": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Date": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain.",
+    "Value::Array": "Outside the closed model. Prove exclusion by inference and evaluation or extend the value domain."
+  },
   "prover/volatile:order_decides": {
     "ARRAY_AGG": "Equal ordering expressions must include the first collected value before treating ties as harmless.",
     "ARRAY_CONCAT_AGG": "Require the collected array itself in the ordering. Ordering its elements is a separate obligation.",

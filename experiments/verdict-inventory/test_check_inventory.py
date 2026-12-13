@@ -127,7 +127,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(stats["excluded_spellings"], {"XS-DECISION-HOLDS": 6})
         self.assertEqual(stats["public_success_producers"], 7)
         self.assertEqual(stats["paths"], 9)
-        self.assertEqual(stats["lean_path_level"], {"absent": 6, "partial": 3})
+        self.assertEqual(stats["lean_path_level"], {"absent": 5, "partial": 4})
         self.assertEqual(stats["route_functions"], 52)
         self.assertEqual(stats["helpers"], {"pinned": 11})
 

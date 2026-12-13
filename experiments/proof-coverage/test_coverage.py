@@ -27,6 +27,30 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_closed_requires_input_gate(self):
+        self.by_id["proof.closed"]["requires"].remove("proof.input")
+        with self.assertRaisesRegex(ValueError, "disconnected closed input gate"):
+            ledger.evidence(self.claims)
+
+    def test_closed_requires_keys_counts_and_independent_recheck(self):
+        claim = self.by_id["proof.closed"]
+        for key, item in [("translated", "prover/value:Value::group_key"),
+                          ("translated", "prover/eval:bag"),
+                          ("model", "ClosedProof.key_unique"),
+                          ("model", "ClosedProof.prove_iff"),
+                          ("model", "ClosedProof.recheck_iff"),
+                          ("model", "ClosedProof.collision_refused")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_closed_replay_requires_its_own_link(self):
+        self.by_id["proof.closed"]["replay"].remove("closed_bags")
+        self.by_id["proof.input"]["replay"].append("closed_bags")
+        with self.assertRaisesRegex(ValueError, "closed replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_page_result_requires_authorization(self):
         self.by_id["readonly.pages"]["requires"].remove("readonly.bounded")
         with self.assertRaisesRegex(ValueError, "disconnected execution authorization"):
