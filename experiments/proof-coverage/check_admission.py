@@ -12,7 +12,13 @@ BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
-COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx"}
+READONLY = BEHAVIOR / "RustReadonly.lean"
+COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
+            READONLY: "--readonly"}
+AST = "crates/kumosql-sql/src/ast.rs"
+VALIDATION = "crates/kumosql-sql/src/validation.rs"
+TOKEN = "crates/kumosql-sql/src/token.rs"
+WAREHOUSE = "crates/kumosql-bq/src/sql_validation.rs"
 INPUT = "crates/kumosql-prover/src/sqlx.rs"
 ROUTE = "crates/kumosql-prover/src/containment.rs"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
@@ -103,6 +109,29 @@ def challenge(lean, compiled):
         (INPUT, '.replace(&format!("`{key}`"), original)', "", "restore_step"),
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
     print("SQLX controls rejected five translated mutations")
+    challenge_readonly(lean, compiled)
+
+
+def challenge_readonly(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8")
+               for name in (AST, VALIDATION, TOKEN, WAREHOUSE)}
+    verify_mutations(lean, compiled, sources, [
+        (AST, "pub pipes: Vec<PipeOperator>,",
+         "pub pipes: Vec<PipeOperator>, pub commands: Vec<Box<Statement>>,", "no_statement_edge"),
+        (VALIDATION, "if !matches!(statement, Statement::Query(_))", "if false", "detectors"),
+        (VALIDATION, "sql.chars().count() > max_chars", "sql.chars().count() >= max_chars",
+         "front_agrees"),
+        (VALIDATION, "writes.found || statement.contains_dml_or_ddl()",
+         "writes.found && !statement.contains_dml_or_ddl()", "front_agrees"),
+    ], BEHAVIOR / "ReadonlyAst.lean", READONLY)
+    verify_mutations(lean, compiled, sources, [
+        (WAREHOUSE, 'tokens[end..].iter().any(|token| !token.is_symbol(";"))',
+         "false", "single_iff"),
+        (WAREHOUSE, '"CREATE", "MERGE", "SET"', '"CREATE", "SET"', "token_iff"),
+        (WAREHOUSE, 'index > 0 && statement[index - 1].is_symbol(".")', "index > 0", "token_iff"),
+        (WAREHOUSE, 'n.is_word("UPDATE") || n.is_word("SHARE")', 'n.is_word("UPDATE")', "token_iff"),
+    ], BEHAVIOR / "ReadonlyLex.lean", READONLY)
+    print("Read-only controls rejected eight translated mutations")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):
