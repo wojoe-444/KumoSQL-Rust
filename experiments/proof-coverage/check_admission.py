@@ -16,11 +16,15 @@ READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
 VERDICT = BEHAVIOR / "RustVerdict.lean"
 FLOAT = BEHAVIOR / "RustFloat.lean"
+REGISTRY = BEHAVIOR / "RustRegistry.lean"
+CANONICAL = "crates/kumosql-prover/src/canonical.rs"
+EXACT = "crates/kumosql-prover/src/exact.rs"
 SCHEMA = "crates/kumosql-prover/src/schema.rs"
 SMT = "crates/kumosql-prover/src/smt.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
-            READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float"}
+            READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
+            REGISTRY: "--registry"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -120,6 +124,31 @@ def challenge(lean, compiled):
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
+    challenge_registry(lean, compiled)
+
+
+def challenge_registry(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8")
+               for name in (ADMISSION, CANONICAL, SCHEMA, SMT, EXACT)}
+    mutations = [
+        (ADMISSION, "(NAN_ASSUMPTION, PremiseKind::NoNan)",
+         "(NAN_ASSUMPTION, PremiseKind::DeclaredType)", "fixed_kinds"),
+        (ADMISSION, "(ERRORS_ASSUMPTION, PremiseKind::SuccessfulResultsScope)",
+         "(ERRORS_ASSUMPTION, PremiseKind::DeclaredFact)", "fixed_kinds"),
+        (ADMISSION, "DECLARED_FACTS_NOTE.to_string(), PremiseKind::DeclaredFact",
+         "DECLARED_FACTS_NOTE.to_string(), PremiseKind::DeclaredType", "note_write"),
+        (ADMISSION, "k.text(key), PremiseKind::DeclaredFact",
+         "k.text(key), PremiseKind::DeclaredType", "schema_kinds"),
+        (CANONICAL, '"FLOAT64 values are never NaN"', '"user-defined functions are deterministic"',
+         "distinct_labels"),
+        (CANONICAL, '"FLOAT64 values are never NaN"', '"t.x is NOT NULL (declared)"',
+         "distinct_labels"),
+    ]
+    for label in ('crate::schema::not_nan_fact(key, c)', 'format!("{key}.{c} is NOT NULL (declared)")'):
+        site = label + ",\n                        PremiseKind::DeclaredFact"
+        mutations.append((ADMISSION, site, site.replace("DeclaredFact", "DeclaredType"), "schema_kinds"))
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "RegistryProof.lean", REGISTRY)
+    print("Registry controls rejected eight translated mutations")
 
 
 def challenge_float(lean, compiled):

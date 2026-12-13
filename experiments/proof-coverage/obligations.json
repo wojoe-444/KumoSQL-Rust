@@ -209,7 +209,7 @@
         "prover/admission:query_has_no_float::<Check as Visitor>::visit_expr"
       ],
       "rule": "For distinct queries with a recognized NaN premise, a risky type, disallowed event or incomplete column declaration on either supplied trace precludes rewrite and containment authorization. A successful predicate verdict for a differing projection supplies that premise.",
-      "trust": "The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, premise registration and query identity remain open. Type membership alone does not establish that every evaluated intermediate excludes NaN.",
+      "trust": "The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, and query identity remain open. The separate registry composition establishes NaN registration. Type membership alone does not establish that every evaluated intermediate excludes NaN.",
       "requires": [
         "proof.resolve",
         "proof.predicates"
@@ -249,6 +249,54 @@
       ]
     },
     {
+      "id": "proof.registry",
+      "entry": [
+        "prover/admission:Registry::new",
+        "prover/schema:column_type_premise",
+        "prover/schema:not_nan_fact",
+        "prover/schema:ScopedUniqueKey::text"
+      ],
+      "rule": "Every lookup matches exactly a registry write. Arbitrary schema prefixes and insertion order preserve fixed kinds and separate declared types from facts. A fact for a distinct pair requires authorization. NaN registration follows for both projection and containment checks.",
+      "trust": "The projected registry consumes schema presence and the actual sequence of schema writes with arbitrary formatted prefixes. The translator, formatting, key equality and map semantics are trusted. Establish which writes follow from bound tables, type normalization, domain tests, fact identity, name resolution and coverage of every producer. Same-kind identity collisions remain possible.",
+      "requires": [
+        "proof.resolve",
+        "proof.facts",
+        "proof.float"
+      ],
+      "model": [
+        "RegistryProof.fixed_kinds",
+        "RegistryProof.schema_kinds",
+        "RegistryProof.independent",
+        "RegistryProof.distinct_labels",
+        "RegistryProof.note_write",
+        "RegistryProof.written_kind",
+        "RegistryProof.fold_lookup",
+        "RegistryProof.registered",
+        "RegistryProof.fixed_present",
+        "RegistryProof.note_present",
+        "RegistryProof.missing_label",
+        "RegistryProof.event_origin",
+        "RegistryProof.type_origin",
+        "RegistryProof.fact_policy",
+        "RegistryProof.nan_registered",
+        "RegistryProof.guarded_projection",
+        "RegistryProof.guarded_containment"
+      ],
+      "replay": [],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/admission:Registry::new",
+        "prover/schema:column_type_premise",
+        "prover/schema:not_nan_fact",
+        "prover/schema:ScopedUniqueKey::text"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:Registry::new",
+        "prover/schema:ScopedUniqueKey::text"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -257,12 +305,13 @@
         "prover/admission:Registry::new"
       ],
       "rule": "Every successful proof yields a complete premise list with sound discharge classifications.",
-      "trust": "Source translation covers lookup, discharge, duplicate removal and the declared-facts note exception. The FLOAT64 guard is checked on supplied traces. The premise list, registry construction, same-query, infallibility, determinism and completeness of those traces still come from Rust.",
+      "trust": "Source translation covers registry writes, lookup, discharge, duplicate removal and the declared-facts note exception. Rust supplies schema events, FLOAT64 traces, premise completeness, same-query, infallibility and determinism.",
       "requires": [
         "proof.identity",
         "proof.closed",
         "proof.predicates",
         "proof.float",
+        "proof.registry",
         "proof.statements",
         "proof.search",
         "proof.backend",
@@ -288,7 +337,6 @@
       "reviewed_dispatch": [
         "prover/admission:assess",
         "prover/admission:premise",
-        "prover/admission:Registry::new",
         "prover/admission:classify"
       ]
     },
@@ -616,17 +664,23 @@
         "prover/sqlx:schema"
       ],
       "rule": "Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.",
-      "trust": "Only the replacement loop is projected. The independent check requires agreement with supplied literal and interpolation spans and rejects conflicting kinds. Rust supplies the original registry, labels, structure signals and call path. Registry completeness, span provenance, string and map semantics and enforcement in production remain open.",
+      "trust": "The replacement loop is projected. The Lean checker compares proposed rows with all translated writes for a supplied schema trace, checks piece restoration, rejects same-kind and cross-kind collisions and preserves fixed labels. Trace provenance, masks, span binding, map semantics, the actual assessment path and enforcement in production remain open.",
       "requires": [
         "sqlx.pair",
-        "proof.facts"
+        "proof.facts",
+        "proof.registry"
       ],
       "model": [
         "SqlxBinding.restore_step",
         "SqlxRegistry.same_inputs",
         "SqlxRegistry.restored",
         "SqlxRegistry.collision_refused",
-        "SqlxRegistry.checked_fact"
+        "SqlxRegistry.checked_fact",
+        "RegistrySqlx.exact_iff",
+        "RegistrySqlx.collision",
+        "RegistrySqlx.transfer",
+        "RegistrySqlx.restored_fact",
+        "RegistrySqlx.restored_projection"
       ],
       "replay": [],
       "certificate": [],
