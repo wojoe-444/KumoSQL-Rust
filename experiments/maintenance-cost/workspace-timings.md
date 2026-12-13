@@ -77,7 +77,7 @@ What the figures show:
 
 ### `kumosql-cli::commands` crashes locally
 
-In both runs, the `kumosql-cli` integration test binary `tests/commands.rs` exited with `0xc0000005` (`STATUS_ACCESS_VIOLATION`) before reporting any test. It is the largest test executable (about 165 MiB). A separate diagnostic build of the same binary (`-p kumosql-cli --test commands`, not part of any timing) crashes the same way even with `--list`, so the crash happens at process start, before any test code runs. The same 41 tests pass in the audit's windows-msvc CI runs ([`results/ci-tests-windows-msvc.json`](results/ci-tests-windows-msvc.json)) and Ubuntu runs. This points to the local `x86_64-pc-windows-gnu` toolchain or linker, not the tests. The cause was not investigated further. The binary contributes no libtest time to the figures above, and the wall times include its crash.
+In both runs, the `kumosql-cli` integration test binary `tests/commands.rs` exited with `0xc0000005` (`STATUS_ACCESS_VIOLATION`) before reporting any test. It is the largest test executable (about 165 MiB). A separate diagnostic build of the same binary (`-p kumosql-cli --test commands`, not part of any timing) crashes the same way even with `--list`, so the crash happens at process start, before any test code runs. The same 41 tests pass in the audit's windows-msvc CI runs ([`results/ci-tests-windows-msvc.json`](results/ci-tests-windows-msvc.json)) and Ubuntu runs. This points to the local `x86_64-pc-windows-gnu` toolchain or linker, not the tests. The cause remains open in [#371](https://github.com/wojoe-444/KumoSQL-Rust/issues/371). The binary contributes no libtest time to the figures above, and the wall times include its crash.
 
 ## Incremental rebuilds
 
@@ -89,7 +89,7 @@ In both runs, the `kumosql-cli` integration test binary `tests/commands.rs` exit
 | `crates/kumosql-prover/src/lib.rs` | — | (stopped at 234.5 s) | killed | 10 crates had started | **not valid**: the disk guard stopped cargo |
 | `kumosql-eval`, `kumosql-mcp`, `kumosql-cli`, consumer `-p kumosql` after a `kumosql-sql` touch | — | — | — | — | not run |
 
-Touching the root crate costs about 57 % of a clean workspace test build (565 s of 994 s), because 15 of the 19 first-party crates and their test targets are rebuilt. Only third-party crates are reused.
+Touching the root crate costs about 57 % of a clean workspace test build (565 s of 994 s), because 15 of the 19 first-party crates and their test targets are rebuilt. Cargo reused four first-party crates along with the third-party dependencies.
 
 Free space on the shared volume fell from 82 GiB at the start to 12 GiB during the incremental step. The target directory stayed at 16.7 to 18 GiB; the rest of the drop came from other processes on the host. The guard stopped the `kumosql-prover` rebuild when free space fell below the 12 GiB reserve. The remaining scenarios were not attempted because free space stayed at the reserve.
 
@@ -116,4 +116,4 @@ node experiments/maintenance-cost/measure-builds.mjs --target-dir DIR/target --l
   --steps incremental --reps 1 --jobs 4 --reserve-gib 12 --incremental 1
 ```
 
-Running warm tests before the incremental step means a disk-guard stop during the long incremental step loses less. Use a separate `--log-dir` per invocation: log numbering restarts with each one. Check each log for cargo's `Finished` line and each step's `exit` before using a figure. The script still saves non-zero exits, and the incremental results keep seconds only. Delete `DIR` afterwards.
+Running warm tests before the incremental step means a disk-guard stop during the long incremental step loses less. Use a separate `--log-dir` per invocation: log numbering restarts with each one. Check each log for cargo's `Finished` line and each step's `exit` before using a figure. The script saves non-zero exits for build and test runs. Incremental results keep seconds only, so verify those exit codes in the logs. Delete `DIR` afterwards.
