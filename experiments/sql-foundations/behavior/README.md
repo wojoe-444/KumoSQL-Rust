@@ -35,6 +35,46 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Nullable comparisons and NaN evidence
+
+[OrderedComparison](OrderedComparison.lean) represents a value after
+coercion as NULL, NaN or an integer order key. The binary64 mapping
+uses magnitude bits, reversing the order for negative values and giving
+both signed zeros the same key. Lean proves that the NaN classification
+corresponds to an all-ones exponent and nonzero fraction. It proves the
+grouping rule, operand reversal, and the exact exception to replacing
+NOT of a comparison with its opposite. An ordered comparison loses a
+row precisely when neither operand is NULL and at least one is NaN.
+The row-count theorem counts each occurrence. Equality, inequality and
+IS [NOT] DISTINCT FROM have no such exception.
+
+[OrderedFormula](OrderedFormula.lean) checks the TRUE and FALSE formulas
+from the [predicate solver](../../../crates/kumosql-prover/src/logic.rs).
+Eleven classes exhaust pairs of values. A successful certificate proves
+the two formulas encode the SQL result for every pair under the indicated
+interpretation of NULL, NaN and directed comparison atoms.
+
+[OrderedEvidence](OrderedEvidence.lean) proves when the comparison rule
+works for independently varying operands. A known NaN-free domain or
+a declared premise suffices for that operand. A declaration on the input
+of a computation does not constrain its result. Lean proves which
+declarations must be disclosed, which additional column facts suffice
+and when a zero violation count establishes the needed premise on every
+row. The filter theorem preserves order and duplicates.
+
+[ProofAdmission](ProofAdmission.lean) checks the
+[automatic decision](../../../crates/kumosql-prover/src/admission.rs)
+given a classified assessment. It proves the exact requirements on
+outcome, names, order, determinism, missing conditions and every premise.
+The default policy accepts only inputs and discharged premises. Authorizing
+declared facts cannot fill a missing condition. For the isolated comparison
+rule an authorized flip is valid using just the authorized declarations.
+
+These proofs start with comparable values, stable evaluations and
+resolved operand classes. They leave parsing, coercion, floating-point
+arithmetic, schema resolution, general solver search and propagation
+through arbitrary query contexts outside the theorem.
+
 ### Query containment
 
 The [containment prover](../../../crates/kumosql-prover/src/containment.rs)
@@ -125,10 +165,18 @@ match. Changed query pairs require known types under the Rust check,
 equal final ORDER BY and an accepted equivalence proof. SQLX verification
 preserves section kinds and exact block texts. A changed SQL section,
 unless both sides are blank, requires successful static masks on both
-sides and an accepted SQL comparison.
+sides and an accepted SQL comparison. A mask ID identifies both the
+masked and original section. For a single interpolated query with the
+same set of references, the Rust verifier checks the masked structure
+and passes the original sections
+to the prover so that literal references retain their schema bindings.
+Scripts, statements wrapping a query and changes to the reference set
+(such as removing an unused CTE) still use extracted masked queries.
 
 [RewriteEvidence](RewriteEvidence.lean) characterizes the five status
-labels and when a result is trusted. A planner pass alone cannot establish
+labels eligible for trust. [ProofAdmission](ProofAdmission.lean) proves
+that trust also requires permission. Only an unchanged label carries
+that permission on its own. A planner pass alone cannot establish
 equivalence. A planner failure prevents trust even if the texts are equal.
 No sequence of planner record replacements can promote an untrusted result
 to a trusted one.
@@ -538,6 +586,18 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [comparison replay](../../../crates/kumosql-prover/src/logic/lean/ordered.rs)
+  checks 16 predicate encodings and compares SQL and SQLX evaluation
+  with Lean for all 256 pairs of 16 nullable FLOAT64 inputs. The cases
+  include three NaN bit patterns, signed zeros, subnormals, adjacent
+  values and infinities. The [evidence replay](../../../crates/kumosql-rewrite/tests/lean_ordered.rs)
+  checks six operators on 16 combinations of operand evidence for each
+  of SQL and SQLX. Lean checks 192 proof records and 768 decisions across
+  all four policy settings. For the 432 direct-column decisions it also
+  checks authorization from the operand classes alone. Another 15 cases
+  check bare labels and both possible admission decisions per label.
+  Rust compares disclosed premises and conditions, and a regression
+  executes the generated SQLX violation query locally.
 * The [containment replay](../../../crates/kumosql-prover/src/search/lean.rs)
   checks 294 comparisons from seven concrete row lists, two arity cases
   and three comparison modes. For SQL and static SQLX it independently

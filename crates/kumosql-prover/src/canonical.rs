@@ -218,6 +218,7 @@ pub fn canonicalize_sql(sql: &str, opts: &CanonOptions) -> CResult<Canonical> {
         },
     )?;
     result.text = input.document(result.text);
+    input.restore_assumptions(&mut result.assumptions);
     Ok(result)
 }
 

@@ -10,8 +10,8 @@ use kumosql_prover::{
     ProverSchema, TableSchema,
 };
 use kumosql_rewrite::{
-    apply_rule_in, apply_rules_in, verify_rewrite, verify_rewrite_with, RewriteRule, RuleRegistry,
-    StatementRewrite, Verification, VerificationStatus,
+    apply_rule_in, apply_rules_in, verify_rewrite, verify_rewrite_admitting, verify_rewrite_with,
+    AdmissionPolicy, RewriteRule, RuleRegistry, StatementRewrite, Verification, VerificationStatus,
 };
 use kumosql_sql::ast::*;
 
@@ -120,6 +120,67 @@ fn a_float64_column_without_nan_evidence_is_not_proven_in_either_direction() {
         }
     }
     assert_refused(&verify_rewrite(NEGATED, OPPOSITE, None));
+}
+
+#[test]
+fn sqlx_binds_the_declared_table_and_reports_the_source_reference() {
+    let table = "${ref('t')}";
+    let query = |sql: &str| {
+        format!(
+            "config {{ type: 'view' }}\n{}",
+            sql.replace("FROM t", &format!("FROM {table}"))
+        )
+    };
+    let left = query(NEGATED);
+    let right = query(OPPOSITE);
+    let verify = |opts: &ProveOptions| verify_rewrite_with(&left, &right, None, opts);
+    assert!(verify(&typed("INT64")).trusted());
+
+    let missing = verify(&typed("FLOAT64"));
+    assert_refused(&missing);
+    let condition = &missing.checks[0].evidence["conditions"][0];
+    assert_eq!(condition["table"], table);
+    let check = condition["check_sql"].as_str().unwrap();
+    assert!(check.contains(table));
+    for (values, expected) in [
+        ([None, Some(-0.0), Some(f64::INFINITY)], 0),
+        ([Some(f64::NAN), None, Some(f64::NAN)], 2),
+    ] {
+        assert_eq!(rows(check, &database(&values)), [Value::Int64(expected)]);
+    }
+    assert!(!condition.to_string().contains("__sqlx_"));
+
+    let declared = typed("FLOAT64").with_not_nan("t", ["x"]);
+    assert!(!verify(&declared).trusted());
+    let policy = AdmissionPolicy {
+        authorized_facts: true,
+        ..Default::default()
+    };
+    let v = verify_rewrite_admitting(&left, &right, None, &declared, &policy);
+    assert!(v.trusted(), "{v:#?}");
+    assert!(v.checks[0].evidence["assumptions"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(format!(
+            "{table}.x is not NaN (declared)"
+        ))));
+    for other in [
+        right.replace(table, "${ref('u')}"),
+        right.replace("'view'", "'table'"),
+        format!("{right} ORDER BY x"),
+    ] {
+        assert!(!verify_rewrite_admitting(&left, &other, None, &declared, &policy).trusted());
+    }
+    for replacement in ["${getTable()}", "${ref('u')}"] {
+        assert!(!verify_rewrite_admitting(
+            &left.replace(table, replacement),
+            &right.replace(table, replacement),
+            None,
+            &declared,
+            &policy,
+        )
+        .trusted());
+    }
 }
 
 #[test]

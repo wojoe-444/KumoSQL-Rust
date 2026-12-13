@@ -105,7 +105,8 @@ theorem ordered {routines : Bool} {prove : Proof} {a b : Parsed}
   exact ((changed_query diff).mp eq.2).2.2
 
 /-- None for the SQL section kind. Blocks have a kind ID including any
-    input name. A mask ID exists only for successful, static masking. -/
+    input name. A mask ID identifies the masked and source texts together
+    and exists only for successful, static masking. -/
 structure Section where
   kind : Option Nat
   text : Nat

@@ -178,21 +178,41 @@ pub fn assess(
     result: &EquivalenceResult,
     options: &ProveOptions,
 ) -> ProofAssessment {
-    let structure = Structure::of(left, right, options.schema.as_ref());
+    let schema = options.schema.as_ref();
+    let texts = if result.status == EquivalenceStatus::Unknown {
+        &result.conditional_assumptions
+    } else {
+        &result.assumptions
+    };
+    // Only a pair of static query bodies can use the same masked relations
+    // as the prover. Match the registry against the restored evidence.
+    let pair = (left.contains("${") || right.contains("${"))
+        .then(|| crate::sqlx::Input::pair(left, right).ok())
+        .flatten()
+        .filter(|(l, r)| l.static_query() && r.static_query());
+    let (structure, premises) = if let Some((l, r)) = pair {
+        let bound = schema.and_then(|s| l.schema(s));
+        let schema = bound.as_ref().or(schema);
+        let structure = Structure::of(&l.sql, &r.sql, schema);
+        let mut registry = Registry::new(schema);
+        registry.texts = registry
+            .texts
+            .into_iter()
+            .map(|(text, kind)| (l.restore(text), kind))
+            .collect();
+        let premises = structure.classify(&registry, texts);
+        (structure, premises)
+    } else {
+        let structure = Structure::of(left, right, schema);
+        let premises = structure.premises(schema, texts);
+        (structure, premises)
+    };
     let observation = Observation {
         bag: options.ignore_row_order,
         names: options.compare_names,
         order_change_ignored: options.ignore_row_order && structure.order_changed,
     };
     let witness = result.status == EquivalenceStatus::NotEquivalent;
-    let premises = structure.premises(
-        options.schema.as_ref(),
-        if result.status == EquivalenceStatus::Unknown {
-            &result.conditional_assumptions
-        } else {
-            &result.assumptions
-        },
-    );
     let (outcome, unresolved) = match result.status {
         EquivalenceStatus::NotEquivalent => (ProofOutcome::WitnessedDifference, None),
         EquivalenceStatus::Unknown if result.timed_out => {
@@ -653,7 +673,10 @@ impl Structure {
     }
 
     pub(crate) fn premises(&self, schema: Option<&ProverSchema>, texts: &[String]) -> Vec<Premise> {
-        let registry = Registry::new(schema);
+        self.classify(&Registry::new(schema), texts)
+    }
+
+    fn classify(&self, registry: &Registry, texts: &[String]) -> Vec<Premise> {
         let mut out: Vec<Premise> = Vec::new();
         for text in texts {
             let premise = registry.premise(text, self);
