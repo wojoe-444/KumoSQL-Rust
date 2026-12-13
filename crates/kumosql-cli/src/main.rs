@@ -72,6 +72,9 @@ struct Common {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Speak the Language Server Protocol over stdio for open SQL and SQLX buffers.
+    #[cfg(feature = "lsp")]
+    Lsp,
     /// One record per Dataform action: type, file, tags, refs, assertions.
     Actions {
         /// The Dataform project folder.
@@ -350,6 +353,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
         },
+        #[cfg(feature = "lsp")]
+        Cmd::Lsp => return Ok(None),
         Cmd::Format(_)
         | Cmd::Rewrite { .. }
         | Cmd::Check(_)
@@ -376,6 +381,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
 /// The request and `--pretty`.
 fn request(command: Cmd) -> Result<(Request, bool), CliError> {
     Ok(match command {
+        #[cfg(feature = "lsp")]
+        Cmd::Lsp => unreachable!("handled before JSON report dispatch"),
         Cmd::Actions {
             project_dir,
             common,
@@ -708,6 +715,13 @@ fn main() -> ExitCode {
             return emit(&Output::error(&error, pretty));
         }
     };
+    #[cfg(feature = "lsp")]
+    if matches!(cli.command, Cmd::Lsp) {
+        return match kumosql_cli::lsp::serve(std::io::stdin().lock(), std::io::stdout()) {
+            Ok(true) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     let schema = match stdin_schema(&mut cli.command) {
         Ok(schema) => schema,
         Err(output) => return emit(&output),

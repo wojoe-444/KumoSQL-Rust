@@ -19,3 +19,10 @@ def test_inline_requests():
         else:
             assert response == {"version": 1, "status": "error", "code": case["expect"]}
         assert "private_marker" not in json.dumps(response)
+
+
+def test_shared_reports():
+    golden = CASES.with_name("portable-v1.json")
+    for case in json.loads(golden.read_text(encoding="utf-8")):
+        assert kumosql.request_json(json.dumps(case["input"], ensure_ascii=False)) == case["output"]
+    assert kumosql.request_json('{"version":2,"operation":{"op":"format","sql":"select 1"}}')["code"] == "unsupported_version"

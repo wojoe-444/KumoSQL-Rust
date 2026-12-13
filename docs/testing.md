@@ -8,6 +8,8 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 ```
 
+`scripts/check-feature-profiles.sh all` checks the `kumosql` features one by one, the example applications for each [feature profile](feature-profiles.md), their dependency counts and release sizes.
+
 To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
 
 ## Lean SQL and SQLX checks
