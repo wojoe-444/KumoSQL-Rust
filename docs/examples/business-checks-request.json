@@ -1,0 +1,46 @@
+{
+  "request": "kumosql/business-checks-request/v1",
+  "checks": [
+    {
+      "id": "orders_have_one_current_customer",
+      "check": "join_match",
+      "child": {"relation": "shop.sales.orders", "columns": ["customer_id"]},
+      "parent": {
+        "relation": "shop.sales.customers",
+        "filter": {
+          "op": "compare",
+          "cmp": "eq",
+          "left": {"term": "column", "name": "is_current"},
+          "right": {"term": "value", "value": {"type": "bool", "value": true}}
+        },
+        "columns": ["customer_id"]
+      },
+      "matching": "sql",
+      "bounds": {"min": 1, "max": 1}
+    },
+    {
+      "id": "live_orders_are_not_archived",
+      "check": "disjoint_keys",
+      "left": {"relation": "shop.sales.orders", "columns": ["region", "order_id"]},
+      "right": {"relation": "shop.archive.orders", "columns": ["region_code", "id"]},
+      "matching": "sql"
+    },
+    {
+      "id": "one_price_at_a_time",
+      "check": "period_overlap",
+      "table": "shop.pricing.product_prices",
+      "entity": ["product_id", "region"],
+      "start": "valid_from",
+      "end": "valid_to",
+      "null_start": "invalid",
+      "null_end": "unbounded"
+    },
+    {
+      "id": "invoices_match_their_lines",
+      "check": "invoice_reconciliation",
+      "headers": {"table": "shop.billing.invoices", "key": ["invoice_id"], "amount": "total_amount"},
+      "lines": {"table": "shop.billing.invoice_lines", "key": ["invoice_id"], "amount": "line_amount"},
+      "tolerance": "0.01"
+    }
+  ]
+}
