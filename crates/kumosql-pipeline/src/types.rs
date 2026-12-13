@@ -246,6 +246,90 @@ pub struct Model {
     /// hand. `None` for every other kind of model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standalone_assertion: Option<StandaloneAssertion>,
+    /// The `bigqueryPolicyTags` the model's own config declares for its columns and nested
+    /// fields, in the order written (see [`ColumnPolicyTags`]). A column with no declaration has
+    /// no entry. These are declarations only: no lineage carries them to derived columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_tags: Vec<ColumnPolicyTags>,
+    /// How a project action's target was named (`None` for compiled graphs and inline SQL), so
+    /// the same action can be named again under a release configuration's compilation overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_origin: Option<TargetOrigin>,
+}
+
+// ------------------------------------------------------------------------ policy tags
+
+/// The `bigqueryPolicyTags` one column or nested field declares, as the config writes them.
+///
+/// This is what the project *declares*. Nothing here says BigQuery enforces the tags, and nothing
+/// copies them to columns derived from this one: lineage stays separate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnPolicyTags {
+    /// The column, then each nested field (`["payload", "x"]`), as written. A path ending in
+    /// `"*"` stands for every field below the path before it (`["*"]`: every column); it is only
+    /// used when that block is computed, so whether it declares tags is not known.
+    pub path: Vec<String>,
+    /// The literal tag names, in order, without duplicates. Empty and complete: the config
+    /// declares an empty list.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Why some or all of the tags could not be read (for example, a computed value). The
+    /// expression itself is not kept. `None`: `tags` is the whole declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<String>,
+}
+
+impl ColumnPolicyTags {
+    /// Whether `tags` is everything the declaration says.
+    pub fn is_complete(&self) -> bool {
+        self.unresolved.is_none()
+    }
+
+    /// The path joined with dots (`payload.x`).
+    pub fn dotted_path(&self) -> String {
+        self.path.join(".")
+    }
+
+    /// Whether this entry is for `path`, compared without case as BigQuery compares names.
+    pub fn is_for(&self, path: &[&str]) -> bool {
+        self.path.len() == path.len()
+            && self
+                .path
+                .iter()
+                .zip(path)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+}
+
+// ------------------------------------------------------------------------ target origin
+
+/// Where the parts of a project action's target came from.
+///
+/// The loader names an action from its config's `database`/`schema`/`name` (or the project
+/// defaults), then applies the project's naming settings. A release configuration may override
+/// the defaults and the naming settings; this record lets the same action be named again under
+/// those overrides ([`crate::workflow_configs::resolve_schedules`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetOrigin {
+    /// The target before the naming settings (suffixes and prefix).
+    pub logical: Target,
+    /// The config names the project (`database`/`project`); otherwise the default stands.
+    pub database_written: bool,
+    /// The config names the dataset (`schema`/`dataset`); otherwise the default stands.
+    pub schema_written: bool,
+    /// Identity keys (`database`, `schema`, `name`) whose value is computed: read from the
+    /// project's `vars` or standing in as a placeholder. Other `vars` could name another table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed: Vec<String>,
+    /// The project's `projectSuffix` applied to [`TargetOrigin::logical`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_suffix: String,
+    /// The project's `datasetSuffix` applied to [`TargetOrigin::logical`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dataset_suffix: String,
+    /// The project's `namePrefix` applied to [`TargetOrigin::logical`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_prefix: String,
 }
 
 // ------------------------------------------------------------------------ assertion scope
@@ -521,7 +605,15 @@ impl Model {
             fetched_at: String::new(),
             assertion_scope: AssertionScope::default(),
             standalone_assertion: None,
+            policy_tags: Vec::new(),
+            target_origin: None,
         }
+    }
+
+    /// The policy tags declared for one column or nested field (`&["payload", "x"]`), compared
+    /// without case. `None`: that path declares none, which is not the same as an empty list.
+    pub fn policy_tags_at(&self, path: &[&str]) -> Option<&ColumnPolicyTags> {
+        self.policy_tags.iter().find(|p| p.is_for(path))
     }
 
     pub fn with_path(mut self, path: impl Into<String>) -> Self {

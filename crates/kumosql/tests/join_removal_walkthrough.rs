@@ -838,7 +838,8 @@ fn declared_contract_only() {
             .trusted()
     );
 
-    // A scoped contract (rows with a region) is carried, never widened to a key.
+    // A scoped contract (rows with a region) is a scoped key, never widened to a table key:
+    // the unfiltered join may match customers without a region, so it stays.
     let scoped = Fact::unique(CUSTOMERS)
         .columns(["customer_id"])
         .filter(Predicate::is_not_null(col("region")))
@@ -853,12 +854,19 @@ fn declared_contract_only() {
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
-    for c in scoped_bridge.carried() {
-        eprintln!("carried, not converted: {} ({})", c.description, c.detail);
-    }
-    assert!(scoped_bridge.converted().is_empty());
-    assert_eq!(scoped_bridge.carried().len(), 1);
-    let scoped_opts = with_inputs(scoped_bridge.to_schema().0);
+    assert!(scoped_bridge.carried().is_empty());
+    assert_eq!(scoped_bridge.converted().len(), 1);
+    assert!(matches!(
+        scoped_bridge.converted()[0].target,
+        kumosql::contracts::ProverFact::ScopedUniqueKey { .. }
+    ));
+    let (scoped_schema, scoped_applied) = scoped_bridge.to_schema();
+    assert!(scoped_schema
+        .table(CUSTOMERS)
+        .unwrap()
+        .unique_keys
+        .is_empty());
+    let scoped_opts = with_inputs(scoped_schema);
     let scoped_proof = prove_equivalent(&left, &right, &scoped_opts);
     show(
         "scoped contract only",
@@ -871,6 +879,33 @@ fn declared_contract_only() {
     assert!(
         !scoped_proof
             .admission(&left, &right, &scoped_opts, &with_facts())
+            .permitted
+    );
+    // A join filtered to exactly that scope can go, and the proof names the contract (#401).
+    let filtered = left.replace(
+        "ON o.customer_id = c.customer_id",
+        "ON o.customer_id = c.customer_id AND c.region IS NOT NULL",
+    );
+    assert_ne!(filtered, left, "{left}");
+    let filtered_proof = prove_equivalent(&filtered, &right, &scoped_opts);
+    show(
+        "join filtered to the contract's scope",
+        &filtered,
+        &right,
+        &filtered_proof,
+        &scoped_opts,
+    );
+    assert!(filtered_proof.proven(), "{}", filtered_proof.reason);
+    let relied: Vec<_> = filtered_proof
+        .assumptions
+        .iter()
+        .flat_map(|a| scoped_applied.sources_of(a))
+        .collect();
+    assert_eq!(relied.len(), 1, "{:?}", filtered_proof.assumptions);
+    assert_eq!(relied[0].fact, scoped_set.contracts()[0].fact.id());
+    assert!(
+        filtered_proof
+            .admission(&filtered, &right, &scoped_opts, &with_facts())
             .permitted
     );
 

@@ -11,6 +11,10 @@
 //!
 //! A unique key means "no two different rows agree on every key column", with NULLs compared as
 //! equal (primary-key semantics). Declare the key columns NOT NULL as well when they are.
+//!
+//! A [`ScopedUniqueKey`] is unique only among the rows its scope selects (say, active
+//! customers). It is never a key of the table: only `LEFT JOIN` removal reads it, and only when
+//! the join's `ON` applies every scope conjunct to the joined table itself.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -35,6 +39,106 @@ pub struct ForeignKey {
     pub parent_columns: Vec<String>,
 }
 
+/// Key columns unique among the rows of one table that satisfy every `scope` conjunct.
+///
+/// Rows outside the scope may repeat the key, so this is not a key of the table: no rule may
+/// read it as one. `LEFT JOIN` removal uses it when the `ON` pins every key column with `=` and
+/// also applies every scope conjunct to the joined table, so each matched row is in scope.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScopedUniqueKey {
+    /// The key columns (lower case).
+    pub columns: Vec<String>,
+    /// SQL conjuncts over the table's own unqualified columns; a row is in scope when every one
+    /// is `TRUE`. Never empty: a key without a scope is a [`TableSchema::unique_keys`] entry.
+    pub scope: Vec<String>,
+    /// How key tuples containing `NULL` compare: null-safe (`NULL` keys may not repeat in the
+    /// scope) or SQL (rows with a `NULL` key column are exempt and may repeat).
+    #[serde(default)]
+    pub matching: DeterminantMatching,
+}
+
+impl ScopedUniqueKey {
+    /// `columns` unique among the rows satisfying every conjunct of `scope`, null-safe. `None`
+    /// when there are no key columns, a key column repeats or the scope is empty.
+    pub fn new<I: AsRef<str>, S: Into<String>>(
+        columns: impl IntoIterator<Item = I>,
+        scope: impl IntoIterator<Item = S>,
+    ) -> Option<Self> {
+        ScopedUniqueKey {
+            columns: columns
+                .into_iter()
+                .map(|c| c.as_ref().to_string())
+                .collect(),
+            scope: scope.into_iter().map(Into::into).collect(),
+            matching: DeterminantMatching::NullSafe,
+        }
+        .normalized()
+    }
+
+    /// Read the key with SQL `=` matching: rows with a `NULL` key column are exempt.
+    pub fn sql_matching(mut self) -> Self {
+        self.matching = DeterminantMatching::Sql;
+        self
+    }
+
+    /// Lower-case columns, trimmed non-empty scope conjuncts, or `None` as for [`Self::new`].
+    pub fn normalized(&self) -> Option<Self> {
+        let columns: Vec<String> = self.columns.iter().map(|c| c.to_lowercase()).collect();
+        let mut distinct = columns.clone();
+        distinct.sort();
+        distinct.dedup();
+        let scope: Vec<String> = self
+            .scope
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        (!columns.is_empty()
+            && distinct.len() == columns.len()
+            && !columns.iter().any(String::is_empty)
+            && !scope.is_empty())
+        .then_some(ScopedUniqueKey {
+            columns,
+            scope,
+            matching: self.matching,
+        })
+    }
+
+    /// The premise a proof records when it relies on this key of `table`.
+    pub fn text(&self, table: &str) -> String {
+        let matching = match self.matching {
+            DeterminantMatching::NullSafe => "",
+            DeterminantMatching::Sql => ", rows with a NULL key column exempt",
+        };
+        format!(
+            "({}) is unique in {table} among the rows where {} (declared scoped key{matching})",
+            self.columns.join(", "),
+            self.scope.join(" AND ")
+        )
+    }
+
+    /// A query that returns **no rows exactly when** the key holds on `table`: key groups with
+    /// more than one in-scope row. Null-safe matching groups `NULL` keys together (`GROUP BY`);
+    /// SQL matching leaves rows with a `NULL` key column out.
+    pub fn violation_sql(&self, table: &str) -> String {
+        let key: Vec<String> = self
+            .columns
+            .iter()
+            .map(|c| crate::util::quote_ident(c))
+            .collect();
+        let mut filters: Vec<String> = self.scope.iter().map(|s| format!("({s})")).collect();
+        if self.matching == DeterminantMatching::Sql {
+            filters.extend(key.iter().map(|c| format!("{c} IS NOT NULL")));
+        }
+        format!(
+            "SELECT {k} FROM {t} WHERE {f} GROUP BY {k} HAVING COUNT(*) > 1",
+            k = key.join(", "),
+            t = crate::util::quote_path(table),
+            f = filters.join(" AND ")
+        )
+    }
+}
+
 /// Declared facts about one table. Column names are lower-case.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
@@ -48,6 +152,9 @@ pub struct TableSchema {
     pub not_null: Vec<String>,
     #[serde(default)]
     pub unique_keys: Vec<Vec<String>>,
+    /// Keys unique only within a scope ([`ScopedUniqueKey`]): never read as table keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scoped_unique_keys: Vec<ScopedUniqueKey>,
     #[serde(default)]
     pub foreign_keys: Vec<ForeignKey>,
     /// Functional dependencies (null-safe on the dependents; see [`crate::fd`]). A dependency holds
@@ -103,6 +210,17 @@ impl TableSchema {
         let key: Vec<String> = key.into_iter().map(|c| c.as_ref().to_lowercase()).collect();
         if !key.is_empty() && !self.unique_keys.contains(&key) {
             self.unique_keys.push(key);
+        }
+        self
+    }
+
+    /// Declare a key unique only among the rows its scope selects ([`ScopedUniqueKey`]). A key
+    /// that does not [normalize](ScopedUniqueKey::normalized) is ignored.
+    pub fn with_scoped_unique_key(mut self, key: ScopedUniqueKey) -> Self {
+        if let Some(key) = key.normalized() {
+            if !self.scoped_unique_keys.contains(&key) {
+                self.scoped_unique_keys.push(key);
+            }
         }
         self
     }
@@ -193,6 +311,7 @@ impl TableSchema {
     fn has_facts(&self) -> bool {
         !self.not_null.is_empty()
             || !self.unique_keys.is_empty()
+            || !self.scoped_unique_keys.is_empty()
             || !self.foreign_keys.is_empty()
             || !self.functional_dependencies.is_empty()
             || !self.row_conditions.is_empty()
@@ -301,6 +420,11 @@ impl ProverSchema {
                 for k in table.unique_keys {
                     if !existing.unique_keys.contains(&k) {
                         existing.unique_keys.push(k);
+                    }
+                }
+                for k in table.scoped_unique_keys {
+                    if !existing.scoped_unique_keys.contains(&k) {
+                        existing.scoped_unique_keys.push(k);
                     }
                 }
                 for f in table.foreign_keys {
@@ -514,6 +638,11 @@ impl ProverSchema {
                     .unique_keys
                     .iter()
                     .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
+                    .collect(),
+                scoped_unique_keys: table
+                    .scoped_unique_keys
+                    .iter()
+                    .filter_map(ScopedUniqueKey::normalized)
                     .collect(),
                 foreign_keys: table
                     .foreign_keys
