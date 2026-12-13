@@ -44,6 +44,7 @@ These commands first shipped in version 0.3.0 of the offline JSON CLI.
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
+| `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 
 For the same tasks in the **0.3.2 Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
@@ -291,6 +292,10 @@ Each call uses the given Dataform project in memory. It starts no server or exte
 ### Facts, proofs and checks
 
 The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
+### `kumosql business-checks [REQUEST]`
+
+Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps and invoice reconciliation. Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
 ### `kumosql schema <command>`
 

@@ -44,6 +44,13 @@ use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTa
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
+mod business;
+pub use business::{
+    business_checks, business_checks_json, generate_business_checks, parse_business_checks_request,
+    read_business_checks_json, BusinessCheck, BusinessChecksOutput, BusinessChecksRequest,
+    GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST, BUSINESS_CHECKS_REQUEST_SCHEMA,
+    BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS, MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
+};
 mod containment_input;
 mod lineage;
 pub use containment_input::{
@@ -91,12 +98,13 @@ pub enum Command {
     McpCall,
     Facts,
     Checks,
+    BusinessChecks,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 20] = [
+    pub const ALL: [Command; 21] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -116,6 +124,7 @@ impl Command {
         Command::McpCall,
         Command::Facts,
         Command::Checks,
+        Command::BusinessChecks,
         Command::Error,
     ];
 
@@ -141,6 +150,7 @@ impl Command {
             Command::McpCall => "mcp-call",
             Command::Facts => "facts",
             Command::Checks => "checks",
+            Command::BusinessChecks => "business-checks",
             Command::Error => "error",
         }
     }
@@ -172,6 +182,7 @@ impl Command {
             Command::McpCall => "kumosql/mcp-call/v1",
             Command::Facts => "kumosql/facts/v1",
             Command::Checks => "kumosql/checks/v1",
+            Command::BusinessChecks => "kumosql/business-checks/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -200,6 +211,7 @@ impl Command {
             Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
             Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
+            Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -928,6 +940,14 @@ pub enum Request {
         contracts: PathBuf,
         schema: Option<PathBuf>,
     },
+    /// Generate the typed business checks of a v1 request file.
+    BusinessChecks {
+        request: PathBuf,
+    },
+    /// Generate the typed business checks of a v1 request given as JSON text.
+    BusinessChecksJson {
+        json: String,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1038,6 +1058,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
         | Request::Assets { .. }
+        | Request::BusinessChecks { .. }
+        | Request::BusinessChecksJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
             if text.is_some() =>
@@ -1057,6 +1079,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
         | Request::Assets { .. }
+        | Request::BusinessChecks { .. }
+        | Request::BusinessChecksJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
@@ -1201,6 +1225,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         // The schema was loaded and checked above; the checks do not depend on it.
         Request::Checks { contracts, .. } => Output::document(checks(contracts, None), pretty),
+        Request::BusinessChecks { request } => Output::document(business_checks(request), pretty),
+        Request::BusinessChecksJson { json } => {
+            Output::document(business_checks_json(json), pretty)
+        }
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {
