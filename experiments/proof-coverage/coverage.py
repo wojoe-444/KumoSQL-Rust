@@ -27,6 +27,11 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "sqlx.substitution": ({"sql/sqlx:is_table_reference", "prover/sqlx:new", "prover/sqlx:concrete"},
+                          {"SubstitutionProof." + name for name in (
+                              "literal_iff", "candidate_iff", "simple_iff", "splice_eq", "write_eq",
+                              "loop_spec", "run_spec", "plans", "reverse_unique", "concrete_iff",
+                              "collected", "prepared_iff", "planned", "reference", "registered_read")}),
     "sqlx.read_tree": ({"prover/sqlx:concrete", "sql/ast:MatchRecognize::exprs_mut",
                         "sql/ast:Align::exprs_mut"} |
                        {"sql/ast:visit_" + name + "_tables_mut" for name in (
@@ -392,6 +397,9 @@ def evidence(claims):
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
             {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
             "disconnected SQLX catalog proof")
+    require("sqlx.substitution" in dependencies.get("proof.assess", set()) and
+            {"sqlx.pair", "sqlx.read_tree"} <= dependencies.get("sqlx.substitution", set()),
+            "disconnected SQLX substitution proof")
     require("sqlx.read_tree" in dependencies.get("proof.assess", set()) and
             "sqlx.reads" in dependencies.get("sqlx.read_tree", set()),
             "disconnected SQLX traversal proof")
@@ -440,6 +448,7 @@ def evidence(claims):
     tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
+               ROOT / "crates/kumosql-prover/tests/sqlx_inputs.rs",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
                ROOT / "crates/kumosql-prover/tests/closed_bags.rs",
                ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs",
@@ -504,6 +513,8 @@ def evidence(claims):
                 "warehouse replay misassigned")
         require(("dynamic_disclosure" in c["replay"]) == (key == "proof.disclosure"),
                 "dynamic replay misassigned")
+        require(("substitution" in c["replay"]) == (key == "sqlx.substitution"),
+                "SQLX substitution replay misassigned")
         require(("read_tree" in c["replay"]) == (key == "sqlx.read_tree"),
                 "SQLX traversal replay misassigned")
         require(("physical_reads" in c["replay"]) == (key == "sqlx.reads"),
@@ -730,7 +741,7 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, "
         "typed comparisons and general predicate implications.",
         "2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. "
-        "Verify mask construction, projection from parser nodes, concrete substitution, computed targets "
+        "Verify mask construction, projection from parser nodes, target discovery, edit boundaries "
         "and restoration beyond the static assessment path.",
         "3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 "
         "byte scanning, URL and JSON correspondence, cell rendering and the termination "

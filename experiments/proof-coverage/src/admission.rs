@@ -21,6 +21,7 @@ pub mod read_tree;
 pub mod readonly;
 pub mod registry;
 pub mod sqlx;
+pub mod substitution;
 pub mod verdict;
 pub mod volatility;
 

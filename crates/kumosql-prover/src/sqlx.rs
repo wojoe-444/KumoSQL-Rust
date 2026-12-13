@@ -71,6 +71,9 @@ impl<'a> Input<'a> {
                     .refs
                     .iter()
                     .find(|r| r.token == item.token && !r.nested)
+                    // Discovery parses arguments leniently and can ignore computed
+                    // object properties. Bind only a complete literal reference.
+                    .filter(|_| kumosql_sql::sqlx::is_table_reference(&item.original))
                     .and_then(|r| r.target())
                 {
                     let path = [target.database, target.schema, Some(target.name)]
@@ -182,7 +185,12 @@ impl<'a> Input<'a> {
             {
                 return Err("SQLX: distinct references would share one binding".into());
             }
-            sql = Cow::Owned(sql.replace(key, &format!("`{target}`")));
+            // The mask preserves existing backticks. Normalize a whole quoted
+            // key before quoting its concrete replacement exactly once.
+            sql = Cow::Owned(
+                sql.replace(&format!("`{key}`"), key)
+                    .replace(key, &format!("`{target}`")),
+            );
         }
         if !bound.is_empty() {
             // A CTE can capture a short target, or an existing plain table can collapse
@@ -401,6 +409,80 @@ mod read_replay {
                 input.dynamic, input.concrete(|name| name == "orders").is_ok(),
             );
             println!("READ_TREE {}", serde_json::to_string(&row).unwrap());
+        }
+    }
+
+    #[test]
+    fn computed_object_properties_cannot_supply_bindings() {
+        for text in [
+            "${ref({name:'orders', extra: f()})}",
+            "${resolve({name:'orders', extra: 'x'})}",
+            "${ref({name: f(), name: 'orders'})}",
+            "${ref({name: 'orders', schema: expression})}",
+        ] {
+            let sql = format!("SELECT * FROM {text}");
+            let input = Input::new(&sql).unwrap();
+            assert!(input.dynamic, "{text}");
+            assert!(input.targets.is_empty(), "{text}");
+            assert!(input.concrete(|_| true).is_err(), "{text}");
+            assert!(Input::pair(&sql, &format!("{sql} WHERE TRUE")).is_err());
+        }
+    }
+
+    #[test]
+    fn concrete_quotes_each_reference_once() {
+        let sql = "SELECT * FROM `${ref('orders')}` a JOIN ${ref('orders')} b ON TRUE";
+        let input = Input::new(sql).unwrap();
+        assert_eq!(
+            input.concrete(|k| k == "orders").unwrap(),
+            "SELECT * FROM `orders` a JOIN `orders` b ON TRUE"
+        );
+        let captured =
+            Input::new("WITH orders AS (SELECT 1) SELECT * FROM `${ref('orders')}`").unwrap();
+        assert!(captured.concrete(|k| k == "orders").is_err());
+    }
+
+    #[test]
+    #[ignore = "compare concrete SQLX substitution with Lean"]
+    fn substitution_observations() {
+        for (sql, attempt) in [
+            ("SELECT * FROM ${ref('orders')}", Some("SELECT * FROM `orders`")),
+            ("SELECT * FROM `${ref('orders')}`", Some("SELECT * FROM `orders`")),
+            ("SELECT * FROM `${ref('orders')}` a JOIN ${ref('orders')} b ON TRUE", Some("SELECT * FROM `orders` a JOIN `orders` b ON TRUE")),
+            ("SELECT * FROM ${ref('orders')} a JOIN ${resolve('items')} b ON TRUE", Some("SELECT * FROM `orders` a JOIN `items` b ON TRUE")),
+            ("WITH orders AS (SELECT 1) SELECT * FROM `${ref('orders')}`", Some("WITH orders AS (SELECT 1) SELECT * FROM `orders`")),
+            ("SELECT * FROM orders UNION ALL (WITH orders AS (SELECT 1) SELECT * FROM ${ref('orders')})", Some("SELECT * FROM orders UNION ALL (WITH orders AS (SELECT 1) SELECT * FROM `orders`)")),
+            ("SELECT * FROM ${ref('orders')} a JOIN orders b ON TRUE", Some("SELECT * FROM `orders` a JOIN orders b ON TRUE")),
+            ("SELECT * FROM ${ref('orders')} a JOIN ${resolve('orders')} b ON TRUE", None),
+            ("SELECT * FROM ${ref('nope')}", None),
+            ("SELECT * FROM ${ref('bad/name')}", None),
+            ("SELECT * FROM ${ref('odd-name')}", Some("SELECT * FROM `odd-name`")),
+            ("SELECT * FROM ${self()}", None),
+            ("SELECT ${ref('orders')} FROM ${ref('orders')}", None),
+            ("SELECT * FROM ${ref({name:'orders'})}", Some("SELECT * FROM `orders`")),
+            ("SELECT * FROM ${ref({name:'orders', extra: f()})}", None),
+            ("SELECT * FROM ${resolve({name:'orders', extra: 'x'})}", None),
+            ("SELECT * FROM ${ref('orders' + suffix)}", None),
+            ("SELECT * FROM ${ref('s','orders')}", Some("SELECT * FROM `s.orders`")),
+            ("SELECT * FROM ${ref('bad..path')}", None),
+            ("SELECT 1", Some("SELECT 1")),
+            ("SELECT * FROM ${self()}", Some("<masked>")),
+        ] {
+            let input = Input::new(sql).unwrap();
+            let mut known = vec!["orders","items","bad/name","bad..path","odd-name","s.orders"];
+            let attempt = if attempt == Some("<masked>") {
+                known.push(input.names.keys().next().unwrap());
+                Some(input.sql.as_ref())
+            } else {
+                attempt
+            };
+            let result = input.concrete(|t| known.contains(&t)).ok();
+            let parsed = |s: &str| kumosql_sql::parse_statements_extended(s).unwrap();
+            let row = (
+                &input.sql, &input.names, &input.targets, &known, parsed(&input.sql),
+                attempt, attempt.map(parsed), input.dynamic, result,
+            );
+            println!("SUBSTITUTION {}", serde_json::to_string(&row).unwrap());
         }
     }
 

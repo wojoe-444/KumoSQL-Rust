@@ -438,6 +438,27 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disconnected dynamic identity proof"):
             ledger.evidence(self.claims)
 
+    def test_substitution_requires_literal_gate_and_concrete_reads(self):
+        claim = self.by_id["sqlx.substitution"]
+        for key, item, reason in [
+                ("requires", "sqlx.read_tree", "disconnected SQLX substitution proof"),
+                ("requires", "sqlx.pair", "disconnected SQLX substitution proof"),
+                ("translated", "sql/sqlx:is_table_reference", "incomplete translation links"),
+                ("translated", "prover/sqlx:concrete", "incomplete translation links"),
+                ("model", "SubstitutionProof.concrete_iff", "incomplete translation links"),
+                ("model", "SubstitutionProof.registered_read", "incomplete translation links"),
+                ("model", "SubstitutionProof.reference", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_substitution_replay_link(self):
+        self.by_id["sqlx.substitution"]["replay"].remove("substitution")
+        self.by_id["sqlx.read_tree"]["replay"].append("substitution")
+        with self.assertRaisesRegex(ValueError, "SQLX substitution replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_read_tree_requires_scope_and_binding(self):
         claim = self.by_id["sqlx.read_tree"]
         for key, item, reason in [

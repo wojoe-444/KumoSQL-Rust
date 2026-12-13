@@ -302,3 +302,28 @@ fn blocks_are_kept_out_of_executable_sql_but_bound_in_certificates() {
     assert!(!verifier.contains("config") && !verifier.contains("js {"));
     assert!(kumosql_sql::parse_query(&verifier).is_ok());
 }
+
+#[test]
+fn concrete_references_require_literal_arguments_and_single_quoting() {
+    let mut db = Database::new();
+    db.insert(
+        "source",
+        Table {
+            columns: vec!["id".into()],
+            rows: vec![vec![Value::Int(5)]],
+        },
+    );
+    let quoted = "SELECT id FROM `${ref('source')}`";
+    assert_eq!(
+        evaluate_sql(quoted, &db).unwrap().rows,
+        vec![vec![Value::Int(5)]]
+    );
+    let computed = "SELECT id FROM ${ref({ name: 'source', extra: f() })}";
+    assert!(evaluate_sql(computed, &db).is_err());
+    assert!(translate_query(computed, &schema()).is_err());
+    let changed = format!("{computed} WHERE TRUE");
+    assert_eq!(
+        prove_equivalent(computed, &changed, &ProveOptions::default()).status,
+        EquivalenceStatus::Unknown
+    );
+}

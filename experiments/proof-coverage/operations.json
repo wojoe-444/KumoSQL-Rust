@@ -848,5 +848,14 @@
     "LikePatterns::Subquery": "Include the query.",
     "LikePatterns::Unnest": "Include the unnest expression.",
     "Literal::Interval": "Include the interval value."
+  },
+  "sql/sqlx:is_table_reference": {
+    "JsValue::Object": "Require a name and only the permitted fields with string values.",
+    "RefFunction::SelfRef": "Recognize a whole zero-argument self call. Discovery supplies no literal path.",
+    "database": "Accept a string database component only.",
+    "dataset": "Accept a string dataset component only.",
+    "name": "Require the name property, with a string value.",
+    "project": "Accept a string project component only.",
+    "schema": "Accept a string schema component only."
   }
 }

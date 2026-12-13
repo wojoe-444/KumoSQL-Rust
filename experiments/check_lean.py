@@ -877,14 +877,8 @@ def dynamic_disclosure(tmp):
     print("Lean checked eight ordered assumption lists and four dynamic refusals")
 
 
-def read_tree(tmp):
-    """Project complete fixed parser trees without borrowing CTE flags or visitor paths."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
-         "sqlx::read_replay::tree_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
-    string, _, boolean, number, _ = warehouse_terms()
+def project_read_trees(statements):
+    string, _, boolean, _, _ = warehouse_terms()
 
     def nodes(xs):
         return "[" + ",".join(xs) + "]"
@@ -908,9 +902,8 @@ def read_tree(tmp):
         if set(x) == {"Table"}:
             table = x["Table"]
             path = table if isinstance(table, list) else table["name"]
-            parts = nodes(string(p["value"]) for p in path)
-            if any("." in p["value"] for p in path):
-                sys.exit("Unexpected composite identifier in read fixture")
+            parts = nodes(string(part) for p in path for part in
+                          (p["value"].split(".") if p["quoted"] else [p["value"]]) if part)
             leaf = f".leaf (some {parts})"
             if isinstance(table, list):
                 return [leaf]
@@ -921,6 +914,21 @@ def read_tree(tmp):
         if set(x) == {"TableFunction"}:
             children.append(".leaf none")
         return children
+
+    return nodes(f".seq {nodes(project(s['Query']))}" for s in statements)
+
+
+def read_tree(tmp):
+    """Project complete fixed parser trees without borrowing CTE flags or visitor paths."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "sqlx::read_replay::tree_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, _, boolean, number, _ = warehouse_terms()
+
+    def nodes(xs):
+        return "[" + ",".join(xs) + "]"
 
     rows = [json.loads(s.removeprefix("READ_TREE ")) for s in result.stdout.splitlines()
             if s.startswith("READ_TREE ")]
@@ -938,7 +946,7 @@ def read_tree(tmp):
              "  (dynamic == dyn) && (ok == bound)"]
     for i, (key, sql, old, new, orig, final, dyn, ok) in enumerate(rows):
         for name, statements, counts in [(f"old{i}", old, orig), (f"new{i}", new, final)]:
-            trees = nodes(f".seq {nodes(project(s['Query']))}" for s in statements)
+            trees = project_read_trees(statements)
             pairs = nodes(f"({string(k)},{number(v)})" for k, v in counts.items())
             lines.append(f"def {name} : Parsed := some {trees}")
             lines.append(f"#guard agrees {name} {pairs}")
@@ -948,6 +956,74 @@ def read_tree(tmp):
     src.write_text("\n".join(lines) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print("Lean checked 40 physical maps, 20 SQLX decisions and rejected flipped bindings")
+
+
+def substitution(tmp):
+    """Compare prepared maps, attempted edits and final concrete text including rejection."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "sqlx::read_replay::substitution_observations", "--", "--ignored", "--exact",
+         "--nocapture"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, option, boolean, _, _ = warehouse_terms()
+
+    def entries(mapping):
+        return "[" + ",".join(f"({string(k)},{string(v)})" for k, v in mapping.items()) + "]"
+
+    # Independent strict shapes and lenient path discoveries for these exact
+    # fixtures. A computed extra property still permits lenient discovery.
+    def arguments(raw):
+        match = re.fullmatch(r"\${(?:ref|resolve)\('([a-z./-]+)'\)}", raw)
+        if match:
+            return f".positional [{option(match[1])}]", match[1]
+        return {
+            "${self()}": (".selfRef", None),
+            "${ref('s','orders')}": ('.positional [some "s",some "orders"]', "s.orders"),
+            "${ref({name:'orders'})}": ('.object [("name",some "orders")]', "orders"),
+            "${resolve({name:'orders', extra: 'x'})}": (
+                '.object [("name",some "orders"),("extra",some "x")]', "orders"),
+            "${ref({name:'orders', extra: f()})}": (".invalid", "orders"),
+            "${ref('orders' + suffix)}": (".invalid", None),
+        }[raw]
+
+    rows = [json.loads(s.removeprefix("SUBSTITUTION ")) for s in result.stdout.splitlines()
+            if s.startswith("SUBSTITUTION ")]
+    if len(rows) != 21 or sum(x[-1] is not None for x in rows) != 9 or sum(x[-2] for x in rows) != 4:
+        sys.exit("Incomplete substitution replay")
+    lines = ["""import SubstitutionProof
+open Substitution RustSqlx PhysicalRead ReadTree
+
+def compareCase (sql : String) (names targets : Entries) (catalog : List String)
+    (args : String → Arguments) (found : String → Option String)
+    (old new : Parsed) (attempt : Option String) (dyn : Bool) (result : Option String) :=
+  let parse : Parser := fun text =>
+    if text == units sql then old else if some text == attempt.map units then new else none
+  let doc := document parse ⟨"",[],false,names,[]⟩ sql args found
+  let p := finish (before doc)
+  let proposed := if p.dynamic then none else
+    (loop sql catalog.contains p.targets (p.names.map Prod.fst) ⟨units sql, []⟩).map State.sql
+  p.targets == targets && p.dynamic == dyn && proposed == attempt.map units &&
+    run parse catalog.contains p sql == result.map units
+"""]
+    for i, (sql, names, targets, known, old, attempt, new, dyn, value) in enumerate(rows):
+        args, found = ".invalid", "none"
+        for raw in names.values():
+            shape, path = arguments(raw)
+            args = f"if x == {string(raw)} then {shape} else {args}"
+            found = f"if x == {string(raw)} then {option(path)} else {found}"
+        var = "x" if names else "_"
+        catalog = "[" + ",".join(map(string, known)) + "]"
+        old_tree = f"(some {project_read_trees(old)})"
+        new_tree = "none" if new is None else f"(some {project_read_trees(new)})"
+        lines.append(f"def check{i} := compareCase {string(sql)} {entries(names)} {entries(targets)} "
+                     f"{catalog} (fun {var} => {args}) (fun {var} => {found}) {old_tree} {new_tree} "
+                     f"{option(attempt)} {boolean(dyn)}")
+        lines.append(f"#guard check{i} {option(value)}")
+        lines.append(f'#guard !check{i} (some "incorrect")')
+    src = tmp / "SubstitutionReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked 21 SQLX substitutions, including nine successes and 12 refusals")
 
 
 def physical_reads(tmp):
@@ -1630,6 +1706,7 @@ def check(tmp):
     schema_registry(tmp)
     physical_reads(tmp)
     read_tree(tmp)
+    substitution(tmp)
     warehouse_text(tmp)
     bounded_posts(tmp)
     query_pages(tmp)
