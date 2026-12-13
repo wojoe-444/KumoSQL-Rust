@@ -58,6 +58,10 @@ pub struct TableSchema {
     /// They hold for the rows each one's scope selects; see [`crate::row_conditions`].
     #[serde(default)]
     pub row_conditions: Vec<RowCondition>,
+    /// FLOAT64 columns declared never to hold NaN. An unchecked premise like `not_null`: a proof
+    /// that relies on it lists the fact and is conditional on it holding in the data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_nan: Vec<String>,
 }
 
 impl TableSchema {
@@ -139,6 +143,23 @@ impl TableSchema {
         self
     }
 
+    /// Declare that the named FLOAT64 columns never hold NaN. Nothing checks it: a proof that
+    /// relies on it lists the fact and depends on it holding in the data.
+    pub fn with_not_nan<I: AsRef<str>>(mut self, columns: impl IntoIterator<Item = I>) -> Self {
+        for c in columns {
+            let c = c.as_ref().to_lowercase();
+            if !self.not_nan.contains(&c) {
+                self.not_nan.push(c);
+            }
+        }
+        self
+    }
+
+    /// Whether the column is declared never to hold NaN ([`TableSchema::with_not_nan`]).
+    pub fn is_not_nan(&self, column: &str) -> bool {
+        self.not_nan.contains(&column.to_lowercase())
+    }
+
     pub fn is_not_null(&self, column: &str) -> bool {
         let column = column.to_lowercase();
         self.not_null.contains(&column)
@@ -175,7 +196,32 @@ impl TableSchema {
             || !self.foreign_keys.is_empty()
             || !self.functional_dependencies.is_empty()
             || !self.row_conditions.is_empty()
+            || !self.not_nan.is_empty()
     }
+}
+
+/// Whether every value of a column of this base type (from [`base_type`]) is NaN-free: types
+/// known to BigQuery other than FLOAT64. Unknown names are not.
+pub fn type_excludes_nan(base: &str) -> bool {
+    matches!(
+        base,
+        "INT64"
+            | "NUMERIC"
+            | "BIGNUMERIC"
+            | "STRING"
+            | "BOOL"
+            | "BYTES"
+            | "DATE"
+            | "DATETIME"
+            | "TIME"
+            | "TIMESTAMP"
+            | "INTERVAL"
+    )
+}
+
+/// The assumption a proof records when it relies on a declared NaN-free column.
+pub fn not_nan_fact(table: &str, column: &str) -> String {
+    format!("{table}.{column} is not NaN (declared)")
 }
 
 /// A declared type name reduced to the BigQuery type it means: the integer aliases are `INT64`,
@@ -261,6 +307,11 @@ impl ProverSchema {
                         existing.functional_dependencies.push(f);
                     }
                 }
+                for c in table.not_nan {
+                    if !existing.not_nan.contains(&c) {
+                        existing.not_nan.push(c);
+                    }
+                }
                 for c in table.row_conditions {
                     if !existing.row_conditions.contains(&c) {
                         existing.row_conditions.push(c);
@@ -288,6 +339,15 @@ impl ProverSchema {
         key: impl IntoIterator<Item = I>,
     ) -> Self {
         self.with_table(table, TableSchema::default().with_unique_key(key))
+    }
+
+    /// Assume the named FLOAT64 columns never hold NaN ([`TableSchema::with_not_nan`]).
+    pub fn with_not_nan<I: AsRef<str>>(
+        self,
+        table: &str,
+        columns: impl IntoIterator<Item = I>,
+    ) -> Self {
+        self.with_table(table, TableSchema::default().with_not_nan(columns))
     }
 
     /// Assume each named column is NOT NULL without declaring a complete column list.
@@ -464,6 +524,7 @@ impl ProverSchema {
                     .filter_map(FunctionalDependency::normalized)
                     .collect(),
                 row_conditions: table.row_conditions,
+                not_nan: table.not_nan.iter().map(|c| c.to_lowercase()).collect(),
             };
             schema.add_table(&name, table);
         }

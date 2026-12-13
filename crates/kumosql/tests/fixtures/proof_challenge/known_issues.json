@@ -1,17 +1,4 @@
 {
   "format": "kumosql-proof-challenge-known-issues-1",
-  "entries": [
-    {
-      "key": "targeted/nan_not_lt_vs_ge/targeted",
-      "verdict": "unsafe_admission",
-      "issue": "#301",
-      "why": "The proof lists the NaN premise and verify_rewrite_with(..).trusted() still admits the change. One NaN row keeps NOT (x < 0) and drops x >= 0. Observed at 2dbcb90."
-    },
-    {
-      "key": "targeted/nan_ge_vs_not_lt/targeted",
-      "verdict": "unsafe_admission",
-      "issue": "#301",
-      "why": "The reverse direction of the same change. Observed at 2dbcb90."
-    }
-  ]
+  "entries": []
 }

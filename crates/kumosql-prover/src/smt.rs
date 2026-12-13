@@ -150,6 +150,8 @@ pub enum ConditionKind {
     NotNull,
     Unique,
     ForeignKey,
+    /// A FLOAT64 column holds no NaN (every ordered comparison with NaN is FALSE).
+    NotNan,
 }
 
 /// One fact a pair is equivalent under.
@@ -179,6 +181,21 @@ impl Condition {
             parent_columns: Vec::new(),
             text: format!("{table}.{column} is NOT NULL"),
             check_sql: format!("SELECT COUNT(*) AS violations FROM {t} WHERE {c} IS NULL"),
+        }
+    }
+
+    /// `column` of `table` never holds a FLOAT64 NaN.
+    pub fn not_nan(table: &str, column: &str) -> Self {
+        let t = quote_path(table);
+        let c = quote_ident(column);
+        Condition {
+            kind: ConditionKind::NotNan,
+            table: table.to_string(),
+            columns: vec![column.to_string()],
+            parent: None,
+            parent_columns: Vec::new(),
+            text: format!("{table}.{column} is not NaN"),
+            check_sql: format!("SELECT COUNT(*) AS violations FROM {t} WHERE IS_NAN({c})"),
         }
     }
 
@@ -241,6 +258,7 @@ impl Condition {
             ConditionKind::NotNull => {
                 format!("{}.{} is NOT NULL (declared)", self.table, self.columns[0])
             }
+            ConditionKind::NotNan => crate::schema::not_nan_fact(&self.table, &self.columns[0]),
             ConditionKind::Unique => format!(
                 "({}) is unique in {} (declared key)",
                 self.columns.join(", "),
@@ -267,6 +285,11 @@ impl Condition {
         match self.kind {
             ConditionKind::NotNull => format!(
                 "{}.{} IS NULL",
+                quote_ident(&t),
+                quote_ident(&self.columns[0])
+            ),
+            ConditionKind::NotNan => format!(
+                "IS_NAN({}.{})",
                 quote_ident(&t),
                 quote_ident(&self.columns[0])
             ),
@@ -332,6 +355,11 @@ impl Condition {
                     table.not_null.push(self.columns[0].clone());
                 }
             }
+            ConditionKind::NotNan => {
+                if !table.not_nan.contains(&self.columns[0]) {
+                    table.not_nan.push(self.columns[0].clone());
+                }
+            }
             ConditionKind::Unique => {
                 if !table.unique_keys.contains(&self.columns) {
                     table.unique_keys.push(self.columns.clone());
@@ -359,6 +387,7 @@ impl Condition {
         };
         match self.kind {
             ConditionKind::NotNull => table.is_not_null(&self.columns[0]),
+            ConditionKind::NotNan => table.is_not_nan(&self.columns[0]),
             ConditionKind::Unique => table.key_within(&self.columns).is_some(),
             ConditionKind::ForeignKey => {
                 let Some(parent) = self
@@ -1582,6 +1611,37 @@ fn candidates(forms: &[&Canonical], schema: Option<&ProverSchema>) -> Vec<Condit
                 ),
                 &mut out,
             );
+        }
+        // a negated ordered comparison the canonicalizer kept because an operand may be NaN
+        let mut unordered: Vec<(String, String)> = Vec::new();
+        form.query.walk_exprs(|e| {
+            if let Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } = e
+            {
+                if let Expr::BinaryOp {
+                    left,
+                    op:
+                        BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq,
+                    right,
+                } = expr.unnested()
+                {
+                    for side in [left, right] {
+                        if let Some(c) = column(side, &form.aliases) {
+                            if !unordered.contains(&c) {
+                                unordered.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for (t, c) in unordered {
+            push(Condition::not_nan(&t, &c), &mut out);
         }
         let mut reads: Vec<(String, String)> = Vec::new();
         form.query.walk_exprs(|e| {

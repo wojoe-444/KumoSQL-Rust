@@ -364,6 +364,9 @@ fn script_statements(sql: &str) -> Result<(Vec<Statement>, bool), String> {
 struct ProofNotes {
     methods: Vec<String>,
     assumptions: Vec<String>,
+    /// Conditions an unproven statement would be equivalent under (unmet obligations), each with
+    /// its statement index.
+    conditions: Vec<Value>,
 }
 
 fn verify_sql(
@@ -440,6 +443,11 @@ fn verify_sql(
                 }
             }
             continue;
+        }
+        for condition in &proof.conditions {
+            let mut entry = json!(condition);
+            entry["statement_index"] = json!(index);
+            notes.conditions.push(entry);
         }
         let label = if proof.status == EquivalenceStatus::NotEquivalent {
             "refuted"
@@ -663,6 +671,9 @@ fn verify_inner(
         proof = proof
             .with_evidence("methods", json!(notes.methods))
             .with_evidence("assumptions", json!(notes.assumptions));
+    }
+    if !notes.conditions.is_empty() {
+        proof = proof.with_evidence("conditions", Value::Array(notes.conditions));
     }
     checks.push(proof);
     checks.extend(independent);
