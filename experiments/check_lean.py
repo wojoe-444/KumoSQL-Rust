@@ -299,6 +299,20 @@ def text_operations(tmp):
     grouped_replay(tmp, "text", groups, ["TextSlice", "TextSize", "TextSplit", "TextSearch"])
 
 
+def codecs(tmp):
+    groups = [
+        ("ENCODE", "CodecReplay.encoders", 1 + 256 * 3 + 9),
+        ("DECODE", "CodecReplay.decoders", 128 + 64 * 2 + 28),
+        ("UTF8", "CodecReplay.utf8", 1 + 256 + 12 * 10 * 2 + 8),
+        ("TOUTF8", "Utf8SQL.encode", 16),
+        ("BYTEPOINTS", "CodecReplay.points", 256 + 12),
+        ("STRPOINTS", "CodecReplay.points", 16),
+        ("CHR", "CodePoints.single", 19),
+        ("ARRAY", "CodePoints.observe", 2 + 20**2),
+    ]
+    grouped_replay(tmp, "codecs", groups, ["CodecReplay"])
+
+
 def safe_boundaries(tmp):
     def replay(package_args, test):
         return subprocess.run(
@@ -570,6 +584,7 @@ def check(tmp):
     safe_boundaries(tmp)
     arrays(tmp)
     text_operations(tmp)
+    codecs(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
