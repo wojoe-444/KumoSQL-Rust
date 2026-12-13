@@ -123,14 +123,18 @@ def plan(ctx, sql):
         return f"(no plan: {first_line(e)})"
 
 
-def timing(ctx, sql):
+def timing(ctx, sql, outcome):
     times = []
     for _ in range(REPEAT):
         t0 = time.perf_counter()
         try:
             ctx.sql(sql).to_arrow_table()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            if outcome["outcome"] == "rows":
+                raise
+        else:
+            if outcome["outcome"] != "rows":
+                raise RuntimeError("A failed corpus query unexpectedly succeeded during timing")
         times.append((time.perf_counter() - t0) * 1000)
     return round(statistics.median(times), 3)
 
@@ -145,12 +149,12 @@ def corpus_run():
     cases, timings = {}, {}
     for case in corpus["cases"]:
         entry = {"sql": case["googlesql"], "literal": run(ctx, case["googlesql"])}
-        timings[case["id"]] = {"literal_ms": timing(ctx, case["googlesql"])}
+        timings[case["id"]] = {"literal_ms": timing(ctx, case["googlesql"], entry["literal"])}
         executed = case["googlesql"]
         if case.get("datafusion"):
             entry["spelled_sql"] = case["datafusion"]
             entry["spelled"] = run(ctx, case["datafusion"])
-            timings[case["id"]]["spelled_ms"] = timing(ctx, case["datafusion"])
+            timings[case["id"]]["spelled_ms"] = timing(ctx, case["datafusion"], entry["spelled"])
             executed = case["datafusion"]
         if case.get("plan"):
             entry["plan"] = plan(ctx, executed)
@@ -231,22 +235,21 @@ def scale_run():
     }
 
 
-def canonical(outcomes):
-    """Outcomes as --check compares them: rows as a multiset, -0.0 folded into 0.0.
+def canonical(outcomes, ordered):
+    """Preserve result order where specified. A window's order alone does not order the result."""
 
-    Row order without ORDER BY, and which zero names a group, vary between runs. Ordered results
-    are compared in order by the Rust tests against the recorded file.
-    """
-
-    def rows(o):
+    def rows(o, in_order):
         if o.get("outcome") != "rows":
             return o
-        fold = [["0.0" if c == "-0.0" else c for c in r] for r in o["rows"]]
-        return {**o, "rows": sorted(fold, key=lambda r: json.dumps(r))}
+        fold = [
+            ["0.0" if c == "-0.0" and o["columns"][i]["type"] == "FLOAT64" else c for i, c in enumerate(r)]
+            for r in o["rows"]
+        ]
+        return {**o, "rows": fold if in_order else sorted(fold, key=json.dumps)}
 
     cases = {}
     for cid, entry in outcomes["cases"].items():
-        cases[cid] = {k: rows(v) if k in ("literal", "spelled") else v for k, v in entry.items()}
+        cases[cid] = {k: rows(v, cid in ordered) if k in ("literal", "spelled") else v for k, v in entry.items()}
     return {**outcomes, "cases": cases}
 
 
@@ -258,8 +261,10 @@ def write(path, value):
 def main(argv):
     outcomes, timing_record = corpus_run()
     if "--check" in argv:
-        recorded = canonical(json.loads(OUTCOMES.read_text(encoding="utf-8")))
-        outcomes = canonical(outcomes)
+        corpus = json.loads((ROOT / "corpus" / "cases.json").read_text(encoding="utf-8"))
+        ordered = {case["id"] for case in corpus["cases"] if case.get("ordered")}
+        recorded = canonical(json.loads(OUTCOMES.read_text(encoding="utf-8")), ordered)
+        outcomes = canonical(outcomes, ordered)
         if recorded != outcomes:
             for cid, entry in outcomes["cases"].items():
                 if recorded["cases"].get(cid) != entry:

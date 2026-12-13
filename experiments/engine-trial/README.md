@@ -2,7 +2,7 @@
 
 This experiment runs one synthetic corpus on KumoSQL's native evaluator (`kumosql-eval`), on two pinned DuckDB command-line programs through the shipped `kumosql-duckdb` path, and on a pinned DataFusion wheel. It compares typed results and reads optimized plans. It maps a few plan changes back to GoogleSQL and lets KumoSQL alone decide each candidate with the #302 admission API.
 
-**Engine agreement never authorized a rewrite here.** Both engines return the same answer for both sides of every proposal below, including the four that KumoSQL refuses. Two of those four change the answer that `kumosql-eval` returns on the corpus data.
+**KumoSQL admitted two of seven proposals under the default policy.** Both engines agreed on each pair, counting an error on both sides as agreement. Of the five proposals KumoSQL refused, two changed the result in the native evaluator on the synthetic data. The table below also shows three reruns with different premises or permissions.
 
 The crate has its own `[workspace]`, as [`rule-research`](../rule-research) does. Root builds, tests, CI and releases never compile it. No production code, shared index or CI file changes. Deleting the directory removes the experiment. The corpus is invented for this experiment: seven tables of at most 8 rows, 59 queries. No query or data comes from a person, a project or a warehouse. Nothing contacts the network apart from the one-time wheel download by `uv`.
 
@@ -10,7 +10,7 @@ The crate has its own `[workspace]`, as [`rule-research`](../rule-research) does
 
 | Engine | Pin | How it runs | Bounds |
 | --- | --- | --- | --- |
-| `kumosql-eval` | this commit | in process | none needed at this size |
+| `kumosql-eval` | `29d5bcf` for recorded measurements | in process | synthetic inputs only |
 | DuckDB | CLI v1.5.6 (`069cc9f9b5`) and v2.0.1 (`8d78114e90`), official Windows builds | `kumosql_sql::validate_readonly_query`, then `kumosql_duckdb::translate_sql` (the strict translation `q run --duckdb` uses), then `DuckDb::run`: `-readonly`, `enable_external_access=false`, no extension autoload, locked configuration, private empty home | 60 s per query (600 s at scale). The backend has no thread setting, so DuckDB used its default |
 | DataFusion | `datafusion==55.0.0`, `pyarrow==26.0.1` (Python 3.12, `uv.lock`, wheels only, `exclude-newer = 2026-11-28`) | in-memory Arrow tables, `SessionContext` | 2 target partitions, 1 GiB greedy memory pool |
 
@@ -140,17 +140,17 @@ The native evaluator runs 58 of the 59 cases.
 
 **Delegate:**
 
-1. **Larger local executions to DuckDB** through the shipped contained backend. It runs every corpus query in under 150 ms through 10⁶ rows, where the native evaluator's join needs minutes. Use it only on the subset with recorded agreement, and only on caller-local or synthetic data. Treat a DuckDB difference as a lead and never as a BigQuery counterexample (#307 already applies this rule).
+1. **Use DuckDB for larger local executions** through the shipped contained backend on the subset with recorded agreement. On this machine the median time for each of the two scale queries stayed below 150 ms through a million rows. Use caller-local or synthetic data. Treat a DuckDB difference as a lead for investigation, as in #307.
 2. **Proposal mining from optimizer plans.** Both engines found standard logical changes, such as pushdown, outer-join elimination, decorrelation and CSE, on queries KumoSQL already parses. Every candidate must then pass `verify_rewrite_admitting` on its own. A mapper would need fresh-name capture checks and would have to discard physical, data-dependent and engine-type changes.
 3. **Differential evidence for `kumosql-eval`** on typed synthetic bags in the agreeing subset. It is cheap: DataFusion needs under 1 ms per query, and DuckDB needs one process pair per query.
 
-**Keep independent of the engines:** NaN comparison, equality and ordering; INT64 overflow, which DataFusion wraps silently; division and cast errors, and where fallible conjuncts run, which both optimizers move; NULL ordering defaults; `CAST` rounding; `CONCAT` with NULL; `SUM` result types; `MIN`/`MAX` with NaN; tie-breaking and determinism; and every admission decision. In each of these the engines agree with each other and disagree with BigQuery.
+**Keep the following checks in KumoSQL.** The engines differ from the native evaluator in how they handle NaN, INT64 overflow, division and cast errors, NULL ordering, rounding, string concatenation, and aggregate types. Which engine disagrees depends on the case. Neither engine can certify BigQuery error placement, determinism or the missing reference result for MIN/MAX with NaN. KumoSQL must verify every candidate independently.
 
 **Do not adopt DataFusion as an execution oracle without a translator.** Unlike the DuckDB path, it has no translator that refuses or closes differences, and its silent INT64 wrap-around hides errors that BigQuery raises. Its plans are still a cheap and readable source of proposals.
 
 **Follow-ups this trial suggests** (not done here; no production change):
 
-* `kumosql-duckdb` translates FLOAT64 ordering comparisons, `=` and `ORDER BY` without closing NaN semantics, and plain INT64 `SUM` overflow returns a HUGEINT value. Each should be refused or closed in the translation, and checked against #307's suite.
+* #345 tracks the wrong NaN comparison and ordering results and the missed INT64 `SUM` overflow. Check both DuckDB versions after correcting or refusing the translation.
 * `DIV` has no DuckDB translation, which is a safe refusal and a coverage gap.
 * `kumosql-eval` would need a hash join before larger native executions are practical.
 * The #302 API refuses CSE because `v + v` can fail. An error-preserving discharge, where both sides evaluate the same fallible expressions on the same rows, would admit it.
@@ -161,7 +161,7 @@ The native evaluator runs 58 of the 59 cases.
 * The reference is `kumosql-eval`, not BigQuery. Where BigQuery leaves the evaluation order open, the evaluator's reading is one admissible order. For example, it stops at a FALSE conjunct, so the `z` row `(9, 0)` never reaches the division in the original.
 * The comparison treats `-0.0` as equal to `0.0` and NaN as equal to NaN, as #307 does. A relative tolerance of 1e-12 applies only when the evaluator marks a result inexact.
 * Proposals were mapped by hand from plans. No automatic mapper exists, and no proposal is applied anywhere.
-* The DataFusion classes come from the recorded file. After changing the corpus or the pin, rerun `run.py`. The Rust tests check that each recorded SQL text matches the corpus. `run.py --check` compares rows as multisets with `-0.0` folded into `0.0`, because row order without `ORDER BY` and the name of the zero group vary between runs.
+* The DataFusion classes come from the recorded file. After changing the corpus or the pin, rerun `run.py`. The Rust tests check the recorded SQL and validate the `ordered` flag against the native evaluator. `run.py --check` preserves row order for these five queries and compares the rest as multisets. It folds floating-point negative zero into positive zero because either sign can label a group.
 * DuckDB 2.0.1 prints an "agent mode" banner when the environment sets `AI_AGENT`. The version reader skips it, and in these runs the backend's JSON protocol was unaffected.
 * Timings vary with the machine and its load. The DuckDB numbers mostly measure process start-up. A linked or long-lived DuckDB would be faster, but it would be a different containment design.
 
@@ -186,7 +186,7 @@ cargo fmt --check
 cargo clippy --offline -j 2 --all-targets -- -D warnings
 ```
 
-DuckDB CLIs come from `ENGINE_TRIAL_DUCKDB`, which holds one or more paths separated like `PATH` entries. Without it, the tests look under `%LOCALAPPDATA%/KumoSQL-dev/duckdb-cli-v{1.5.6,2.0.1}/bin/`. `Cargo.lock` started as a copy of [`rule-research`](../rule-research)'s, so versions match the workspace.
+Set `ENGINE_TRIAL_DUCKDB` to one or more CLI paths separated like `PATH` entries. Explicit paths must exist. Without it the tests look under `%LOCALAPPDATA%/KumoSQL-dev/duckdb-cli-v{1.5.6,2.0.1}/bin/` and skip missing CLIs. Each selected CLI must report a version and revision from the pins above. `Cargo.lock` started as a copy of the lockfile in [`rule-research`](../rule-research).
 
 | File | Contents |
 | --- | --- |

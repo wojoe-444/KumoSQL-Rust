@@ -306,8 +306,16 @@ fn proposals_are_decided_by_kumosql_alone() {
             "datafusion_same": df_same,
         }));
     }
-    record("proposals.json", &json!({ "proposals": report }));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let actual = json!({ "proposals": report });
+    record("proposals.json", &actual);
+    let recorded = std::fs::read_to_string(engine_trial::root().join("results/proposals.json"))
+        .expect("recorded proposals");
+    assert_eq!(
+        actual,
+        serde_json::from_str::<serde_json::Value>(&recorded).unwrap(),
+        "review changes to proposal evidence before refreshing the record"
+    );
 }
 
 /// DuckDB, live: every pair gets the same answer from each pinned CLI, and each plan shows the

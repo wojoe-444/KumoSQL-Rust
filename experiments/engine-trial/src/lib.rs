@@ -30,6 +30,9 @@ pub struct Case {
     pub id: String,
     pub group: String,
     pub googlesql: String,
+    /// Compare the result as a sequence only for a top-level ORDER BY.
+    #[serde(default)]
+    pub ordered: bool,
     /// A DataFusion respelling, when the GoogleSQL text does not mean the same there.
     #[serde(default)]
     pub datafusion: Option<String>,
@@ -418,9 +421,15 @@ pub fn run_native(sql: &str, db: &kumosql_eval::Database) -> Native {
 /// the pinned CLIs under `%LOCALAPPDATA%/KumoSQL-dev/duckdb-cli-v*/bin`. Missing ones are skipped.
 pub fn duckdb_clis() -> Vec<PathBuf> {
     if let Some(list) = std::env::var_os("ENGINE_TRIAL_DUCKDB").filter(|v| !v.is_empty()) {
-        return std::env::split_paths(&list)
-            .filter(|p| p.is_file())
-            .collect();
+        let paths: Vec<_> = std::env::split_paths(&list).collect();
+        for p in &paths {
+            assert!(
+                p.is_file(),
+                "missing ENGINE_TRIAL_DUCKDB path: {}",
+                p.display()
+            );
+        }
+        return paths;
     }
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return Vec::new();
@@ -451,13 +460,16 @@ pub fn duckdb_version(cli: &Path) -> String {
         .output()
         .expect("the DuckDB CLI starts");
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .find_map(|l| {
-            let w = l.split_whitespace().next()?;
-            let v = w.strip_prefix('v')?;
-            v.chars().next()?.is_ascii_digit().then(|| v.to_string())
-        })
-        .unwrap_or_else(|| "unknown".into())
+    assert!(out.status.success(), "DuckDB version check failed");
+    for (version, revision) in [("v1.5.6", "069cc9f9b5"), ("v2.0.1", "8d78114e90")] {
+        if text.lines().any(|line| {
+            let mut tokens = line.split_whitespace();
+            tokens.next() == Some(version) && tokens.any(|s| s == revision)
+        }) {
+            return version[1..].to_owned();
+        }
+    }
+    panic!("expected a pinned DuckDB version and revision, got {text:?}");
 }
 
 fn sql_literal(ty: &str, v: &Json) -> String {

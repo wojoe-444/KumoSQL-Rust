@@ -45,6 +45,7 @@ fn datafusion_against_the_native_evaluator() {
     println!("| --- | --- | --- | --- |");
     for case in &corpus.cases {
         let native = run_native(&case.googlesql, &db);
+        assert_eq!(case.ordered, native.ordered, "{}: order contract", case.id);
         let entry = &recorded["cases"][&case.id];
         let literal = classify(&native, &Outcome::from_recorded(&entry["literal"]));
         let spelled = entry
