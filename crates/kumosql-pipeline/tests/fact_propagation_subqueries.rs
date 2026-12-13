@@ -284,6 +284,10 @@ fn unsupported_shapes_stay_conservative_with_a_reason() {
              WHERE EXISTS (SELECT COUNT(*) FROM raw.orders o WHERE o.customer_id = c.id)",
         ),
         (
+            "possible aggregates",
+            "SELECT c.id FROM raw.customers c WHERE EXISTS (SELECT my_agg(o.amount) FROM raw.orders o WHERE o.customer_id = c.id)",
+        ),
+        (
             "no usable equality",
             "SELECT c.id FROM raw.customers c \
              WHERE EXISTS (SELECT 1 FROM raw.orders o WHERE o.amount > c.region)",
@@ -312,6 +316,19 @@ fn unsupported_shapes_stay_conservative_with_a_reason() {
         assert!(holds(&g, &unique("stg.t", &["id"])), "{why}: {report:#?}");
         assert!(!holds(&g, &not_null("stg.t", "id")), "{why}");
     }
+}
+
+#[test]
+fn missing_key_type_cannot_establish_an_inclusion() {
+    let mut sources = schema(false);
+    sources
+        .get_mut("raw.orders")
+        .unwrap()
+        .insert("customer_id".into(), "UNKNOWN".into());
+    let (g, _, p) = run_with(&[("stg.t", EXISTS)], sources, &premises());
+    assert!(subquery_joins(&p, "stg.t").is_empty());
+    assert!(notes(&p, "stg.t").contains("missing declared correlation type"));
+    assert!(!holds(&g, &not_null("stg.t", "id")));
 }
 
 #[test]

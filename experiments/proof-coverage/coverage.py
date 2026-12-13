@@ -27,6 +27,25 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "readonly.ast": ({"sql/validation:validate_readonly_query_with_max",
+                      "sql/validation:is_query_shaped", "sql/validation:visit_statement",
+                      "sql/ast:<DmlDetector as Visitor>::visit_statement",
+                      "sql/ast:contains_dml_or_ddl"},
+                     {"ReadonlyAst." + name for name in (
+                         "no_statement_edge", "no_nested_statement", "shaped_all",
+                         "detectors", "front_agrees", "accepted_iff")}),
+    "readonly.lex": ({"bq/sql_validation:" + name for name in (
+        "validate_readonly_query_with_max", "single_query", "is_word", "is_symbol")},
+        {"ReadonlyLex." + name for name in (
+            "single_iff", "token_iff", "scan_iff", "warehouse_iff")}),
+    "sqlx.pair": ({"prover/sqlx:" + name for name in (
+        "pair", "interpolated", "static_query", "bindings")},
+        {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
+         "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
+    "sqlx.registry": ({"prover/sqlx:restore"},
+                      {"SqlxBinding.restore_step", "SqlxRegistry.same_inputs",
+                       "SqlxRegistry.restored", "SqlxRegistry.collision_refused",
+                       "SqlxRegistry.checked_fact"}),
     "containment.rules": ({"prover/containment:prove_contained", "prover/containment:branches"},
                           {"ContainmentSteps." + name for name in (
                               "plain_iff", "alternatives", "expansion", "branch_sound",
@@ -394,9 +413,10 @@ def progress(totals, claims, stats, rules, registry, families, models):
         "## Next priorities", "",
         "1. Verify registry construction, premise completeness and structural discharge inputs. "
         "Check production equality, stronger-filter and distinct-root containment paths.",
-        "2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.",
-        "3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. "
-        "Independently establish parser and visitor properties.",
+        "2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, "
+        "scope, computed targets and evidence restoration beyond the static assessment path.",
+        "3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, "
+        "tokenization, visitor traces and the warehouse dry-run checks.",
         "4. Expand evaluator and parser review by operation, including failure behavior.",
         "",
         "## Remaining work by family", "",

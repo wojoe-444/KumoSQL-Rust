@@ -1084,6 +1084,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-api"
+version = "0.3.2"
+dependencies = [
+ "clap",
+ "kumosql-analysis",
+ "kumosql-assets",
+ "kumosql-checks",
+ "kumosql-contracts",
+ "kumosql-facts",
+ "kumosql-mcp",
+ "kumosql-pipeline",
+ "kumosql-prover",
+ "kumosql-refactor",
+ "kumosql-rewrite",
+ "kumosql-sql",
+ "kumosql-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kumosql-assets"
 version = "0.3.2"
 dependencies = [
@@ -1148,18 +1169,8 @@ dependencies = [
  "clap",
  "jsonschema",
  "kumosql-analysis",
- "kumosql-assets",
- "kumosql-checks",
- "kumosql-contracts",
- "kumosql-facts",
- "kumosql-mcp",
- "kumosql-pipeline",
+ "kumosql-api",
  "kumosql-prover",
- "kumosql-refactor",
- "kumosql-rewrite",
- "kumosql-sql",
- "kumosql-types",
- "serde",
  "serde_json",
 ]
 
@@ -1296,6 +1307,16 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "walkdir",
+]
+
+[[package]]
+name = "kumosql-protocol"
+version = "0.3.2"
+dependencies = [
+ "kumosql-api",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

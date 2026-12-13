@@ -7,6 +7,8 @@ use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
 mod classifier;
 pub mod containment;
+pub mod readonly;
+pub mod sqlx;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

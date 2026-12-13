@@ -1648,18 +1648,13 @@ fn contains_subquery(e: &Expr) -> bool {
     v.0
 }
 
-/// Whether an expression calls an aggregate or a window function.
-fn aggregates_or_windows(e: &Expr) -> bool {
+/// An unclassified function may be a user-defined aggregate, producing one
+/// row even when the correlation has no matches.
+fn projection_calls_function(e: &Expr) -> bool {
     struct V(bool);
     impl Visitor for V {
         fn visit_expr(&mut self, e: &Expr) {
-            if let Expr::Function(f) = e {
-                let name = f.upper_name();
-                let name = name.strip_prefix("SAFE.").unwrap_or(&name);
-                if f.over.is_some() || AGGREGATES.contains(&name) {
-                    self.0 = true;
-                }
-            }
+            self.0 |= matches!(e, Expr::Function(_));
         }
     }
     let mut v = V(false);
@@ -1856,8 +1851,8 @@ impl Planner<'_> {
         };
         for item in &sel.projection {
             if let SelectItem::Expr { expr, .. } = item {
-                if aggregates_or_windows(expr) {
-                    return fail("the subquery select list aggregates or uses a window");
+                if projection_calls_function(expr) {
+                    return fail("the subquery select list contains a function call (possible aggregates or windows)");
                 }
                 if contains_subquery(expr) {
                     return fail("the subquery has a nested subquery");
@@ -1987,11 +1982,14 @@ impl Planner<'_> {
 }
 
 /// Whether `outer = inner` matches only identical values when both declared types are known.
-/// Unknown types are accepted, as for `ON` equalities.
+/// Without both types a coercion could silently collapse distinct values.
 fn key_types_compare_by_identity(outer: Option<&str>, inner: Option<&str>) -> Result<(), String> {
     let (Some(o), Some(i)) = (outer, inner) else {
-        return Ok(());
+        return Err("missing declared correlation type".into());
     };
+    if [o, i].iter().any(|t| matches!(*t, "" | "UNKNOWN")) {
+        return Err("missing declared correlation type".into());
+    }
     if o == i {
         return Ok(());
     }

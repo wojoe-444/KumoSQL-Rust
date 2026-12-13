@@ -23,6 +23,7 @@ These commands first shipped in version 0.3.0 of the offline JSON CLI.
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
+| `kumosql to-sqlx [<sql-file>]` | SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files, returned in the document |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
 
 ### Additional commands in 0.3.2
@@ -91,7 +92,7 @@ Analysis reports and errors start with the same two keys:
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.2", ...the report's fields... }
 ```
 
-`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
+`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-api/schemas/v1`](../crates/kumosql-api/schemas/v1).
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
@@ -223,6 +224,37 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 {"schema":"kumosql/containment/v1","kumosql_version":"0.3.2","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
+### `kumosql to-sqlx [<sql-file>]`
+
+Converts SQL, such as a workbook, a scheduled job's script, or a mix of `CREATE TABLE ... AS SELECT`, views, `INSERT`, `UPDATE`, `MERGE` and `CALL` statements, into Dataform SQLX files. The SQL is read from the file, or from standard input when the file is `-` or left out. The conversion is done by `kumosql_pipeline::to_sqlx::convert`.
+
+kumosql writes nothing to disk. Each file comes back in `files` with its project-relative `path` (under `definitions/`, ending in `.sqlx`) and its `contents`; write them yourself where you want them. `warnings` lists what the conversion could not carry over exactly. It takes `--pretty` and `--offline` but not `--schema`.
+
+```sh
+kumosql to-sqlx workbook.sql
+cat job.sql | kumosql to-sqlx -
+```
+
+Input can also be JSON or newline-delimited JSON: ordered `cells`, `queries` or `statements`, SQL notebooks, BigQuery REST query jobs, or `INFORMATION_SCHEMA.JOBS` rows. Supply records in execution order. Filter failed runs, dry runs and repeated exports first. Conversion does not execute SQL, validate warehouse objects or reproduce scheduling. The result contains source SQL; treat it as sensitive.
+
+```sh
+echo '{"cells":["CREATE TABLE ds.t AS SELECT 1 AS id", "INSERT INTO ds.t VALUES (2)"]}' | kumosql to-sqlx --pretty
+```
+
+- Supported `CREATE TABLE ... AS` and `CREATE VIEW ... AS` become models with explicit target config. Plain `CREATE` now allows rebuilds: review warnings before deployment. Qualify targets or set matching Dataform defaults.
+- Actions depend on the preceding action. Direct qualified `FROM` and `JOIN` references to earlier models can become `ref` calls. Other names, including DML targets, remain literal: review project overrides, prefixes and suffixes before running.
+- Standalone queries without a destination, DML and calls use `operations`. Script state, unsupported DDL and self-reads can require preserving the original SQL as operations. No incremental strategy is inferred.
+- A named query destination requires an explicit supported `WRITE_TRUNCATE` job. Ambiguous writes, conflicting models and reserved SQLX input syntax fail the conversion rather than returning a partial project.
+
+In Rust, `kumosql::pipeline::to_sqlx::convert(input)` returns the files and warnings without the CLI envelope.
+
+```json
+{"schema":"kumosql/to-sqlx/v1","kumosql_version":"0.2.1","files":[{"path":"definitions/001_orders_clean.sqlx","contents":"config {\n  type: \"table\",\n  name: \"orders_clean\",\n  schema: \"analytics\"\n}\n\nSELECT id AS order_id, ..."},{"path":"definitions/002_order_totals.sqlx","contents":"config {\n  type: \"view\",\n  ...}\n\nSELECT order_id, SUM(amount) AS total\nFROM ${ref(\"analytics\", \"orders_clean\")}\n..."}],"warnings":[]}
+```
+
+A missing file is `not_found`, a folder is `not_readable`, and input that is not UTF-8 or that cannot be converted is `bad_input`. The error message names the file only and never quotes the SQL.
+
+
 ### Scan local assets
 
 ```sh
@@ -283,4 +315,4 @@ fn main() -> Result<(), kumosql_cli::CliError> {
 }
 ```
 
-`kumosql_cli::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, and `value_containment::check_containment_file`.
+`kumosql_api::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, `value_containment::check_containment_file`, and `kumosql_pipeline::to_sqlx::convert`. The CLI re-exports this API. `kumosql_api::to_sqlx(&SqlInput::File(path))` or `to_sqlx(&SqlInput::Text(sql))` returns the `to-sqlx` document.

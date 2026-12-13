@@ -45,6 +45,8 @@ These are separate kinds of evidence. The inventory checks source links, depende
 
 ## Change protocol
 
+The [Ubuntu workspace test](../../.github/workflows/ci.yml) checks the inventory before Cargo tests. The [Lean workflow](../../.github/workflows/lean.yml) also checks it and runs mutation controls, proofs and replays. After integrating another production branch, check the combined tree again. Two individually consistent branches can have different source pins or report totals.
+
 1. Inspect the reported files, changed entry points and behavior, including failure paths. When prover routes change, update the verdict ledger first. Review the relevant rules, assumptions and prerequisite edges. Add or revise focused obligations and negative controls when the scope changes.
 2. Run `python3 -ISB experiments/proof-coverage/coverage.py --refresh`. Review the diff of `inventory.lock` and `PROGRESS.md`. Commit them with the change. Normal CI never refreshes them.
 3. Re-run the checks above. Run `python3 -ISB experiments/check_lean.py` with the pinned Lean toolchain for model and replay changes.

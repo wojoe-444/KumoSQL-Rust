@@ -1,6 +1,6 @@
 //! `kumosql._native`: the Python extension module behind the `kumosql` package.
 //!
-//! Every function builds a [`kumosql_cli::Request`] and calls [`kumosql_cli::run_with_schema_text`], the
+//! Every function builds a [`kumosql_api::Request`] and calls [`kumosql_api::run_with_schema_text`], the
 //! function the `kumosql` binary calls. It returns the exit status and the exact stdout bytes the
 //! binary would print (one compact JSON document); the Python package parses that text with
 //! `json.loads`, so each dict has the same keys, in the same order, with the same values as the
@@ -13,19 +13,19 @@ mod malloy_text;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use kumosql_cli::{CliError, Command, ErrorKind, Output, Request};
+use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
 mod local;
 
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
 ///
-/// [`kumosql_cli::run`] already turns a panic inside an analysis into an `internal` error
+/// [`kumosql_api::run`] already turns a panic inside an analysis into an `internal` error
 /// document; the extra guard covers anything else, so no panic reaches Python.
 fn run(py: Python<'_>, request: Request, schema_text: Option<String>) -> (i32, String) {
     let output = py.detach(move || {
         catch_unwind(AssertUnwindSafe(|| {
-            kumosql_cli::run_with_schema_text(&request, false, schema_text.as_deref())
+            kumosql_api::run_with_schema_text(&request, false, schema_text.as_deref())
         }))
         .unwrap_or_else(|_| {
             Output::error(
@@ -240,6 +240,11 @@ fn containment_values(
 }
 
 #[pyfunction]
+fn request_json(py: Python<'_>, request: String) -> String {
+    py.detach(move || kumosql_protocol::dispatch(request.as_bytes()).to_string())
+}
+
+#[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
     run(py, Request::Format { sql }, None)
 }
@@ -332,6 +337,27 @@ fn query_containment(
     )
 }
 
+/// `kumosql to-sqlx`: `(exit_status, json_text)`. Give exactly one of `path` (a SQL file) and
+/// `sql` (SQL text); both or neither is a `bad_arguments` error document. Nothing is written to
+/// disk: the SQLX files are in the document.
+#[pyfunction]
+#[pyo3(signature = (path=None, sql=None))]
+fn to_sqlx(py: Python<'_>, path: Option<PathBuf>, sql: Option<String>) -> (i32, String) {
+    let input = match (path, sql) {
+        (Some(path), None) => SqlInput::File(path),
+        (None, Some(sql)) => SqlInput::Text(sql),
+        _ => {
+            let error = CliError::new(
+                ErrorKind::BadArguments,
+                "give exactly one of a SQL file path and SQL text",
+            );
+            let output = Output::error(&error, false);
+            return (output.exit_code, output.stdout);
+        }
+    };
+    run(py, Request::ToSqlx { input }, None)
+}
+
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a
 /// `bad_arguments` error document.
 #[pyfunction]
@@ -366,8 +392,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The panic itself becomes an `internal` error document (see `run`). The hook belongs to this
     // extension module's copy of the Rust runtime only.
     std::panic::set_hook(Box::new(|_| {}));
-    m.add("VERSION", kumosql_cli::VERSION)?;
-    m.add("MAX_SCHEMA_BYTES", kumosql_cli::MAX_SCHEMA_BYTES)?;
+    m.add("VERSION", kumosql_api::VERSION)?;
+    m.add("MAX_SCHEMA_BYTES", kumosql_api::MAX_SCHEMA_BYTES)?;
     local::register(m)?;
     malloy_text::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
@@ -377,9 +403,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
-    m.add("MAX_CONTAINMENT_BYTES", kumosql_cli::MAX_CONTAINMENT_BYTES)?;
+    m.add_function(wrap_pyfunction!(to_sqlx, m)?)?;
+    m.add("MAX_CONTAINMENT_BYTES", kumosql_api::MAX_CONTAINMENT_BYTES)?;
     m.add_function(wrap_pyfunction!(containment_json, m)?)?;
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
+    m.add_function(wrap_pyfunction!(request_json, m)?)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
@@ -401,7 +429,7 @@ mod tests {
     /// documents carry, which is the root workspace version.
     #[test]
     fn package_version_matches_the_cli() {
-        assert_eq!(env!("CARGO_PKG_VERSION"), kumosql_cli::VERSION);
+        assert_eq!(env!("CARGO_PKG_VERSION"), kumosql_api::VERSION);
     }
 
     #[test]
