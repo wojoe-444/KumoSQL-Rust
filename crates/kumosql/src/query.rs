@@ -173,6 +173,12 @@ pub struct Kumo {
 }
 
 impl Kumo {
+    /// Start an empty in-memory SQL or Dataform project with its own analysis cache.
+    /// Supply project schemas on the returned session before taking a snapshot.
+    pub fn project() -> kumosql_pipeline::ProjectSession {
+        kumosql_pipeline::ProjectSession::new()
+    }
+
     /// No schema context: `SELECT *` over an unknown table stays a reported gap and column
     /// types stay unknown unless the query fixes them.
     pub fn new() -> Self {
