@@ -79,6 +79,7 @@ def observations(tmp):
     src.write_text(imports + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean verified {len(examples)} observations from Rust")
+    return files
 
 
 def predicates(tmp):
@@ -192,6 +193,52 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def scripts(tmp, files):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
+         "scripts::lean::replay_scripts", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cuts = re.findall(r"CUT (example : inspect .+)", result.stdout)
+    # All strings of at most three classified tokens, then four nested cases.
+    if len(cuts) != sum(7**n for n in range(4)) + 4 or len(set(cuts)) != len(cuts):
+        sys.exit("Incomplete script delimiter replay")
+    src = tmp / "CutReplay.lean"
+    src.write_text(
+        "import ScriptCut\nopen ScriptCut\n"
+        "def inspect (xs : List Token) :=\n"
+        "  ((scan .header zero xs, through .header xs),\n"
+        "   (scan .untilEnd zero xs, through .untilEnd xs), simple false xs, simple true xs)\n"
+        + "\n".join(cuts) + "\n", encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    values = re.findall(r"VALUE (example : ScriptString.value .+)", result.stdout)
+    # Four styles, four prefixes, fifteen bodies, with and without a closer.
+    if len(values) != 4 * 4 * 15 * 2 or len(set(values)) != len(values):
+        sys.exit("Incomplete script string replay")
+    src = tmp / "ScriptStringReplay.lean"
+    src.write_text("import ScriptString\n" + "\n".join(values) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    synthetic, tracked, masked = [
+        re.findall(rf"\b{tag} (example : ScriptWalk.split .+)", result.stdout)
+        for tag in ("TREE", "FILETREE", "MASKTREE")
+    ]
+    # Eight node kinds in five contexts, twelve edge cases, the same tracked
+    # files as the fixture replay and every non-block section of valid SQLX.
+    if len(synthetic) != 8 * 5 + 12 or len(tracked) != files:
+        sys.exit("Incomplete script traversal replay")
+    if not masked or re.findall(r"SCRIPT_SECTIONS (\d+)", result.stdout) != [str(len(masked))]:
+        sys.exit("Incomplete masked SQLX script replay")
+    src = tmp / "ScriptReplay.lean"
+    src.write_text("import ScriptWalk\n" + "\n".join(synthetic + tracked + masked) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cuts)} script boundaries, {len(values)} script string values, "
+          f"{len(synthetic)} synthetic scripts, "
+          f"{len(tracked)} files and {len(masked)} masked SQLX sections")
+
+
 def scanner(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
@@ -234,7 +281,8 @@ def check(tmp):
     other.mkdir()
     build(special, other, [other, tmp])
     print(f"Checked {len(sources)} source files and generated Darwin.lean")
-    observations(tmp)
+    files = observations(tmp)
+    scripts(tmp, files)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
