@@ -9,14 +9,14 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 182 Lean source files, 112 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,622 functions, 355 have individual links and 9,267 have only a family obligation. Of 17,552 dispatch labels, 309 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 185 Lean source files, 114 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,622 functions, 356 have individual links and 9,266 have only a family obligation. Of 17,552 dispatch labels, 309 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Verify premise completeness and structural discharges from successful proof producers. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
 2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. Verify mask construction, scope traversal, map iteration, computed targets and restoration beyond the static assessment path.
-3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
+3. Derive strict parser results and visitor traces for AST validation. Connect the [warehouse text gate](TRANSLATION.md#bigquery-token-path) to UTF-8 byte scanning, dry-run checks and the execution request.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
 ## Remaining work by family
@@ -29,7 +29,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | api | 8 | 115 | 50 | 151 | 0 | 1 | 114 |
 | arrow | 1 | 9 | 4 | 17 | 0 | 0 | 9 |
 | assets | 20 | 551 | 229 | 436 | 0 | 0 | 551 |
-| bq | 13 | 323 | 192 | 259 | 20 | 7 | 316 |
+| bq | 13 | 323 | 192 | 259 | 20 | 8 | 315 |
 | c | 1 | 6 | 6 | 0 | 0 | 0 | 6 |
 | checks | 10 | 144 | 70 | 103 | 0 | 32 | 112 |
 | cli | 5 | 24 | 3 | 81 | 0 | 0 | 24 |
@@ -389,13 +389,14 @@ Both detectors consume a shared visitor trace. The independent field graph exclu
 
 ### readonly.lex
 
-The warehouse token gate excludes extra statements, writes and locking clauses.
+From raw warehouse SQL, enforce the scalar limit, a single SELECT or WITH token sequence and the exact word and lock restrictions.
 
-After lexing, the projection checks the query prefix, delimiter suffix, path exceptions and forbidden words and locks at every position. Character counts, blankness, ASCII folding, token boundaries and kinds, GoogleSQL semantics and downstream dry-run enforcement remain open.
+Lean derives a unique full-text partition including comments and escaped delimiters, then checks the token policy for either bound. Trust the source projection, scalar abstraction of UTF-8 indexing and escape stepping, character classes, trimming and ASCII case, arithmetic and Rust library operations. Replay covers 40 inputs. GoogleSQL syntax and effects, server response and downstream enforcement remain open.
 
 - **Open operation rules** `bq/sql_validation:is_symbol`, `bq/sql_validation:is_word`, `bq/sql_validation:single_query`, `bq/sql_validation:validate_readonly_query_with_max`, `bq/sql_validation:lex`
-- **Source projection** `bq/sql_validation:validate_readonly_query_with_max`, `bq/sql_validation:single_query`, `bq/sql_validation:is_word`, `bq/sql_validation:is_symbol`
-- **Model theorems** `ReadonlyLex.single_iff`, `ReadonlyLex.token_iff`, `ReadonlyLex.scan_iff`, `ReadonlyLex.warehouse_iff`
+- **Source projection** `bq/sql_validation:validate_readonly_query`, `bq/sql_validation:validate_readonly_query_with_max`, `bq/sql_validation:single_query`, `bq/sql_validation:lex`, `bq/sql_validation:is_word`, `bq/sql_validation:is_symbol`, `bq/sql_validation:scan_string`, `bq/sql_validation:scan_until`
+- **Model theorems** `ReadonlyLex.single_iff`, `ReadonlyLex.token_iff`, `ReadonlyLex.scan_iff`, `ReadonlyLex.warehouse_iff`, `WarehouseProof.seek_iff`, `WarehouseProof.maximal_iff`, `WarehouseProof.run_parts`, `WarehouseProof.literal_eq`, `WarehouseProof.word_eq`, `WarehouseProof.action_eq`, `WarehouseProof.grammar_fits`, `WarehouseProof.width_iff`, `WarehouseProof.span_fits`, `WarehouseProof.partition_text`, `WarehouseProof.loop_iff`, `WarehouseProof.lex_iff`, `WarehouseProof.partition_unique`, `WarehouseProof.text_iff`, `WarehouseProof.default_iff`, `WarehouseProof.suffix_only`
+- **Finite replay** `warehouse_text`
 
 ### parser.operator
 
