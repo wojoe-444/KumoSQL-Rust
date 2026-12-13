@@ -11,7 +11,9 @@ ROOT = HERE.parents[1]
 BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
-COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment"}
+SQLX = BEHAVIOR / "RustSqlx.lean"
+COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx"}
+INPUT = "crates/kumosql-prover/src/sqlx.rs"
 ROUTE = "crates/kumosql-prover/src/containment.rs"
 PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
 CLASSIFIER = BEHAVIOR / "AdmissionClassification.lean"
@@ -91,6 +93,16 @@ def challenge(lean, compiled):
          "*quantifier == SetQuantifier::All || !distinct_ok", "expansion"),
     ], BEHAVIOR / "ContainmentSteps.lean", CONTAINMENT)
     print("Containment controls rejected eight translated mutations")
+    sources = {INPUT: (ROOT / INPUT).read_text(encoding="utf-8")}
+    verify_mutations(lean, compiled, sources, [
+        (INPUT, "l.dynamic || r.dynamic", "l.dynamic && r.dynamic", "pair_iff"),
+        (INPUT, "if l.names != r.names", "if false", "pair_iff"),
+        (INPUT, "self.interpolated() && !self.dynamic && self.blocks.is_empty()",
+         "self.interpolated() && !self.dynamic", "static_iff"),
+        (INPUT, "if !tables.contains_key(key)", "if tables.contains_key(key)", "binding_lookup"),
+        (INPUT, '.replace(&format!("`{key}`"), original)', "", "restore_step"),
+    ], BEHAVIOR / "SqlxBinding.lean", SQLX)
+    print("SQLX controls rejected five translated mutations")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT):
