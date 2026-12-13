@@ -8,6 +8,7 @@ use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
 mod classifier;
 pub mod closed;
+pub mod closed_types;
 pub mod containment;
 pub mod float;
 pub mod identity;

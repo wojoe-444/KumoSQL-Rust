@@ -13,6 +13,7 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
+CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
 BOUNDED = BEHAVIOR / "RustBounded.lean"
 WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
@@ -38,7 +39,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
-            CLOSED: "--closed"}
+            CLOSED: "--closed", CLOSED_TYPES: "--closed-types"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -139,6 +140,7 @@ def challenge(lean, compiled):
     challenge_bounded(lean, compiled)
     challenge_pages(lean, compiled)
     challenge_closed(lean, compiled)
+    challenge_closed_types(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -424,6 +426,29 @@ def challenge_pages(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "PageProof.lean", PAGES)
     print(f"Result loop controls rejected {len(mutations)} translated mutations")
+
+
+def challenge_closed_types(lean, compiled):
+    path = "crates/kumosql-prover/src/closed.rs"
+    sources = {path: (ROOT / path).read_text(encoding="utf-8")}
+    mutations = [
+        ("&& closed_expr(right)", "&& !closed_expr(right)", "closed_binary"),
+        ("x == y", "x != y", "unify_iff"),
+        ("s.alias.as_deref() == Some", "s.alias.as_deref() != Some", "resolve_iff"),
+        ("}\n            match hits.as_slice() {\n                [t] => Some(*t),",
+         "}\n            match hits.as_slice() {\n                [t, ..] => Some(*t),", "resolve_iff"),
+        ("Literal::String(_)) => Some(ClosedType::String)",
+         "Literal::String(_)) => Some(ClosedType::Int64)", "infer_iff"),
+        ("&& matches!(rt, ClosedType::Int64", "|| matches!(rt, ClosedType::Int64", "binary_iff"),
+        ("&& matches!(rt, ClosedType::Bool", "|| matches!(rt, ClosedType::Bool", "binary_iff"),
+        ("unify_type(lt, rt).map(|_| ClosedType::Bool)",
+         "unify_type(lt, rt).map(|_| ClosedType::Int64)", "binary_iff"),
+        ("infer_expr(expr, sources)?;\n            Some(ClosedType::Bool)",
+         "infer_expr(expr, sources)?;\n            Some(ClosedType::String)", "infer_iff"),
+    ]
+    verify_mutations(lean, compiled, sources, [(path, *m) for m in mutations],
+                     BEHAVIOR / "ClosedTypeProof.lean", CLOSED_TYPES)
+    print(f"Closed typing controls rejected {len(mutations)} translated mutations")
 
 
 def challenge_closed(lean, compiled):

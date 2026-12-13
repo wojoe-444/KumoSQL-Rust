@@ -214,6 +214,87 @@ def bounded_posts(tmp):
           f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
 
 
+def closed_projections(tmp):
+    """Reconstruct types and single-row results from parsed SELECT items."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, _, boolean, _, _ = warehouse_terms()
+    ops = {"Plus": ".math .add", "Minus": ".math .sub", "Multiply": ".math .mul",
+           "And": ".logic .conj", "Or": ".logic .disj", "Eq": ".rel .eq",
+           "NotEq": ".rel .ne", "Lt": ".rel .lt", "LtEq": ".rel .le",
+           "Gt": ".rel .gt", "GtEq": ".rel .ge"}
+    lines = ["import ClosedProjection", "open ClosedKeys ClosedTypes"]
+
+    def term(e):
+        match e:
+            case {"Literal": "Null"}:
+                return ".lit .null"
+            case {"Literal": {"Int": str(s)}}:
+                return f".lit (.int ({int(s, 16 if s.lower().startswith('0x') else 10)}))"
+            case {"Literal": {"Bool": b}}:
+                return f".lit (.bool {boolean(b)})"
+            case {"Literal": {"String": {"value": s}}}:
+                return f".lit (.str {string(s)})"
+            case {"Nested": inner}:
+                return f".nested ({term(inner)})"
+            case {"UnaryOp": {"op": op, "expr": inner}}:
+                unary = {"Minus": ".minus", "Not": ".neg"}[op]
+                return f"{unary} ({term(inner)})"
+            case {"IsNull": {"expr": inner, "negated": b}}:
+                return f".isNull ({term(inner)}) {boolean(b)}"
+            case {"BinaryOp": {"left": l, "op": op, "right": r}}:
+                return f".binary ({term(l)}) ({ops[op]}) ({term(r)})"
+            case _:
+                sys.exit("Unexpected closed projection AST")
+
+    def cell(c):
+        match c:
+            case ["int", i, _] if type(i) is int:
+                return f".int ({i})"
+            case ["bool", b]:
+                return f".bool {boolean(b)}"
+            case ["null"]:
+                return ".null"
+            case ["str", s, _]:
+                return f".str {string(s)}"
+            case _:
+                sys.exit("Unexpected closed result cell")
+
+    def projection(name, trace):
+        items, result = trace
+        es = ",".join(f"({string(n)},{term(e)})" for n, e in items)
+        lines.append(f"def {name} : Projection := [{es}]")
+        expected = "none"
+        if result is not None:
+            columns, row = result
+            if columns != [n for n, _ in items]:
+                sys.exit("Projection output names changed")
+            expected = "some [" + ",".join(map(cell, row)) + "]"
+        lines.append(f"#guard ({name}.mapM (fun p => ClosedTypes.eval p.2)) == {expected}")
+        return int(result is None)
+
+    total = accepted = errors = 0
+    for line in result.stdout.splitlines():
+        if "PROJECTION " not in line:
+            continue
+        i, names, left, right, ok = json.loads(line.partition("PROJECTION ")[2])
+        if type(i) is not int or i != total:
+            sys.exit("Invalid projection index")
+        total += 1
+        errors += projection(f"l{i}", left) + projection(f"r{i}", right)
+        lines.append(f"#guard verify {boolean(names)} l{i} r{i} == {boolean(ok)}")
+        accepted += ok
+    if (total, accepted, errors) != (21, 10, 5):
+        sys.exit(f"Incomplete closed projection replay {total}/{accepted}/{errors}")
+    src = tmp / "ClosedProjectionReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {total} closed projection pairs and {errors} evaluation errors")
+
+
 def closed_bags(tmp):
     """Replay the closed route and independently compare the typed observations."""
     result = subprocess.run(
@@ -1121,6 +1202,7 @@ def check(tmp):
     bounded_posts(tmp)
     query_pages(tmp)
     closed_bags(tmp)
+    closed_projections(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

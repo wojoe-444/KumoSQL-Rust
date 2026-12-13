@@ -232,6 +232,57 @@
       ]
     },
     {
+      "id": "proof.closed_types",
+      "entry": [
+        "prover/closed:closed_expr",
+        "prover/closed:unify_type",
+        "prover/closed:resolve_column",
+        "prover/closed:infer_expr"
+      ],
+      "rule": "Derive closed expression types and validate projection verdicts against recomputed typed rows.",
+      "trust": "Normalized identifier parts, source scopes and decoded literals are supplied. Independent evaluation covers nonempty FROM-free SELECT lists only. Query structure, lowercasing, Rust evaluation and BigQuery semantics remain open.",
+      "requires": [
+        "proof.input"
+      ],
+      "model": [
+        "ClosedTypeProof.unify_iff",
+        "ClosedTypeProof.named_hits",
+        "ClosedTypeProof.all_hits",
+        "ClosedTypeProof.resolve_iff",
+        "ClosedTypeProof.binary_iff",
+        "ClosedTypeProof.infer_iff",
+        "ClosedTypeProof.closed_binary",
+        "ClosedTypeProof.well_typed_closed",
+        "ClosedProjection.checked_iff_value",
+        "ClosedProjection.checked_fits",
+        "ClosedProjection.math_fits",
+        "ClosedProjection.logic_fits",
+        "ClosedProjection.rel_fits",
+        "ClosedProjection.eval_fits",
+        "ClosedProjection.derive_iff",
+        "ClosedProjection.produces_typed",
+        "ClosedProjection.project_iff",
+        "ClosedProjection.verify_iff",
+        "ClosedProjection.projected_iff"
+      ],
+      "replay": [
+        "closed_projections"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/closed:closed_expr",
+        "prover/closed:unify_type",
+        "prover/closed:resolve_column",
+        "prover/closed:infer_expr"
+      ],
+      "reviewed_dispatch": [
+        "prover/closed:closed_expr",
+        "prover/closed:unify_type",
+        "prover/closed:infer_expr"
+      ]
+    },
+    {
       "id": "proof.closed",
       "entry": [
         "prover/closed:prove_closed",
@@ -247,7 +298,8 @@
       "rule": "Closed evaluation yields the same typed result bag under the documented order policy.",
       "trust": "Supplied schemas and rectangular evaluator outputs in the closed domain. Closure, inference, evaluation, order policy, deadlines and BigQuery semantics remain open. The source projection trusts formatting, map and vector primitives. The typed recheck bypasses formatted keys.",
       "requires": [
-        "proof.input"
+        "proof.input",
+        "proof.closed_types"
       ],
       "model": [
         "ClosedProof.split_code",

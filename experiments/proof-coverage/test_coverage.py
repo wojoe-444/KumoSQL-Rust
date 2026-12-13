@@ -27,6 +27,29 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_closed_requires_expression_inference(self):
+        self.by_id["proof.closed"]["requires"].remove("proof.closed_types")
+        with self.assertRaisesRegex(ValueError, "disconnected closed expression typing"):
+            ledger.evidence(self.claims)
+
+    def test_projection_requires_resolution_inference_and_composition(self):
+        claim = self.by_id["proof.closed_types"]
+        for key, item in [("translated", "prover/closed:resolve_column"),
+                          ("translated", "prover/closed:infer_expr"),
+                          ("model", "ClosedTypeProof.infer_iff"),
+                          ("model", "ClosedProjection.eval_fits"),
+                          ("model", "ClosedProjection.projected_iff")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_projection_replay_requires_its_own_link(self):
+        self.by_id["proof.closed_types"]["replay"].remove("closed_projections")
+        self.by_id["proof.closed"]["replay"].append("closed_projections")
+        with self.assertRaisesRegex(ValueError, "projection replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_requires_input_gate(self):
         self.by_id["proof.closed"]["requires"].remove("proof.input")
         with self.assertRaisesRegex(ValueError, "disconnected closed input gate"):

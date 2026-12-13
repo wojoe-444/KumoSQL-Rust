@@ -5,12 +5,12 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 9,622 function sites in 386 source files, including 3,689 with explicit public visibility. It also records 2,226 enum variants, 193 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 12 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 direct obligations and 7 success producers. 13 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 194 Lean source files, 120 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,622 functions, 373 have individual links and 9,249 have only a family obligation. Of 17,552 dispatch labels, 332 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 198 Lean source files, 122 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,622 functions, 376 have individual links and 9,246 have only a family obligation. Of 17,552 dispatch labels, 384 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 258 | 206 | 713 |
+| prover | 39 | 919 | 258 | 2872 | 310 | 209 | 710 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -127,6 +127,18 @@ Only the direct dynamic query branch is projected. Observation equality assumes 
 - **Model theorems** `IdentityProof.dedup_mem`, `IdentityProof.dedup_empty`, `IdentityProof.output_iff`, `IdentityProof.checks_iff`, `IdentityProof.dynamic_iff`, `IdentityProof.route_iff`, `IdentityProof.unregistered`, `IdentityProof.refusal`, `IdentityProof.observations`, `IdentityProof.contexts_matter`, `IdentityProof.no_automatic_rewrite`, `IdentityProof.plain_registry`, `IdentityProof.checked_refusal`
 - **Open prerequisites** `proof.input`, `proof.registry`, `sqlx.pair`, `sqlx.restore`
 
+### proof.closed_types
+
+Derive closed expression types and validate projection verdicts against recomputed typed rows.
+
+Normalized identifier parts, source scopes and decoded literals are supplied. Independent evaluation covers nonempty FROM-free SELECT lists only. Query structure, lowercasing, Rust evaluation and BigQuery semantics remain open.
+
+- **Open operation rules** `prover/closed:closed_expr`, `prover/closed:unify_type`, `prover/closed:infer_expr`
+- **Source projection** `prover/closed:closed_expr`, `prover/closed:unify_type`, `prover/closed:resolve_column`, `prover/closed:infer_expr`
+- **Model theorems** `ClosedTypeProof.unify_iff`, `ClosedTypeProof.named_hits`, `ClosedTypeProof.all_hits`, `ClosedTypeProof.resolve_iff`, `ClosedTypeProof.binary_iff`, `ClosedTypeProof.infer_iff`, `ClosedTypeProof.closed_binary`, `ClosedTypeProof.well_typed_closed`, `ClosedProjection.checked_iff_value`, `ClosedProjection.checked_fits`, `ClosedProjection.math_fits`, `ClosedProjection.logic_fits`, `ClosedProjection.rel_fits`, `ClosedProjection.eval_fits`, `ClosedProjection.derive_iff`, `ClosedProjection.produces_typed`, `ClosedProjection.project_iff`, `ClosedProjection.verify_iff`, `ClosedProjection.projected_iff`
+- **Finite replay** `closed_projections`
+- **Open prerequisites** `proof.input`
+
 ### proof.closed
 
 Closed evaluation yields the same typed result bag under the documented order policy.
@@ -137,7 +149,7 @@ Supplied schemas and rectangular evaluator outputs in the closed domain. Closure
 - **Source projection** `prover/closed:prove_closed`, `prover/closed:ClosedType::finalized`, `prover/closed:kinds`, `prover/eval:same_bag`, `prover/eval:bag`, `prover/eval:row_key`, `prover/value:Value::group_key`, `prover/value:Value::is_null`, `prover/value:Value::type_name`
 - **Model theorems** `ClosedProof.split_code`, `ClosedProof.join_unique`, `ClosedProof.string_encoding`, `ClosedProof.key_encoding`, `ClosedProof.group_code`, `ClosedProof.key_unique`, `ClosedProof.lookup_count`, `ClosedProof.mapEq_iff`, `ClosedProof.keyed_count`, `ClosedProof.keyed_perm`, `ClosedProof.bag_iff`, `ClosedProof.finalized_eq`, `ClosedProof.kinds_perm`, `ClosedProof.accepts_iff`, `ClosedProof.prove_iff`, `ClosedProof.valid_iff`, `ClosedProof.recheck_iff`, `ClosedProof.checked_iff`, `ClosedProof.no_forged_bag`, `ClosedProof.recheck_implies_prove`, `ClosedProof.count_bound`, `ClosedProof.collision_refused`
 - **Finite replay** `closed_bags`
-- **Open prerequisites** `proof.input`
+- **Open prerequisites** `proof.input`, `proof.closed_types`
 
 ### proof.canonical
 
