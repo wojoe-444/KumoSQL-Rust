@@ -35,6 +35,42 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### SQL script boundaries and statements
+
+[ScriptCut](ScriptCut.lean) models header and statement scanning in
+[scripts.rs](../../../crates/kumosql-sql/src/scripts.rs) after the script
+lexer classifies tokens. The scan ends exactly at the first eligible
+delimiter or EOF. Balanced parentheses and nested CASE expressions
+protect internal header keywords. A semicolon stops a simple statement
+even at positive parenthesis depth. An unconsumed block END can close a
+nonempty final statement. Recovery on nonempty input advances the cursor
+without crossing EOF. Consuming a header separator stays in bounds, so
+after a block introducer the previous token exists even for a truncated
+header such as `IF x`.
+
+[ScriptString](ScriptString.lean) starts after a recognized opening quote.
+A successful value requires the matching unprotected closing delimiter
+at the end of the token. A protected quote remains in the body. Bytes
+have no string value. The module gives a spelling for every scalar list
+using the script reader's escapes and proves that decoding recovers the
+list. This scanner uses LF for short strings and has a smaller escape
+vocabulary than the SQL expression lexer. Rust also tests incomplete
+multibyte strings, for which removing a presumed closing byte could
+previously split a UTF-8 character.
+
+[ScriptLines](ScriptLines.lean) proves that LF offsets are strictly
+ordered and that the partition point used for a one-based line number
+counts exactly the preceding LF bytes. [ScriptWalk](ScriptWalk.lean)
+models `split_script` on a given tree with each control node expanded
+to its sequence of indexed branches. The output preserves every leaf
+span in order and with multiplicity. Its line numbers are monotone for
+ordered input. The procedure is the first nonempty procedure name on
+the ancestor path. A statement is conditional exactly when the path
+includes a loop, IF, CASE or a noninitial BEGIN or procedure branch.
+These flags describe syntactic control flow. They do not predict which
+statements execute. Parsing all control constructs into the input tree,
+script data flow and arbitrary Rust correspondence remain open.
+
 ### Expression precedence and printing
 
 [SqlOps](SqlOps.lean) models the four prefix and eighteen binary operators
@@ -380,6 +416,17 @@ fixture needs an explicit expectation and corresponding replay count.
   restoration outcomes for rewritten input, including overlapping copies.
   A separate regression reserves the first thousand names and changes
   the surrounding SQL.
+* The [script replay](../../../crates/kumosql-sql/src/scripts/lean.rs)
+  compares 404 token sequences against the private header and statement
+  scans, including all sequences of up to three tokens from seven classes. It also
+  checks 480 script string values across four quote styles, four prefixes,
+  fifteen bodies and both complete and truncated inputs. Given the Rust
+  script tree, Lean checks statement spans, line numbers, conditional
+  flags and procedure IDs for 52 synthetic scripts, 136 tracked files
+  and 209 masked non-block SQLX sections in this checkout. The raw file
+  run exercises the tolerant script splitter even on malformed input.
+  Rust checks exact source slices and the expected statements in nested
+  examples. File contents and procedure names stay out of generated Lean.
 * The [operator replay](../../../crates/kumosql-sql/tests/lean_operators.rs)
   checks 1,192 examples. Lean compares the 18 Rust binding powers, 516
   parsed expressions, 648 constructed trees and 10 rejections. Each
@@ -405,6 +452,6 @@ A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.
 In particular, SQL embedded in Rust strings, JSON or other assets is outside
 the file inventory. General lexer and grammar correctness, full AST and
-printer equivalence, scripts, JavaScript data extraction, types, all scalar
+printer equivalence, script analysis, JavaScript data extraction, types, all scalar
 functions, remaining window behavior, lineage, other rewrites and prover verdicts
 still need separate proofs and implementation correspondence.
