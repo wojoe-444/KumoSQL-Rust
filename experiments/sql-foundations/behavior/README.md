@@ -426,7 +426,12 @@ fixture needs an explicit expectation and corresponding replay count.
 
 * For each file Lean recomputes the read-only decision from the strict
   parse classification at three character limits. It also checks byte
-  partitions for every successful split.
+  partitions for every successful split. Given the formatter result,
+  Lean checks the text identity and change flag returned by
+  `format_with_diagnostics` on all 180 files. The model proves that a
+  refusal on nonblank input preserves the source and that a reported
+  change requires a successful format with different text. Rust also
+  checks the diagnostic code and kept count for all six load refusals.
 * Rust checks exact source slices, lexer coverage on successful lexing,
   token and role counts, printer reparsing, default formatting stability,
   block preservation, sentinel freshness, unchanged mask recovery and
