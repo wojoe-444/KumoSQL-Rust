@@ -90,6 +90,12 @@ fn column_names(fact: &Fact) -> BTreeSet<String> {
                 .chain(&f.dependent)
                 .map(|c| c.as_str().to_owned()),
         ),
+        Fact::DisjointKeys(f) => out.extend(
+            f.left_columns
+                .iter()
+                .chain(&f.right_columns)
+                .map(|c| c.as_str().to_owned()),
+        ),
         _ => {}
     }
     out
@@ -122,6 +128,13 @@ impl<'a> Gen<'a> {
                 InclusionMultiplicity::Bag => self.inclusion_bag(f, &taken)?,
             },
             Fact::FunctionalDependency(f) => self.functional_dependency(f, &taken)?,
+            Fact::DisjointKeys(f) => crate::relational::disjoint_query(
+                self,
+                (&f.left, &f.left_columns),
+                (&f.right, &f.right_columns),
+                f.matching,
+                &taken,
+            )?,
             Fact::Custom(f) => {
                 return Err(Unsupported::CustomFact {
                     kind: f.kind.clone(),

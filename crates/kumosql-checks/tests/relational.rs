@@ -391,6 +391,72 @@ fn disjoint_keys_partitions_of_one_table() {
     both_outcomes(disjoint_differential(&check, &relations), "one table");
 }
 
+/// The check and the [`kumosql_facts::DisjointKeysFact`] it establishes agree on every small
+/// instance: the fact holds exactly when the check's query, and the fact's own violation query,
+/// return no rows. This is what lets a passing check stand behind the fact that `UNION`
+/// reasoning consumes (#409).
+#[test]
+fn disjoint_keys_fact_and_check_agree_on_every_instance() {
+    let cases = [
+        (
+            DisjointKeysCheck::new(KeySide::new("a", ["k"]), KeySide::new("b", ["j"])),
+            vec![
+                Rel::new("a", &[("k", N12)], 3),
+                Rel::new("b", &[("j", N12)], 3),
+            ],
+        ),
+        (
+            DisjointKeysCheck::new(
+                KeySide::new("a", ["k1", "k2"]).filter(Predicate::eq(col("live"), lit(1))),
+                KeySide::new("b", ["j2", "j1"]),
+            ),
+            vec![
+                Rel::new("a", &[("k1", N1), ("k2", N1), ("live", N1)], 2),
+                Rel::new("b", &[("j1", N1), ("j2", N1)], 3),
+            ],
+        ),
+        (
+            DisjointKeysCheck::new(
+                KeySide::new("t", ["k"]).filter(Predicate::eq(col("s"), lit(1))),
+                KeySide::new("t", ["k"]).filter(Predicate::eq(col("s"), lit(2))),
+            ),
+            vec![Rel::new("t", &[("k", N12), ("s", N12)], 3)],
+        ),
+    ];
+    for (check, relations) in cases {
+        for matching in [Matching::Sql, Matching::NullSafe] {
+            let check = check.clone().matching(matching);
+            let fact = check.fact().unwrap();
+            let kumosql_facts::Fact::DisjointKeys(inner) = &fact else {
+                panic!("a disjoint-keys check establishes a disjoint-keys fact");
+            };
+            // The bridge is lossless up to the fact's normal form.
+            assert_eq!(DisjointKeysCheck::from_fact(inner).fact().unwrap(), fact);
+            let from_fact = kumosql_checks::violation_sql(&fact, &CheckOptions::new()).unwrap();
+            assert_eq!(from_fact.kind, "disjoint_keys");
+            assert_eq!(from_fact.fact, fact.id());
+            // Same text as the check written in the fact's side order.
+            let same_order = DisjointKeysCheck::from_fact(inner)
+                .violation_sql(&CheckOptions::new())
+                .unwrap();
+            assert_eq!(from_fact.sql, same_order.sql);
+            assert_eq!(from_fact.columns, same_order.columns);
+            let (mut holding, mut failing) = (0, 0);
+            each_instance(&relations, |instance, db| {
+                let holds = fact.holds_in(instance).unwrap();
+                assert_eq!(holds, check.evaluate(instance).unwrap().is_empty());
+                assert_eq!(holds, run_sql(&from_fact.sql, db).is_empty());
+                if holds {
+                    holding += 1;
+                } else {
+                    failing += 1;
+                }
+            });
+            assert!(holding > 0 && failing > 0);
+        }
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // specific cases
 // -------------------------------------------------------------------------------------------

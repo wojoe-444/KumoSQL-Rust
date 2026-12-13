@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fact::{
-    Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, NotNullFact,
-    RowPredicateFact, Scope, UniqueFact,
+    DisjointKeysFact, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity,
+    NotNullFact, RowPredicateFact, Scope, UniqueFact,
 };
 use crate::ident::{Column, FactId, Relation};
 use crate::predicate::{Predicate, Term};
@@ -259,6 +259,11 @@ impl Carry<'_> {
             {
                 self.inclusion(id, f, out)
             }
+            Fact::DisjointKeys(f)
+                if f.left.relation == *self.input || f.right.relation == *self.input =>
+            {
+                self.disjoint(id, f, out)
+            }
             Fact::Custom(_) => Err(Miss {
                 reason: DropReason::UnknownFactKind,
                 detail: "custom facts have no propagation semantics".to_owned(),
@@ -452,6 +457,44 @@ impl Carry<'_> {
                     multiplicity,
                 }),
                 self.rule("inclusion"),
+                [id.clone()],
+            );
+        }
+        Ok(())
+    }
+
+    /// Every step this carrier models keeps, for the columns it maps, only key tuples the input
+    /// already had (a projection, a sub-bag, or one row per group). Fewer tuples on a side
+    /// cannot create a shared key, so each side on the input moves to the output.
+    fn disjoint(&self, id: &FactId, f: &DisjointKeysFact, out: &mut Outcome) -> Result<(), Miss> {
+        let side = |scope: &Scope, columns: &[Column]| -> Result<Vec<(Scope, Vec<Column>)>, Miss> {
+            if scope.relation == *self.input {
+                let moved = self.map.scope(scope, self.output)?;
+                Ok(self
+                    .map
+                    .alias_product(columns)?
+                    .into_iter()
+                    .map(|c| (moved.clone(), c))
+                    .collect())
+            } else {
+                Ok(vec![(scope.clone(), columns.to_vec())])
+            }
+        };
+        let left = side(&f.left, &f.left_columns)?;
+        let right = side(&f.right, &f.right_columns)?;
+        // Pair variants positionally to keep the fan-out linear.
+        for i in 0..left.len().max(right.len()) {
+            let (ls, lc) = left[i.min(left.len() - 1)].clone();
+            let (rs, rc) = right[i.min(right.len() - 1)].clone();
+            out.derive(
+                Fact::DisjointKeys(DisjointKeysFact {
+                    left: ls,
+                    left_columns: lc,
+                    right: rs,
+                    right_columns: rc,
+                    matching: f.matching,
+                }),
+                self.rule("disjoint_keys"),
                 [id.clone()],
             );
         }

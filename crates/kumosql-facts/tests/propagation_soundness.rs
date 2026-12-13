@@ -319,6 +319,38 @@ fn universe(rel: &str, cols: &[&str], other: Option<(&str, &[&str])>) -> Vec<Fac
     out
 }
 
+/// Disjoint keys between `r` and `t` (the union's base tables): aligned and crossed column
+/// pairs, composite keys, both matchings, and a scoped side.
+fn disjoint_universe() -> Vec<Fact> {
+    let mut out = Vec::new();
+    let pairs: [(&[&str], &[&str]); 5] = [
+        (&["a"], &["a"]),
+        (&["b"], &["b"]),
+        (&["a"], &["b"]),
+        (&["a", "b"], &["a", "b"]),
+        (&["c", "a"], &["c", "a"]),
+    ];
+    for (lc, rc) in pairs {
+        for m in [Matching::Sql, Matching::NullSafe] {
+            out.push(
+                Fact::disjoint_keys("r", lc.iter().copied())
+                    .from_keys_of("t", rc.iter().copied())
+                    .matching(m)
+                    .build()
+                    .unwrap(),
+            );
+        }
+    }
+    out.push(
+        Fact::disjoint_keys("r", ["a"])
+            .from_keys_of("t", ["a"])
+            .left_filter(Predicate::gt(col("b"), lit(0)))
+            .build()
+            .unwrap(),
+    );
+    out
+}
+
 fn holding(facts: &[Fact], inst: &Instance) -> Vec<Fact> {
     facts
         .iter()
@@ -514,6 +546,15 @@ fn check_plan(
     for step in &report.steps {
         for d in &step.derived {
             *stats.by_rule.entry(d.rule.clone()).or_default() += 1;
+            if d.premises
+                .iter()
+                .any(|p| matches!(graph.fact(p), Some(Fact::DisjointKeys(_))))
+            {
+                *stats
+                    .by_rule
+                    .entry(format!("{} from disjoint_keys", d.rule))
+                    .or_default() += 1;
+            }
         }
     }
     for fact in derived_about(&graph, produced) {
@@ -610,6 +651,7 @@ fn run_unions(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<Stri
     let mut problems = Vec::new();
     let mut facts = universe("r", &["a", "b", "c"], Some(("s", &["x", "y"])));
     facts.extend(universe("t", &["a", "b", "c"], Some(("s", &["x", "y"]))));
+    facts.extend(disjoint_universe());
     for _ in 0..TRIALS {
         let (inst, r_cols) = base_instance(&mut rng);
         let mut t_rows = gen_rows(&mut rng, &r_cols, 5, None);
@@ -618,6 +660,19 @@ fn run_unions(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<Stri
             // Partitioned: r keeps `a <= 1`, t keeps `a >= 2`, so a key on `a` can be disjoint.
             r_rows = exec_filter(&r_rows, &Predicate::le(col("a"), lit(1)));
             t_rows = exec_filter(&t_rows, &Predicate::ge(col("a"), lit(2)));
+        } else if rng.chance(50) {
+            // Partitioned on `a` with NULL keys kept on both sides: disjoint under SQL matching
+            // only, and no row condition tells the branches apart.
+            let keep = |p: Predicate| Predicate::any([p, Predicate::is_null(col("a"))]);
+            r_rows = exec_filter(&r_rows, &keep(Predicate::le(col("a"), lit(1))));
+            t_rows = exec_filter(&t_rows, &keep(Predicate::ge(col("a"), lit(2))));
+            // One NULL key on each side, so a null-safe key of each branch still holds while
+            // `UNION ALL` has two NULL keys.
+            for rows in [&mut r_rows, &mut t_rows] {
+                if let Some(first) = rows.first_mut() {
+                    first.insert(Column::new("a"), Value::Null);
+                }
+            }
         }
         let inst = inst
             .with_rows("r", r_rows.clone())
@@ -778,6 +833,18 @@ fn every_derived_fact_holds_on_executed_unions() {
         );
     }
     assert!(stats.dropped.contains_key("branches_not_disjoint"));
+    // Disjoint-keys facts are carried to the branches and separate them.
+    for rule in [
+        "filter/disjoint_keys",
+        "project/disjoint_keys",
+        "union/unique_disjoint from disjoint_keys",
+    ] {
+        assert!(
+            stats.by_rule.get(rule).copied().unwrap_or(0) > 5,
+            "rule {rule} fired {:?} times",
+            stats.by_rule.get(rule)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------- the harness bites

@@ -117,6 +117,46 @@ def partitions(tmp):
     print("Lean checked three partition variants and eleven rewrites on four inputs")
 
 
+def union_partition_challenge(lean, tmp):
+    """Weakening the #409 union model must break its proofs or its fixtures.
+
+    A control on the Lean model, like check_admission.challenge. The Rust union
+    rule is checked separately by kumosql-facts' tests, not replayed here.
+    """
+    path = HERE / "lean-joins/UnionPartition.lean"
+    source = path.read_text(encoding="utf-8")
+    mutants = {
+        # SQL `=` matching NULL keys.
+        "NULL matches under SQL": ("| .sql, a, b => a == b && a.all Option.isSome",
+                                   "| .sql, a, b => a == b"),
+        # Uniqueness read as a set property: identical rows are not two occurrences.
+        "set uniqueness": ("rows.Pairwise fun r s => agrees m (proj ks r) (proj ks s) = false",
+                           "rows.Pairwise fun r s => r = s ∨ agrees m (proj ks r) (proj ks s) = false"),
+        # Drop within-branch uniqueness to SQL matching.
+        "SQL branch key": ("(uniqueR : Unique .nullSafe ks right)", "(uniqueR : Unique .sql ks right)"),
+        # Separate the branches only under SQL matching.
+        "SQL separation": ("(separated : Disjoint .nullSafe ks ks left right) :",
+                           "(separated : Disjoint .sql ks ks left right) :"),
+        # Separate on columns the union does not keep in the key.
+        "dropped key": ("(sub : ∀ d ∈ ds, d ∈ ks)\n    (uniqueL", "(sub : ∀ d ∈ ds, d < selL.length)\n    (uniqueL"),
+        # Read the right branch's separated columns through the left branch's selection.
+        "crossed key": ("(separated : Disjoint .nullSafe (through selL ds) (through selR ds) left right)",
+                        "(separated : Disjoint .nullSafe (through selL ds) (through selL ds) left right)"),
+    }
+    env = dict(os.environ, LEAN_PATH=str(tmp))
+    env.pop("LEAN_SRC_PATH", None)
+    for name, (old, new) in mutants.items():
+        if source.count(old) != 1:
+            sys.exit(f"Mutation {name!r} does not apply to {path.name}")
+        result = subprocess.run(
+            [lean, "-j1", "-DwarningAsError=true", "--stdin"], input=source.replace(old, new),
+            cwd=path.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
+        )
+        if result.returncode != 1 or "error" not in result.stdout + result.stderr:
+            sys.exit(f"Lean accepted the {name} mutation of {path.name}")
+    print(f"Lean rejected {len(mutants)} weakened union partition models")
+
+
 def targets(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-eval", "--lib",
@@ -610,6 +650,7 @@ def check(tmp):
     codecs(tmp)
     predicates(tmp)
     partitions(tmp)
+    union_partition_challenge(LEAN, tmp)
     targets(tmp)
     operators(tmp)
     literals(tmp)

@@ -14,6 +14,7 @@
 //! | [`NotNullFact`] | no in-scope row has `NULL` in the column |
 //! | [`InclusionFact`] | every in-scope child key tuple occurs among the in-scope parent key tuples |
 //! | [`FunctionalDependencyFact`] | in-scope rows that agree on the determinant agree on the dependent columns |
+//! | [`DisjointKeysFact`] | no in-scope left key tuple agrees with an in-scope right key tuple under the fact's [`Matching`] |
 //!
 //! Duplicate rows are legal everywhere unless a [`UniqueFact`] forbids them: a functional
 //! dependency can hold on a bag with identical duplicate rows, and a set inclusion says nothing
@@ -224,6 +225,32 @@ pub struct FunctionalDependencyFact {
     pub determinant_matching: Matching,
 }
 
+/// No in-scope left key tuple agrees with an in-scope right key tuple: the two sides partition
+/// the key space.
+///
+/// Column `i` of the left side is matched with column `i` of the right side. A set property:
+/// it says nothing about duplicates **within** one side (that is a [`UniqueFact`]), and it is
+/// the same whether a shared key occurs once or many times. The relation is symmetric, so the
+/// two sides normalize into one order and a fact and its mirror image share an identity.
+///
+/// Under [`Matching::Sql`] a tuple containing any `NULL` agrees with nothing, so `NULL` keys
+/// may occur on both sides. Under [`Matching::NullSafe`] `NULL` agrees with `NULL`, so a
+/// `NULL` key on both sides breaks the fact. Null-safe disjointness implies SQL disjointness;
+/// the converse needs non-null keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisjointKeysFact {
+    /// One side (for example the active rows).
+    pub left: Scope,
+    /// The left key columns, matched positionally with `right_columns`.
+    pub left_columns: Vec<Column>,
+    /// The other side (for example the archived rows).
+    pub right: Scope,
+    /// The right key columns.
+    pub right_columns: Vec<Column>,
+    /// How key tuples with `NULL` compare.
+    pub matching: Matching,
+}
+
 /// An extension fact whose meaning is owned by the crate that defines `kind`.
 ///
 /// The facts crate stores, identifies, serializes and explains custom facts but gives them no
@@ -259,6 +286,8 @@ pub enum Fact {
     Inclusion(InclusionFact),
     /// See [`FunctionalDependencyFact`].
     FunctionalDependency(FunctionalDependencyFact),
+    /// See [`DisjointKeysFact`].
+    DisjointKeys(DisjointKeysFact),
     /// See [`CustomFact`].
     Custom(CustomFact),
 }
@@ -301,6 +330,14 @@ pub enum FactError {
     /// An `IN` list is empty.
     #[error("`IN` list is empty")]
     EmptyInList,
+    /// Left and right column lists of a disjoint-keys fact differ in length.
+    #[error("disjoint keys have {left} left columns but {right} right columns")]
+    KeyArityMismatch {
+        /// Number of left columns.
+        left: usize,
+        /// Number of right columns.
+        right: usize,
+    },
 }
 
 fn check_name(name: &str, what: &'static str) -> Result<(), FactError> {
@@ -409,6 +446,25 @@ impl Fact {
                 }
                 Ok(())
             }
+            Fact::DisjointKeys(f) => {
+                f.left.validate()?;
+                f.right.validate()?;
+                if f.left_columns.is_empty() || f.right_columns.is_empty() {
+                    return Err(FactError::EmptyColumns {
+                        what: "disjoint key columns",
+                    });
+                }
+                if f.left_columns.len() != f.right_columns.len() {
+                    return Err(FactError::KeyArityMismatch {
+                        left: f.left_columns.len(),
+                        right: f.right_columns.len(),
+                    });
+                }
+                for c in f.left_columns.iter().chain(&f.right_columns) {
+                    check_name(c.as_str(), "column")?;
+                }
+                Ok(())
+            }
             Fact::FunctionalDependency(f) => {
                 f.scope.validate()?;
                 validate_columns(&f.determinant, "determinant", true)?;
@@ -435,6 +491,8 @@ impl Fact {
     /// * key, determinant and dependent columns sort and deduplicate, and dependent columns
     ///   already in the determinant drop out;
     /// * inclusion column pairs sort together (pairs stay aligned) and deduplicate;
+    /// * disjoint-key column pairs do the same, and the two sides are put in one order, since
+    ///   disjointness is symmetric;
     /// * custom parameters sort object keys.
     pub fn normalized(&self) -> Fact {
         match self {
@@ -471,6 +529,7 @@ impl Fact {
                     multiplicity: f.multiplicity,
                 })
             }
+            Fact::DisjointKeys(f) => Fact::DisjointKeys(normalized_disjoint(f)),
             Fact::FunctionalDependency(f) => {
                 let determinant = sorted_unique(&f.determinant);
                 let dependent: Vec<Column> = sorted_unique(&f.dependent)
@@ -531,6 +590,14 @@ impl Fact {
                 f.matching.name(),
                 f.multiplicity.name()
             ),
+            Fact::DisjointKeys(f) => format!(
+                "disjoint_keys({},{},{},{},{})",
+                f.left.canonical(),
+                quoted_list(&f.left_columns),
+                f.right.canonical(),
+                quoted_list(&f.right_columns),
+                f.matching.name()
+            ),
             Fact::FunctionalDependency(f) => format!(
                 "functional_dependency({},{},{},{})",
                 f.scope.canonical(),
@@ -569,11 +636,13 @@ impl Fact {
             Fact::NotNull(_) => "not_null",
             Fact::Inclusion(_) => "inclusion",
             Fact::FunctionalDependency(_) => "functional_dependency",
+            Fact::DisjointKeys(_) => "disjoint_keys",
             Fact::Custom(f) => &f.kind,
         }
     }
 
-    /// Every scope the fact mentions (child before parent for inclusions).
+    /// Every scope the fact mentions (child before parent for inclusions, left before right for
+    /// disjoint keys).
     pub fn scopes(&self) -> Vec<&Scope> {
         match self {
             Fact::RowPredicate(f) => vec![&f.scope],
@@ -581,6 +650,7 @@ impl Fact {
             Fact::NotNull(f) => vec![&f.scope],
             Fact::Inclusion(f) => vec![&f.child, &f.parent],
             Fact::FunctionalDependency(f) => vec![&f.scope],
+            Fact::DisjointKeys(f) => vec![&f.left, &f.right],
             Fact::Custom(f) => f.scopes.iter().collect(),
         }
     }
@@ -589,6 +659,39 @@ impl Fact {
     pub fn relations(&self) -> Vec<&Relation> {
         let set: BTreeSet<&Relation> = self.scopes().into_iter().map(|s| &s.relation).collect();
         set.into_iter().collect()
+    }
+}
+
+/// Sorted, deduplicated column pairs, with the sides in the order whose canonical text is
+/// smaller. Both orders state the same fact.
+fn normalized_disjoint(f: &DisjointKeysFact) -> DisjointKeysFact {
+    let oriented = |a: &Scope, ac: &[Column], b: &Scope, bc: &[Column]| {
+        let mut pairs: Vec<(Column, Column)> = ac.iter().cloned().zip(bc.iter().cloned()).collect();
+        pairs.sort();
+        pairs.dedup();
+        let (left_columns, right_columns): (Vec<Column>, Vec<Column>) = pairs.into_iter().unzip();
+        DisjointKeysFact {
+            left: a.normalized(),
+            left_columns,
+            right: b.normalized(),
+            right_columns,
+            matching: f.matching,
+        }
+    };
+    let forward = oriented(&f.left, &f.left_columns, &f.right, &f.right_columns);
+    let backward = oriented(&f.right, &f.right_columns, &f.left, &f.left_columns);
+    let text = |x: &DisjointKeysFact| {
+        (
+            x.left.canonical(),
+            quoted_list(&x.left_columns),
+            x.right.canonical(),
+            quoted_list(&x.right_columns),
+        )
+    };
+    if text(&backward) < text(&forward) {
+        backward
+    } else {
+        forward
     }
 }
 
@@ -664,6 +767,13 @@ impl fmt::Display for Fact {
                     ") [{} determinant matching]",
                     x.determinant_matching.name()
                 )
+            }
+            Fact::DisjointKeys(x) => {
+                write!(f, "disjoint keys {} (", x.left)?;
+                write_columns(f, &x.left_columns)?;
+                write!(f, ") and {} (", x.right)?;
+                write_columns(f, &x.right_columns)?;
+                write!(f, ") [{} matching]", x.matching.name())
             }
             Fact::Custom(x) => {
                 write!(f, "custom {}", x.kind)?;

@@ -109,6 +109,12 @@ Filters follow the `WHERE` rule: a row whose filter is `FALSE` or `UNKNOWN` is o
 
 **Disjointness is a set property.** It holds or fails on which keys appear, not how often. Each shared key is reported once. `left_rows` and `right_rows` say how many in-scope rows carry it on each side. Duplicates within one side are not a violation; use a [unique fact](violation-sql.md) for that. A passing check does not imply that either side is unique, and it does not say the two sides together cover anything.
 
+## From a passing check to `UNION` reasoning
+
+`DisjointKeysCheck::fact` returns the `DisjointKeysFact` the check establishes, and `DisjointKeysCheck::from_fact` goes back. `kumosql::checks::violation_sql` on that fact renders the same query. Record a zero-row result as evidence on the fact's id; fact propagation can then use it to separate the branches of a `UNION` ([unions and partitions](facts.md#unions-and-partitions)).
+
+Disjointness alone never makes a union unique. Each branch must also be unique on the key, and every pair of branches must be separated on columns the union keeps in the same output position. Under `sql` matching `NULL` keys can sit on both sides, which `UNION DISTINCT` would merge, so the `UNION ALL` equivalence also needs non-null key columns or `null_safe` matching. A passing check is evidence about the data it ran on, not about later loads.
+
 ## When KumoSQL withholds a conclusion
 
 Each is a returned `RelationalError`, never an approximation:
