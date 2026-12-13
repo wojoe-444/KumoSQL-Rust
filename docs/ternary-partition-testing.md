@@ -7,10 +7,20 @@ This suite brings back the SQLancer-style techniques of the [archived fuzzing su
 cargo test -p kumosql-rewrite --test ternary_partition -j 2
 
 # Opt-in extended run: 3,000 cases by default
-cargo test -p kumosql-rewrite --test ternary_partition -j 2 -- --ignored --nocapture
+cargo test -p kumosql-rewrite --test ternary_partition -j 2 extended_ternary_partition_run -- --ignored --exact --nocapture
 ```
 
 The code lives in `crates/kumosql-rewrite/tests/ternary_partition.rs` and its support module, `crates/kumosql-rewrite/tests/ternary_partition/`. The suite adds no dependencies and leaves production code and shared test files unchanged. It does not use the proof-challenge harness of #303.
+
+## Lean checks
+
+Run `python3 -ISB experiments/check_lean.py` with Lean 4.24.0 on PATH.
+[Ternary.lean](../experiments/sql-foundations/behavior/Ternary.lean)
+proves the partition identity for arbitrary finite bags with total
+deterministic predicates. It also proves exactly how many occurrences
+the unsafe comparison inversion loses to NaN. The runner separately
+checks concrete outputs from `lean_partition_replay` using the generators
+and rewrites in this suite. See the [coverage and assumptions](../experiments/sql-foundations/behavior/README.md#predicates-and-ternary-partitions).
 
 ## The identity
 

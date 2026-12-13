@@ -1079,6 +1079,8 @@ impl<'f> Solver<'f> {
         let mut parts = self.axioms.clone();
         parts.push(not(goal));
         let formula = and(parts);
+        #[cfg(test)]
+        lean::capture(self, &formula);
         let mut assign = vec![None; self.atoms.len()];
         let mut nodes = 0usize;
         match self.search(&formula, &mut assign, &mut nodes) {
@@ -1494,6 +1496,9 @@ fn konst(lit: &Literal) -> Option<Konst> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod lean;
 
 #[cfg(test)]
 mod tests {
