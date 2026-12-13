@@ -15,10 +15,17 @@ mod decimals;
 #[path = "lean_behavior/windows.rs"]
 mod windows;
 
-fn observe(file: usize, sql: &str) -> [usize; 5] {
+fn observe(file: usize, sql: &str, load_operation: bool) -> [usize; 5] {
     let sections = split_sqlx_sections(sql);
     let script = parse_script(sql);
     let formatted = format_sql(sql, &FormatPreferences::default());
+    if load_operation {
+        assert!(
+            matches!(&formatted, Err(kumosql_sql::SqlError::Format(reason))
+                if reason.starts_with("formatting would change how the SQL parses")),
+            "expected LOAD DATA layout refusal for fixture {file}"
+        );
+    }
     let strict = parse_statements_strict(sql);
     let classified = match &strict {
         Err(_) => "none".to_owned(),
@@ -171,11 +178,22 @@ fn repository_sql() {
         let path = root.join(std::str::from_utf8(name).unwrap());
         assert!(path.is_file() && !path.is_symlink());
         let sql = decode_sqlx_bytes(&std::fs::read(path).unwrap());
-        let observations = observe(count, &sql);
+        // These six pinned MovieLens operations split and parse, but formatting
+        // fails the layout equivalence guard. Keep all their Lean observations.
+        let load_operation = matches!(
+            name.strip_prefix(b"crates/kumosql-regression-bench/fixtures/dataform/wintermi-movielens/definitions/LOAD/"),
+            Some(b"stg_genome_scores.sqlx" | b"stg_genome_tags.sqlx" | b"stg_links.sqlx"
+                | b"stg_movies.sqlx" | b"stg_user_ratings.sqlx" | b"stg_user_tags.sqlx")
+        );
+        let observations = observe(count, &sql, load_operation);
         let broken = name == b"crates/kumosql-cli/tests/fixtures/dataform/definitions/broken.sqlx";
         assert_eq!(
             observations[..3],
-            [usize::from(!broken); 3],
+            [
+                usize::from(!broken),
+                usize::from(!broken),
+                usize::from(!broken && !load_operation)
+            ],
             "fixture {count}"
         );
         for (total, value) in totals.iter_mut().zip(observations) {
@@ -183,8 +201,14 @@ fn repository_sql() {
         }
         count += 1;
     }
-    assert!(count >= 136 && totals[3] >= 4 && totals[4] >= 240);
+    assert!(count >= 180 && totals[3] >= 4 && totals[4] >= 240);
     let [split, parsed, formatted, readonly, masks] = totals;
+    assert_eq!(split + 1, count, "missing malformed SQLX control");
+    assert_eq!(
+        formatted + 6,
+        parsed,
+        "missing MovieLens LOAD DATA controls"
+    );
     println!("COVERAGE {count} files, {split} split, {parsed} parsed, {formatted} formatted, {readonly} read-only, {masks} interpolations");
 }
 
