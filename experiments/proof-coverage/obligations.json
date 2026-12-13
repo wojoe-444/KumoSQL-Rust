@@ -1601,6 +1601,7 @@
         "checks/reconciliation:AmountSource::validate",
         "checks/reconciliation:InvoiceReconciliation::validate",
         "checks/reconciliation:violation_sql",
+        "checks/reconciliation:exact_totals",
         "checks/typed:standalone",
         "checks/typed:ident",
         "checks/typed:fresh",
@@ -1608,10 +1609,18 @@
         "checks/typed:require_columns",
         "checks/typed:require_column"
       ],
-      "rule": "Generated SQL aggregates headers and lines separately and reports missing, duplicate or NULL inputs and amounts outside the inclusive tolerance.",
-      "trust": "Key matching, exact arithmetic, tolerance parsing, NULL behavior and join cardinalities need verification.",
+      "rule": "Generated SQL aggregates headers and lines separately and reports missing, duplicate or NULL inputs and amounts outside the inclusive tolerance. With tolerance zero and exact amount types, zero rows hold exactly when grain, coverage, NULL and per-invoice equality premises hold, and they preserve the grand total. Any other reading is withheld.",
+      "trust": "Lean models evaluated rows over exact integers. The generated SQL, key matching, BigQuery numeric semantics, tolerance parsing, declared amount types and join cardinalities are trusted. Rust compares the SQL with the premises only on small evaluator instances. The reading is never admitted as a fact or prover premise.",
       "requires": [],
-      "model": [],
+      "model": [
+        "InvoiceTotals.exact_premises",
+        "InvoiceTotals.exact_complete",
+        "InvoiceTotals.exact_reconciliation",
+        "InvoiceTotals.drift",
+        "InvoiceTotals.rounding_counterexample",
+        "InvoiceTotals.exact_reading_iff",
+        "InvoiceTotals.reading_sound"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []

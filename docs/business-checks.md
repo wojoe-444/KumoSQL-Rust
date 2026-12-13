@@ -167,6 +167,41 @@ With header `10.00` and lines `6.00` and `3.99`, the difference is exactly the t
 
 `tolerance` is a non-negative decimal **string** with no sign, exponent or spaces, at most 29 integer digits and at most 9 significant fractional digits, so it fits BigQuery `NUMERIC` without rounding. A JSON number is rejected. It is rendered as `CAST('0.01' AS NUMERIC)`. Amounts are summed and compared in the column's own type: the result is exact for `NUMERIC`, `BIGNUMERIC` and `INT64` columns and not for `FLOAT64`, which the check cannot correct.
 
+### What a zero-row result establishes (`exact_totals`)
+
+A zero-row result with a positive tolerance does not mean the totals are equal. `exact_totals` says what zero rows *would* establish, given the SQL types the caller declares for the two amount columns. KumoSQL does not read the schema.
+
+```rust
+use kumosql::checks::reconciliation::AmountType;
+
+// `rule` is the `InvoiceReconciliation` above, before `.violation_sql()`.
+let reading = rule.exact_totals(AmountType::Numeric, AmountType::Numeric)?;
+// With tolerance "0.01": Withheld { reasons: [NonzeroTolerance] }
+```
+
+```json
+{"reading": "exact", "premises": ["one_header_per_invoice", "every_header_has_lines", "every_line_has_header", "non_null_keys", "non_null_amounts", "exact_amounts", "key_equality", "complete_run"]}
+{"reading": "withheld", "reasons": [{"reason": "nonzero_tolerance"}, {"reason": "inexact_amount", "side": "lines"}]}
+```
+
+It returns `exact` only when the tolerance is `0` and both types are `int64`, `numeric` or `bignumeric`. Zero rows then establish, on the data the query read, that every invoice has one header whose amount equals the exact sum of its lines. The sum of all header amounts then equals the sum of all line amounts. Each premise reports how it is met (`TotalsPremise::basis`):
+
+| Premise | Basis | Discharged when these `violation`s are absent |
+| --- | --- | --- |
+| `one_header_per_invoice` (grain) | checked | `duplicate_header` |
+| `every_header_has_lines`, `every_line_has_header` (coverage) | checked | `missing_lines`, `missing_header` |
+| `non_null_keys` | checked | `null_header_key`, `null_line_key` |
+| `non_null_amounts` | checked | `null_header_amount`, `null_line_amount` |
+| `exact_amounts` (arithmetic) | declared | Sums and differences are exact, and overflow is a query error rather than a wrong total. |
+| `key_equality` | assumed | `=` on non-NULL keys matches the groups `GROUP BY` forms on each side. Review `FLOAT64` and collated keys. |
+| `complete_run` | assumed | The query ran once to completion and returned zero rows. |
+
+Otherwise it returns `withheld` with every reason, in order:
+
+- `nonzero_tolerance`: zero rows bound each invoice's difference, which is not equality. The bound does not carry to grand totals either: three invoices each `0.01` short pass a `0.01` tolerance with grand totals `0.03` apart.
+- `inexact_amount` for each `float64` side. `1e16 + 1` rounds to `1e16` in `FLOAT64`, so the check passes a header of `1e16` against lines `1e16` and `1`.
+
+**Rounding counterexample.** Lines `0.333`, `0.333` and `0.334` reconcile exactly with a header of `1.00`. If a load rounds each line to cents first, they become `0.33` three times and sum to `0.99`, although the rounded total is still `1.00`. A `0.01` tolerance hides the lost cent. With tolerance `0` the check reports it as `total_mismatch` with `difference = 0.01`. The exact reading concerns the stored amounts. It cannot detect rounding that happened before the data was stored.
 ## One request from the CLI, Python or a Rust host
 
 `kumosql business-checks` takes the four typed checks (`join_match` and `disjoint_keys` from [relational checks](relational-checks.md), `period_overlap` and `invoice_reconciliation` above) in one strict, versioned request, and returns one query per check. [docs/examples/business-checks-request.json](examples/business-checks-request.json) is a complete request for a small shop:
@@ -213,5 +248,5 @@ The answer is a `kumosql/business-checks/v1` document (`kumosql schema business-
 ## Limits on trust
 
 - A query is a rule's **check**, not its result. A zero-row result is evidence about the data it read at the time it ran. It says nothing about later loads, and nothing at all if the query was never run.
-- Neither rule is admitted as a proof premise, and neither is a [fact](facts.md) the prover can use. The one use of a period-check run is the as-of diagnosis above, which bounds matches and nothing else. Proof coverage for reconciliation is tracked separately (#410).
+- Neither rule is admitted as a proof premise, and neither is a [fact](facts.md) the prover can use. The one use of a period-check run is the as-of diagnosis above, which bounds matches and nothing else. `exact_totals` reads a reconciliation result the caller observes. It is never converted into a fact or premise. For reconciliation, [`InvoiceTotals.lean`](../experiments/sql-foundations/behavior/InvoiceTotals.lean) proves for an exact integer amount domain that zero rows with tolerance `0` hold exactly when the grain, coverage, NULL and per-invoice equality premises hold, and that they preserve the grand total. It also proves the tolerance drift and the rounding counterexample. The correspondence between that model and the generated SQL is checked only on small instances (`tests/reconciliation_totals.rs`), and BigQuery's numeric types are not modeled.
 - How these checks are verified: `crates/kumosql-checks/tests/periods.rs` and `tests/reconciliation.rs` run the generated SQL on the in-repo evaluator. On every small instance (over 26,000 period bags across the four `NULL` conventions, and over 9,000 header and line bag pairs across two tolerances), it must return exactly the rows that a direct reference model of the rule predicts. Targeted tests cover adjacency, nested, identical and open periods, malformed rows, tolerance equality, negative amounts, fanout, duplicate headers, `NULL` amounts and missing sides. The evaluator models a subset of BigQuery. Results on BigQuery itself are not tested here.
