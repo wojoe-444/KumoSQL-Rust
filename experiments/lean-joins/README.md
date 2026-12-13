@@ -258,3 +258,43 @@ conjunct. They do not show that a warehouse satisfies the contract, that Rust
 recognizes the query shape, filter or contract, or that admission permits the
 rewrite. #401 tracks Rust consumption under admission. Its walkthrough test
 currently carries a scoped unique contract without converting it into a key.
+
+## Union partitions (#409)
+
+`UnionPartition.lean` stands alone. Rows are lists of nullable naturals by
+position, bags are lists, `UNION ALL` is concatenation and `distinct` keeps one
+occurrence of each row, comparing `NULL` equal to `NULL`. `agrees` is SQL `=`
+(equal and `NULL`-free) or null-safe equality.
+
+| Theorem | Statement |
+| --- | --- |
+| `unique_append` | A union is unique on a key **iff** each branch is and the branches are disjoint on it |
+| `disjoint_widen`, `unique_widen` | Facts on fewer key columns hold on the whole key |
+| `disjoint_select`, `unique_select` | Branch facts on the columns selected into output positions hold on those positions |
+| `disjoint_sql_of_nullSafe`, `disjoint_nullSafe_of_sql` | Null-safe separation implies SQL separation; the converse needs non-null keys |
+| `distinct_eq_self_iff` | `DISTINCT` leaves a bag unchanged iff it has no repeated row |
+| `unionAll_eq_distinct` | Null-safe branch keys and null-safe separation on the same key make `UNION ALL` equal `UNION DISTINCT` |
+| `partitioned_union` | The same through branch projections, with separation on output positions `ds ⊆ ks` read through each branch's own selection |
+| `unionAll_eq_distinct_sql` | The SQL route, with non-null key columns |
+
+The negative fixtures are closed by `decide` and each exhibits the duplicate
+`DISTINCT` removes: a duplicate inside one branch (`duplicate_in_branch`),
+unseparated unique branches, a separated key column the union drops
+(`dropped_key`), a key selected into a different output position
+(`crossed_key`), SQL separation with `NULL` keys on both sides, a SQL key with
+two `NULL` keys, and non-transitive separation of three branches.
+`partition_column` is the positive case: shards unique on `id` and disjoint on
+`region`, with ids repeating across shards.
+
+`check_lean.py` also compiles six weakened copies from stdin and requires Lean
+to reject each: SQL `=` matching `NULL`, set-semantics uniqueness, a SQL branch
+key, SQL separation, separation on a column outside the key, and the right
+branch read through the left branch's selection. Each fails inside a proof or
+fixture.
+
+These are model results. The Rust union rule in `kumosql-facts`
+(`union/unique_disjoint`, `union_all_equivalence`) follows the same premises,
+and its tests replay it on every small instance and on random executed plans;
+nothing here is generated from or checked against that Rust code. A Lean
+theorem is not evidence that a warehouse satisfies the premises: a passing
+disjoint-keys check is evidence about the data it ran on.

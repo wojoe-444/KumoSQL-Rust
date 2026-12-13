@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::fact::{
-    Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching, NotNullFact,
-    RowPredicateFact, Scope, UniqueFact, UnknownHandling,
+    DisjointKeysFact, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity,
+    Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact, UnknownHandling,
 };
 use crate::ident::{Column, FactId, Relation};
 use crate::value::{EvalError, Row, Truth, Value};
@@ -64,6 +64,8 @@ pub enum ViolationReason {
     MissingParent,
     /// A child tuple occurs more often than its parent tuple (bag containment).
     ExcessMultiplicity,
+    /// A key tuple occurs on both sides of a disjoint-keys fact.
+    SharedKey,
 }
 
 /// Rows of one relation that break a fact. Carries indexes, never values.
@@ -93,6 +95,7 @@ impl Fact {
             Fact::NotNull(f) => check_not_null(&id, f, instance),
             Fact::Inclusion(f) => check_inclusion(&id, f, instance),
             Fact::FunctionalDependency(f) => check_fd(&id, f, instance),
+            Fact::DisjointKeys(f) => check_disjoint(&id, f, instance),
             Fact::Custom(f) => Err(EvalError::UnsupportedKind(f.kind.clone())),
         }
     }
@@ -264,6 +267,59 @@ fn check_fd(
             ViolationReason::DependencyConflict,
         )]
     })
+}
+
+/// One violation per side: the in-scope rows whose key also occurs on the other side. When both
+/// sides are one relation, each side still gets its own violation.
+fn check_disjoint(
+    id: &FactId,
+    f: &DisjointKeysFact,
+    instance: &Instance,
+) -> Result<Vec<Violation>, EvalError> {
+    let keyed =
+        |scope: &Scope, columns: &[Column]| -> Result<Vec<(usize, Vec<Value>)>, EvalError> {
+            let mut out = Vec::new();
+            for (i, r) in in_scope(instance, scope)? {
+                let t = project(r, columns)?;
+                if participates(&t, f.matching) {
+                    out.push((i, t));
+                }
+            }
+            Ok(out)
+        };
+    let left = keyed(&f.left, &f.left_columns)?;
+    let right = keyed(&f.right, &f.right_columns)?;
+    let left_keys: std::collections::BTreeSet<&Vec<Value>> = left.iter().map(|(_, t)| t).collect();
+    let right_keys: std::collections::BTreeSet<&Vec<Value>> =
+        right.iter().map(|(_, t)| t).collect();
+    let mut out = Vec::new();
+    for (rows, scope) in [
+        (
+            left.iter()
+                .filter(|(_, t)| right_keys.contains(t))
+                .map(|(i, _)| *i)
+                .collect::<Vec<usize>>(),
+            &f.left,
+        ),
+        (
+            right
+                .iter()
+                .filter(|(_, t)| left_keys.contains(t))
+                .map(|(i, _)| *i)
+                .collect(),
+            &f.right,
+        ),
+    ] {
+        if !rows.is_empty() {
+            out.push(violation(
+                id,
+                &scope.relation,
+                rows,
+                ViolationReason::SharedKey,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 fn check_inclusion(

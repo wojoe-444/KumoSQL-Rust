@@ -81,8 +81,9 @@ pub struct ViolationSql {
     /// The query. Zero rows means the fact holds; there is no trailing semicolon.
     pub sql: String,
     /// The output columns, in order: the violating key (or identity) columns, then
-    /// `violating_rows` (and `violation` for bag inclusion). Renamed with a trailing `_` when a
-    /// key column already has the name.
+    /// `violating_rows` (and `violation` for bag inclusion). For disjoint keys: the shared key
+    /// columns, then `left_rows` and `right_rows`. Renamed with a trailing `_` when a key column
+    /// already has the name.
     pub columns: Vec<String>,
 }
 

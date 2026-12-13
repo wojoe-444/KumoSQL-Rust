@@ -4,8 +4,9 @@
 //! always well-formed and in canonical form.
 
 use crate::fact::{
-    CustomFact, Fact, FactError, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity,
-    Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact, UnknownHandling,
+    CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact, InclusionFact,
+    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
+    UnknownHandling,
 };
 use crate::ident::{Column, Relation};
 use crate::predicate::Predicate;
@@ -50,6 +51,23 @@ impl Fact {
                 parent_columns: Vec::new(),
                 matching: Matching::Sql,
                 multiplicity: InclusionMultiplicity::Set,
+            },
+        }
+    }
+
+    /// Starts a disjoint-keys fact: no key of `left_columns` in `left` occurs among the keys
+    /// given by [`DisjointKeysBuilder::from_keys_of`]. Defaults to [`Matching::Sql`].
+    pub fn disjoint_keys<C: Into<Column>>(
+        left: impl Into<Relation>,
+        left_columns: impl IntoIterator<Item = C>,
+    ) -> DisjointKeysBuilder {
+        DisjointKeysBuilder {
+            fact: DisjointKeysFact {
+                left: Scope::all(left),
+                left_columns: columns(left_columns),
+                right: Scope::all(""),
+                right_columns: Vec::new(),
+                matching: Matching::Sql,
             },
         }
     }
@@ -199,6 +217,45 @@ impl InclusionBuilder {
     }
 }
 finish!(InclusionBuilder, Inclusion);
+
+/// Builds a [`DisjointKeysFact`]. Defaults to [`Matching::Sql`].
+#[derive(Clone, Debug)]
+pub struct DisjointKeysBuilder {
+    fact: DisjointKeysFact,
+}
+
+impl DisjointKeysBuilder {
+    /// Names the other relation and its key columns, matched positionally with the left ones.
+    #[must_use]
+    pub fn from_keys_of<C: Into<Column>>(
+        mut self,
+        right: impl Into<Relation>,
+        right_columns: impl IntoIterator<Item = C>,
+    ) -> Self {
+        self.fact.right.relation = right.into();
+        self.fact.right_columns = columns(right_columns);
+        self
+    }
+    /// Restricts the left rows. Filtering either side preserves disjointness.
+    #[must_use]
+    pub fn left_filter(mut self, filter: Predicate) -> Self {
+        self.fact.left.filter = filter;
+        self
+    }
+    /// Restricts the right rows.
+    #[must_use]
+    pub fn right_filter(mut self, filter: Predicate) -> Self {
+        self.fact.right.filter = filter;
+        self
+    }
+    /// Sets how `NULL` key parts compare.
+    #[must_use]
+    pub fn matching(mut self, matching: Matching) -> Self {
+        self.fact.matching = matching;
+        self
+    }
+}
+finish!(DisjointKeysBuilder, DisjointKeys);
 
 /// Builds a [`FunctionalDependencyFact`]. Defaults to a null-safe determinant.
 #[derive(Clone, Debug)]

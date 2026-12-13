@@ -58,7 +58,7 @@ use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
 };
-use crate::fact::{Fact, Matching, Scope, UnknownHandling};
+use crate::fact::{DisjointKeysFact, Fact, Matching, Scope, UnknownHandling};
 use crate::graph::{Derivation, FactGraph, GraphError};
 use crate::ident::{Column, DerivationId, FactId};
 use crate::predicate::{col, CmpOp, Predicate, Term};
@@ -1201,9 +1201,37 @@ fn relational_claim(fact: &Fact) -> Option<Fact> {
             columns(&mut inc.child_columns);
             columns(&mut inc.parent_columns);
         }
+        Fact::DisjointKeys(d) => {
+            d.left = conflict_scope(&d.left);
+            d.right = conflict_scope(&d.right);
+            columns(&mut d.left_columns);
+            columns(&mut d.right_columns);
+        }
         _ => return None,
     }
     Some(claim)
+}
+
+/// Disjointness of `source` implies disjointness of `target` when the target's sides are
+/// narrower (in either orientation), each source column pair is a target pair (agreement on more
+/// columns implies agreement on fewer), and null-safe disjointness backs a SQL goal.
+fn disjoint_implies(source: &DisjointKeysFact, target: &DisjointKeysFact) -> bool {
+    let pairs = |a: &[Column], b: &[Column]| -> Vec<(Column, Column)> {
+        a.iter().cloned().zip(b.iter().cloned()).collect()
+    };
+    let goal = pairs(&target.left_columns, &target.right_columns);
+    let forward = covers(&source.left, &target.left)
+        && covers(&source.right, &target.right)
+        && pairs(&source.left_columns, &source.right_columns)
+            .iter()
+            .all(|p| goal.contains(p));
+    let backward = covers(&source.right, &target.left)
+        && covers(&source.left, &target.right)
+        && pairs(&source.right_columns, &source.left_columns)
+            .iter()
+            .all(|p| goal.contains(p));
+    (source.matching == Matching::NullSafe || target.matching == Matching::Sql)
+        && (forward || backward)
 }
 
 fn relational_implies(source: &Fact, target: &Fact) -> bool {
@@ -1254,6 +1282,7 @@ fn relational_implies(source: &Fact, target: &Fact) -> bool {
                             .any(|candidate| candidate == pair)
                     })
         }
+        (Fact::DisjointKeys(source), Fact::DisjointKeys(goal)) => disjoint_implies(source, goal),
         _ => false,
     }
 }

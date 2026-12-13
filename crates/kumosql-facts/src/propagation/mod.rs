@@ -31,7 +31,7 @@
 //! | [`ProjectStep`] | every fact whose columns are selected unchanged, renamed | nothing |
 //! | [`FilterStep`] | unique, non-null, dependencies, row conditions, inclusions **from** the relation; inclusions **into** it only if the child guarantees the filter | the condition as a row predicate; non-null for `NULL`-rejecting conditions; constants; uniqueness for `DISTINCT` |
 //! | [`GroupStep`] | facts whose columns are all selected keys | `unique(keys)` (null-safe), `keys -> aggregates` |
-//! | [`UnionStep`] | non-null (intersection), row condition (disjunction), unique (each branch unique **and** provably disjoint), inclusions | `unique(all)` for `UNION DISTINCT` |
+//! | [`UnionStep`] | non-null (intersection), row condition (disjunction), unique (each branch unique **and** provably disjoint, by row conditions or a [`DisjointKeysFact`](crate::DisjointKeysFact) on the same projected key), inclusions | `unique(all)` for `UNION DISTINCT`; [`union_all_equivalence`] says when `UNION ALL` already equals it |
 //! | [`JoinStep`] | per-input facts, guarded on null-extended sides (see [`JoinRule`]; query with [`JoinAnalysis`]) | key and match facts, grain preservation, pair-key uniqueness |
 //! | [`OpaqueStep`] | nothing | nothing |
 //!
@@ -71,4 +71,4 @@ pub use step::{
     OpaqueKind, OpaqueStep, ProjectStep, Step, TransferGuarantee, UnionBranch, UnionStep,
     ValueTransform,
 };
-pub use union::UnionRule;
+pub use union::{union_all_equivalence, UnionAllEquivalence, UnionRule};
