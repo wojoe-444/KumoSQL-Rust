@@ -27,6 +27,15 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed_types": ({"prover/closed:" + name for name in (
+                               "closed_expr", "unify_type", "resolve_column", "infer_expr")},
+                           {"ClosedTypeProof." + name for name in (
+                               "unify_iff", "named_hits", "all_hits", "resolve_iff", "binary_iff",
+                               "infer_iff", "closed_binary", "well_typed_closed")} |
+                           {"ClosedProjection." + name for name in (
+                               "checked_iff_value", "checked_fits", "math_fits", "logic_fits", "rel_fits",
+                               "eval_fits", "derive_iff", "produces_typed", "project_iff",
+                               "verify_iff", "projected_iff")}),
     "proof.closed": ({"prover/closed:" + name for name in ("prove_closed", "ClosedType::finalized", "kinds")} |
                      {"prover/eval:" + name for name in ("same_bag", "bag", "row_key")} |
                      {"prover/value:Value::" + name for name in ("is_null", "type_name", "group_key")},
@@ -302,6 +311,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.closed_types" in dependencies.get("proof.closed", set()) and
+            "proof.input" in dependencies.get("proof.closed_types", set()),
+            "disconnected closed expression typing")
     require("proof.input" in dependencies.get("proof.closed", set()),
             "disconnected closed input gate")
     require("readonly.bounded" in dependencies.get("readonly.pages", set()),
@@ -360,6 +372,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("closed_projections" in c["replay"]) == (key == "proof.closed_types"),
+                "projection replay misassigned")
         require(("closed_bags" in c["replay"]) == (key == "proof.closed"),
                 "closed replay misassigned")
         require(("query_pages" in c["replay"]) == (key == "readonly.pages"),
@@ -467,6 +481,7 @@ def inventory():
     require(not problems, "\n".join(problems))
     models = model_index(claims, vi)
     routes = data["verdict_routes"]
+    require(routes.get("VP-02") == "proof.closed", "closed route misassigned")
     require(routes.get("VP-01") == "proof.identity", "dynamic identity route misassigned")
     require(routes.keys() == {p["id"] for p in vi["paths"]} and set(routes.values()) <= ids,
             "incomplete verdict route mapping")

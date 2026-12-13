@@ -63,6 +63,16 @@ The development-only `recheck` validates widths, cell types, signed integer rang
 
 The projection trusts the extractor, vector and map semantics, rectangular rows and the representation of sorted, deduplicated type names by membership. Only NULL, BOOL, INT64 and STRING are modeled. The inventory keeps exclusion of other values, closure, inference, evaluation, BigQuery equality, order policy, deadline handling and correspondence with compiled Rust open.
 
+## Closed expression typing and projection checks
+
+The [expression extractor](src/admission/closed_types.rs) matches `closed_expr`, `unify_type`, `resolve_column` and `infer_expr`. The [generated functions](../sql-foundations/behavior/RustClosedTypes.lean) take expression trees and scopes. They compute lookup and typing decisions directly. The projection takes normalized identifier parts and source names, a list of columns for each source and decoded literal payloads. It groups operators with identical typing rules and maps unsupported forms to rejection.
+
+[ClosedTypeProof](../sql-foundations/behavior/ClosedTypeProof.lean) characterizes lookup by the list of matching occurrences. An unqualified name needs exactly one column across all sources. A qualified reference first needs exactly one matching alias, even if only one of two identically named sources contains the column. Equal types do not excuse ambiguity. For arbitrary scopes and expression depth, inference returns a type exactly when the independent typing rules assign it. Every such expression passes the projected syntax check.
+
+[ClosedProjection](../sql-foundations/behavior/ClosedProjection.lean) independently evaluates nonempty, named SELECT lists without sources or other clauses. It checks the signed range of integer literals and arithmetic results. It evaluates both operands before applying three-valued logic. It checks comparisons, negation and null tests. On success each result fits its inferred type. The checker constructs both observations, including their schemas, and feeds them to the typed comparison above. `verify_iff` characterizes acceptance without any formatting assumption. `projected_iff` connects the same computed observations to the projected closed comparison under the formatter assumptions.
+
+The [replay](../../crates/kumosql-prover/tests/closed_bags.rs) sends parsed expression trees and compares the independently computed rows and closed-route decisions on 21 synthetic pairs. Five expressions fail during evaluation. For `NULL * TRUE`, the evaluator returns NULL but inference refuses the type mismatch. The replay checks the two outcomes separately. This finite exercise uses no annotated types. It trusts the AST bridge, literal decoding and projection of names. Neither the reference evaluator nor the accepted query shape is a translation of the Rust evaluator. Full SELECT handling, derived scopes, filters, set operations, string ordering in BigQuery and compiled correspondence remain open.
+
 ## Aligned predicate verdicts
 
 The [predicate extractor](src/admission/verdict.rs) checks the aligned branch of `static_proof_with` in [smt.rs](../../crates/kumosql-prover/src/smt.rs) and the string specialization of `util::dedup`. It starts after canonicalization and earlier exits. [VerdictProof](../sql-foundations/behavior/VerdictProof.lean) proves that every differing projection of an accepted alignment has a value proof. Filter agreement alone can drop both FALSE and UNKNOWN. Projection must distinguish them. The loop preserves declared labels, scoped premises, proof notes and the NaN restriction through deduplication. A registered fact in the resulting list requires fact authority under the hypotheses of `fact_required`.
@@ -228,6 +238,7 @@ python3 -ISB experiments/check_lean.py
 
 The first command regenerates all projections in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
 
+- Nine closed typing mutations invert right-child checks, type or alias equality, accept ambiguous names, change literal types, weaken either operand guard or change a comparison or null-test result type.
 - Eight closed comparison mutations change string rendering, the row separator, multiplicity accumulation, width, NULL finalization, type equality, name policy or bag equality.
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
 - Eleven FLOAT64 mutations skip array, cast, range, struct, division, nested element, field or leaf checks, allow AVG or FLOAT64, or accept just one side of a pair.

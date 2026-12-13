@@ -5,22 +5,23 @@ use kumosql_prover::{
 };
 use serde_json::{json, Value as Json};
 
+fn cell_json(cell: &Value) -> Json {
+    match cell {
+        Value::Null => json!(["null"]),
+        Value::Bool(b) => json!(["bool", b]),
+        Value::Int(i) => json!(["int", i, i.to_string()]),
+        Value::Str(s) => json!(["str", s, format!("{s:?}")]),
+        _ => panic!("unexpected closed value"),
+    }
+}
+
 fn observation(r: &Relation, types: &[&str]) -> Json {
     let counts = bag(&r.rows);
     let rows: Vec<_> = r
         .rows
         .iter()
         .map(|row| {
-            let cells: Vec<_> = row
-                .iter()
-                .map(|cell| match cell {
-                    Value::Null => json!(["null"]),
-                    Value::Bool(b) => json!(["bool", b]),
-                    Value::Int(i) => json!(["int", i, i.to_string()]),
-                    Value::Str(s) => json!(["str", s, format!("{s:?}")]),
-                    _ => panic!("unexpected closed value"),
-                })
-                .collect();
+            let cells: Vec<_> = row.iter().map(cell_json).collect();
             let key = row_key(row);
             json!([cells, key, counts[&key]])
         })
@@ -190,5 +191,133 @@ fn closed_route() {
 fn closed_observations() {
     for case in cases() {
         println!("CLOSED {case}");
+    }
+}
+
+fn projection(sql: &str) -> Json {
+    use kumosql_sql::ast::{SelectItem, SetExpr};
+    let query = kumosql_sql::parse_query(sql).unwrap();
+    let SetExpr::Select(s) = query.body else {
+        panic!("expected SELECT")
+    };
+    assert!(s.from.is_empty() && s.where_clause.is_none());
+    let terms: Vec<_> = s
+        .projection
+        .iter()
+        .map(|item| {
+            let SelectItem::Expr {
+                expr,
+                alias: Some(name),
+            } = item
+            else {
+                panic!("expected named expression")
+            };
+            json!([name.value, expr])
+        })
+        .collect();
+    let row = evaluate_sql(sql, &Database::new()).ok().map(|r| {
+        assert_eq!(r.rows.len(), 1);
+        json!([
+            r.columns,
+            r.rows[0].iter().map(cell_json).collect::<Vec<_>>()
+        ])
+    });
+    json!([terms, row])
+}
+
+fn projections() -> Vec<Json> {
+    // No supplied schema. Lean receives serialized ASTs, with evaluator
+    // results and public verdicts as separate comparison targets.
+    [
+        ("(1 + 2) * -3 AS x", "-9 AS x", true, true),
+        ("1 - 2 AS x", "1 AS x", true, false),
+        (
+            "1 = 1 AS x, 1 != 2 AS y",
+            "TRUE AS x, TRUE AS y",
+            true,
+            true,
+        ),
+        (
+            "'a' < '雪' AS x, 3 <= 3 AS y",
+            "TRUE AS x, TRUE AS y",
+            true,
+            true,
+        ),
+        (
+            "5 > 4 AS x, 2 >= 3 AS y",
+            "TRUE AS x, FALSE AS y",
+            true,
+            true,
+        ),
+        ("NOT FALSE AS x", "TRUE AS y", true, false),
+        ("NOT FALSE AS x", "TRUE AS y", false, true),
+        (
+            "NULL IS NULL AS x, 1 IS NOT NULL AS y",
+            "TRUE AS x, TRUE AS y",
+            true,
+            true,
+        ),
+        (
+            "NULL AND FALSE AS x, TRUE OR NULL AS y",
+            "FALSE AS x, TRUE AS y",
+            true,
+            true,
+        ),
+        (
+            "NULL AND TRUE AS x, NULL OR FALSE AS y",
+            "NOT NULL AS x, NULL = 1 AS y",
+            true,
+            true,
+        ),
+        ("NULL + 1 AS x", "NULL AS x", true, true),
+        ("NOT NULL AS x", "NULL AS x", true, false),
+        ("NULL = 'a' AS x", "FALSE AS x", true, false),
+        ("'a' AS x", "'b' AS x", true, false),
+        ("9223372036854775807 + 1 AS x", "0 AS x", true, false),
+        ("-(-9223372036854775807 - 1) AS x", "0 AS x", true, false),
+        ("3037000500 * 3037000500 AS x", "0 AS x", true, false),
+        ("-9223372036854775807 - 2 AS x", "0 AS x", true, false),
+        (
+            "FALSE AND (9223372036854775807 + 1 = 0) AS x",
+            "FALSE AS x",
+            true,
+            false,
+        ),
+        ("NULL * TRUE AS x", "NULL AS x", true, false),
+        ("0x2A AS x", "42 AS x", true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (left, right, names, expected))| {
+        let l = format!("SELECT {left}");
+        let r = format!("SELECT {right}");
+        let result = prove_equivalent_smt(
+            &l,
+            &r,
+            &SmtOptions {
+                compare_names: names,
+                counterexamples: false,
+                conditional: false,
+                ..Default::default()
+            },
+        );
+        let success = result.status == SmtStatus::Proven
+            && result.method.as_deref() == Some("closed query evaluation");
+        assert_eq!(success, expected, "projection {i}: {result:?}");
+        json!([i, names, projection(&l), projection(&r), success])
+    })
+    .collect()
+}
+
+#[test]
+fn closed_projection_route() {
+    assert_eq!(projections().len(), 21);
+}
+
+#[test]
+#[ignore = "emits synthetic observations for experiments/check_lean.py"]
+fn closed_projection_observations() {
+    for case in projections() {
+        println!("PROJECTION {case}");
     }
 }
