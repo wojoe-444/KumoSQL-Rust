@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "id": "datafusion-26720-default-frame-null-peers",
+  "family": "window",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT email, COUNT(*) OVER (ORDER BY email) AS n FROM shop.customers",
+  "right_sql": "SELECT email, COUNT(*) OVER (ORDER BY email ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n FROM shop.customers",
+  "schema": {"shop.customers": {"customer_id": "INT64", "email": "STRING"}},
+  "contracts": [
+    {"kind": "unique_key", "table": "shop.customers", "columns": ["email"], "null_semantics": "distinct"}
+  ],
+  "witness": {
+    "tables": {"shop.customers": [{"customer_id": 1, "email": null}, {"customer_id": 2, "email": null}]},
+    "left_bag": [[null, 2], [null, 2]],
+    "right_bag": [[null, 1], [null, 2]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "a unique key whose NULLs are distinct leaves NULL peers under the default RANGE frame"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery window frame semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover); the prover's bounded evaluator declines window functions",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "datafusion",
+    "repository": "https://github.com/apache/datafusion",
+    "license": "Apache-2.0",
+    "status": "independent",
+    "attribution": "Behaviour reported in apache/datafusion#26720 and fixed by apache/datafusion#26721 (Apache DataFusion, Apache-2.0). Only the idea is used.",
+    "issue": "https://github.com/apache/datafusion/issues/26720",
+    "fix": "https://github.com/apache/datafusion/pull/26721",
+    "fix_commit": "c61fb09ac123d669382287ceb7b8f36267fc4711",
+    "versions": {"affected": "55.0.0", "fixed": "56.0.0"},
+    "dialect": "DataFusion upstream; the case is BigQuery GoogleSQL. BigQuery enforces no UNIQUE constraint, so the key is a caller contract.",
+    "classification": "upstream_defect",
+    "preconditions": "email is nullable and declared unique with NULLs distinct, so two NULL emails keep the key. A KumoSQL key whose NULLs compare equal allows one NULL and would make the pair equivalent.",
+    "expected_observation": "Two NULL emails are peers under the default RANGE frame, so both rows count 2. The ROWS frame counts 1 and 2. Upstream chose a ROWS frame for the nullable unique column and returned 1 and 2 for the left query.",
+    "evidence": "Upstream sqllogictest added with the fix (functional_dependencies.slt, default window frame); the witness is re-evaluated here by kumosql-eval.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); window family of the four-mode scoring",
+    "related": ["window-default-frame-ties-vs-row-order", "window-default-frame-vs-explicit-range"],
+    "observed_at": "321cb9b",
+    "observed": {"sql": "unknown", "schema": "unknown", "project": "unknown", "contracts": "unsupported"}
+  },
+  "notes": "With ORDER BY and no frame the frame is RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW, so rows with equal sort keys, NULLs included, are peers. The ROWS frame separates them. The result bag of the right query is the same in either row order."
+}

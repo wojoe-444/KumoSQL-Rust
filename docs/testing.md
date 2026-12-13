@@ -46,3 +46,11 @@ cargo test --offline -j 2 -p kumosql --test proof_challenge -- --nocapture
 ```
 
 Runs the harness's successful proofs and targeted rules on seeded synthetic databases with `kumosql-eval`, and checks each listed premise on the data. The run fails on an in-domain counterexample or an unsafe automatic admission that the known-issue ledger does not list. Add `--ignored` for the extended run. See [the proof challenge guide](proof-challenge.md).
+
+## Upstream regression intake
+
+```sh
+cargo test --offline -j 2 -p kumosql --test upstream_intake -- --nocapture
+```
+
+Validates the review records of other engines' fixes, checks each accepted pair for duplicates and held-out exposure, and replays it with both evaluators and the four-mode scoring. See [the intake guide](upstream-regression-intake.md).
