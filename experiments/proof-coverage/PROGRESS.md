@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 166 Lean source files, 103 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 168 Lean source files, 104 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 9,580 functions, 321 have individual links and 9,259 have only a family obligation. Of 17,476 dispatch labels, 254 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Check catalog binding and verify premise completeness and structural discharges. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
-2. Connect SQLX table identity checks to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
+1. Verify premise completeness and structural discharges from successful proof producers. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
+2. Connect the [caller catalog proof](TRANSLATION.md#sqlx-binding-and-premise-restoration) to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -184,12 +184,12 @@ Rust supplies the bound catalog and the actual proof labels. The translator assu
 
 Every successful proof yields a complete premise list with sound discharge classifications.
 
-Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. Binding, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.
+Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. The static SQLX arm has a conditional caller catalog proof. Masking, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.
 
 - **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`, `sqlx.binding`
 
 ### proof.authorize
 
@@ -294,11 +294,21 @@ Source projection starts after Input::new and models effective table lookup. The
 
 Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.
 
-The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Binding, masks, span provenance, map semantics, caller paths and enforcement in production remain open.
+The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Caller binding is checked separately for literal targets. Masks, span provenance, map semantics, caller paths and enforcement in production remain open.
 
 - **Source projection** `prover/sqlx:restore`
 - **Model theorems** `SqlxBinding.restore_step`, `SqlxRegistry.same_inputs`, `SqlxRegistry.restored`, `SqlxRegistry.collision_refused`, `SqlxRegistry.checked_fact`, `RegistrySqlx.exact_iff`, `RegistrySqlx.collision`, `RegistrySqlx.transfer`, `RegistrySqlx.restored_fact`, `RegistrySqlx.restored_projection`
 - **Open prerequisites** `sqlx.pair`, `proof.facts`, `proof.registry`
+
+### sqlx.binding
+
+Static assessment retains caller declarations and adds only copies of original target payloads in order. On checked literal pairs every restored declared fact except the general note has a unique masked source from the caller catalog. Every admitted label outside the fixed list and general note must originate in a caller declaration. Facts require authority for distinct queries.
+
+Projection covers the optional clone loop, schema wrapper and static schema selection. It assumes prepared pairs, unique IndexMap keys, faithful ordered iteration and clone, string and lookup semantics. The development checker requires exact literal targets, label separation and decompositions. External truth, mask provenance, structural flags and completeness of reported facts remain open.
+
+- **Source projection** `prover/sqlx:bindings`, `prover/sqlx:schema`, `prover/admission:assess`
+- **Model theorems** `SchemaBinding.ordered`, `SchemaBinding.selected`, `SchemaBinding.effective`, `SchemaBinding.checked_iff`, `SchemaBinding.caller_binding`, `SchemaBinding.caller_authority`, `SchemaBinding.supplied`, `SchemaBinding.provenance`, `SchemaBinding.admitted_source`
+- **Open prerequisites** `proof.schema`, `sqlx.pair`, `sqlx.registry`
 
 ### sqlx.eval
 

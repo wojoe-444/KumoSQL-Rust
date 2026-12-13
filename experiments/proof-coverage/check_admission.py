@@ -18,6 +18,7 @@ VERDICT = BEHAVIOR / "RustVerdict.lean"
 FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
+BINDING = BEHAVIOR / "RustSchemaBinding.lean"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
@@ -26,7 +27,7 @@ SMT = "crates/kumosql-prover/src/smt.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
-            REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema"}
+            REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -128,6 +129,17 @@ def challenge(lean, compiled):
     challenge_float(lean, compiled)
     challenge_registry(lean, compiled)
     challenge_schema(lean, compiled)
+    challenge_binding(lean, compiled)
+
+
+def challenge_binding(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (INPUT, ADMISSION)}
+    verify_mutations(lean, compiled, sources, [
+        (INPUT, "if !tables.contains_key(key)", "if tables.contains_key(key)", "ordered"),
+        (ADMISSION, "let schema = bound.as_ref().or(schema);",
+         "let schema = bound.as_ref();", "selected"),
+    ], BEHAVIOR / "SchemaBinding.lean", BINDING)
+    print("SQLX schema controls rejected inverted insertion and missing fallback")
 
 
 def challenge_schema(lean, compiled):
