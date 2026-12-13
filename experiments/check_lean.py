@@ -564,10 +564,15 @@ def check(tmp):
     sys.path.insert(0, str(HERE / "lean-foundation"))
     from replay import regenerate
 
+    sys.path.insert(0, str(HERE / "proof-coverage"))
+    import check_admission
+
+    check_admission.verify()
     regenerate(Path(LEAN), tmp)
     sources = sorted(HERE.rglob("*.lean"))
     special = [p for p in sources if p.parent.name == "prometheus" or p.stem == "PrometheusBridge"]
     build([p for p in sources if p not in special] + [tmp / "Darwin.lean"], tmp, [tmp])
+    check_admission.challenge(LEAN, tmp)
     # Prometheus and JoinTrial both define a module named Replay.
     other = tmp / "prometheus"
     other.mkdir()

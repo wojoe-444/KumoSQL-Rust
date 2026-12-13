@@ -9,14 +9,14 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 123 Lean source files, 85 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,176 functions, 223 have individual links and 8,953 have only a family obligation. Of 9,304 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 128 Lean source files, 87 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,176 functions, 224 have individual links and 8,952 have only a family obligation. Of 9,304 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Establish premise classification and compose verdict soundness through rewrite authorization and containment.
 2. Check SQLX binding and restoration across parsing, rewriting and evidence reporting.
-3. Translate the read-only decision from Rust and prove it against the admission model. Independently establish parser and visitor properties.
+3. Extend the [source translation pilot](TRANSLATION.md) to the read-only decision. Independently establish parser and visitor properties.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
 ## Remaining work by family
@@ -39,7 +39,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | kumosql | 1 | 0 | 0 | 0 | 0 | 0 |
 | mcp | 36 | 543 | 253 | 228 | 2 | 541 |
 | pipeline | 39 | 1259 | 456 | 964 | 2 | 1257 |
-| prover | 39 | 909 | 252 | 1490 | 148 | 761 |
+| prover | 39 | 909 | 252 | 1490 | 149 | 760 |
 | python | 3 | 33 | 1 | 0 | 0 | 33 |
 | refactor | 36 | 984 | 560 | 267 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 83 | 0 | 102 |
@@ -73,7 +73,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 
 ## Open obligations and trust boundaries
 
-Model results are universal only within the stated models. Replay is finite. Certificate controls refer to independent rechecking of individual claims. See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.
+Model results are universal only within the stated models. Replay is finite. Certificate controls refer to independent rechecking of individual claims. Translated entries have a checked Lean projection with a trusted translator. No compiled Rust correspondence is claimed. See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.
 
 ### proof.input
 
@@ -146,9 +146,10 @@ Rust interprets labels and decides same-query, infallibility, determinism and ab
 
 Approval requires a permitted outcome, shape, determinism and all necessary premise discharges.
 
-Lean begins at the classified assessment and policy. Rust decides which evidence enters the assessment.
+The translated decision starts at classified inputs. Rust supplies the premise list, discharge, facts, missing conditions and observation flags. The source translator and its abstraction of vectors and diagnostics are trusted.
 
-- **Model theorems** `ProofAdmission.criteria`, `ProofAdmission.strict`, `ProofAdmission.authorized`
+- **Source projection** `prover/admission:check_premises`, `prover/admission:decide`, `prover/admission:Admission::refuse`
+- **Model theorems** `ProofAdmission.criteria`, `ProofAdmission.strict`, `ProofAdmission.authorized`, `AdmissionCorrespondence.step_agrees`, `AdmissionCorrespondence.loop_agrees`, `AdmissionCorrespondence.admission_agrees`
 - **Finite replay** `ordered`
 - **Open prerequisites** `proof.assess`
 
@@ -156,9 +157,10 @@ Lean begins at the classified assessment and policy. Rust decides which evidence
 
 A changed query carries independent, correctly scoped evidence and no planner veto.
 
-Comparison results, statement shells, planner rejection and independence are Rust inputs.
+The translated trust predicate consumes an existing admission. Its composition with decide requires that admission to be the one supplied. Caller decisions, statement pairing, proof inputs, planner results and independence remain trusted.
 
-- **Model theorems** `RewriteGate.changed_query`, `RewriteEvidence.trusted_iff`, `ProofAdmission.every_statement`
+- **Source projection** `rewrite/rewrite:trusted`
+- **Model theorems** `RewriteGate.changed_query`, `RewriteEvidence.trusted_iff`, `ProofAdmission.every_statement`, `AdmissionCorrespondence.trust_agrees`, `AdmissionCorrespondence.automatic_iff`, `AdmissionCorrespondence.changed_iff`, `AdmissionPipeline.parsed_authorization`, `AdmissionPipeline.sqlx_authorization`
 - **Finite replay** `verification`
 - **Open prerequisites** `proof.authorize`, `sqlx.restore`
 
@@ -413,3 +415,12 @@ Value domains, coercion, comparison and the choice of evaluation path are suppli
 
 - **Model theorems** `SearchPredicates.keep_in`, `SearchPredicates.bounds`
 - **Finite replay** `search_predicates`
+
+### rewrite.recheck
+
+Independently check bag equality of every changed query pair on the parsed SQLX route in the supported filter and set-operation fragment.
+
+Development-only stronger gate. Production does not run this recheck. The model assumes faithful lowering, source IDs, grouping equality, script pairing, masks and layout classification. No claim covers unsupported syntax or runtime errors.
+
+- **Model theorems** `AdmissionRecheck.reduce_sound`, `AdmissionRecheck.sameBag_sound`, `AdmissionRecheck.rechecked_sqlx`
+- **Open prerequisites** `rewrite.gate`, `containment.rules`, `sqlx.pair`

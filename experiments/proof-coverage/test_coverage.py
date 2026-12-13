@@ -32,6 +32,16 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "implementation binding"):
             ledger.evidence(self.claims)
 
+    def test_projection_needs_its_proof(self):
+        self.by_id["proof.authorize"]["model"].remove("AdmissionCorrespondence.admission_agrees")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_no_translation_credit_for_classifier(self):
+        self.by_id["proof.assess"]["translated"] = ["prover/admission:assess"]
+        with self.assertRaisesRegex(ValueError, "unknown or missing fields"):
+            ledger.evidence(self.claims)
+
     def test_replay_must_run(self):
         self.by_id["proof.authorize"]["replay"].append("compile_module")
         with self.assertRaisesRegex(ValueError, "disconnected replay"):

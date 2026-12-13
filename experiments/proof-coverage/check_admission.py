@@ -1,0 +1,97 @@
+"""Regenerate a Rust projection and challenge the Lean bridge with source mutants."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BEHAVIOR = HERE.parent / "sql-foundations/behavior"
+OUTPUT = BEHAVIOR / "RustAdmission.lean"
+PROOF = BEHAVIOR / "AdmissionCorrespondence.lean"
+ADMISSION = "crates/kumosql-prover/src/admission.rs"
+REWRITE = "crates/kumosql-rewrite/src/rewrite.rs"
+
+
+def translate(root):
+    return subprocess.run(
+        ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
+         "--", "--admission"],
+        cwd=root, capture_output=True, encoding="utf-8", timeout=240,
+    )
+
+
+def generated():
+    result = translate(ROOT)
+    if result.returncode:
+        raise ValueError(result.stderr)
+    return result.stdout
+
+
+def verify():
+    if generated() != OUTPUT.read_text(encoding="utf-8"):
+        raise ValueError("stale RustAdmission.lean, review the Rust change and regenerate")
+
+
+def mutate(source, old, new):
+    if source.count(old) != 1:
+        raise ValueError(f"expected one mutation site for {old}")
+    return source.replace(old, new)
+
+
+def challenge(lean, compiled):
+    """Require the generated module to elaborate and the intended proof to fail."""
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, REWRITE)}
+    mutations = [
+        (ADMISSION, "if policy.authorized_facts => relied", "if true => relied", "step_agrees"),
+        (ADMISSION, "(Discharge::External, _) => refusals.push",
+         "(Discharge::External, _) => relied.push", "step_agrees"),
+        (ADMISSION, "if !assessment.observation.names {",
+         "if assessment.observation.names {", "admission_agrees"),
+        (REWRITE, "VerificationStatus::Unchanged | VerificationStatus::Proven",
+         "VerificationStatus::Unchanged | VerificationStatus::Proven | VerificationStatus::PlannerChecked",
+         "trust_agrees"),
+        (ADMISSION, "check_premises(&assessment.premises, policy, &mut refusals, &mut relied);",
+         "refusals.clear();", None),
+    ]
+    proof = PROOF.read_text(encoding="utf-8")
+    for path, old, new, theorem in mutations:
+        with TemporaryDirectory(prefix="kumosql-admission-") as directory:
+            tmp = Path(directory)
+            for name, text in sources.items():
+                dest = tmp / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes((mutate(text, old, new) if name == path else text).encode())
+            result = translate(tmp)
+            if theorem is None:
+                if not result.returncode or "unsupported Rust in final admission" not in result.stderr:
+                    raise ValueError("unsupported premise bypass did not fail closed")
+                continue
+            if result.returncode or result.stdout == OUTPUT.read_text(encoding="utf-8"):
+                raise ValueError(f"mutation not translated for {old}: {result.stderr}")
+            env = dict(os.environ, LEAN_PATH=os.pathsep.join((directory, str(compiled))))
+            env.pop("LEAN_SRC_PATH", None)
+            (tmp / OUTPUT.name).write_bytes(result.stdout.encode())
+            subprocess.run([lean, "-j1", "-DwarningAsError=true", "-o", "RustAdmission.olean",
+                            OUTPUT.name], env=env, cwd=tmp, check=True, timeout=120)
+            (tmp / PROOF.name).write_bytes(proof.encode())
+            rejected = subprocess.run([lean, "-j1", PROOF.name], env=env, cwd=tmp,
+                                      capture_output=True, encoding="utf-8", timeout=120)
+            report = rejected.stdout + rejected.stderr
+            first = re.search(r"AdmissionCorrespondence\.lean:(\d+):\d+: error:", report)
+            line = int(first[1]) if first else 0
+            declarations = re.findall(r"^theorem (\w+)", "\n".join(proof.splitlines()[:line]), re.M)
+            if rejected.returncode != 1 or declarations[-1:] != [theorem]:
+                raise ValueError(f"expected {theorem} to reject {old}: {report[:500]}")
+    print("Admission controls rejected four translated mutations and one unsupported bypass")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--regenerate"]:
+        OUTPUT.write_bytes(generated().encode())
+    elif not sys.argv[1:]:
+        verify()
+    else:
+        sys.exit("use --regenerate to update the translated source")
