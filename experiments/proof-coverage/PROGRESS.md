@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 158 Lean source files, 99 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,588 functions, 316 have individual links and 9,272 have only a family obligation. Of 17,477 dispatch labels, 223 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 162 Lean source files, 101 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,588 functions, 319 have individual links and 9,269 have only a family obligation. Of 17,477 dispatch labels, 225 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Verify registry construction, premise completeness and structural discharge inputs. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
-2. Extend the SQLX literal-ref and registry checks to mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
+1. Derive registry writes from bound schemas and verify premise completeness and structural discharges. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
+2. Connect the SQLX registry checker to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 44 | 1414 | 502 | 2452 | 0 | 12 | 1402 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 174 | 178 | 741 |
+| prover | 39 | 919 | 258 | 2872 | 176 | 181 | 738 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 984 | 560 | 664 | 0 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -150,23 +150,34 @@ Caller declarations, propagation, selection policy and schema rebinding remain e
 
 For distinct queries with a recognized NaN premise, a risky type, disallowed event or incomplete column declaration on either supplied trace precludes rewrite and containment authorization. A successful predicate verdict for a differing projection supplies that premise.
 
-The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, premise registration and query identity remain open. Type membership alone does not establish that every evaluated intermediate excludes NaN.
+The translated pair field and visitor checks consume schema lookups, base names, function names and visits. Binding, traversal completeness, implicit coercions, overload semantics, and query identity remain open. The separate registry composition establishes NaN registration. Type membership alone does not establish that every evaluated intermediate excludes NaN.
 
 - **Open operation rules** `prover/admission:query_has_no_float::<Check as Visitor>::visit_table_factor`, `prover/admission:expression_excludes_float`, `prover/admission:may_hold_float`, `prover/schema:type_excludes_nan`
 - **Source projection** `prover/admission:query_has_no_float`, `prover/admission:expression_excludes_float`, `prover/admission:may_hold_float`, `prover/admission:Structure::pair`, `prover/schema:type_excludes_nan`
 - **Model theorems** `FloatGuardProof.any_field`, `FloatGuardProof.detected`, `FloatGuardProof.justified`, `FloatGuardProof.typed_event`, `FloatGuardProof.immediate_checks`, `FloatGuardProof.reviewed_call`, `FloatGuardProof.reviewed_base`, `FloatGuardProof.columns`, `FloatGuardProof.visits`, `FloatGuardProof.both_sides`, `FloatGuardProof.no_hazard`, `FloatGuardProof.pair_blocked`, `FloatGuardProof.rewrite_refused`, `FloatGuardProof.projection_blocked`, `FloatGuardProof.containment_refused`
 - **Open prerequisites** `proof.resolve`, `proof.predicates`
 
+### proof.registry
+
+Every lookup matches exactly a registry write. Arbitrary schema prefixes and insertion order preserve fixed kinds and separate declared types from facts. A fact for a distinct pair requires authorization. NaN registration follows for both projection and containment checks.
+
+The projected registry consumes schema presence and the actual sequence of schema writes with arbitrary formatted prefixes. The translator, formatting, key equality and map semantics are trusted. Establish which writes follow from bound tables, type normalization, domain tests, fact identity, name resolution and coverage of every producer. Same-kind identity collisions remain possible.
+
+- **Open operation rules** `prover/admission:Registry::new`, `prover/schema:ScopedUniqueKey::text`
+- **Source projection** `prover/admission:Registry::new`, `prover/schema:column_type_premise`, `prover/schema:not_nan_fact`, `prover/schema:ScopedUniqueKey::text`
+- **Model theorems** `RegistryProof.fixed_kinds`, `RegistryProof.schema_kinds`, `RegistryProof.independent`, `RegistryProof.distinct_labels`, `RegistryProof.note_write`, `RegistryProof.written_kind`, `RegistryProof.fold_lookup`, `RegistryProof.registered`, `RegistryProof.fixed_present`, `RegistryProof.note_present`, `RegistryProof.missing_label`, `RegistryProof.event_origin`, `RegistryProof.type_origin`, `RegistryProof.fact_policy`, `RegistryProof.nan_registered`, `RegistryProof.guarded_projection`, `RegistryProof.guarded_containment`
+- **Open prerequisites** `proof.resolve`, `proof.facts`, `proof.float`
+
 ### proof.assess
 
 Every successful proof yields a complete premise list with sound discharge classifications.
 
-Source translation covers lookup, discharge, duplicate removal and the declared-facts note exception. The FLOAT64 guard is checked on supplied traces. The premise list, registry construction, same-query, infallibility, determinism and completeness of those traces still come from Rust.
+Source translation covers registry writes, lookup, discharge, duplicate removal and the declared-facts note exception. Rust supplies schema events, FLOAT64 traces, premise completeness, same-query, infallibility and determinism.
 
-- **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:Registry::new`, `prover/admission:classify`
+- **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
 
 ### proof.authorize
 
@@ -271,11 +282,11 @@ Source projection starts after Input::new and models effective table lookup. The
 
 Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.
 
-Only the replacement loop is projected. The independent check requires agreement with supplied literal and interpolation spans and rejects conflicting kinds. Rust supplies the original registry, labels, structure signals and call path. Registry completeness, span provenance, string and map semantics and enforcement in production remain open.
+The replacement loop is projected. The Lean checker compares proposed rows with all translated writes for a supplied schema trace, checks piece restoration, rejects same-kind and cross-kind collisions and preserves fixed labels. Trace provenance, masks, span binding, map semantics, the actual assessment path and enforcement in production remain open.
 
 - **Source projection** `prover/sqlx:restore`
-- **Model theorems** `SqlxBinding.restore_step`, `SqlxRegistry.same_inputs`, `SqlxRegistry.restored`, `SqlxRegistry.collision_refused`, `SqlxRegistry.checked_fact`
-- **Open prerequisites** `sqlx.pair`, `proof.facts`
+- **Model theorems** `SqlxBinding.restore_step`, `SqlxRegistry.same_inputs`, `SqlxRegistry.restored`, `SqlxRegistry.collision_refused`, `SqlxRegistry.checked_fact`, `RegistrySqlx.exact_iff`, `RegistrySqlx.collision`, `RegistrySqlx.transfer`, `RegistrySqlx.restored_fact`, `RegistrySqlx.restored_projection`
+- **Open prerequisites** `sqlx.pair`, `proof.facts`, `proof.registry`
 
 ### sqlx.eval
 
