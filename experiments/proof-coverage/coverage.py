@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.closed_syntax": ({"sql/ast:Expr::implicit_name", "sql/ast:SelectItem::output_name",
+                             "prover/eval:lower", "prover/eval:Evaluator < '_ >::select"} |
+                            {"prover/util:" + name for name in (
+                                "children", "visit_shallow", "visit_shallow::go",
+                                "contains_aggregate", "contains_window")},
+                            {"ClosedSyntaxProof." + name for name in (
+                                "implicit_eq", "output_eq", "lower_eq", "trace_exact",
+                                "aggregate_eq", "window_eq", "item_exact", "root_exact",
+                                "narrowing_safe", "closed_empty", "no_calls", "plain_select",
+                                "item_eq", "compile_iff", "sources_iff", "syntax_iff",
+                                "narrowed_slot", "collect_safe", "formatted_syntax")}),
     "proof.closed_layout": ({"prover/eval:Evaluator < '_ >::" + name for name in (
                                 "from", "twj", "factor", "column_index", "column", "output_names")} |
                             {"prover/eval:width", "prover/eval:star_indices", "prover/eval:column_name"},
@@ -365,6 +376,9 @@ def evidence(claims):
             "disconnected SQLX read proof")
     require("readonly.lex" in dependencies.get("readonly.bounded", set()),
             "disconnected warehouse text gate")
+    require("proof.closed_syntax" in dependencies.get("proof.closed", set()) and
+            {"proof.closed_layout", "containment.filter"} <= dependencies.get("proof.closed_syntax", set()),
+            "disconnected closed syntax proof")
     require("proof.closed_layout" in dependencies.get("proof.closed", set()) and
             "proof.closed_sources" in dependencies.get("proof.closed_layout", set()),
             "disconnected closed layout proof")
@@ -441,6 +455,8 @@ def evidence(claims):
                 f"{key}: schema replay misassigned")
         require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
                 "deadline replay misassigned")
+        require(("closed_syntax" in c["replay"]) == (key == "proof.closed_syntax"),
+                "closed syntax replay misassigned")
         require(("closed_layout" in c["replay"]) == (key == "proof.closed_layout"),
                 "closed layout replay misassigned")
         require(("closed_sources" in c["replay"]) == (key == "proof.closed_sources"),

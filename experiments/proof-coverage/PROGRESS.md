@@ -9,8 +9,8 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 209 Lean source files, 128 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,623 functions, 402 have individual links and 9,221 have only a family obligation. Of 17,552 dispatch labels, 434 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 212 Lean source files, 130 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,623 functions, 407 have individual links and 9,216 have only a family obligation. Of 17,552 dispatch labels, 487 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,12 +43,12 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1422 | 506 | 2469 | 0 | 12 | 1410 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 920 | 258 | 2872 | 360 | 235 | 685 |
+| prover | 39 | 920 | 258 | 2872 | 408 | 238 | 682 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
 | rewrite | 14 | 374 | 91 | 635 | 8 | 28 | 346 |
-| sql | 14 | 808 | 255 | 2558 | 30 | 33 | 775 |
+| sql | 14 | 808 | 255 | 2558 | 35 | 35 | 773 |
 | types | 11 | 609 | 158 | 1903 | 0 | 1 | 608 |
 | web | 1 | 3 | 3 | 0 | 0 | 0 | 3 |
 
@@ -186,6 +186,18 @@ Normalized identifiers and expression labels, decoded literals, plain stars, ind
 - **Finite replay** `closed_layout`
 - **Open prerequisites** `proof.closed_sources`
 
+### proof.closed_syntax
+
+Derive labels and nonaggregate execution before closed bag comparison. Recover shallow calls from expression trees and constrain the root slot witnessing successful filter narrowing.
+
+Decoded expression constructors and literal values, ASCII identifiers, normalized function names, OVER presence, projected child lists, and the layout assumptions. General containment still assumes canonicalization, aligned slots and valid predicate evidence. Other expression forms, window frame bounds, Unicode case conversion, compiled Rust and BigQuery agreement remain open.
+
+- **Open operation rules** `sql/ast:Expr::implicit_name`, `sql/ast:SelectItem::output_name`, `prover/util:children`, `prover/util:visit_shallow::go`, `prover/util:contains_aggregate`, `prover/util:contains_window`
+- **Source projection** `sql/ast:Expr::implicit_name`, `sql/ast:SelectItem::output_name`, `prover/eval:lower`, `prover/eval:Evaluator < '_ >::select`, `prover/util:children`, `prover/util:visit_shallow`, `prover/util:visit_shallow::go`, `prover/util:contains_aggregate`, `prover/util:contains_window`
+- **Model theorems** `ClosedSyntaxProof.implicit_eq`, `ClosedSyntaxProof.output_eq`, `ClosedSyntaxProof.lower_eq`, `ClosedSyntaxProof.trace_exact`, `ClosedSyntaxProof.aggregate_eq`, `ClosedSyntaxProof.window_eq`, `ClosedSyntaxProof.item_exact`, `ClosedSyntaxProof.root_exact`, `ClosedSyntaxProof.narrowing_safe`, `ClosedSyntaxProof.closed_empty`, `ClosedSyntaxProof.no_calls`, `ClosedSyntaxProof.plain_select`, `ClosedSyntaxProof.item_eq`, `ClosedSyntaxProof.compile_iff`, `ClosedSyntaxProof.sources_iff`, `ClosedSyntaxProof.syntax_iff`, `ClosedSyntaxProof.narrowed_slot`, `ClosedSyntaxProof.collect_safe`, `ClosedSyntaxProof.formatted_syntax`
+- **Finite replay** `closed_syntax`
+- **Open prerequisites** `proof.closed_layout`, `containment.filter`
+
 ### proof.closed
 
 Closed evaluation yields the same typed result bag under the documented order policy.
@@ -196,7 +208,7 @@ Supplied schemas and rectangular evaluator outputs in the closed domain. Closure
 - **Source projection** `prover/closed:prove_closed`, `prover/closed:ClosedType::finalized`, `prover/closed:kinds`, `prover/eval:same_bag`, `prover/eval:bag`, `prover/eval:row_key`, `prover/value:Value::group_key`, `prover/value:Value::is_null`, `prover/value:Value::type_name`
 - **Model theorems** `ClosedProof.split_code`, `ClosedProof.join_unique`, `ClosedProof.string_encoding`, `ClosedProof.key_encoding`, `ClosedProof.group_code`, `ClosedProof.key_unique`, `ClosedProof.lookup_count`, `ClosedProof.mapEq_iff`, `ClosedProof.keyed_count`, `ClosedProof.keyed_perm`, `ClosedProof.bag_iff`, `ClosedProof.finalized_eq`, `ClosedProof.kinds_perm`, `ClosedProof.accepts_iff`, `ClosedProof.prove_iff`, `ClosedProof.valid_iff`, `ClosedProof.recheck_iff`, `ClosedProof.checked_iff`, `ClosedProof.no_forged_bag`, `ClosedProof.recheck_implies_prove`, `ClosedProof.count_bound`, `ClosedProof.collision_refused`, `DeadlineProof.closed_success`
 - **Finite replay** `closed_bags`
-- **Open prerequisites** `proof.input`, `proof.closed_types`, `proof.closed_union`, `proof.deadline`, `proof.closed_sources`, `proof.closed_layout`
+- **Open prerequisites** `proof.input`, `proof.closed_types`, `proof.closed_union`, `proof.deadline`, `proof.closed_sources`, `proof.closed_layout`, `proof.closed_syntax`
 
 ### proof.canonical
 

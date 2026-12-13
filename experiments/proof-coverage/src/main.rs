@@ -313,6 +313,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--closed-union") => return admission::closed_union::run(),
         Some("--closed-sources") => return admission::closed_sources::run(false),
         Some("--closed-layout") => return admission::closed_sources::run(true),
+        Some("--closed-syntax") => return admission::closed_syntax::run(),
         Some("--deadline") => return admission::deadline::run(),
         Some("--closed") => return admission::closed::run(),
         Some("--bounded") => return admission::readonly::bounded::run(false),

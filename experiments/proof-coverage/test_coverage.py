@@ -55,6 +55,27 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deadline replay misassigned"):
             ledger.evidence(self.claims)
 
+    def test_closed_syntax_requires_labels_calls_and_filter_composition(self):
+        claim = self.by_id["proof.closed_syntax"]
+        for key, item, reason in [
+                ("requires", "proof.closed_layout", "disconnected closed syntax proof"),
+                ("requires", "containment.filter", "disconnected closed syntax proof"),
+                ("translated", "sql/ast:Expr::implicit_name", "incomplete translation links"),
+                ("translated", "prover/util:visit_shallow::go", "incomplete translation links"),
+                ("model", "ClosedSyntaxProof.plain_select", "incomplete translation links"),
+                ("model", "ClosedSyntaxProof.collect_safe", "incomplete translation links"),
+                ("model", "ClosedSyntaxProof.syntax_iff", "incomplete translation links")]:
+            claim[key].remove(item)
+            with self.assertRaisesRegex(ValueError, reason):
+                ledger.evidence(self.claims)
+            claim[key].append(item)
+
+    def test_closed_syntax_replay_requires_its_own_link(self):
+        self.by_id["proof.closed_syntax"]["replay"].remove("closed_syntax")
+        self.by_id["proof.closed_layout"]["replay"].append("closed_syntax")
+        with self.assertRaisesRegex(ValueError, "closed syntax replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_layout_requires_sources_and_expansion(self):
         claim = self.by_id["proof.closed_layout"]
         for key, item, reason in [

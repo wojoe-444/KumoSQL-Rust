@@ -563,6 +563,71 @@
       ]
     },
     {
+      "id": "proof.closed_syntax",
+      "entry": [
+        "sql/ast:Expr::implicit_name",
+        "sql/ast:SelectItem::output_name",
+        "prover/eval:lower",
+        "prover/eval:Evaluator < '_ >::select",
+        "prover/util:children",
+        "prover/util:visit_shallow",
+        "prover/util:visit_shallow::go",
+        "prover/util:contains_aggregate",
+        "prover/util:contains_window"
+      ],
+      "rule": "Derive labels and nonaggregate execution before closed bag comparison. Recover shallow calls from expression trees and constrain the root slot witnessing successful filter narrowing.",
+      "trust": "Decoded expression constructors and literal values, ASCII identifiers, normalized function names, OVER presence, projected child lists, and the layout assumptions. General containment still assumes canonicalization, aligned slots and valid predicate evidence. Other expression forms, window frame bounds, Unicode case conversion, compiled Rust and BigQuery agreement remain open.",
+      "requires": [
+        "proof.closed_layout",
+        "containment.filter"
+      ],
+      "model": [
+        "ClosedSyntaxProof.implicit_eq",
+        "ClosedSyntaxProof.output_eq",
+        "ClosedSyntaxProof.lower_eq",
+        "ClosedSyntaxProof.trace_exact",
+        "ClosedSyntaxProof.aggregate_eq",
+        "ClosedSyntaxProof.window_eq",
+        "ClosedSyntaxProof.item_exact",
+        "ClosedSyntaxProof.root_exact",
+        "ClosedSyntaxProof.narrowing_safe",
+        "ClosedSyntaxProof.closed_empty",
+        "ClosedSyntaxProof.no_calls",
+        "ClosedSyntaxProof.plain_select",
+        "ClosedSyntaxProof.item_eq",
+        "ClosedSyntaxProof.compile_iff",
+        "ClosedSyntaxProof.sources_iff",
+        "ClosedSyntaxProof.syntax_iff",
+        "ClosedSyntaxProof.narrowed_slot",
+        "ClosedSyntaxProof.collect_safe",
+        "ClosedSyntaxProof.formatted_syntax"
+      ],
+      "replay": [
+        "closed_syntax"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "sql/ast:Expr::implicit_name",
+        "sql/ast:SelectItem::output_name",
+        "prover/eval:lower",
+        "prover/eval:Evaluator < '_ >::select",
+        "prover/util:children",
+        "prover/util:visit_shallow",
+        "prover/util:visit_shallow::go",
+        "prover/util:contains_aggregate",
+        "prover/util:contains_window"
+      ],
+      "reviewed_dispatch": [
+        "sql/ast:Expr::implicit_name",
+        "sql/ast:SelectItem::output_name",
+        "prover/util:children",
+        "prover/util:visit_shallow::go",
+        "prover/util:contains_aggregate",
+        "prover/util:contains_window"
+      ]
+    },
+    {
       "id": "proof.closed",
       "entry": [
         "prover/closed:prove_closed",
@@ -583,7 +648,8 @@
         "proof.closed_union",
         "proof.deadline",
         "proof.closed_sources",
-        "proof.closed_layout"
+        "proof.closed_layout",
+        "proof.closed_syntax"
       ],
       "model": [
         "ClosedProof.split_code",

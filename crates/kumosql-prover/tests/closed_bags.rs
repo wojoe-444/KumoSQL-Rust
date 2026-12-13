@@ -566,3 +566,113 @@ fn closed_layout_observations() {
         println!("LAYOUT_TREE {case}");
     }
 }
+
+fn syntax_cases() -> Vec<Json> {
+    let one = "SELECT 1";
+    let x = "SELECT 1 AS x";
+    tree_cases([
+        (one, "SELECT (1)", true, true),
+        (one, x, true, false),
+        (one, x, false, true),
+        (x, "SELECT X FROM (SELECT 1 AS x)", true, true),
+        (x, "SELECT A.X FROM (SELECT 1 AS X) a", true, true),
+        (x, "SELECT ((a.x)) FROM (SELECT 1 AS x) A", true, true),
+        (x, "SELECT ((a.x)) AS Y FROM (SELECT 1 AS x) a", true, false),
+        (x, "SELECT a.y AS X FROM (SELECT 1 AS y) A", true, true),
+        (one, "SELECT a.x + 0 FROM (SELECT 1 AS X) a", true, true),
+        (one, "SELECT * FROM (SELECT 1)", true, true),
+        (
+            x,
+            "SELECT B.X FROM (SELECT A.X FROM (SELECT 1 AS X) A) b",
+            true,
+            true,
+        ),
+        (
+            x,
+            "SELECT B.Y FROM (SELECT A.X FROM (SELECT 1 AS X) A) b",
+            true,
+            false,
+        ),
+        (
+            x,
+            "SELECT X FROM (SELECT 1 AS X UNION ALL SELECT 0 AS y) t WHERE t.x > 0",
+            true,
+            true,
+        ),
+        (
+            x,
+            "SELECT 1 AS X UNION ALL SELECT 2 WHERE FALSE",
+            true,
+            true,
+        ),
+        (x, "SELECT COUNT(*) AS x", true, false),
+        (one, "SELECT 1 WHERE ABS(1) = 1", true, false),
+        (
+            "SELECT 1 AS x WHERE FALSE",
+            "SELECT T.X FROM (SELECT 1 AS X) t WHERE NULL",
+            true,
+            true,
+        ),
+        (
+            "SELECT 1 AS x, 2 AS y",
+            "SELECT x, B.Y FROM (SELECT 1 AS X) a, (SELECT 2 AS y) b",
+            true,
+            true,
+        ),
+    ])
+}
+
+#[test]
+fn closed_syntax_route() {
+    assert_eq!(syntax_cases().len(), 18);
+}
+
+#[test]
+#[ignore = "emits synthetic observations for experiments/check_lean.py"]
+fn closed_syntax_observations() {
+    use kumosql_prover::util::{contains_aggregate, contains_window, visit_shallow};
+    use kumosql_sql::ast::Expr;
+
+    for case in syntax_cases() {
+        println!("SYNTAX_TREE {case}");
+    }
+    for sql in [
+        "X",
+        "a.X",
+        "((TableAlias.X))",
+        "1 + 2",
+        "COUNT(*)",
+        "SUM(x) OVER ()",
+        "COALESCE(x, SUM(y))",
+        "1 + COUNT(*)",
+        "NOT (SUM(x) IS NULL)",
+        "(SELECT MAX(x))",
+        "ABS(x) IN (SELECT SUM(y))",
+        "COUNT(*) IN (SELECT 1)",
+        "ARRAY_AGG(x ORDER BY MAX(y) LIMIT 1)",
+        "ANY_VALUE(x HAVING MAX MIN(y))",
+        "ROW_NUMBER() OVER (PARTITION BY SUM(x) ORDER BY COUNT(*))",
+        "MAX(x) OVER (ORDER BY ABS(y))",
+        "COALESCE((SELECT MAX(y)), ROW_NUMBER() OVER ())",
+    ] {
+        let expr = kumosql_sql::parse_expr(sql).unwrap();
+        let mut calls = Vec::new();
+        visit_shallow(&expr, &mut |e| {
+            if let Expr::Function(f) = e {
+                let name = f.upper_name();
+                calls.push((
+                    kumosql_prover::volatile::base_name(&name).to_owned(),
+                    f.over.is_some(),
+                ));
+            }
+        });
+        let data = json!([
+            expr,
+            expr.implicit_name(),
+            calls,
+            contains_aggregate(&expr),
+            contains_window(&expr)
+        ]);
+        println!("SHALLOW_EXPR {data}");
+    }
+}
