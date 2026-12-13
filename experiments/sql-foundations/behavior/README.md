@@ -75,6 +75,32 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### Conditional expressions
+
+[ConditionalEval](ConditionalEval.lean) models the branch selection in
+[expr.rs](../../../crates/kumosql-eval/src/expr.rs) and the conditional
+functions in [misc.rs](../../../crates/kumosql-eval/src/functions/misc.rs).
+It proves which prefixes a searched CASE skips, what happens at the first
+TRUE or failing condition, and how COALESCE and IFNULL choose a result.
+A NULL condition skips a branch. A selected NULL result ends the search.
+
+The model separates SQL NULL, runtime errors, unsupported evaluation and
+analysis errors. It characterizes exactly when IFERROR changes a result,
+how it composes with ISERROR, and how it differs from a NULL fallback.
+For stable operands, replacing NULLIF(x, y) by a simple CASE comparing x
+with y changes the modeled outcome exactly when x is NULL and evaluating
+y fails. The zero conversion laws use an equality test that recognizes
+the zero class, allowing NaN and grouping both signs of zero.
+
+[ConditionalFormula](ConditionalFormula.lean) proves that the TRUE and
+FALSE formulas of [bool_cases](../../../crates/kumosql-prover/src/logic.rs)
+select the same outcome as the evaluator for arbitrary lists of successful
+nullable Boolean branches and COALESCE arguments. It also checks concrete
+formula pairs exported by Rust. The proofs assume typed and coerced
+subexpressions, with their outcomes supplied. They do not model evaluation
+cost, nondeterministic effects, error messages or the compiler's choice of
+a common type. Static analysis still checks unreachable branches.
+
 ### Membership, struct equality and ranges
 
 [SearchPredicates](SearchPredicates.lean) checks the three-valued
@@ -619,6 +645,14 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [conditional replay](../../../crates/kumosql-eval/tests/lean_conditionals.rs)
+  checks 13 results for each of 125 triples of TRUE, FALSE, NULL, runtime
+  error and unsupported evaluation. It checks 14 zero-conversion cases
+  on INT64, NUMERIC and FLOAT64. Rust asserts five static analysis failures.
+  The [formula replay](../../../crates/kumosql-prover/src/logic/lean.rs)
+  covers IF, searched CASE with and without ELSE, multiple branches,
+  COALESCE, IFNULL and a nested expression. For each it checks both
+  formulas and the SQL and SQLX outputs on all 27 nullable Boolean rows.
 * The [membership replay](../../../crates/kumosql-eval/tests/lean_search.rs)
   checks 16 outputs for each of 125 triples drawn from NULL, NaN and
   three ordered values. It exercises IN lists, UNNEST, one-column

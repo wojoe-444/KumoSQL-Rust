@@ -16,28 +16,31 @@ thread_local! {
     static ACTIVE: RefCell<Option<Capture>> = const { RefCell::new(None) };
 }
 
+fn boolean_ids(s: &Solver<'_>) -> Vec<usize> {
+    s.atoms
+        .iter()
+        .map(|a| {
+            let (term, bit) = match a {
+                Atom::Null(i) => (*i, 0),
+                Atom::BoolTrue(i) => (*i, 1),
+                _ => panic!("unexpected non-Boolean atom"),
+            };
+            let column = match s.terms[term].key.as_str() {
+                "p" => 0,
+                "q" => 1,
+                "r" => 2,
+                _ => panic!("unexpected term"),
+            };
+            2 * column + bit
+        })
+        .collect()
+}
+
 pub(super) fn capture(s: &Solver<'_>, f: &F) {
     ACTIVE.with_borrow_mut(|state| {
         let Some(record) = state else { return };
         assert!(record.formula.is_none(), "expected one solver call");
-        let ids = s
-            .atoms
-            .iter()
-            .map(|a| {
-                let (term, bit) = match a {
-                    Atom::Null(i) => (*i, 0),
-                    Atom::BoolTrue(i) => (*i, 1),
-                    _ => panic!("unexpected non-Boolean atom"),
-                };
-                let column = match s.terms[term].key.as_str() {
-                    "p" => 0,
-                    "q" => 1,
-                    "r" => 2,
-                    _ => panic!("unexpected term"),
-                };
-                2 * column + bit
-            })
-            .collect();
+        let ids = boolean_ids(s);
         record.formula = Some((f.clone(), ids));
     });
 }
@@ -290,5 +293,50 @@ fn replay_boolean_search() {
             format!("separated {claim} {formula} {actual:?} (by decide) (by decide)")
         };
         println!("PRED {id} {term}");
+    }
+}
+
+#[test]
+#[ignore = "run by experiments/check_lean.py"]
+fn replay_choices() {
+    let db = Database::with_tables([("t", boolean_table())]);
+    for (name, sql) in [
+        ("branch", "IF(p, q, r)"),
+        ("single", "CASE WHEN p THEN q ELSE r END"),
+        ("omitted", "CASE WHEN p THEN q END"),
+        (
+            "several",
+            "CASE WHEN p THEN r WHEN q THEN p WHEN r THEN TRUE ELSE q END",
+        ),
+        ("first", "COALESCE(p, q, r)"),
+        ("fallback", "IFNULL(p, q)"),
+        ("nested", "COALESCE(CASE WHEN p THEN q END, IF(r, p, q))"),
+    ] {
+        let expr = parse_expr(sql).unwrap();
+        let facts = PredicateFacts::default();
+        let mut solver = Solver::new(&facts);
+        let (t, f) = solver.pred(&expr);
+        assert!(solver.problem.is_none() && solver.axioms.is_empty());
+        let ids = boolean_ids(&solver);
+        let run = |table: &str| {
+            let query = format!("SELECT {sql} FROM {table} ORDER BY id");
+            let result = evaluate(&query, &db, &EvalOptions::default()).unwrap();
+            assert!(result.deterministic);
+            result
+                .rows
+                .into_iter()
+                .map(|row| {
+                    assert_eq!(row.len(), 1);
+                    bit(&row[0])
+                })
+                .collect::<Vec<_>>()
+        };
+        let actual = run("t");
+        assert_eq!(actual, run(r#"${ref("t")}"#));
+        println!(
+            "BOOLCASE example : Checked .{name} {} {} {actual:?} := checked (by decide +kernel)",
+            render(&t, &ids),
+            render(&f, &ids)
+        );
     }
 }
