@@ -1,0 +1,73 @@
+{
+  "format": "kumosql-upstream-review-1",
+  "upstream": "duckdb",
+  "repository": "https://github.com/duckdb/duckdb",
+  "license": "MIT",
+  "reviewed_on": "2026-12-12",
+  "range": {
+    "from_ref": "v2.0.0",
+    "from_commit": "d54cbbe3df17e8e5ce68312f483b4155836112aa",
+    "to_ref": "v2.0.1",
+    "to_commit": "8d78114e90a53823803660bf821f6073ac87da8c",
+    "first_parent": false,
+    "commits": 1167
+  },
+  "selection": {
+    "command": "git log --format='%h %s' d54cbbe3df17e8e5ce68312f483b4155836112aa..8d78114e90a53823803660bf821f6073ac87da8c | grep -iE 'wrong|incorrect|fix.*(result|null|filter|pushdown|join|subquer|distinct|aggregate|window|in list|not in|coalesce|cast|count|limit|union)'",
+    "screened": 44,
+    "shortlist_rule": "Read every screened subject and the pull request of each plausible one. Keep a fix whose user-visible defect is a query result that a BigQuery query of the same shape could also get wrong. Drop storage, file format, memory, concurrency, C API, configuration and CI fixes without further record."
+  },
+  "candidates": [
+    {
+      "id": "duckdb-27811",
+      "title": "Fix top-n elimination of a filter on an expression over ROW_NUMBER",
+      "commit": "14fffe4edf9a24a8393d6ede381522a0779b89cb",
+      "issue": "https://github.com/duckdb/duckdb/issues/27811",
+      "fix": "https://github.com/duckdb/duckdb/pull/28217",
+      "classification": "upstream_defect",
+      "decision": "accepted",
+      "case": "cases/duckdb-27811-row-number-offset-filter.json",
+      "reason": "A tempting window rewrite (a filter over a ROW_NUMBER() projection read as a top-n limit) that BigQuery SQL can express. No existing pair offsets the row number before the filter."
+    },
+    {
+      "id": "duckdb-28617",
+      "title": "Fix: don't push struct field casts that can fail below filters",
+      "commit": "b62e8fc6c67b4d0d004153a2ae1b305b9227063f",
+      "issue": "https://github.com/duckdb/duckdb/issues/28617",
+      "fix": "https://github.com/duckdb/duckdb/pull/28641",
+      "classification": "unsupported",
+      "decision": "excluded",
+      "exclusion": "outside_scope",
+      "reason": "The defect is a runtime error raised on rows the filter would have removed. The four-mode format compares successful results and has no error observation, so a pair would agree. Error-introducing changes belong to the proof challenge, which classifies one-sided errors."
+    },
+    {
+      "id": "duckdb-27714",
+      "title": "Fix LIMIT dropped above a join with an ungrouped aggregate over an empty table",
+      "commit": "60701bf1262e72053c8e9c3e948f62bfbdf32142",
+      "issue": "https://github.com/duckdb/duckdb/issues/27714",
+      "fix": "https://github.com/duckdb/duckdb/pull/27779",
+      "classification": "upstream_defect",
+      "decision": "excluded",
+      "exclusion": "outside_scope",
+      "reason": "A cardinality-statistics defect in the physical planner. The logical change it caused (dropping LIMIT 1) is a plain row-count difference that any refutation already shows, and the kept row is unspecified without ORDER BY."
+    },
+    {
+      "id": "duckdb-28351",
+      "title": "Fix decorrelation when a special-handling aggregate is the correlation key",
+      "commit": "121b3e0691ebca77ec9963742252515078c84f02",
+      "fix": "https://github.com/duckdb/duckdb/pull/28351",
+      "classification": "unresolved",
+      "decision": "excluded",
+      "exclusion": "unresolved",
+      "reason": "An internal error, not a wrong result. The reproduction aggregates an outer column inside a scalar subquery, and BigQuery's answer for that shape was not established offline."
+    }
+  ],
+  "follow_ups": [
+    {
+      "candidate": "duckdb-27811",
+      "proposal": "The prover answers unknown in every mode, even with order_id declared a NOT NULL key, and finds no counterexample. A window-aware counterexample search would let it refute this pair.",
+      "issue": null
+    }
+  ],
+  "summary": {"shortlisted": 4, "accepted": 1, "excluded": 3}
+}

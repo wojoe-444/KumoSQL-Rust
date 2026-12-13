@@ -673,25 +673,28 @@ impl<'a> Lexer<'a> {
         let bad = || {
             SqlError::lex(
                 self.src,
-                Span::new(self.pos, self.pos + 2),
+                Span::new(self.pos, self.pos + 1 + next.len_utf8()),
                 "invalid escape sequence",
             )
         };
         match next {
-            'x' | 'X' => {
-                let hex = rest.get(1..3).ok_or_else(bad)?;
+            'x' | 'X' | 'u' | 'U' => {
+                let digits = match next {
+                    'u' => 4,
+                    'U' => 8,
+                    _ => 2,
+                };
+                // from_str_radix accepts a leading '+'. Every position of
+                // a fixed-width SQL escape must be a hexadecimal digit.
+                let hex = rest
+                    .get(1..1 + digits)
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(bad)?;
                 let value = u32::from_str_radix(hex, 16).map_err(|_| bad())?;
-                Ok((char::from_u32(value).ok_or_else(bad)?.to_string(), 4))
-            }
-            'u' => {
-                let hex = rest.get(1..5).ok_or_else(bad)?;
-                let value = u32::from_str_radix(hex, 16).map_err(|_| bad())?;
-                Ok((char::from_u32(value).ok_or_else(bad)?.to_string(), 6))
-            }
-            'U' => {
-                let hex = rest.get(1..9).ok_or_else(bad)?;
-                let value = u32::from_str_radix(hex, 16).map_err(|_| bad())?;
-                Ok((char::from_u32(value).ok_or_else(bad)?.to_string(), 10))
+                Ok((
+                    char::from_u32(value).ok_or_else(bad)?.to_string(),
+                    2 + digits,
+                ))
             }
             '0'..='7' if in_string => {
                 let oct = rest.get(0..3).ok_or_else(bad)?;
@@ -1075,6 +1078,29 @@ mod tests {
         ));
         assert!(tokenize("/* x").is_err());
         assert!(tokenize("`x").is_err());
+    }
+
+    #[test]
+    fn malformed_escape_spans_end_on_character_boundaries() {
+        for ch in ['é', '水', '🦀'] {
+            let source = format!("SELECT 'λ\\{ch}'");
+            let span = tokenize(&source).unwrap_err().span().unwrap();
+            assert_eq!(&source[span.start..span.end], format!("\\{ch}"));
+        }
+    }
+
+    #[test]
+    fn escape_digits_cannot_start_with_a_sign() {
+        for sql in [
+            r"'\x+1'",
+            r"b'\X+f'",
+            r"'\u+123'",
+            r"'\U+0000041'",
+            r"`\x+1`",
+        ] {
+            assert!(tokenize(sql).is_err());
+        }
+        assert!(tokenize(r"r'\x+1' rb'\X+f' '\u0123' '\U00000041'").is_ok());
     }
 
     #[test]

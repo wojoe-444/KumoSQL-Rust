@@ -35,6 +35,37 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### SQL literals and SQLX quote state
+
+* [LiteralCodec](LiteralCodec.lean) models the escapes emitted by the
+  [printer](../../../crates/kumosql-sql/src/printer.rs). The scanner
+  recovers the original sequence and leaves the following input untouched
+  once the opening delimiter has been consumed. A fixed-width hex field
+  requires a digit at every position, so a sign fails the digit check.
+  See the [GoogleSQL escape syntax](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical#escape_sequences_for_string_and_bytes_literals).
+* [Quoted](Quoted.lean) proves the raw string guard permits verbatim
+  printing without an early close. Falling back to escaped single quotes
+  preserves the value. [LiteralReader](LiteralReader.lean) recognizes the
+  prefix and opening delimiter of a standalone spelling and proves the
+  entire read returns the original value with no leftover input. Even
+  across different quoting choices, identical output implies equal values.
+* [QuotedSqlx](QuotedSqlx.lean) models the quote state of the SQLX
+  scanner. Printing preserves the number of adjacent dollar and opening
+  brace pairs. When this count is zero, scanning from inside the opening
+  delimiter reaches the closing delimiter and leaves a unique remainder.
+  Counting pairs alone cannot determine how nested JavaScript is parsed.
+* [LiteralSpans](LiteralSpans.lean) proves that extracting a substring at
+  its UTF-8 byte offsets returns it exactly. In particular, the invalid
+  escape span used by the [lexer](../../../crates/kumosql-sql/src/token.rs)
+  recovers the backslash and the next character for any surrounding text.
+
+The codec represents text by Unicode scalar numbers and bytes by numbers
+below 256. Raw requests apply only to the four string quoting styles.
+Bytes always print with a lowercase `b` and single quotes. The models
+assume scalar decoding and use the canonical printer forms. They do
+not classify all accepted input spellings, malformed tokens, or adjacent
+tokens that can change the choice of opening delimiter.
+
 ### SQLX targets and table lookup
 
 [Resolution](Resolution.lean) models the steps between a parsed standalone
@@ -63,6 +94,45 @@ remain outside these proofs. The general normalization theorem takes a
 lowercasing function as a parameter. The synthetic query model uses ASCII
 case conversion and a single complete table factor without CTEs. Its
 tables have distinct normalized keys and one integer marker row each.
+
+### Exact decimals
+
+The models use scaled integers. NUMERIC has scale 9 and magnitude below
+`10^38`. BIGNUMERIC has scale 38 and the signed 256-bit range.
+
+* [DecimalRounding](DecimalRounding.lean) proves the nearest-integer
+  interval and the half-away and half-even tie rules. It also proves
+  bounds for floor and ceiling, the direction of truncation, and the
+  equivalence of comparing a remainder to its complement and comparing
+  twice the remainder to the unit. The complement fits even at `10^38`.
+  For text conversion the first discarded digit decides whether to
+  increment the retained magnitude. Widening the signed exponent before
+  combining it with byte lengths and scale keeps the shift in range.
+* [DecimalWide](DecimalWide.lean) models the unsigned intermediate
+  arithmetic in [value.rs](../../../crates/kumosql-eval/src/value.rs).
+  It reconstructs the product from four half-word products, proves the
+  quotient and remainder invariant across the 128 division steps, and
+  proves that the two range checks accept exactly the rounded magnitudes
+  below the NUMERIC limit.
+* [DecimalSQL](DecimalSQL.lean) connects those calculations to signed
+  NUMERIC multiplication and division. It relates the signed quotient
+  and remainder algorithm in [numeric.rs](../../../crates/kumosql-eval/src/numeric.rs)
+  to magnitude rounding, proves that NUMERIC widens and converts back
+  exactly, and justifies the extreme-exponent shortcuts. For
+  [SUM and AVG](../../../crates/kumosql-eval/src/aggregates.rs), the
+  model checks every nonempty prefix after NULL removal. The NUMERIC
+  accumulator can exceed i128, which produces an unsupported result.
+  Otherwise SUM reports a runtime error on final overflow. A prefix
+  outside the decimal range with a representable total makes SUM
+  unsupported. AVG requires all prefixes to fit the decimal range.
+
+Text proofs start after sign, digit and exponent recognition. They
+assume the supplied magnitude and significant digit count are correct.
+The wide calculation represents bit extraction and shifts with division,
+remainder and multiplication on natural numbers. The proofs do not cover
+the Rust compiler, the BigInt library, decimal formatting, floating-point
+conversions or general argument coercion. Aggregate inputs follow any
+DISTINCT step and the given iteration order.
 
 ### Analytic windows
 
@@ -141,6 +211,13 @@ fixture needs an explicit expectation and corresponding replay count.
   and 32 integer sums across plain table names, ref, resolve and self.
   The test uses zero as a NULL marker and uses nonzero integers for
   present values. The empty, duplicated and overflow cases are deliberate.
+* The [decimal replay](../../../crates/kumosql-eval/tests/lean_behavior/decimals.rs)
+  compares 240 exact results with Lean. Each case runs against plain SQL
+  and SQLX with a literal ref. The cases cover the four binary operations,
+  five rounding modes, SUM, AVG and text casts. Rust also checks the
+  NUMERIC SAFE arithmetic wrappers, including NULL on arithmetic errors.
+  Separate Rust tests compare the 256-bit intermediates with BigUint
+  and exercise very long fractional tails and the two i64 exponent limits.
 * The [window replay](../../../crates/kumosql-eval/tests/lean_behavior/windows.rs)
   runs the same nine offsets on plain SQL and SQLX with a literal ref.
   Each checks LEAD, LAG, two ROWS counts and NTILE. Two more observations
@@ -177,6 +254,15 @@ fixture needs an explicit expectation and corresponding replay count.
   alias precedence, empty path components, exact matches, shorter and
   longer names, and ambiguous suffixes. A missing table produces an
   analysis error. Invalid calls and ambiguous matches are unsupported.
+* The [literal replay](../../../crates/kumosql-sql/tests/lean_literals.rs)
+  compares 255 printer outputs, decoded values and SQLX opener counts
+  with Lean. Cases include all ASCII and byte values in batches, raw
+  requests, protected delimiters, trailing backslashes and simple
+  interpolations. Rust checks
+  token boundaries, recovered values, mask restoration and recognition of
+  an active interpolation after a comment. It also tests unchanged output
+  and round trips for all 1,111,936 non-ASCII Unicode scalar values in
+  batches across ordinary strings, raw strings and quoted identifiers.
 
 A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.

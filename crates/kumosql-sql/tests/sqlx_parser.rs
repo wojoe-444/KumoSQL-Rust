@@ -191,6 +191,17 @@ fn source_tokens_survive_quoted_templates_and_generated_connectives() {
 }
 
 #[test]
+fn invalid_escape_span_survives_sqlx_masking() {
+    for ch in ['é', '水', '🦀'] {
+        let source = format!("config {{ name: 'λ' }}\nSELECT ${{amount}}, 'λ\\{ch}'");
+        let err = parse_script(&source).unwrap_err();
+        let span = err.span().unwrap();
+        assert_eq!(slice(&source, span), format!("\\{ch}"));
+        assert_eq!(err.message(), "invalid escape sequence");
+    }
+}
+
+#[test]
 fn an_identifier_cannot_impersonate_a_template_in_the_same_tree() {
     let forged = content_sentinel("${amount}").to_uppercase();
     let sql = format!("SELECT {forged}, ${{amount}}");

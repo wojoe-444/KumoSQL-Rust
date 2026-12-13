@@ -295,6 +295,28 @@ fn numeric_is_exact() {
 }
 
 #[test]
+fn decimal_boundaries_report_sql_outcomes() {
+    assert_eq!(
+        one("SELECT ROUND(NUMERIC '-1', -29)"),
+        Value::Numeric(0.into())
+    );
+    runtime("SELECT NUMERIC '33922749158348355422663814.614872973' / NUMERIC '0.000099690'");
+    assert_eq!(
+        one("SELECT SAFE_DIVIDE(NUMERIC '33922749158348355422663814.614872973', NUMERIC '0.000099690')"),
+        N
+    );
+    for ty in ["NUMERIC", "BIGNUMERIC"] {
+        runtime(&format!("SELECT CAST('1e9223372036854775807' AS {ty})"));
+        assert_eq!(
+            one(&format!(
+                "SELECT CAST('1.1e-9223372036854775808' AS {ty}) = {ty} '0'"
+            )),
+            b(true)
+        );
+    }
+}
+
+#[test]
 fn bigquery_types_flow_through_case_and_coalesce() {
     let r = run("SELECT CASE WHEN id = 1 THEN 1 ELSE 2.5 END AS v FROM proj.ds.t WHERE id = 1");
     assert_eq!(r.columns[0].1, EvalType::Float64);

@@ -514,20 +514,29 @@ pub(crate) fn parse_decimal(text: &str, scale: u32) -> Parsed {
         return Parsed::Value(BigInt::zero());
     }
     // value = digits * 10^(exponent - frac_len); scaled = digits * 10^(exponent - frac_len + scale)
-    let shift = exponent - frac_part.len() as i64 + scale as i64;
-    let base: BigInt = digits.parse().expect("ascii digits");
+    // An i64 exponent can already be at either endpoint. Widen before
+    // combining it with the fractional length and scale, even for tiny inputs.
+    let shift = i128::from(exponent) - frac_part.len() as i128 + i128::from(scale);
+    let kept = digits.len() as i128 + shift;
+    if kept > 200 {
+        return Parsed::Overflow;
+    }
+    if kept < 0 {
+        return Parsed::Value(BigInt::zero());
+    }
     let magnitude = if shift >= 0 {
-        if digits.len() as i64 + shift > 200 {
-            return Parsed::Overflow;
-        }
+        let base: BigInt = digits.parse().expect("ascii digits");
         base * big_ten_pow(shift as u32)
     } else {
-        let cut = -shift;
-        if cut > digits.len() as i64 + 1 {
+        // The first discarded digit decides a half-away tie. Neither
+        // the discarded tail nor its power of ten needs a BigInt.
+        let (whole, rest) = digits.split_at(kept as usize);
+        let base: BigInt = if whole.is_empty() {
             BigInt::zero()
         } else {
-            big_div_round_half_away(&base, &big_ten_pow(cut as u32))
-        }
+            whole.parse().expect("ascii digits")
+        };
+        base + u8::from(rest.as_bytes()[0] >= b'5')
     };
     Parsed::Value(if negative { -magnitude } else { magnitude })
 }
@@ -539,6 +548,33 @@ mod tests {
 
     fn big(text: &str) -> BigNumeric {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn decimal_long_fraction_rounds_once() {
+        for scale in [Numeric::SCALE, BigNumeric::SCALE] {
+            let zeros = "0".repeat(scale as usize);
+            let tail = "9".repeat(4096);
+            for (digit, expected) in [('4', 0), ('5', -1)] {
+                let text = format!("-0.{zeros}{digit}{tail}");
+                let Parsed::Value(n) = parse_decimal(&text, scale) else {
+                    panic!("expected a rounded fraction")
+                };
+                assert_eq!(n, BigInt::from(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_boundary_text() {
+        for s in ["1e9223372036854775807", "1e9223372036854775798"] {
+            assert!(s.parse::<Numeric>().is_err());
+            assert!(s.parse::<BigNumeric>().is_err());
+        }
+        for s in ["1.1e-9223372036854775808", "-1e-9223372036854775808"] {
+            assert_eq!(s.parse::<Numeric>().unwrap(), Numeric::from(0));
+            assert_eq!(s.parse::<BigNumeric>().unwrap(), BigNumeric::from(0));
+        }
     }
 
     #[test]
