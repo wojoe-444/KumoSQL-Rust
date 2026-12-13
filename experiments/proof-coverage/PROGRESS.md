@@ -9,7 +9,7 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 138 Lean source files, 91 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 139 Lean source files, 92 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 9,258 functions, 231 have individual links and 9,027 have only a family obligation. Of 9,324 dispatch labels, 29 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
