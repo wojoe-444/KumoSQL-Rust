@@ -181,6 +181,118 @@ fn restore(file: &File) -> Result<String> {
     replace(rhs)
 }
 
+// Pin the schema wrapper and the entire static registry arm. The proof
+// begins after Input::pair succeeds and leaves Structure::of abstract.
+fn fallback(file: &File, admission: &File) -> Result<&'static str> {
+    let wrapper = function(
+        file,
+        OWNER,
+        "schema",
+        &text(quote!(
+            fn schema(&self, schema: &crate::ProverSchema) -> Option<crate::ProverSchema>
+        )),
+    )?;
+    let expected: syn::Block = syn::parse_quote!({
+        self.bindings(&schema.tables)
+            .map(|tables| crate::ProverSchema { tables })
+    });
+    check(text(wrapper) == text(expected), "SQLX schema wrapper")?;
+    let assess = function(
+        admission,
+        "",
+        "assess",
+        &text(quote!(
+            fn assess(left: &str, right: &str, result: &EquivalenceResult, options: &ProveOptions,)
+                -> ProofAssessment
+        )),
+    )?;
+    let [initial, texts, pair, Stmt::Local(dispatch), ..] = assess.stmts.as_slice() else {
+        return Err("missing SQLX assessment".into());
+    };
+    let Some(Expr::If(branch)) = dispatch.init.as_ref().map(|i| &*i.expr) else {
+        return Err("missing SQLX dispatch".into());
+    };
+    let [_, select, ..] = branch.then_branch.stmts.as_slice() else {
+        return Err("missing SQLX schema selection".into());
+    };
+    let expected: syn::Block = syn::parse_quote!({
+        let bound = schema.and_then(|s| l.schema(s));
+        #select
+        let structure = Structure::of(&l.sql, &r.sql, schema);
+        let mut registry = Registry::new(schema);
+        registry.texts = registry.texts.into_iter()
+            .map(|(text, kind)| (l.restore(text), kind)).collect();
+        let premises = structure.classify(&registry, texts);
+        (structure, premises)
+    });
+    let prefix: syn::Block = syn::parse_quote!({
+        let schema = options.schema.as_ref();
+        let texts = if result.status == EquivalenceStatus::Unknown {
+            &result.conditional_assumptions
+        } else {
+            &result.assumptions
+        };
+        let pair = (left.contains("${") || right.contains("${"))
+            .then(|| crate::sqlx::Input::pair(left, right).ok())
+            .flatten()
+            .filter(|(l, r)| l.static_query() && r.static_query());
+    });
+    check(
+        text(quote!({#initial #texts #pair})) == text(prefix)
+            && dispatch.attrs.is_empty()
+            && text(&dispatch.pat) == text(quote!((structure, premises)))
+            && branch.attrs.is_empty()
+            && text(&branch.cond) == text(quote!(let Some((l, r)) = pair))
+            && text(&branch.then_branch) == text(expected),
+        "SQLX schema dispatch",
+    )?;
+    if text(select) == text(quote!(let schema = bound.as_ref().or(schema);)) {
+        Ok("bound.or schema")
+    } else {
+        check(
+            text(select) == text(quote!(let schema = bound.as_ref();)),
+            "SQLX fallback",
+        )?;
+        Ok("bound")
+    }
+}
+
+pub fn schema_binding() -> Result<()> {
+    let load = |path| -> Result<File> { Ok(syn::parse_file(&fs::read_to_string(path)?)?) };
+    let file = load("crates/kumosql-prover/src/sqlx.rs")?;
+    let admission = load("crates/kumosql-prover/src/admission.rs")?;
+    println!(
+        r#"import SchemaInput
+import SqlxInput
+
+/- Generated from Input::bindings, Input::schema and the static arm of
+   assess with --schema-binding. IndexMap keys are distinct. -/
+namespace BoundSchema
+
+def view (db : Catalog) : RustSqlx.Catalog Table :=
+  fun k => (db.find? (fun t => t.name == k)).map (fun t => {{t with name := ""}})
+
+def bindLoop (db : Catalog) (ts : RustSqlx.Entries) (start : Option Catalog) :=
+  let tables := view db
+  ts.foldl (fun out (key, target) =>
+    match tables target with
+    | none => out
+    | some columns =>
+        if {} then
+          some (out.getD db ++ [{{columns with name := key}}])
+        else out) start
+
+def assessment (schema : Option Catalog) (l : RustSqlx.Prepared) :=
+  let bound := schema.bind fun db => bindLoop db l.targets none
+  {}
+
+end BoundSchema"#,
+        bindings(&file)?,
+        fallback(&file, &admission)?
+    );
+    Ok(())
+}
+
 pub fn run() -> Result<()> {
     let file = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/sqlx.rs")?)?;
     println!(

@@ -127,6 +127,19 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "schema replay misassigned"):
             ledger.evidence(self.claims)
 
+    def test_sqlx_binding_requires_both_directions(self):
+        claim = self.by_id["sqlx.binding"]
+        for name in ("ordered", "selected", "caller_authority", "provenance", "admitted_source"):
+            claim["model"].remove("SchemaBinding." + name)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append("SchemaBinding." + name)
+
+    def test_assessment_cannot_skip_caller_binding(self):
+        self.by_id["proof.assess"]["requires"].remove("sqlx.binding")
+        with self.assertRaisesRegex(ValueError, "disconnected SQLX catalog proof"):
+            ledger.evidence(self.claims)
+
     def test_sqlx_requires_registry_completeness(self):
         self.by_id["sqlx.registry"]["model"].remove("RegistrySqlx.exact_iff")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
