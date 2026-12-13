@@ -12,7 +12,9 @@ use kumosql::assets::bi_workbook::{find_field, read_workbook, tables_read, Workb
 use kumosql::checks::{dataform_assertion, violation_sql, CheckOptions, TableRef};
 use kumosql::contracts::{Contract, ContractSet, ProverBridge};
 use kumosql::facts::propagation::Propagator;
-use kumosql::facts::{col, AdmissionContext, Fact, FactGraph, Predicate, SelectionPolicy};
+use kumosql::facts::{
+    col, AdmissionContext, EvidenceTable, Fact, FactGraph, Predicate, SelectionPolicy,
+};
 use kumosql::pipeline::boundary::reports::{
     ColumnCoverage, ColumnRole, ReportAsset, ReportColumn, ReportDependencies, ReportDependency,
     ReportProvenance,
@@ -181,11 +183,11 @@ fn options(schema: ProverSchema) -> ProveOptions {
     }
 }
 
-/// A policy that authorizes every declared fact and the successful-results scope.
-fn permissive() -> AdmissionPolicy {
+/// Accept the input facts for this operation. Runtime errors remain observable.
+fn with_facts() -> AdmissionPolicy {
     AdmissionPolicy {
         authorized_facts: true,
-        accept_error_scope: true,
+        accept_error_scope: false,
     }
 }
 
@@ -196,7 +198,7 @@ fn codes(admission: &kumosql::prover::Admission) -> Vec<AdmissionCode> {
 fn show(label: &str, left: &str, right: &str, result: &EquivalenceResult, opts: &ProveOptions) {
     let assessment = assess(left, right, result, opts);
     let strict = result.admission(left, right, opts, &AdmissionPolicy::default());
-    let authorized = result.admission(left, right, opts, &permissive());
+    let authorized = result.admission(left, right, opts, &with_facts());
     eprintln!(
         "\n[{label}]\n  status: {:?} via {:?}\n  outcome: {}\n  premises:",
         result.status,
@@ -215,7 +217,7 @@ fn show(label: &str, left: &str, right: &str, result: &EquivalenceResult, opts: 
         codes(&strict)
     );
     eprintln!(
-        "  authorized facts and error scope: permitted={} {:?}",
+        "  authorized facts only: permitted={} {:?}",
         authorized.permitted,
         codes(&authorized)
     );
@@ -520,6 +522,7 @@ fn compiled_graph_is_not_column_impact() {
 
     // Columns: no output column of the orders model comes from the customers model, and the
     // output columns are the same after the edit.
+    let mut traced = BTreeSet::new();
     for (column, record) in before.explain_lineage() {
         if column.table == ENRICHED {
             let sources: Vec<String> = record
@@ -528,9 +531,11 @@ fn compiled_graph_is_not_column_impact() {
                 .map(|s| format!("{}.{}", s.table, s.dotted()))
                 .collect();
             eprintln!("  orders_enriched.{} <- {sources:?}", column.dotted());
-            assert!(record.sources.iter().all(|s| s.table == ORDERS));
+            assert_eq!(sources, [format!("{ORDERS}.{}", column.dotted())]);
+            traced.insert(column.dotted());
         }
     }
+    assert_eq!(traced.len(), 3);
     assert_eq!(
         before.output_columns(ENRICHED),
         after.output_columns(ENRICHED)
@@ -652,7 +657,7 @@ fn safe_case_key_from_upstream_grouping() {
     assert_eq!(
         outcome,
         ProofOutcome::Unresolved,
-        "GAP (#107): the prover does not yet read uniqueness from an inlined GROUP BY. \
+        "The prover does not yet read uniqueness from this inlined GROUP BY. \
          Update docs/join-removal-walkthrough.md when this changes."
     );
     assert_eq!(
@@ -662,11 +667,39 @@ fn safe_case_key_from_upstream_grouping() {
          Update the walkthrough."
     );
 
-    // The orders model alone, with the propagated key handed over as a schema fact.
+    // A propagation trace alone cannot authorize the key. The strict bridge
+    // has no SQL plan with which to check the group/key_unique step.
+    assert!(!graph.is_given(&key.id()));
+    let bridge = ProverBridge::build(
+        &graph,
+        &EvidenceTable::new(),
+        SelectionPolicy::strict(),
+        &AdmissionContext::new(),
+    );
+    assert!(!bridge.admission().authorizes(&key.id()));
+
+    // Check this fixture's exact producer independently. MAX(region) adds
+    // one value per group and cannot split a customer into two groups.
+    // No raw or stale producer may inherit the key from this trace.
+    let expected_sql =
+        format!("SELECT customer_id, MAX(region) AS region FROM `{RECORDS}` GROUP BY customer_id");
+    let expected = kumosql::sql::parse_query(&expected_sql).unwrap();
+    let matches_producer = |sql: &str| kumosql::sql::parse_query(sql).is_ok_and(|q| q == expected);
+    for project in [&before, &after] {
+        let sql = &project.models[CUSTOMERS].sql;
+        assert!(matches_producer(sql), "{sql}");
+    }
+    assert!(!matches_producer(&format!("{expected_sql}, region")));
+    assert!(!matches_producer(&format!(
+        "SELECT customer_id, region FROM `{RECORDS}`"
+    )));
+    let Some(Fact::Unique(derived)) = graph.fact(&key.id()) else {
+        panic!("missing the checked customer key")
+    };
     let mut keyed = source_prover_schema();
     keyed.add_table(
         CUSTOMERS,
-        customers_table().with_unique_key(["customer_id"]),
+        customers_table().with_unique_key(&derived.columns),
     );
     let keyed = options(keyed);
     let model_left = before.models[ENRICHED].sql.clone();
@@ -687,13 +720,14 @@ fn safe_case_key_from_upstream_grouping() {
         .premises
         .iter()
         .any(|p| p.kind == PremiseKind::DeclaredFact && p.discharge == Discharge::External));
-    assert!(
-        !with_key
-            .admission(&model_left, &model_right, &keyed, &permissive())
-            .permitted,
-        "FINDING (#302): the join type premise is unrecognized, so even authorized facts \
-         do not admit the removal. Update the walkthrough when this changes."
+    let decision = kumosql::rewrite::verify_rewrite_admitting(
+        &model_left,
+        &model_right,
+        None,
+        &keyed,
+        &with_facts(),
     );
+    assert!(decision.trusted(), "{decision:#?}");
 
     // Rows: an unmatched order and two raw records for one customer (grouped away upstream).
     let db = database(
@@ -761,20 +795,15 @@ fn declared_contract_only() {
         .reasons
         .iter()
         .any(|r| r.code == AdmissionCode::ExternalPremise && r.detail.contains("is unique in")));
-    let authorized = proof.admission(&left, &right, &opts, &permissive());
-    let unrecognized: Vec<&str> = assessment
-        .premises
-        .iter()
-        .filter(|p| p.kind == PremiseKind::Unrecognized)
-        .map(|p| p.text.as_str())
-        .collect();
-    eprintln!("still external under authorized facts: {unrecognized:?}");
+    let authorized = proof.admission(&left, &right, &opts, &with_facts());
+    assert!(authorized.permitted, "{authorized:?}");
+    assert!(codes(&authorized).contains(&AdmissionCode::AuthorizedPremise));
     assert!(
-        !authorized.permitted && unrecognized.iter().all(|t| t.starts_with("join columns")),
-        "FINDING (#302): only the join type premise should block an authorized removal"
+        !bridge.converted()[0].authorized,
+        "a declaration is still an assumption"
     );
 
-    // The proposed-edit search applies the same gate and keeps the join.
+    // The proposed-edit search keeps the join unless the caller accepts the key.
     let mut catalog = Catalog::default();
     for (table, cols) in [
         (ORDERS, ["order_id", "customer_id", "amount"].as_slice()),
@@ -797,9 +826,17 @@ fn declared_contract_only() {
     catalog
         .keys
         .insert(CUSTOMERS.to_lowercase(), vec![vec!["customer_id".into()]]);
-    let (_, steps) = search_deletions_admitting(&left, &catalog, 20, None, &permissive());
+    let (_, refused) =
+        search_deletions_admitting(&left, &catalog, 20, None, &AdmissionPolicy::default());
+    assert!(refused.is_empty());
+    let (edited, steps) = search_deletions_admitting(&left, &catalog, 20, None, &with_facts());
     eprintln!("deletions admitted under authorized facts: {steps:?}");
-    assert!(steps.is_empty(), "FINDING (#302): see above");
+    assert_eq!(steps, ["drop_join"]);
+    assert!(!edited.to_uppercase().contains("LEFT JOIN"), "{edited}");
+    assert!(
+        kumosql::rewrite::verify_rewrite_admitting(&left, &edited, None, &opts, &with_facts(),)
+            .trusted()
+    );
 
     // A scoped contract (rows with a region) is carried, never widened to a key.
     let scoped = Fact::unique(CUSTOMERS)
@@ -831,6 +868,11 @@ fn declared_contract_only() {
         &scoped_opts,
     );
     assert!(!scoped_proof.proven());
+    assert!(
+        !scoped_proof
+            .admission(&left, &right, &scoped_opts, &with_facts())
+            .permitted
+    );
 
     // What would establish the key: a zero-row violation query and a Dataform assertion.
     let check = violation_sql(
@@ -873,7 +915,7 @@ fn fanout_blocks_removal() {
     let proof = prove_equivalent(&left, &right, &opts);
     show("raw customer records, no key", &left, &right, &proof, &opts);
     assert_eq!(proof.status, EquivalenceStatus::NotEquivalent);
-    for policy in [AdmissionPolicy::default(), permissive()] {
+    for policy in [AdmissionPolicy::default(), with_facts()] {
         let admission = proof.admission(&left, &right, &opts, &policy);
         assert!(!admission.permitted);
         assert_eq!(codes(&admission), [AdmissionCode::Witness]);
@@ -917,7 +959,7 @@ fn fanout_blocks_removal() {
         let result = prove_equivalent(&l, &r, &opts);
         show(&format!("measure {measure}"), &l, &r, &result, &opts);
         let outcome = assess(&l, &r, &result, &opts).outcome;
-        assert!(!result.admission(&l, &r, &opts, &permissive()).permitted);
+        assert!(!result.admission(&l, &r, &opts, &with_facts()).permitted);
         assert_eq!(
             outcome, expected,
             "{measure}: a distinct count cannot observe fanout, but the prover proves it only \
@@ -1013,6 +1055,7 @@ fn impacted_models_dashboards_and_cost() {
     assert!(unknown
         .iter()
         .any(|u| u.starts_with("synthetic-project.mart.finance_export")));
+    assert!(!possibly.is_empty());
     assert!(possibly
         .iter()
         .all(|p| p.starts_with("Executive Revenue") && p.ends_with("PossiblyAffected")));

@@ -1,84 +1,78 @@
-# Walkthrough: removing an unused customer join
+# Can we remove the customer join?
 
-An orders model left-joins customers but no longer reads any customer column.
-Can you delete the join without changing revenue, and who would notice if you
-were wrong? This page follows that question through KumoSQL's Rust APIs. It
-reports what each API actually returns, including what it cannot establish.
+**Yes, for the grouped customers model in this example.** The upstream
+`GROUP BY customer_id` produces at most one row per customer. Both sides of
+the join use INT64 keys. Each order therefore has either one match or one
+NULL-padded row, and every selected value comes from orders. Removing this
+`LEFT JOIN` preserves the rows, including duplicates and unmatched orders.
 
-Everything is synthetic and in memory: a Dataform project as file text, a
-Tableau workbook as XML text and a few hand-written rows. Nothing connects to a
-warehouse, reads credentials, writes a file or edits the project. The example
-uses APIs on `main` after #302, not 0.3.0. Run it with:
+If the model reads raw customer records instead, a single order of 100 can
+contribute 200 to revenue. Removing the join would change what the dashboard
+reports. With only a declared key, the answer depends on that declaration.
 
-```text
+## Reproduce the decision
+
+The [Rust test](../crates/kumosql/tests/join_removal_walkthrough.rs) uses a
+synthetic Dataform project, a Tableau workbook and a few rows, all in memory.
+It requires the admission APIs added in [#385](https://github.com/wojoe-444/KumoSQL-Rust/pull/385).
+It makes no warehouse calls and writes no project files.
+
+```sh
 cargo test --offline -p kumosql --test join_removal_walkthrough -- --nocapture
 ```
 
-The source is [`crates/kumosql/tests/join_removal_walkthrough.rs`](../crates/kumosql/tests/join_removal_walkthrough.rs).
+The edit removes the last two lines of the orders model.
 
-## The project
-
-| Model | Query |
-| --- | --- |
-| `raw.orders`, `raw.customer_records` | Declarations with INT64 keys. A customer can have several records |
-| `mart.customers` | `customer_id, MAX(region)` grouped by `customer_id` |
-| `mart.orders_enriched` | `order_id, customer_id, amount` from orders, `LEFT JOIN customers ON customer_id` |
-| `mart.revenue_summary` | `SUM(amount) AS revenue`, `COUNT(*) AS order_lines`, `COUNT(DISTINCT order_id) AS order_count` |
-| `mart.customer_regions` | Customers per region. Reads `customers`, never the orders model |
-| `mart.finance_export` | An `EXECUTE IMMEDIATE` operation over the orders model |
-
-The workbook has an **Executive Revenue** dashboard (Revenue, Revenue per
-Order, Order Lines), a **Customer Footprint** dashboard on
-`customer_regions`, and a data source whose custom SQL does not parse.
-
-The proposed edit deletes two lines:
-
-```text
+```sql
+SELECT o.order_id, o.customer_id, o.amount
+FROM ${ref("orders")} AS o
 LEFT JOIN ${ref("customers")} AS c
   ON o.customer_id = c.customer_id
 ```
 
-## 1. Dependency graph versus column impact
+The compiled graph loses the edge from `mart.orders_enriched` to
+`mart.customers`. Column lineage traces every output back to `raw.orders`,
+both before and after the edit. Neither check alone can tell us how many
+times each order contributes to revenue.
 
-`load_from_files` builds the project. The graph says `orders_enriched` depends
-on `customers`, and the edit removes that edge
-(`build_change_report` lists `reads_removed: [mart.customers]`). Column lineage
-(`Pipeline::explain_lineage`) shows that every output of `orders_enriched`
-comes from `raw.orders`. The output columns are identical after the edit. A
-graph edge alone does not show that any value changes.
+## How the grouped case earns approval
 
-`customer_regions` reads `customers` too. `assess_change_with_reports` for a
-change to `customers.region` reaches only `customer_regions`, so it is not
-affected by an edit to the orders model.
+1. `propagate_pipeline` derives the key from the upstream query, which groups
+   customer records by ID and selects `MAX(region)`. The fact graph records
+   the rule `group/key_unique`. There is no assumed key or warehouse evidence.
+2. The strict contract bridge cannot certify grouping from a fact graph
+   alone. The test independently compares both versions of the customer
+   model with the exact parsed query that groups solely by customer ID.
+   It rejects a raw projection and grouping by both customer ID and region.
+   Only then does the test pass the derived key into the orders model schema.
+   This check is specific to the example.
+3. The prover checks the **entire edited orders model** against the original.
+   Its theorem remains conditional on the key. The rewrite verifier accepts
+   the edit when the caller authorizes the key checked in step 2.
+   Runtime errors remain observable. The default policy alone cannot tell
+   where a schema key came from.
+4. On the sample rows, customer 10 has two raw records and order 99 has
+   no match. Both versions produce the same three rows and revenue of 220.
 
-## 2. The safe case: the key comes from upstream grouping
+The project proof uses the upstream derivation and the model proof together.
+When every source is inlined into a single query, the prover still reports
+`unresolved` ([#113](https://github.com/wojoe-444/KumoSQL-Rust/issues/113)).
+A separate replayable certificate checks the multiplicity argument for a
+single projected column. Certificate version 1 cannot represent the full model.
 
-| Evidence | API | Result |
-| --- | --- | --- |
-| Premise source | `fact_propagation::propagate_pipeline` | `unique(customer_id)` on `mart.customers`, rule `group/key_unique`, from no assumed fact |
-| Unused joined columns | `output_columns`, lineage | `customers` offers `customer_id, region`. Only the `ON` reads `customer_id` |
-| Multiplicity argument | `certificate::record`, `replay` | `GroupedInt64Unique`, `AtMostOneMatch`, `RemoveUnusedLeftJoin`, for the one-column shape `SELECT o.order_id ... LEFT JOIN (SELECT customer_id ... GROUP BY customer_id)` |
-| Whole edited query | `pipeline_equivalence::inlined`, `prove_equivalent`, `assess` | **Unresolved** (inconclusive). The certificate returns `Unsupported` for it: version 1 records only the one-column shape |
-| Orders model with the derived key as a schema fact | `prove_equivalent`, `assess`, `admission` | **Conditional**. The key is an external declared fact. Refused by default and with `authorized_facts` |
-| Rows, including order 99 with no customer and two records for customer 10 | `evaluate_sql` | Same rows before and after. Revenue 220 both times |
+## What if uniqueness is only declared?
 
-The evaluation is evidence about one database. It is not a proof. KumoSQL can
-explain why revenue should be preserved: grouping makes each customer unique,
-so each order matches at most once, and the joined columns are never read. It
-cannot yet prove the whole edited query, and it does not admit the removal.
+The contractual policy can pass an unverified declaration to the prover.
+The default rewrite policy refuses the resulting conditional proof. A caller
+who explicitly accepts that assumption can obtain the proposed deletion.
+That choice does not establish that the data satisfies the key.
 
-## 3. Only a declared uniqueness contract
+A contract covering only rows with a region cannot justify removal. The
+bridge retains the restriction and leaves the whole-table key absent.
+The prover then finds a counterexample.
 
-`ContractSet` with `Contract::declared(unique(customers.customer_id))` is
-admitted by `ProverBridge::from_contracts` under the contractual policy. Its
-note says it is "assumed, not established". The proof is **conditional** on
-that key. The default policy refuses it as an `external_premise`.
-
-A contract scoped to rows with a region is *carried*, not converted. The schema
-cannot state a scoped key, so the prover gets nothing and finds a witness.
-
-To establish the key, run the zero-row check from `violation_sql`, or add the
-Dataform assertion from `dataform_assertion`:
+The test generates a zero-row violation query and a Dataform assertion.
+The following assertion body returns any duplicate customer IDs.
 
 ```sql
 SELECT _t.`customer_id` AS `customer_id`, COUNT(*) AS `violating_rows`
@@ -87,61 +81,40 @@ GROUP BY _t.`customer_id`
 HAVING COUNT(*) > 1
 ```
 
-Without a contract, `prove_equivalent` names the same obligation in
-`conditions`, with its own check query.
+A passing run checks the inspected data. A future snapshot could differ.
 
-## 4. Fanout: one order, two customer records
+## What changes with duplicate matches?
 
-If the orders model joins `raw.customer_records` directly, `prove_equivalent`
-finds a checked witness. Both policies refuse the edit with reason `witness`.
-On one order of 100 with two records for its customer:
+Joining directly to `raw.customer_records` removes the grouping guarantee.
+The prover finds a witness and both policies block the edit. The local
+evaluator shows the following results for one order and two matching records.
 
-| Measure | Before | After | Prover, per measure |
-| --- | --- | --- | --- |
-| `revenue` | 200 | 100 | Witnessed difference |
-| `order_lines` (`COUNT(*)`) | 2 | 1 | Not proved separately |
-| `order_count` (`COUNT(DISTINCT order_id)`) | 1 | 1 | Conditional on a key it does not need |
+| Measure in `mart.revenue_summary` | With join | Without join |
+| --- | ---: | ---: |
+| Revenue | 200 | 100 |
+| Order Lines, using `COUNT(*)` | 2 | 1 |
+| Orders, using `COUNT(DISTINCT order_id)` | 1 | 1 |
 
-A distinct count cannot observe duplicated rows, so it keeps its value. As
-bags of rows, `check_containment_with` refutes the edit. As sets, the result
-is inconclusive, so the removal is still not admitted.
+The extra row repeats the order ID. The distinct count stays the same,
+although the prover currently asks for a key even for this measure
+([#107](https://github.com/wojoe-444/KumoSQL-Rust/issues/107)). Bag
+containment fails and set containment is inconclusive.
 
-## 5. Impacted models, dashboard fields and cost
+## Who would see the change?
 
-For each output column of the orders model, `assess_change_with_reports` reaches
-`revenue_summary`. It lists `finance_export` as an unknown reader
-(`unparsed_model`). The workbook's custom SQL source is reported as unread.
-Neither is guessed.
+The test follows the affected summary fields into the **Executive Revenue**
+dashboard. It builds report declarations from workbook table reads and field
+references. Coverage is partial.
 
-Report declarations come from the workbook itself (`tables_read`,
-`find_field`), with `partial` coverage. Changes on the orders model alone make
-Executive Revenue only *possibly* affected. Asking about the summary columns
-whose values change on the fanout rows makes these fields *affected*:
-
-| Dashboard field | Evidence path |
+| Path from `orders_enriched` | Evidence |
 | --- | --- |
-| Revenue | `orders_enriched` → `revenue_summary.revenue` → Revenue → sheets Revenue KPI and Revenue per Order (through the calculation) |
-| Order Lines | `orders_enriched` → `revenue_summary.order_lines` → Order Lines. Lineage has no source column for `COUNT(*)`, so only evaluation reveals it |
+| `amount` → `revenue_summary.revenue` → Revenue KPI and Revenue per Order | Column lineage, the changed total and the workbook calculation |
+| Row count → `revenue_summary.order_lines` → Order Lines | The evaluator exposes the change. Column lineage has no source column for `COUNT(*)` |
 
-Orders (`order_count`) and Customer Footprint are not affected.
+Orders is unchanged on these rows. The **Customer Footprint** dashboard
+reads `customer_regions` through a separate branch and is unaffected.
+The dynamic `finance_export` operation and a workbook source with unreadable
+custom SQL remain unresolved.
 
-Cost: with no input, `build_change_report` reports `{"basis": "unavailable"}`.
-A caller-supplied `{"basis": "estimate", "before": 12.5, "after": 7.5}` is
-returned unchanged. KumoSQL does not compute or extrapolate savings.
-
-## What is missing
-
-* **Grouping as a key in proofs (#107).** The prover does not use uniqueness
-  from an inlined `GROUP BY` for join removal. The certificate rule uses it, but
-  only for its version 1 shape.
-* **Join type premise (#302).** A declared-key join elimination records
-  `join columns ... have the same INT64 type (declared)`. Admission does not
-  recognize this text, so it stays external. Even with `authorized_facts`, both
-  `admission` and `search_deletions_admitting` refuse the removal.
-* **Distinct and set observations.** `COUNT(DISTINCT ...)` is proven only on
-  the condition of the key, and set containment is inconclusive.
-* **Row-count impact.** Column-level impact cannot represent a change in row
-  multiplicity, and lineage does not trace `COUNT(*)`.
-* **Workbook adapter.** No API converts a workbook's fields into report
-  declarations with roles. This example builds them by hand from
-  `find_field`.
+**Cost is unavailable** unless the caller supplies figures. The test checks
+that the change report preserves the caller's estimate and its stated basis.
