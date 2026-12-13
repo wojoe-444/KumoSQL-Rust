@@ -278,15 +278,13 @@ fn divrem_u256(n: U256, d: u128) -> Option<(u128, u128)> {
 }
 
 fn round_quotient(q: u128, r: u128, d: u128, negative: bool) -> R<i128> {
-    let mut q = q;
     // r < d, so 2r may need 129 bits: compare r >= d - r instead
-    if r >= d - r {
-        q += 1;
-    }
-    if q > i128::MAX as u128 {
+    // Rounding never reduces the magnitude. Reject before incrementing
+    // since even u128::MAX is a possible truncated quotient.
+    if q >= NUM_LIMIT as u128 {
         return Err(num_overflow());
     }
-    let v = q as i128;
+    let v = q as i128 + i128::from(r >= d - r);
     num_check(if negative { -v } else { v })
 }
 
@@ -354,10 +352,11 @@ pub(crate) fn num_round_digits(v: i128, digits: i64, mode: RoundMode) -> R<i128>
             }
         }
         RoundMode::HalfAway | RoundMode::HalfEven => {
-            let twice = r * 2;
-            if twice > unit {
+            // At 10^38 the remainder fits in i128 but twice it may not.
+            let complement = unit - r;
+            if r > complement {
                 down + 1
-            } else if twice < unit {
+            } else if r < complement {
                 down
             } else {
                 match mode {
@@ -472,71 +471,12 @@ pub(crate) fn f64_to_scaled(x: f64) -> Option<i128> {
 
 /// A decimal number written as text (`1.5`, `-.25e3`), exactly, rounded half away from zero to 9 digits.
 pub(crate) fn parse_scaled(text: &str) -> Option<i128> {
-    let t = text.trim();
-    let (negative, body) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
-    let (mantissa, exponent) = match body.find(['e', 'E']) {
-        Some(i) => (&body[..i], body[i + 1..].parse::<i64>().ok()?),
-        None => (body, 0),
-    };
-    let (int_part, frac_part) = match mantissa.find('.') {
-        Some(i) => (&mantissa[..i], &mantissa[i + 1..]),
-        None => (mantissa, ""),
-    };
-    if int_part.is_empty() && frac_part.is_empty() {
-        return None;
+    use num_traits::ToPrimitive;
+    // As before, require the unsigned magnitude to fit a positive i128.
+    match nm::parse_decimal(text, NUM_SCALE) {
+        nm::Parsed::Value(v) => v.to_i128().filter(|n| *n != i128::MIN),
+        _ => None,
     }
-    if !int_part.bytes().all(|b| b.is_ascii_digit())
-        || !frac_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let mut digits: String = format!("{int_part}{frac_part}");
-    let digits_trim = digits.trim_start_matches('0').to_string();
-    digits = if digits_trim.is_empty() {
-        "0".into()
-    } else {
-        digits_trim
-    };
-    // value = digits * 10^(exponent - frac_len); scaled = digits * 10^(exponent - frac_len + 9)
-    let shift = exponent - frac_part.len() as i64 + NUM_SCALE as i64;
-    if digits == "0" {
-        return Some(0);
-    }
-    if shift >= 0 {
-        if digits.len() as i64 + shift > 39 {
-            return None;
-        }
-        let base: i128 = digits.parse().ok()?;
-        let v = base.checked_mul(pow10(shift as u32))?;
-        return Some(if negative { -v } else { v });
-    }
-    let cut = (-shift) as usize;
-    if cut > digits.len() + 1 {
-        return Some(0);
-    }
-    let keep_len = digits.len().saturating_sub(cut);
-    let kept: i128 = if keep_len == 0 {
-        0
-    } else {
-        digits[..keep_len].parse().ok()?
-    };
-    let rest = &digits[keep_len..];
-    let rest = if cut > digits.len() {
-        format!("{}{}", "0".repeat(cut - digits.len()), digits)
-    } else {
-        rest.to_string()
-    };
-    let first = rest.as_bytes().first().copied().unwrap_or(b'0');
-    let v = if first >= b'5' {
-        kept.checked_add(1)?
-    } else {
-        kept
-    };
-    Some(if negative { -v } else { v })
 }
 
 // --- FLOAT64 ---------------------------------------------------------------------------------------------------
@@ -953,12 +893,7 @@ pub(crate) fn parse_float64(text: &str) -> R<f64> {
 
 pub(crate) fn parse_numeric_text(text: &str) -> R<i128> {
     let bad = || rt(format!("Invalid NUMERIC value: {text}"));
-    let t = text.trim();
-    let body = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if body.is_empty() || body.starts_with(['+', '-']) || body.contains(char::is_whitespace) {
-        return Err(bad());
-    }
-    let v = parse_scaled(t).ok_or_else(bad)?;
+    let v = parse_scaled(text).ok_or_else(bad)?;
     num_check(v).map_err(|_| bad())
 }
 
@@ -1217,6 +1152,36 @@ pub(crate) fn rename_struct(v: Value, t: &EvalType) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_boundary_rounding() {
+        // For a negative input just below zero the Euclidean remainder is
+        // almost 10^38. Doubling that remainder exceeds i128::MAX.
+        for mode in [RoundMode::HalfAway, RoundMode::HalfEven] {
+            assert_eq!(num_round_digits(-NUM_ONE, -29, mode).unwrap(), 0);
+            assert!(num_round_digits(NUM_LIMIT - 1, -29, mode)
+                .unwrap_err()
+                .is_runtime_error());
+        }
+    }
+
+    #[test]
+    fn decimal_boundary_division() {
+        // The truncated scaled quotient is u128::MAX with remainder 51050,
+        // above half of 99690. Rounding must report overflow, never wrap.
+        let a = 33_922_749_158_348_355_422_663_814_614_872_973;
+        for n in [a, -a] {
+            assert!(num_div(n, 99_690).unwrap_err().is_runtime_error());
+        }
+    }
+
+    #[test]
+    fn decimal_boundary_exponents() {
+        assert_eq!(parse_scaled("1e9223372036854775807"), None);
+        assert_eq!(parse_scaled("0e9223372036854775807"), Some(0));
+        assert_eq!(parse_scaled("1.1e-9223372036854775808"), Some(0));
+        assert_eq!(parse_scaled("1.000000000e-9223372036854775808"), Some(0));
+    }
 
     #[test]
     fn numeric_scaled_arithmetic() {

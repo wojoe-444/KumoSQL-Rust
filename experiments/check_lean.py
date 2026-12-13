@@ -64,6 +64,10 @@ def observations(tmp):
         "Front.partition": files - 1,  # one deliberately malformed SQLX file
         "Bags.combine": 64,
         "Aggregates.sum64": 32,
+        "DecimalSQL.arithmetic": 2 * 11 * 4,
+        "DecimalSQL.round": 2 * (12 * 3 + 6 * 2),
+        "DecimalSQL.aggregate": 2 * 9 * 2,
+        "DecimalSQL.textValue": 2 * 10,
         "Numbering.ranks": 6,  # four reference cases, one with three partitions
         "WindowReplay.observed": 18,
         "WindowReplay.ranges": 2,
@@ -71,7 +75,7 @@ def observations(tmp):
     if any(sum(name in line for line in examples) != count for name, count in counts.items()):
         sys.exit("Incomplete Rust observation stream")
     src = tmp / "FixtureReplay.lean"
-    imports = "import Front\nimport Bags\nimport Aggregates\nimport WindowReplay\n"
+    imports = "import Front\nimport Bags\nimport Aggregates\nimport DecimalSQL\nimport WindowReplay\n"
     src.write_text(imports + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean verified {len(examples)} observations from Rust")
