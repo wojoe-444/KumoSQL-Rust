@@ -792,3 +792,67 @@ fn joint_mixed_conjunction_needs_sufficient_support_for_each_term() {
         }
     }
 }
+
+#[test]
+fn failed_disjointness_refutes_every_stronger_disjointness_claim() {
+    let disjoint = |l: &str, lc: &[&str], r: &str, rc: &[&str], m: Matching| {
+        Fact::disjoint_keys(l, lc.iter().copied())
+            .from_keys_of(r, rc.iter().copied())
+            .matching(m)
+    };
+    // Failed: SQL disjointness of active archive rows on (id, region).
+    let failed = || {
+        disjoint(
+            "active",
+            &["id", "region"],
+            "archive",
+            &["id", "region"],
+            Matching::Sql,
+        )
+        .right_filter(Predicate::eq(col("archived"), lit(true)))
+        .build()
+        .unwrap()
+    };
+    // Stronger: every archive row, fewer key columns, null-safe, written the other way round.
+    let stronger = disjoint("archive", &["id"], "active", &["id"], Matching::NullSafe)
+        .build()
+        .unwrap();
+    check_failure(stronger, failed(), true);
+    // Not stronger: more key columns (agreement on more columns is rarer).
+    let wider = disjoint(
+        "active",
+        &["id", "region", "day"],
+        "archive",
+        &["id", "region", "day"],
+        Matching::Sql,
+    )
+    .build()
+    .unwrap();
+    check_failure(wider, failed(), false);
+    // Not stronger: a narrower side.
+    let narrower = disjoint("active", &["id"], "archive", &["id"], Matching::Sql)
+        .right_filter(Predicate::eq(col("archived"), lit(true)))
+        .left_filter(Predicate::eq(col("region"), lit(1)))
+        .build()
+        .unwrap();
+    check_failure(narrower, failed(), false);
+    // Not stronger: crossed columns.
+    let crossed = disjoint(
+        "active",
+        &["id"],
+        "archive",
+        &["region"],
+        Matching::NullSafe,
+    )
+    .build()
+    .unwrap();
+    check_failure(crossed, failed(), false);
+    // SQL disjointness does not imply a failed null-safe claim.
+    let null_safe_failed = disjoint("active", &["id"], "archive", &["id"], Matching::NullSafe)
+        .build()
+        .unwrap();
+    let sql = disjoint("active", &["id"], "archive", &["id"], Matching::Sql)
+        .build()
+        .unwrap();
+    check_failure(sql, null_safe_failed, false);
+}
