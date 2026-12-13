@@ -283,6 +283,18 @@ fn checks(
     run(py, Request::Checks { contracts, schema }, schema_text)
 }
 
+/// `kumosql business-checks <request>`: `(exit_status, json_text)`.
+#[pyfunction]
+fn business_checks(py: Python<'_>, request: PathBuf) -> (i32, String) {
+    run(py, Request::BusinessChecks { request }, None)
+}
+
+/// `kumosql business-checks -` with the request as JSON text: `(exit_status, json_text)`.
+#[pyfunction]
+fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
+    run(py, Request::BusinessChecksJson { json }, None)
+}
+
 #[pyfunction]
 #[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None))]
 fn prove(
@@ -412,6 +424,16 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(checks, m)?)?;
+    m.add(
+        "MAX_BUSINESS_CHECKS_BYTES",
+        kumosql_api::MAX_BUSINESS_CHECKS_BYTES,
+    )?;
+    m.add(
+        "BUSINESS_CHECKS_REQUEST",
+        kumosql_api::BUSINESS_CHECKS_REQUEST,
+    )?;
+    m.add_function(wrap_pyfunction!(business_checks, m)?)?;
+    m.add_function(wrap_pyfunction!(business_checks_json, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;

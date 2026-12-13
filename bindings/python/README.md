@@ -93,6 +93,7 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
 | `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
+| `business_checks(request)` | `kumosql business-checks` | `kumosql/business-checks/v1` with one unexecuted zero-row query per join match, disjoint key, period or invoice check |
 | `json_schema(command)` | `kumosql schema` | The JSON Schema (draft 2020-12) of a command's document |
 
 `kumosql.lineage(compiled_graph="graph.json", jobs="history.json")` reads a compiled Dataform graph and a local job export. You can also pass a trusted job manifest or folder, which reads the scripts the manifest names. The report can contain SQL expressions and filter values.
