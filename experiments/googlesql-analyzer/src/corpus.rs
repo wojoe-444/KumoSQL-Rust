@@ -113,8 +113,11 @@ impl Catalog {
         self.tables
             .iter()
             .map(|t| {
-                let cols: Vec<String> =
-                    t.columns.iter().map(|(c, ty)| format!("{c} {ty}")).collect();
+                let cols: Vec<String> = t
+                    .columns
+                    .iter()
+                    .map(|(c, ty)| format!("{c} {ty}"))
+                    .collect();
                 format!("CREATE TEMP TABLE {} ({});\n", t.name, cols.join(", "))
             })
             .collect()

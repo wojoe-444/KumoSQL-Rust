@@ -5,6 +5,46 @@
 use googlesql_analyzer_comparison::{corpus, offline_report, report, RECORDING};
 
 #[test]
+fn recording_and_timings_have_distinct_paths() {
+    use googlesql_analyzer_comparison::timing_path;
+    use std::path::Path;
+    assert_eq!(
+        timing_path(Path::new(RECORDING)),
+        Path::new("recorded/timing-2026.12.2.json")
+    );
+    assert_eq!(
+        timing_path(Path::new("scratch.json")),
+        Path::new("scratch.json.timing.json")
+    );
+}
+
+#[test]
+fn reject_stale_flags_and_missing_secondary_cases() {
+    use googlesql_analyzer_comparison::{compare, corpus_hashes, record::Recording};
+    let mut rec: Recording =
+        serde_json::from_str(include_str!("../recorded/googlesql-2026.12.2.json")).unwrap();
+    rec.profiles.get_mut("bigquery").unwrap().flags.clear();
+    rec.profiles.get_mut("maximum").unwrap().cases.pop_first();
+    let triage = serde_json::from_str(include_str!("../triage.json")).unwrap();
+    let report = compare::compare(
+        &corpus::load_pin(),
+        &corpus::load_catalog(),
+        &corpus::load_cases(),
+        &rec,
+        &triage,
+        corpus_hashes(),
+    );
+    assert!(report
+        .problems
+        .iter()
+        .any(|p| p.contains("bigquery: analyzer flags")));
+    assert!(report
+        .problems
+        .iter()
+        .any(|p| p.contains("maximum: recorded case IDs")));
+}
+
+#[test]
 fn recording_matches_triage_and_results() {
     let root = corpus::root();
     let (rep, timing) = offline_report(&root.join(RECORDING)).expect("offline report");

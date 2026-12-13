@@ -49,8 +49,14 @@ pub struct Triage {
     pub entries: Vec<TriageEntry>,
 }
 
-pub const CLASSES: &[&str] =
-    &["rust_defect", "configuration", "unsupported", "definition", "unresolved", "planted_control"];
+pub const CLASSES: &[&str] = &[
+    "rust_defect",
+    "configuration",
+    "unsupported",
+    "definition",
+    "unresolved",
+    "planted_control",
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CaseReport {
@@ -121,7 +127,9 @@ fn set_diff(g: &BTreeSet<String>, r: &BTreeSet<String>) -> Option<String> {
     }
     let only_g: Vec<_> = g.difference(r).cloned().collect();
     let only_r: Vec<_> = r.difference(g).cloned().collect();
-    Some(format!("GoogleSQL only {only_g:?}; KumoSQL only {only_r:?}"))
+    Some(format!(
+        "GoogleSQL only {only_g:?}; KumoSQL only {only_r:?}"
+    ))
 }
 
 /// KumoSQL's result type for GoogleSQL's chosen signature; `None` when not comparable.
@@ -166,7 +174,18 @@ fn compare_case(case: &Case, g: &Facts, r: &Facts) -> BTreeMap<String, Outcome> 
             s.insert("verdict".into(), Outcome::Agree);
             s.insert("reject_stage".into(), na("both accept"));
         }
-        (Verdict::Rejected { stage: gs, message: gm, .. }, Verdict::Rejected { stage: rs, message: rm, .. }) => {
+        (
+            Verdict::Rejected {
+                stage: gs,
+                message: gm,
+                ..
+            },
+            Verdict::Rejected {
+                stage: rs,
+                message: rm,
+                ..
+            },
+        ) => {
             s.insert("verdict".into(), Outcome::Agree);
             s.insert(
                 "reject_stage".into(),
@@ -180,10 +199,19 @@ fn compare_case(case: &Case, g: &Facts, r: &Facts) -> BTreeMap<String, Outcome> 
         (Verdict::Accepted, Verdict::Rejected { stage, message, .. }) => {
             s.insert(
                 "verdict".into(),
-                Outcome::Differ(format!("GoogleSQL accepts; KumoSQL rejects at {stage:?}: {message}")),
+                Outcome::Differ(format!(
+                    "GoogleSQL accepts; KumoSQL rejects at {stage:?}: {message}"
+                )),
             );
         }
-        (Verdict::Rejected { stage, message, location }, Verdict::Accepted) => {
+        (
+            Verdict::Rejected {
+                stage,
+                message,
+                location,
+            },
+            Verdict::Accepted,
+        ) => {
             s.insert(
                 "verdict".into(),
                 Outcome::Differ(format!(
@@ -206,8 +234,14 @@ fn compare_case(case: &Case, g: &Facts, r: &Facts) -> BTreeMap<String, Outcome> 
     let gcols = g.columns.clone().unwrap_or_default();
     match &r.columns {
         None => {
-            s.insert("output_names".into(), Outcome::RustUnknown("no output columns".into()));
-            s.insert("output_types".into(), Outcome::RustUnknown("no output columns".into()));
+            s.insert(
+                "output_names".into(),
+                Outcome::RustUnknown("no output columns".into()),
+            );
+            s.insert(
+                "output_types".into(),
+                Outcome::RustUnknown("no output columns".into()),
+            );
         }
         Some(rcols) if rcols.len() != gcols.len() => {
             let detail = format!("GoogleSQL {} columns; KumoSQL {}", gcols.len(), rcols.len());
@@ -224,7 +258,11 @@ fn compare_case(case: &Case, g: &Facts, r: &Facts) -> BTreeMap<String, Outcome> 
                 .collect();
             s.insert(
                 "output_names".into(),
-                if names.is_empty() { Outcome::Agree } else { Outcome::Differ(names.join("; ")) },
+                if names.is_empty() {
+                    Outcome::Agree
+                } else {
+                    Outcome::Differ(names.join("; "))
+                },
             );
             let mut differ = Vec::new();
             let mut unknown = Vec::new();
@@ -275,7 +313,11 @@ fn compare_case(case: &Case, g: &Facts, r: &Facts) -> BTreeMap<String, Outcome> 
                 .enumerate()
                 .filter_map(|(i, (x, y))| set_diff(x, y).map(|d| format!("#{}: {d}", i + 1)))
                 .collect();
-            if d.is_empty() { Outcome::Agree } else { Outcome::Differ(d.join("; ")) }
+            if d.is_empty() {
+                Outcome::Agree
+            } else {
+                Outcome::Differ(d.join("; "))
+            }
         }
         (Some(a), Some(b)) => Outcome::Differ(format!(
             "GoogleSQL {} columns; KumoSQL lineage {}",
@@ -361,13 +403,48 @@ pub fn compare(
     if recording.analyzer != pin.analyzer {
         problems.push("the recording is of another analyzer than pin.json".into());
     }
+    if recording.common_flags != pin.common_flags || recording.profiles.len() != pin.profiles.len()
+    {
+        problems.push("analyzer flags or profiles differ from pin.json".into());
+    }
+    for profile in &pin.profiles {
+        let Some(saved) = recording.profiles.get(&profile.name) else {
+            problems.push(format!("missing profile {}", profile.name));
+            continue;
+        };
+        if saved
+            .flags
+            .iter()
+            .ne(pin.common_flags.iter().chain(&profile.flags))
+        {
+            problems.push(format!(
+                "{}: analyzer flags differ from pin.json",
+                profile.name
+            ));
+        }
+        if saved.cases.len() != cases.len()
+            || cases.iter().any(|case| !saved.cases.contains_key(&case.id))
+        {
+            problems.push(format!(
+                "{}: recorded case IDs differ from corpus",
+                profile.name
+            ));
+        }
+    }
     if recording.catalog_sha256 != corpus_hashes.0 || recording.cases_sha256 != corpus_hashes.1 {
         problems.push("the corpus changed since the recording: run `record` again".into());
     }
-    let primary = pin.profiles.iter().find(|p| p.primary).expect("a primary profile");
+    let primary = pin
+        .profiles
+        .iter()
+        .find(|p| p.primary)
+        .expect("a primary profile");
     let mut reports = Vec::new();
     for case in cases {
-        let Some(rec) = recording.profiles.get(&primary.name).and_then(|p| p.cases.get(&case.id))
+        let Some(rec) = recording
+            .profiles
+            .get(&primary.name)
+            .and_then(|p| p.cases.get(&case.id))
         else {
             problems.push(format!("{}: not in the recording", case.id));
             continue;
@@ -378,8 +455,10 @@ pub fn compare(
         for (name, p) in &recording.profiles {
             if let Some(c) = p.cases.get(&case.id) {
                 let v = googlesql_facts(&c.output, c.first_line).verdict;
-                profile_verdicts
-                    .insert(name.clone(), if v.accepted() { "accepted" } else { "rejected" }.into());
+                profile_verdicts.insert(
+                    name.clone(),
+                    if v.accepted() { "accepted" } else { "rejected" }.into(),
+                );
             }
         }
         let stages = compare_case(case, &g, &r);
@@ -398,7 +477,10 @@ pub fn compare(
     let mut index: BTreeMap<(String, String), &TriageEntry> = BTreeMap::new();
     for e in &triage.entries {
         if !CLASSES.contains(&e.class.as_str()) {
-            problems.push(format!("triage {} {}: unknown class {}", e.case, e.stage, e.class));
+            problems.push(format!(
+                "triage {} {}: unknown class {}",
+                e.case, e.stage, e.class
+            ));
         }
         if index.insert((e.case.clone(), e.stage.clone()), e).is_some() {
             problems.push(format!("triage {} {}: duplicate entry", e.case, e.stage));
@@ -412,7 +494,10 @@ pub fn compare(
                 let key = (c.id.clone(), stage.clone());
                 let entry = index.get(&key);
                 if entry.is_none() {
-                    problems.push(format!("untriaged disagreement {} {}: {detail}", c.id, stage));
+                    problems.push(format!(
+                        "untriaged disagreement {} {}: {detail}",
+                        c.id, stage
+                    ));
                 }
                 used.insert(key);
                 disagreements.push(Disagreement {
@@ -447,9 +532,15 @@ pub fn compare(
                 }
             }
             Some("planted") => {
-                let planted = report.stages.values().any(|o| matches!(o, Outcome::Differ(_)));
+                let planted = report
+                    .stages
+                    .values()
+                    .any(|o| matches!(o, Outcome::Differ(_)));
                 if !planted {
-                    problems.push(format!("planted control {}: no disagreement reported", case.id));
+                    problems.push(format!(
+                        "planted control {}: no disagreement reported",
+                        case.id
+                    ));
                 }
             }
             _ => {}

@@ -30,8 +30,16 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     );
 
     let total = report.cases.len();
-    let g_acc = report.cases.iter().filter(|c| c.googlesql.verdict.accepted()).count();
-    let r_acc = report.cases.iter().filter(|c| c.kumosql.verdict.accepted()).count();
+    let g_acc = report
+        .cases
+        .iter()
+        .filter(|c| c.googlesql.verdict.accepted())
+        .count();
+    let r_acc = report
+        .cases
+        .iter()
+        .filter(|c| c.kumosql.verdict.accepted())
+        .count();
     let _ = writeln!(out, "## Corpus\n");
     let _ = writeln!(
         out,
@@ -41,7 +49,10 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     );
 
     let _ = writeln!(out, "## Outcomes by stage\n");
-    let _ = writeln!(out, "| Stage | Agree | Differ | KumoSQL unknown | Not compared |");
+    let _ = writeln!(
+        out,
+        "| Stage | Agree | Differ | KumoSQL unknown | Not compared |"
+    );
     let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: |");
     for stage in STAGES {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -64,7 +75,9 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     let _ = writeln!(out, "\n## Disagreements by class\n");
     let mut by_class: BTreeMap<String, usize> = BTreeMap::new();
     for d in &report.disagreements {
-        *by_class.entry(d.class.clone().unwrap_or_else(|| "untriaged".into())).or_default() += 1;
+        *by_class
+            .entry(d.class.clone().unwrap_or_else(|| "untriaged".into()))
+            .or_default() += 1;
     }
     let _ = writeln!(out, "| Class | Disagreements |");
     let _ = writeln!(out, "| --- | ---: |");
@@ -88,7 +101,10 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     }
 
     let _ = writeln!(out, "\n## KumoSQL unknowns\n");
-    let _ = writeln!(out, "Stages where KumoSQL declined to decide. These are coverage gaps, not disagreements.\n");
+    let _ = writeln!(
+        out,
+        "Stages where KumoSQL declined to decide. These are coverage gaps, not disagreements.\n"
+    );
     let _ = writeln!(out, "| Case | Stage | Detail |");
     let _ = writeln!(out, "| --- | --- | --- |");
     for c in &report.cases {
@@ -100,7 +116,10 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     }
 
     let _ = writeln!(out, "\n## Verdicts per case\n");
-    let _ = writeln!(out, "GoogleSQL locations are line:column inside the case's SQL.\n");
+    let _ = writeln!(
+        out,
+        "GoogleSQL locations are line:column inside the case's SQL.\n"
+    );
     let mut profiles: Vec<String> = report
         .cases
         .first()
@@ -120,13 +139,21 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
     for c in &report.cases {
         let _ = write!(out, "| `{}` |", c.id);
         for p in &profiles {
-            let _ = write!(out, " {} |", c.profile_verdicts.get(p).map(String::as_str).unwrap_or("-"));
+            let _ = write!(
+                out,
+                " {} |",
+                c.profile_verdicts.get(p).map(String::as_str).unwrap_or("-")
+            );
         }
         let g = match &c.googlesql.verdict {
             Verdict::Accepted => String::new(),
-            Verdict::Rejected { message, location, .. } => format!(
+            Verdict::Rejected {
+                message, location, ..
+            } => format!(
                 "{}{}",
-                location.map(|(l, col)| format!("{l}:{col} ")).unwrap_or_default(),
+                location
+                    .map(|(l, col)| format!("{l}:{col} "))
+                    .unwrap_or_default(),
                 message.trim_start_matches("INVALID_ARGUMENT: ")
             ),
         };
@@ -139,11 +166,22 @@ pub fn markdown(report: &Report, timing: Option<&Timing>) -> String {
 
     if let Some(t) = timing {
         let _ = writeln!(out, "\n## Analyzer run time\n");
-        let _ = writeln!(out, "Wall-clock time of each analyzer process, as recorded on `{}`.\n", t.host);
+        let _ = writeln!(
+            out,
+            "Wall-clock time of each analyzer process, as recorded on `{}`.\n",
+            t.host
+        );
         let _ = writeln!(out, "| Profile | Run | Statements | Milliseconds |");
         let _ = writeln!(out, "| --- | --- | ---: | ---: |");
         for r in &t.runs {
-            let _ = writeln!(out, "| `{}` | {} | {} | {} |", r.profile, esc(&r.what), r.statements, r.millis);
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} |",
+                r.profile,
+                esc(&r.what),
+                r.statements,
+                r.millis
+            );
         }
     }
 

@@ -64,6 +64,8 @@ Known profile divergences found by this run:
    cargo test --locked -j2
    ```
 
+Use `record --binary PATH --out scratch.json` to keep a separate recording. Its timing data goes to `scratch.json.timing.json`. For filenames starting with `googlesql-`, the timing file uses `timing-` in place of that prefix. The offline comparison checks both profiles, their flags and every case ID against the pin and corpus.
+
 `Cargo.lock` is the root lock file pruned by Cargo to this crate's dependencies, at the same versions.
 
 ## How the comparison works
@@ -84,6 +86,8 @@ Known profile divergences found by this run:
 - `compare` fails on an untriaged disagreement, a stale triage entry, a configuration control whose verdict does not change between profiles, or a planted control that is not reported.
 
 ## Results (GoogleSQL 2026.12.2, `bigquery` profile)
+
+The lineage findings are tracked in [#340](https://github.com/wojoe-444/KumoSQL-Rust/issues/340) (range variables), [#341](https://github.com/wojoe-444/KumoSQL-Rust/issues/341) (GROUP BY aliases) and [#342](https://github.com/wojoe-444/KumoSQL-Rust/issues/342) (implicit array paths).
 
 Full tables: [`report/RESULTS.md`](report/RESULTS.md).
 

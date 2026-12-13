@@ -92,18 +92,25 @@ impl Launcher {
         let mut cmd = match &self.wsl {
             Some(distro) => {
                 let mut c = Command::new("wsl");
-                c.args(["-d", distro, "--cd", "/tmp", "--"]).arg(self.path_arg(&self.binary));
+                c.args(["-d", distro, "--cd", "/tmp", "--"])
+                    .arg(self.path_arg(&self.binary));
                 c
             }
             None => Command::new(&self.binary),
         };
-        cmd.args(flags).arg(format!("--sql_file={}", self.path_arg(sql_file)));
-        let out = cmd.output().map_err(|e| format!("cannot start the analyzer: {e}"))?;
+        cmd.args(flags)
+            .arg(format!("--sql_file={}", self.path_arg(sql_file)));
+        let out = cmd
+            .output()
+            .map_err(|e| format!("cannot start the analyzer: {e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "the analyzer exited with {}: {}",
                 out.status,
-                String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("")
             ));
         }
         String::from_utf8(out.stdout).map_err(|_| "the analyzer printed non-UTF-8 output".into())
@@ -138,7 +145,12 @@ pub fn record_profile(
     work: &Path,
     timing: &mut Timing,
 ) -> Result<ProfileRecord, String> {
-    let flags: Vec<String> = pin.common_flags.iter().chain(&profile.flags).cloned().collect();
+    let flags: Vec<String> = pin
+        .common_flags
+        .iter()
+        .chain(&profile.flags)
+        .cloned()
+        .collect();
     let refs: Vec<&Case> = cases.iter().collect();
     let (input, first_lines) = batch_input(catalog, &refs);
     let path = work.join(format!("{}-batch.sql", profile.name));
@@ -153,8 +165,15 @@ pub fn record_profile(
     });
     let blocks = raw_blocks(&stdout);
     let ddl = catalog.tables.len();
-    if blocks.len() < 2 * ddl || blocks[..ddl * 2].iter().any(|(b, _)| matches!(b, Block::Error { .. })) {
-        return Err(format!("profile {}: the catalog DDL was not accepted", profile.name));
+    if blocks.len() < 2 * ddl
+        || blocks[..ddl * 2]
+            .iter()
+            .any(|(b, _)| matches!(b, Block::Error { .. }))
+    {
+        return Err(format!(
+            "profile {}: the catalog DDL was not accepted",
+            profile.name
+        ));
     }
     // Attribute: marker i, then exactly one block, then marker i+1 (or the end).
     let rest = &blocks[ddl * 2..];
@@ -172,9 +191,15 @@ pub fn record_profile(
             by_case.entry(i).or_default().push(item);
         }
     }
-    let mut record = ProfileRecord { flags: flags.clone(), cases: BTreeMap::new() };
+    let mut record = ProfileRecord {
+        flags: flags.clone(),
+        cases: BTreeMap::new(),
+    };
     for (i, case) in cases.iter().enumerate() {
-        let attributed = by_case.get(&i).filter(|v| v.len() == 1).map(|v| v[0].1.clone());
+        let attributed = by_case
+            .get(&i)
+            .filter(|v| v.len() == 1)
+            .map(|v| v[0].1.clone());
         let (output, first_line, run) = match attributed {
             Some(output) => (output, first_lines[i], "batch"),
             None => {
@@ -199,7 +224,11 @@ pub fn record_profile(
         };
         record.cases.insert(
             case.id.clone(),
-            CaseRecord { output, first_line, run: run.into() },
+            CaseRecord {
+                output,
+                first_line,
+                run: run.into(),
+            },
         );
     }
     Ok(record)
@@ -212,7 +241,8 @@ pub fn record_all(
     cases: &[Case],
     work: &Path,
 ) -> Result<(Recording, Timing), String> {
-    let actual = file_sha256(&launcher.binary).map_err(|e| format!("cannot read the binary: {e}"))?;
+    let actual =
+        file_sha256(&launcher.binary).map_err(|e| format!("cannot read the binary: {e}"))?;
     if actual != pin.analyzer.sha256 {
         return Err(format!(
             "the binary's SHA-256 is {actual}, not the pinned {}",
@@ -220,7 +250,10 @@ pub fn record_all(
         ));
     }
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let mut timing = Timing { host: launcher.host(), runs: Vec::new() };
+    let mut timing = Timing {
+        host: launcher.host(),
+        runs: Vec::new(),
+    };
     let mut profiles = BTreeMap::new();
     for profile in &pin.profiles {
         let rec = record_profile(launcher, pin, profile, catalog, cases, work, &mut timing)?;

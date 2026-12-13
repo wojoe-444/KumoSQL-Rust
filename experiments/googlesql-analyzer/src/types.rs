@@ -20,7 +20,11 @@ fn rename_word(text: &str, from: &str, to: &str) -> String {
         let after = rest[pos + from.len()..].chars().next();
         let boundary = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
         out.push_str(&rest[..pos]);
-        out.push_str(if boundary(before) && boundary(after) { to } else { from });
+        out.push_str(if boundary(before) && boundary(after) {
+            to
+        } else {
+            from
+        });
         rest = &rest[pos + from.len()..];
     }
     out.push_str(rest);
@@ -34,7 +38,13 @@ mod tests {
     #[test]
     fn renames_double_only_as_a_word() {
         assert_eq!(normalize_type("DOUBLE"), "FLOAT64");
-        assert_eq!(normalize_type("ARRAY<STRUCT<x DOUBLE, y STRING>>"), "ARRAY<STRUCT<x FLOAT64, y STRING>>");
-        assert_eq!(rename_word("DOUBLEX DOUBLE", "DOUBLE", "FLOAT64"), "DOUBLEX FLOAT64");
+        assert_eq!(
+            normalize_type("ARRAY<STRUCT<x DOUBLE, y STRING>>"),
+            "ARRAY<STRUCT<x FLOAT64, y STRING>>"
+        );
+        assert_eq!(
+            rename_word("DOUBLEX DOUBLE", "DOUBLE", "FLOAT64"),
+            "DOUBLEX FLOAT64"
+        );
     }
 }

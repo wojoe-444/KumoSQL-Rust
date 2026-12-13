@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use googlesql_analyzer_comparison::{
-    corpus, offline_report, record, report, RECORDING, TIMING,
+    corpus, offline_report, record, report, timing_path, RECORDING,
 };
 
 fn usage() -> ExitCode {
@@ -18,17 +18,25 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| {
-        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
     };
     let root = corpus::root();
     match args.first().map(String::as_str) {
         Some("record") => {
-            let Some(binary) = flag("--binary") else { return usage() };
-            let launcher = record::Launcher { binary: PathBuf::from(binary), wsl: flag("--wsl") };
-            let out = flag("--out").map(PathBuf::from).unwrap_or_else(|| root.join(RECORDING));
-            let timing_out = out.with_file_name(
-                out.file_name().unwrap().to_string_lossy().replace("googlesql-", "timing-"),
-            );
+            let Some(binary) = flag("--binary") else {
+                return usage();
+            };
+            let launcher = record::Launcher {
+                binary: PathBuf::from(binary),
+                wsl: flag("--wsl"),
+            };
+            let out = flag("--out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join(RECORDING));
+            let timing_out = timing_path(&out);
             let work = root.join(".cache/run");
             match record::record_all(
                 &launcher,
@@ -43,7 +51,10 @@ fn main() -> ExitCode {
                     let json = serde_json::to_string_pretty(&timing).unwrap() + "\n";
                     std::fs::write(&timing_out, json).expect("write the timing");
                     for r in &timing.runs {
-                        println!("{} {}: {} statements in {} ms", r.profile, r.what, r.statements, r.millis);
+                        println!(
+                            "{} {}: {} statements in {} ms",
+                            r.profile, r.what, r.statements, r.millis
+                        );
                     }
                     println!("wrote {} and {}", out.display(), timing_out.display());
                     ExitCode::SUCCESS
@@ -55,17 +66,20 @@ fn main() -> ExitCode {
             }
         }
         Some("compare") => {
-            let recording =
-                flag("--recording").map(PathBuf::from).unwrap_or_else(|| root.join(RECORDING));
-            let _ = TIMING;
+            let recording = flag("--recording")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join(RECORDING));
             match offline_report(&recording) {
                 Ok((report, timing)) => {
                     let dir = root.join("report");
                     std::fs::create_dir_all(&dir).expect("report dir");
                     let json = serde_json::to_string_pretty(&report).unwrap() + "\n";
                     std::fs::write(dir.join("report.json"), json).expect("write report.json");
-                    std::fs::write(dir.join("RESULTS.md"), report::markdown(&report, timing.as_ref()))
-                        .expect("write RESULTS.md");
+                    std::fs::write(
+                        dir.join("RESULTS.md"),
+                        report::markdown(&report, timing.as_ref()),
+                    )
+                    .expect("write RESULTS.md");
                     println!(
                         "{} cases, {} disagreements, {} problems",
                         report.cases.len(),
@@ -75,7 +89,11 @@ fn main() -> ExitCode {
                     for p in &report.problems {
                         println!("problem: {p}");
                     }
-                    if report.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                    if report.ok() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
                 }
                 Err(e) => {
                     eprintln!("compare failed: {e}");

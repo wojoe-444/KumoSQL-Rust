@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use kumosql_pipeline::lineage::{trace_query, Catalog as LineageCatalog};
 use kumosql_sql::ast::TableName;
 use kumosql_sql::SqlError;
-use kumosql_types::{check_operands, infer_ast, run_static_checks, GType, StaticCheckContext, TypeCatalog};
+use kumosql_types::{
+    check_operands, infer_ast, run_static_checks, GType, StaticCheckContext, TypeCatalog,
+};
 
 use crate::corpus::{Case, Catalog};
 use crate::facts::{Facts, RejectStage, Verdict};
@@ -20,7 +22,10 @@ struct Lineage<'a> {
 impl LineageCatalog for Lineage<'_> {
     fn resolve(&self, table: &TableName) -> Option<String> {
         let name = table.name.to_lowercase();
-        self.tables.iter().find(|(t, _)| *t == name).map(|(t, _)| t.clone())
+        self.tables
+            .iter()
+            .find(|(t, _)| *t == name)
+            .map(|(t, _)| t.clone())
     }
 
     fn columns(&self, key: &str) -> Option<Vec<String>> {
@@ -102,16 +107,33 @@ pub fn rust_facts(case: &Case, catalog: &Catalog) -> Facts {
         .iter()
         .map(|f| format!("static check {}: {}", f.check, f.what))
         .collect();
-    notes.extend(inferred.unknowns.iter().map(|(what, why)| format!("unknown {what}: {why}")));
+    notes.extend(
+        inferred
+            .unknowns
+            .iter()
+            .map(|(what, why)| format!("unknown {what}: {why}")),
+    );
 
-    let mut findings: Vec<String> =
-        inferred.findings.iter().map(|f| format!("{}: {}", f.code.as_str(), f.message)).collect();
-    findings.extend(operands.findings.iter().map(|f| format!("{}: {}", f.code.as_str(), f.what)));
+    let mut findings: Vec<String> = inferred
+        .findings
+        .iter()
+        .map(|f| format!("{}: {}", f.code.as_str(), f.message))
+        .collect();
+    findings.extend(
+        operands
+            .findings
+            .iter()
+            .map(|f| format!("{}: {}", f.code.as_str(), f.what)),
+    );
     findings.dedup();
     if !findings.is_empty() {
         let message = findings.join("; ");
         return Facts {
-            verdict: Verdict::Rejected { stage: RejectStage::Analysis, message, location: None },
+            verdict: Verdict::Rejected {
+                stage: RejectStage::Analysis,
+                message,
+                location: None,
+            },
             notes,
             ..Facts::default()
         };
@@ -123,11 +145,10 @@ pub fn rust_facts(case: &Case, catalog: &Catalog) -> Facts {
     let columns = inferred.columns.as_ref().map(|cols| {
         cols.iter()
             .map(|c| {
-                let ty = c
-                    .ty
-                    .as_ref()
-                    .filter(|t| t.is_complete() && !matches!(t, GType::Unknown))
-                    .map(|t| normalize_type(&t.to_string()));
+                let ty =
+                    c.ty.as_ref()
+                        .filter(|t| t.is_complete() && !matches!(t, GType::Unknown))
+                        .map(|t| normalize_type(&t.to_string()));
                 (c.name.clone(), ty)
             })
             .collect()
@@ -144,7 +165,10 @@ pub fn rust_facts(case: &Case, catalog: &Catalog) -> Facts {
                 .map(|r| format!("{}.{}", r.table.to_lowercase(), r.column.to_lowercase()))
                 .collect();
             let provenance = if trace.opaque.is_some() {
-                notes.push(format!("lineage opaque: {}", trace.opaque.as_deref().unwrap_or("")));
+                notes.push(format!(
+                    "lineage opaque: {}",
+                    trace.opaque.as_deref().unwrap_or("")
+                ));
                 None
             } else {
                 Some(
@@ -158,7 +182,11 @@ pub fn rust_facts(case: &Case, catalog: &Catalog) -> Facts {
                             c.sources
                                 .iter()
                                 .map(|r| {
-                                    format!("{}.{}", r.table.to_lowercase(), r.column.to_lowercase())
+                                    format!(
+                                        "{}.{}",
+                                        r.table.to_lowercase(),
+                                        r.column.to_lowercase()
+                                    )
                                 })
                                 .collect()
                         })
@@ -168,7 +196,12 @@ pub fn rust_facts(case: &Case, catalog: &Catalog) -> Facts {
             if !trace.unresolved.is_empty() {
                 notes.push(format!(
                     "lineage unresolved: {}",
-                    trace.unresolved.iter().cloned().collect::<Vec<_>>().join(", ")
+                    trace
+                        .unresolved
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
             (Some(tables_read), Some(columns_read), provenance)

@@ -65,12 +65,18 @@ impl Node {
 pub enum Block {
     Tree(Node),
     TableCreated,
-    Error { message: String, location: Option<(u32, u32)> },
+    Error {
+        message: String,
+        location: Option<(u32, u32)>,
+    },
 }
 
 /// Split the tool's stdout into blocks.
 pub fn parse_blocks(stdout: &str) -> Vec<Block> {
-    parse_blocks_raw(stdout).into_iter().map(|(b, _)| b).collect()
+    parse_blocks_raw(stdout)
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect()
 }
 
 /// Split the tool's stdout into blocks, each with its raw text.
@@ -136,7 +142,10 @@ pub fn parse_blocks_raw(stdout: &str) -> Vec<(Block, String)> {
 
 /// Build a tree from `+-` indented lines.
 pub fn parse_tree(lines: &[&str]) -> Node {
-    let mut root = Node { label: lines[0].trim_end().to_string(), children: Vec::new() };
+    let mut root = Node {
+        label: lines[0].trim_end().to_string(),
+        children: Vec::new(),
+    };
     // Stack of child-index paths from the root.
     let mut path: Vec<usize> = Vec::new();
     for raw in &lines[1..] {
@@ -152,7 +161,10 @@ pub fn parse_tree(lines: &[&str]) -> Node {
         let label = raw[pos + 2..].trim_end().to_string();
         path.truncate(depth.saturating_sub(1));
         let parent = node_at(&mut root, &path).expect("tree path");
-        parent.children.push(Node { label, children: Vec::new() });
+        parent.children.push(Node {
+            label,
+            children: Vec::new(),
+        });
         path.push(parent.children.len() - 1);
     }
     root
@@ -313,7 +325,11 @@ fn parse_column_item(text: &str) -> Option<ColumnItem> {
     let (head, id) = text.rsplit_once('#')?;
     let id = id.parse().ok()?;
     let (prefix, name) = head.rsplit_once('.').unwrap_or(("", head));
-    Some(ColumnItem { prefix: prefix.to_string(), name: name.to_string(), id })
+    Some(ColumnItem {
+        prefix: prefix.to_string(),
+        name: name.to_string(),
+        id,
+    })
 }
 
 /// `[t.a#1, u.b#2]` or `t.[a#1, b#2]`.
@@ -355,7 +371,10 @@ fn column_ids(text: &str) -> Vec<u32> {
 
 /// The facts of one analyzed query statement.
 pub fn facts_from_tree(root: &Node) -> Facts {
-    let mut facts = Facts { verdict: Verdict::Accepted, ..Facts::default() };
+    let mut facts = Facts {
+        verdict: Verdict::Accepted,
+        ..Facts::default()
+    };
     if root.label != "QueryStmt" {
         facts.verdict = Verdict::Rejected {
             stage: RejectStage::Analysis,
@@ -375,7 +394,10 @@ pub fn facts_from_tree(root: &Node) -> Facts {
             tables.insert(table.to_lowercase());
             if let Some(list) = node.attr("column_list") {
                 for c in parse_column_list(&list) {
-                    base.insert(c.id, format!("{}.{}", table.to_lowercase(), c.name.to_lowercase()));
+                    base.insert(
+                        c.id,
+                        format!("{}.{}", table.to_lowercase(), c.name.to_lowercase()),
+                    );
                 }
             }
         }
@@ -398,7 +420,11 @@ pub fn facts_from_tree(root: &Node) -> Facts {
                     expression_refs(e, &e.label, &mut refs);
                 }
             }
-            for key in ["element_column_list", "element_column", "array_offset_column"] {
+            for key in [
+                "element_column_list",
+                "element_column",
+                "array_offset_column",
+            ] {
                 if let Some(text) = node.attr(key) {
                     for id in column_ids(&text) {
                         deps.entry(id).or_default().extend(refs.iter().copied());
@@ -414,11 +440,16 @@ pub fn facts_from_tree(root: &Node) -> Facts {
             }
         }
         if node.label.starts_with("SetOperationScan") {
-            let outputs = node.attr("column_list").map(|t| column_ids(&t)).unwrap_or_default();
+            let outputs = node
+                .attr("column_list")
+                .map(|t| column_ids(&t))
+                .unwrap_or_default();
             if let Some(items) = node.field("input_item_list") {
                 for item in &items.children {
-                    let inputs =
-                        item.attr("output_column_list").map(|t| column_ids(&t)).unwrap_or_default();
+                    let inputs = item
+                        .attr("output_column_list")
+                        .map(|t| column_ids(&t))
+                        .unwrap_or_default();
                     for (o, i) in outputs.iter().zip(inputs) {
                         deps.entry(*o).or_default().insert(i);
                     }
@@ -427,7 +458,10 @@ pub fn facts_from_tree(root: &Node) -> Facts {
         }
         if node.label.starts_with("WithRefScan") {
             let name = node.attr("with_query_name").unwrap_or_default();
-            let outputs = node.attr("column_list").map(|t| column_ids(&t)).unwrap_or_default();
+            let outputs = node
+                .attr("column_list")
+                .map(|t| column_ids(&t))
+                .unwrap_or_default();
             if let Some(inputs) = with_subquery_columns(&all, &name) {
                 for (o, i) in outputs.iter().zip(inputs) {
                     deps.entry(*o).or_default().insert(i);
@@ -445,7 +479,10 @@ pub fn facts_from_tree(root: &Node) -> Facts {
                 continue;
             };
             let anonymous = name.starts_with('$');
-            columns.push((if anonymous { None } else { Some(name) }, Some(normalize_type(&ty))));
+            columns.push((
+                if anonymous { None } else { Some(name) },
+                Some(normalize_type(&ty)),
+            ));
             let mut seen = BTreeSet::new();
             let mut out = BTreeSet::new();
             if let Some(item) = parse_column_item(&col) {
@@ -454,11 +491,18 @@ pub fn facts_from_tree(root: &Node) -> Facts {
             provenance.push(out);
         }
     }
-    facts.value_table = root.children.iter().any(|c| c.label == "is_value_table=TRUE");
+    facts.value_table = root
+        .children
+        .iter()
+        .any(|c| c.label == "is_value_table=TRUE");
 
     // Calls and casts.
     for node in &all {
-        for kind in ["FunctionCall(", "AggregateFunctionCall(", "AnalyticFunctionCall("] {
+        for kind in [
+            "FunctionCall(",
+            "AggregateFunctionCall(",
+            "AnalyticFunctionCall(",
+        ] {
             if let Some(rest) = node.label.strip_prefix(kind) {
                 if let Some(call) = parse_signature(rest.strip_suffix(')').unwrap_or(rest)) {
                     facts.calls.push(call);
@@ -481,7 +525,8 @@ pub fn facts_from_tree(root: &Node) -> Facts {
 
 fn with_subquery_columns(all: &[&Node], name: &str) -> Option<Vec<u32>> {
     for node in all {
-        if node.label.starts_with("WithEntry") && node.attr("with_query_name").as_deref() == Some(name)
+        if node.label.starts_with("WithEntry")
+            && node.attr("with_query_name").as_deref() == Some(name)
         {
             let sub = node.field("with_subquery")?;
             let scan = sub.children.first()?;
@@ -572,7 +617,11 @@ pub fn parse_signature(text: &str) -> Option<Call> {
             normalize_type(a)
         })
         .collect();
-    Some(Call { name, args, ret: normalize_type(ret) })
+    Some(Call {
+        name,
+        args,
+        ret: normalize_type(ret),
+    })
 }
 
 /// The verdict of an error block.
@@ -583,7 +632,11 @@ pub fn error_facts(message: &str, location: Option<(u32, u32)>) -> Facts {
         RejectStage::Analysis
     };
     Facts {
-        verdict: Verdict::Rejected { stage, message: message.to_string(), location },
+        verdict: Verdict::Rejected {
+            stage,
+            message: message.to_string(),
+            location,
+        },
         ..Facts::default()
     }
 }
@@ -637,7 +690,9 @@ Table created
     fn reads_blocks_and_facts() {
         let blocks = parse_blocks(SAMPLE);
         assert_eq!(blocks.len(), 4);
-        let Block::Tree(tree) = &blocks[0] else { panic!() };
+        let Block::Tree(tree) = &blocks[0] else {
+            panic!()
+        };
         let f = facts_from_tree(tree);
         assert_eq!(
             f.columns.as_ref().unwrap(),
@@ -647,13 +702,25 @@ Table created
                 (None, Some("STRUCT<a INT64, b STRING>".into())),
             ]
         );
-        assert_eq!(f.tables.as_ref().unwrap().iter().collect::<Vec<_>>(), vec!["orders"]);
+        assert_eq!(
+            f.tables.as_ref().unwrap().iter().collect::<Vec<_>>(),
+            vec!["orders"]
+        );
         let prov = f.provenance.as_ref().unwrap();
-        assert_eq!(prov[1].iter().cloned().collect::<Vec<_>>(), vec!["orders.order_id", "orders.ratio"]);
+        assert_eq!(
+            prov[1].iter().cloned().collect::<Vec<_>>(),
+            vec!["orders.order_id", "orders.ratio"]
+        );
         assert!(prov[2].is_empty());
         assert_eq!(f.casts, vec![("INT64".into(), "FLOAT64".into())]);
         assert_eq!(f.calls[0].name, "$add");
-        assert_eq!(blocks[1], Block::Error { message: "INVALID_ARGUMENT: Unrecognized name: nope".into(), location: Some((3, 8)) });
+        assert_eq!(
+            blocks[1],
+            Block::Error {
+                message: "INVALID_ARGUMENT: Unrecognized name: nope".into(),
+                location: Some((3, 8))
+            }
+        );
         assert_eq!(
             blocks[2],
             Block::Error {
@@ -678,13 +745,18 @@ Table created
         let text = "ERROR: INVALID_ARGUMENT: No matching signature for function UPPER\n  Argument types: STRING, STRING\n  Signature: UPPER(STRING)\n    Signature accepts at most 1 argument, found 2 arguments [type.googleapis.com/googlesql.ErrorLocation='\\x08\\x05\\x10\\x08(\\x00\\x30\\x00']\nTable created\n";
         let blocks = parse_blocks(text);
         assert_eq!(blocks.len(), 2);
-        let Block::Error { message, location } = &blocks[0] else { panic!() };
+        let Block::Error { message, location } = &blocks[0] else {
+            panic!()
+        };
         assert!(message.ends_with("found 2 arguments"));
         assert_eq!(*location, Some((5, 8)));
     }
 
     #[test]
     fn location_varints() {
-        assert_eq!(error_location(&c_unescape("\\x08\\x96\\x01\\x10\\n")), Some((150, 10)));
+        assert_eq!(
+            error_location(&c_unescape("\\x08\\x96\\x01\\x10\\n")),
+            Some((150, 10))
+        );
     }
 }
