@@ -9,6 +9,8 @@
 //!   and hands the prover only what the policy admits, as `not_null`, `unique_keys` and
 //!   `foreign_keys` of a [`kumosql_prover::ProverSchema`]. Facts the schema cannot express are
 //!   carried with their conditions; everything else is reported as excluded, with the reason.
+//! * [`withdrawal`]: [`compare_withdrawal`] proves a bounded list of caller-supplied query pairs
+//!   with and without one contract under the same policy, and reports which verdicts change.
 //!
 //! The crate reads no file, clock or network: callers pass text and (for freshness) a context.
 //! `kumosql-facts` stays free of the prover, and the prover stays usable without contracts.
@@ -18,6 +20,7 @@ pub mod attribution;
 pub mod authorization;
 pub mod bridge;
 pub mod manifest;
+pub mod withdrawal;
 
 pub use attribution::{ClaimEffect, ClaimRole};
 pub use authorization::{
@@ -30,4 +33,8 @@ pub use bridge::{
 pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,
     MAX_MANIFEST_BYTES,
+};
+pub use withdrawal::{
+    compare_withdrawal, ComparisonOutcome, QueryComparison, RuleUse, RunResults, RunSummary,
+    WithdrawalEffect, WithdrawalError, WithdrawalQuestion, WithdrawalReport,
 };

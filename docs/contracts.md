@@ -268,6 +268,55 @@ Use the same fully qualified, case-sensitive table name in contracts, schemas, a
 
 Use one spelling for each table and column throughout the manifest. Mixing `ds.orders` with `p.ds.orders`, or `id` with `ID`, can cause the bridge to withhold facts even when only one spelling was admitted. This prevents a declaration under another spelling from bypassing a failed check. Review the apply report and make the names consistent before retrying.
 
+### What a rule changes
+
+To see what one contract is worth, supply a few query pairs and compare their verdicts with and without it. `compare_withdrawal` proves every pair twice, once with the set as given and once with the selected contract disabled. Both runs share the `SelectionPolicy`, the `AdmissionContext`, the `ProveOptions` (the base schema with types and columns, the timeout, counterexample search) and the `AdmissionPolicy` that decides whether a proof may be applied. Only the selected contract differs.
+
+```rust
+use kumosql::contracts::{compare_withdrawal, QueryComparison, WithdrawalEffect, WithdrawalQuestion};
+
+let ctx = AdmissionContext::new();
+let question = WithdrawalQuestion::new(&set, "active_customers_key", SelectionPolicy::contractual(), &ctx)
+    .with_options(ProveOptions::default().with_schema(typed_schema))   // types and columns
+    .with_admission(AdmissionPolicy { authorized_facts: true, ..Default::default() });
+let report = compare_withdrawal(&question, &[
+    QueryComparison::new("filtered_join", active_join_sql, orders_only_sql),
+    QueryComparison::new("unfiltered_join", unfiltered_join_sql, orders_only_sql),
+])?;
+for line in report.lines() {
+    println!("{line}");   // plain text: no SQL, literals or premises
+}
+```
+
+With the [active-customer key](#keys-unique-within-a-scope) as the selected contract:
+
+| Pair | With the rule | Without it | Effect |
+| --- | --- | --- | --- |
+| `LEFT JOIN ... ON o.customer_id = c.customer_id AND c.status = 'active'` vs. orders only | proven, the proof cites the rule, may be applied under `authorized_facts` | a counterexample (two active rows with one id) | `Changed` |
+| the same join without the status filter | a counterexample (duplicate inactive customers) | a counterexample | `Unchanged` |
+| the join filtered to `'trial'` | a counterexample | a counterexample | `Unchanged` |
+| a query compared with itself | proven, the proof does not cite the rule | proven | `Unchanged` |
+| text the prover does not read | unsupported | unsupported | `Unsupported` |
+
+Each pair gets one `WithdrawalEffect`:
+
+| Effect | When |
+| --- | --- |
+| `Changed` | the verdict differs in a direction a rule explains: proven only with the rule (a traceable proof must cite it through `ApplyReport::sources_of`), or a counterexample only without it (counterexample search discards databases that break the rule) |
+| `Unchanged` | the same verdict both ways. Also when another contract states the same fact (`still_supplied`) |
+| `Unsupported` | the prover does not read the input |
+| `Excluded` | the rule does not reach the prover under this policy, so nothing is proved. `rule_use` says why: `NotAdmitted` (disabled, expired, a hypothesis, a failed check, a declaration under `strict`), `NotAuthorized` (the exploratory policy), `Carried` (no exact SQL text for its scope) or `Unresolved` (an ambiguous table name) |
+| `Inconclusive` | a run timed out; a proof gained does not cite the rule; the verdict is weaker with the rule than without it; or withdrawing the rule changed which other facts reach the prover (`other_facts_changed`) |
+
+The report also keeps what [attribution](#what-a-proof-relied-on) says of the selected contract's authorized claims (`claim_roles`, from `claim_effects()` of the run with the rule). For a functional dependency, whose premise cannot be traced, `cites_rule` is `None` and a proof gained is still `Changed`, since the rule is the only input that differs.
+
+What it keeps and what it shows:
+
+* `ComparisonOutcome::results` holds both full `EquivalenceResult`s: the evidence, including the caller's SQL, normalized queries, premises with literals and counterexample rows. Keep it local.
+* `RunSummary` (verdict, timeout, unsupported, counterexample found, premise count, whether a premise cites the rule, admission with reason codes), `ComparisonOutcome::detail`, `WithdrawalReport::lines` and every `WithdrawalError` contain no SQL, literal or premise. They name the rule by its quoted label and fact id and each pair by its quoted name, escaped as for [notes](#what-a-proof-relied-on). Name pairs with plain identifiers, never with SQL or data.
+* At most `MAX_COMPARISONS` (16) pairs, each query at most `MAX_QUERY_BYTES` (64 KiB), names unique, nonempty, printable and at most 64 bytes. Anything else is refused before any proof runs. Each pair costs two proofs; set `ProveOptions::timeout` to bound each one.
+* Nothing is read from a file, a clock or the network. A changed verdict says what the prover can show with the rule as a premise. It is not evidence that the warehouse data meets the rule.
+
 ## The two prover entry points
 
 Both call `ProverBridge::apply`, so they give the prover identical premises:

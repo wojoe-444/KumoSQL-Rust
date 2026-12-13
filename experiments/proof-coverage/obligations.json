@@ -1467,6 +1467,25 @@
       "implementation": []
     },
     {
+      "id": "contracts.withdrawal",
+      "entry": [
+        "contracts/withdrawal:compare_withdrawal",
+        "contracts/withdrawal:rule_use",
+        "contracts/withdrawal:cites",
+        "contracts/withdrawal:effect"
+      ],
+      "rule": "The two runs differ only in the selected contract. A pair is changed only when its verdict moves the way an added premise explains, and a traceable gained proof cites that contract. Summaries, report lines and errors carry no SQL, literal or premise.",
+      "trust": "Prover verdicts, timeouts and premise texts, attribution by exact premise match and the monotonicity of verdicts in admitted premises come from Rust. A changed verdict is not evidence that data meets the contract.",
+      "requires": [
+        "proof.facts",
+        "proof.authorize"
+      ],
+      "model": [],
+      "replay": [],
+      "certificate": [],
+      "implementation": []
+    },
+    {
       "id": "facade.query",
       "entry": [
         "kumosql/query:Kumo::query",
