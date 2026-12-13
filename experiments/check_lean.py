@@ -193,6 +193,28 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def arithmetic(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "exact::lean::replay_exact", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = []
+    for tag, expected in {"POLY": 9**2 * 3 + 12, "SQLPOLY": 12, "XPOLY": 12}.items():
+        rows = re.findall(rf"\b{tag} (example : Equivalent .+)", result.stdout)
+        if len(rows) != expected:
+            sys.exit(f"Incomplete exact arithmetic replay for {tag}")
+        examples.extend(rows)
+    src = tmp / "ArithmeticReplay.lean"
+    src.write_text(
+        "import ExactArithmetic\nopen ExactPoly\n" + "\n".join(examples) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean proved {len(examples)} exact arithmetic equivalences")
+
+
 def verification(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--lib",
@@ -319,6 +341,7 @@ def check(tmp):
     files = observations(tmp)
     scripts(tmp, files)
     verification(tmp)
+    arithmetic(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
