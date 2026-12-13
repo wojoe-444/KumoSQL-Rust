@@ -1,4 +1,4 @@
-# Source translation for rewrite authorization, containment, SQLX and read-only validation
+# Source translation for predicate verdicts, rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -18,6 +18,14 @@ The production policy consumes an assessment supplied by Rust. Its decision can 
 The note exception previously checked only the text and discharge. An assessment supplied with the exact declared-facts note but no schema could turn a registry miss into a proof. The production fix requires the note to be classified as a declared fact. [Integration tests](../../crates/kumosql-prover/tests/containment_admission.rs) exercise both admission APIs with a deliberately inconsistent result and the recognized note with and without a consumed key. This test makes no claim that ordinary proof generation emits an inconsistent result.
 
 [AdmissionPipeline](../sql-foundations/behavior/AdmissionPipeline.lean) composes the decision with the SQL, SQLX and rewrite evidence models. For a trusted changed rewrite, meaningful changed sections have static masks and pass the layout shortcut or the parsed route. On the parsed route every corresponding changed query pair preserves final order, has a positive verdict and satisfies the policy. Config and other block contents are preserved. The theorem requires the modeled verification flow. A caller attaching a separate decision is responsible for it.
+
+## Aligned predicate verdicts
+
+The [predicate extractor](src/admission/verdict.rs) checks the aligned branch of `static_proof_with` in [smt.rs](../../crates/kumosql-prover/src/smt.rs) and the string specialization of `util::dedup`. It starts after canonicalization and earlier exits. [VerdictProof](../sql-foundations/behavior/VerdictProof.lean) proves that every differing projection of an accepted alignment has a value proof. Filter agreement alone can drop both FALSE and UNKNOWN. Projection must distinguish them. The loop preserves declared labels, scoped premises, proof notes and the NaN restriction through deduplication. A registered fact in the resulting list requires fact authority under the hypotheses of `fact_required`.
+
+[VerdictBoolean](../sql-foundations/behavior/VerdictBoolean.lean) independently lowers nullable Boolean columns, constants, AND, OR, NOT and IS TRUE to truth and falsity tests. Lean constructs the mismatch formula itself and checks both branches of each certificate split. For WHERE it tests truth agreement on all inputs. For each projected value it tests both bits on rows kept by the left WHERE. [VerdictRecheck](../sql-foundations/behavior/VerdictRecheck.lean) composes these checks with the translated decision for a single filter and an arbitrary list of Boolean projections. It proves equal result lists for any common input, including duplicates and NULLs, even if supplied solver answers or identity flags are wrong.
+
+The development replay exports five two-column fixtures from the Rust alignment, comparing solver inputs and outputs with the translated decision and independent certificates. It includes a rejected change in the second projection. This is finite evidence. Production does not run Lean or require proof trees. The SQL parser, column mapping, normalization, alignment, supplied premise lists, row conditions and meanings of other operators remain trusted. Grouping, errors and different input sources lie outside this query theorem.
 
 ## Independent semantic check
 
@@ -107,6 +115,7 @@ The first command regenerates all projections in memory and compares them with t
 - Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
 - Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
 - Seven filter mutations move DISTINCT, omit wildcard replacements or HAVING, remove COUNT, allow HAVING before a window, hide a declaration or require windows on both sides before blocking a change.
+- Eight predicate mutations allow filter agreement for a projection, omit facts on either route, drop a premise or a note, ignore a failed pair, suppress NaN disclosure or reverse the duplicate test.
 
 Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 

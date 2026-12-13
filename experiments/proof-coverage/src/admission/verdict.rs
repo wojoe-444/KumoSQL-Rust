@@ -22,7 +22,42 @@ fn labels(stmts: &[Stmt]) -> Result<String> {
     })
 }
 
+fn dedup_guard() -> Result<&'static str> {
+    let util = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/util.rs")?)?;
+    let f = function(
+        &util,
+        "",
+        "dedup",
+        &text(quote!(
+            fn dedup<T: PartialEq + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T>
+        )),
+    )?;
+    let [_, Stmt::Expr(Expr::ForLoop(items), None), _] = f.stmts.as_slice() else {
+        return Err("missing label loop".into());
+    };
+    let [Stmt::Expr(Expr::If(fresh), None)] = items.body.stmts.as_slice() else {
+        return Err("missing label test".into());
+    };
+    let test = &fresh.cond;
+    let expected: syn::Block = syn::parse_quote!({
+        let mut out: Vec<T> = Vec::new();
+        for item in items {
+            if #test {
+                out.push(item);
+            }
+        }
+        out
+    });
+    check(text(&f) == text(expected), "label deduplication")?;
+    match text(test).as_str() {
+        "! out . contains (& item)" => Ok("!acc.contains t"),
+        "out . contains (& item)" => Ok("acc.contains t"),
+        _ => Err("unsupported deduplication guard".into()),
+    }
+}
+
 pub fn run() -> Result<()> {
+    let fresh = dedup_guard()?;
     let file = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/smt.rs")?)?;
     domain(&file, "SlotKind", "Where,Having,Qualify,On,Projection")?;
     let f = function(
@@ -177,8 +212,13 @@ pub fn run() -> Result<()> {
     println!(
         r#"import VerdictInput
 
-/- Generated from the predicate path in smt.rs with --verdict. -/
+/- Generated from the predicate path in smt.rs and util.rs with --verdict. -/
 namespace PredicateVerdict
+
+def insertLabel (acc : List String) (t : String) :=
+  if {fresh} then acc ++ [t] else acc
+
+def dedup (xs : List String) := xs.foldl insertLabel []
 
 def step (s : Slot) : Option Outcome :=
   let filter := {filter}

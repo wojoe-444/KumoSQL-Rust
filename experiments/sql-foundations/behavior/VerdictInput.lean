@@ -20,9 +20,4 @@ structure Outcome where
   used : List String
   usesRows : Bool
 
-def insertLabel (acc : List String) (t : String) :=
-  if acc.contains t then acc else acc ++ [t]
-
-def dedup (xs : List String) := xs.foldl insertLabel []
-
 end PredicateVerdict

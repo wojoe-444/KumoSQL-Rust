@@ -120,23 +120,45 @@
       "entry": [
         "prover/logic:filter_equivalent",
         "prover/smt:align_with_rows",
-        "prover/row_conditions:prove_pair"
+        "prover/row_conditions:prove_pair",
+        "prover/smt:static_proof_with",
+        "prover/util:dedup",
+        "prover/smt:slots_select",
+        "prover/smt:facts_for",
+        "prover/logic:value_equivalent"
       ],
       "rule": "Aligned filter pairs keep the same rows and value slots agree on applicable rows.",
-      "trust": "Rust supplies alignment, scope, row axioms and SQL-to-formula lowering. A checked tree covers only its supplied formula.",
+      "trust": "The translated predicate arm starts at a successful alignment. Rust supplies canonicalization, slot positions and kinds, identity, scope, facts, solver decisions and labels. A development-only certificate independently checks nullable Boolean WHERE and projected values over common input rows, including the effect of WHERE on those values. It needs faithful expression and column mapping. Production does not require that certificate. Numeric theories, errors, row contracts, joins and grouping remain open.",
       "requires": [
         "proof.canonical"
       ],
       "model": [
         "BoolCertificate.unsatisfiable",
-        "OrderedFormula.checked"
+        "OrderedFormula.checked",
+        "VerdictProof.projection",
+        "VerdictProof.filter_step",
+        "VerdictProof.loop_success",
+        "VerdictProof.labels_mem",
+        "VerdictProof.disclosed",
+        "VerdictProof.projection_requires_value",
+        "VerdictProof.fact_required",
+        "VerdictBoolean.inverted",
+        "VerdictBoolean.lowers",
+        "VerdictBoolean.checked",
+        "VerdictRecheck.valid_pair",
+        "VerdictRecheck.checked_query"
       ],
       "replay": [
         "predicates",
-        "ordered"
+        "ordered",
+        "predicate_verdicts"
       ],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/smt:static_proof_with",
+        "prover/util:dedup"
+      ]
     },
     {
       "id": "proof.facts",

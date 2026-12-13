@@ -1,7 +1,12 @@
 import VerdictInput
 
-/- Generated from the predicate path in smt.rs with --verdict. -/
+/- Generated from the predicate path in smt.rs and util.rs with --verdict. -/
 namespace PredicateVerdict
+
+def insertLabel (acc : List String) (t : String) :=
+  if !acc.contains t then acc ++ [t] else acc
+
+def dedup (xs : List String) := xs.foldl insertLabel []
 
 def step (s : Slot) : Option Outcome :=
   let filter := s.kind != .projection

@@ -16,6 +16,7 @@ READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
 VERDICT = BEHAVIOR / "RustVerdict.lean"
 SMT = "crates/kumosql-prover/src/smt.rs"
+UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict"}
 AST = "crates/kumosql-sql/src/ast.rs"
@@ -119,7 +120,7 @@ def challenge(lean, compiled):
 
 
 def challenge_verdict(lean, compiled):
-    sources = {SMT: (ROOT / SMT).read_text(encoding="utf-8")}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, UTIL)}
     facts = "used.extend(a.fact_texts.iter().cloned());"
     verify_mutations(lean, compiled, sources, [
         (SMT, "a.kind != SlotKind::Projection", "true", "projection"),
@@ -130,8 +131,9 @@ def challenge_verdict(lean, compiled):
         (SMT, "used.extend(proof.notes);", "", "projection"),
         (SMT, "all = false;\n                    break;", "continue;", "projection"),
         (SMT, "if beyond_solver {", "if false {", "disclosed"),
+        (UTIL, "if !out.contains(&item)", "if out.contains(&item)", "labels_mem"),
     ], BEHAVIOR / "VerdictProof.lean", VERDICT)
-    print("Predicate verdict controls rejected seven translated mutations")
+    print("Predicate verdict controls rejected eight translated mutations")
 
 
 def challenge_filters(lean, compiled):

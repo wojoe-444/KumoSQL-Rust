@@ -1757,6 +1757,131 @@ fn conditional_proof(
 }
 
 #[cfg(test)]
+mod lean {
+    use super::*;
+
+    // Only the closed suite below is exported. Refuse a new column, table,
+    // expression, premise or kind rather than silently abstracting it away.
+    fn expr(e: &Expr) -> String {
+        match e.unnested() {
+            Expr::CompoundIdentifier(parts) if parts.len() == 2 && parts[0].value == "__t0" => {
+                match parts[1].value.as_str() {
+                    "p" => "(.col 0)".into(),
+                    "q" => "(.col 1)".into(),
+                    _ => panic!("unexpected column"),
+                }
+            }
+            Expr::Literal(Literal::Bool(true)) => "unconditional".into(),
+            Expr::IsBool {
+                expr: a,
+                value: Some(true),
+                negated: false,
+            } => format!("(.isTrue {})", expr(a)),
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr: a,
+            } => format!("(.neg {})", expr(a)),
+            Expr::BinaryOp { left, op, right } => {
+                let op = match op {
+                    BinaryOperator::And => "conj",
+                    BinaryOperator::Or => "disj",
+                    _ => panic!("unexpected operator"),
+                };
+                format!("(.{op} {} {})", expr(left), expr(right))
+            }
+            _ => panic!("unexpected Boolean expression"),
+        }
+    }
+
+    fn pair((a, b): &(Slot, Slot)) -> String {
+        assert_eq!(a.kind, b.kind);
+        let kind = match a.kind {
+            SlotKind::Projection => ".projection",
+            SlotKind::Where => ".whereSlot",
+            _ => panic!("unexpected slot"),
+        };
+        assert!(a.fact_texts.is_empty());
+        let same = a.expr == b.expr;
+        let free = filter_equivalent(&a.expr, &b.expr, &PredicateFacts::default()).holds();
+        let plain = filter_equivalent(&a.expr, &b.expr, &a.facts.without_row_axioms()).holds();
+        let row = |filter| {
+            let proof = crate::row_conditions::prove_pair(&a.expr, &b.expr, filter, &a.facts);
+            if let Some(p) = &proof {
+                assert!(p.notes.is_empty() && p.premises.is_empty());
+            }
+            proof.is_some()
+        };
+        format!(
+            "(observed {kind} {same} {free} {plain} {} {} {} {})",
+            row(true),
+            row(false),
+            expr(&a.expr),
+            expr(&b.expr)
+        )
+    }
+
+    #[test]
+    #[ignore = "run with experiments/check_lean.py"]
+    fn replay_verdict() {
+        let schema = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["p", "q"]).with_types([("p", "BOOL"), ("q", "BOOL")]),
+        );
+        let opts = CanonOptions {
+            schema: Some(&schema),
+            ..CanonOptions::default()
+        };
+        for (i, (left, right, expected)) in [
+            (
+                "q AS k FROM t WHERE p",
+                "q AS k FROM t WHERE p IS TRUE",
+                true,
+            ),
+            ("p AS k FROM t", "p IS TRUE AS k FROM t", false),
+            (
+                "p AS k FROM t WHERE p",
+                "p IS TRUE AS k FROM t WHERE p IS TRUE",
+                true,
+            ),
+            (
+                "p AS k, q AS j FROM t WHERE p",
+                "p IS TRUE AS k, q IS TRUE AS j FROM t WHERE p",
+                false,
+            ),
+            (
+                "p AS k, q AS j FROM t WHERE p AND q",
+                "p IS TRUE AS k, q IS TRUE AS j FROM t WHERE p AND q",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let parse = |s| kumosql_sql::parse_query(&format!("SELECT {s}")).unwrap();
+            let (l, r) = (parse(left), parse(right));
+            let proof = static_proof_with(&l, &r, opts.schema, &SmtOptions::default(), false);
+            assert_eq!(proof.proven, expected, "fixture {i}");
+            if proof.proven {
+                assert_eq!(proof.method, "canonical + predicate solver");
+            }
+            let result = match proof.assumptions.as_slice() {
+                [] if !proof.proven => "none",
+                [] => "(some [])",
+                [note] if proof.proven && note == crate::canonical::NAN_ASSUMPTION => {
+                    "(some [\"NaN\"])"
+                }
+                _ => panic!("unexpected assumptions"),
+            };
+            let canon = |q| canonicalize_query(q, &opts).unwrap();
+            let slots = align_with_rows(&canon(&l), &canon(&r), opts.schema).unwrap();
+            let (w, cols) = slots.pairs.split_first().unwrap();
+            let columns = cols.iter().map(pair).collect::<Vec<_>>().join(", ");
+            println!("VERDICT {i} {} [{columns}] {result}", pair(w));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::schema::TableSchema;

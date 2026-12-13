@@ -52,6 +52,16 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
             ledger.evidence(self.claims)
 
+    def test_no_translation_credit_for_row_proofs(self):
+        self.by_id["proof.predicates"]["translated"].append("prover/row_conditions:prove_pair")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_predicate_recheck_required(self):
+        self.by_id["proof.predicates"]["model"].remove("VerdictRecheck.checked_query")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
     def test_no_translation_credit_for_filter_inference(self):
         self.by_id["containment.filter"]["translated"].append("prover/logic:implies")
         with self.assertRaisesRegex(ValueError, "incomplete translation links"):
