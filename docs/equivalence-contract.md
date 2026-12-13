@@ -369,8 +369,8 @@ code in these crates reads a proof status more often than audited here.
 | `rewrite.rs` planner and `synthetic_check.rs` evidence | Relabel a verification | Can only demote. Neither creates an admission |
 | `evidence_summary.rs` | Counts labels for a report | Reporting only |
 | `query_optimizer.rs` `prove_reason`, `prove_chain`, deletions | Returns a rewritten query | Uses `EquivalenceResult::admission` under `OptimizeOptions::admission` |
-| `kumosql-cli` `sql.rs` rewrite, `kumosql-mcp` `clean.rs` | Return changed SQL only on `success()` | Inherit the gate |
-| `kumosql-cli` `proofs.rs`, `kumosql-mcp` `compare.rs` | Report comparison results | Expose `proof_outcome` and the default policy decision with reason codes. The Python CLI adapters share the same response fields |
+| `kumosql-api` `sql.rs` rewrite, `kumosql-mcp` `clean.rs` | Return changed SQL only on `success()` | Inherit the gate |
+| `kumosql-api` `proofs.rs`, `kumosql-mcp` `compare.rs` | Report comparison results | Expose `proof_outcome` and the default policy decision with reason codes. The Python CLI adapters share the same response fields |
 | `kumosql-analysis` `malloy_serving.rs` | Report a prover status or level | Reporting only |
 | `kumosql-rewrite` `rewrite/lean.rs` | Replay proof evidence | Uses the same default gate for changed SQL |
 | `kumosql-analysis` `model_reuse.rs`, `shared_logic.rs` | Suggest reuse or replace a query | Require a permitted decision before offering rewritten SQL or marking a replacement ready |

@@ -92,7 +92,7 @@ Analysis reports and errors start with the same two keys:
 {"schema":"kumosql/actions/v1","kumosql_version":"0.3.2", ...the report's fields... }
 ```
 
-`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-cli/schemas/v1`](../crates/kumosql-cli/schemas/v1).
+`schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-api/schemas/v1`](../crates/kumosql-api/schemas/v1).
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
@@ -315,4 +315,4 @@ fn main() -> Result<(), kumosql_cli::CliError> {
 }
 ```
 
-`kumosql_cli::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, `value_containment::check_containment_file`, and `kumosql_pipeline::to_sqlx::convert`. `kumosql_cli::to_sqlx(&SqlInput::File(path))` or `to_sqlx(&SqlInput::Text(sql))` returns the `to-sqlx` document.
+`kumosql_api::run(&Request, pretty)` returns the exact stdout, stderr, and exit status the binary would produce. The [Python bindings](python.md) call it, so their dicts equal these documents. The underlying analyses are also available directly as library functions: `kumosql::pipeline::actions::load_actions`, `malloy_model::{read_malloy_dir, resolve_fields}`, `transforms::transform_summary`, `kumosql::analysis::malloy_serving::check_serving_path`, `value_containment::check_containment_file`, and `kumosql_pipeline::to_sqlx::convert`. The CLI re-exports this API. `kumosql_api::to_sqlx(&SqlInput::File(path))` or `to_sqlx(&SqlInput::Text(sql))` returns the `to-sqlx` document.

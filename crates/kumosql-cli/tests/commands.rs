@@ -732,7 +732,7 @@ fn containment_limits_stdin_and_in_memory_inputs() {
 fn every_schema_prints_with_its_id() {
     // Exercise the shipped files independently of the command registry. This also keeps
     // the binary test harness from linking the entire CLI alongside the schema validator.
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/v1");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kumosql-api/schemas/v1");
     for file in std::fs::read_dir(dir).unwrap() {
         let name = file.unwrap().file_name();
         let Some(command) = name.to_str().unwrap().strip_suffix(".schema.json") else {
@@ -873,7 +873,7 @@ fn to_sqlx_input_errors_name_the_file_only() {
         .contains("no_such.sql"));
     let run = kumosql(&["to-sqlx", &fixture("to_sqlx")]);
     input_error(&run, "not_readable");
-    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/not_utf8.sql")]);
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/not_utf8.bin")]);
     input_error(&run, "bad_input");
 }
 

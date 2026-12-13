@@ -801,5 +801,5 @@ def test_to_sqlx_errors() -> None:
     assert caught.value.kind == "not_found"
     assert "no_such.sql" in caught.value.message
     with pytest.raises(kumosql.KumoSQLError) as caught:
-        kumosql.to_sqlx(FIXTURES / "to_sqlx" / "not_utf8.sql")
+        kumosql.to_sqlx(FIXTURES / "to_sqlx" / "not_utf8.bin")
     assert caught.value.kind == "bad_input"
