@@ -105,7 +105,7 @@ pub fn run() -> Result<()> {
     let [_, blocking, _, structural, exact, _, arity, names, _] = forms.guards.as_slice() else {
         return Err("unsupported checked_forms control flow".into());
     };
-    let identity = parts(&smt, "dynamic_identity")?;
+    let identity = parts(&smt, "dynamic_identity_within")?;
     let [unequal] = identity.guards.as_slice() else {
         return Err("unsupported identity guard".into());
     };
@@ -236,7 +236,7 @@ pub fn run() -> Result<()> {
     pin(
         &smt,
         "",
-        syn::parse_quote!(fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+        syn::parse_quote!(fn dynamic_identity_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
             if #unequal {
                 return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
             }
@@ -421,7 +421,7 @@ pub fn run() -> Result<()> {
     println!(
         r#"import IdentityInput
 
-/- Projection of success and premises on the dynamic branch. -/
+/- Projection of the dynamic candidate before deadline settlement. -/
 namespace DynamicIdentity
 open PremiseRegistry RustSqlx
 

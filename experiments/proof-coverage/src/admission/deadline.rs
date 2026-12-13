@@ -1,0 +1,501 @@
+//! Project thread-local time observations and all native SMT settlement exits.
+//! Success candidates stand for the inner proof, never for the clock decision.
+use super::{check, domain, function, slot, text, Result};
+use quote::quote;
+use std::fs;
+use syn::{Block, Item};
+
+pub fn run() -> Result<()> {
+    let deadline = syn::parse_file(&fs::read_to_string(
+        "crates/kumosql-prover/src/deadline.rs",
+    )?)?;
+    let smt = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/smt.rs")?)?;
+    domain(
+        &smt,
+        "SmtStatus",
+        "Proven,ProvenConditionally,NotEquivalent,Unknown",
+    )?;
+
+    let mut constants = deadline.items.iter().filter_map(|item| match item {
+        Item::Const(c) if c.ident == "CHECK_EVERY" => Some(c),
+        _ => None,
+    });
+    let constant = constants.next().ok_or("missing CHECK_EVERY")?;
+    check(
+        constant.attrs.iter().all(|a| a.path().is_ident("doc")) && text(&constant.ty) == "u32",
+        "tick constant",
+    )?;
+    let interval = match text(&constant.expr).as_str() {
+        "32" => 32,
+        "31" => 31,
+        _ => return Err("unsupported CHECK_EVERY".into()),
+    };
+    check(constants.next().is_none(), "CHECK_EVERY")?;
+    let storage = deadline
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Macro(m) if m.mac.path.is_ident("thread_local")))
+        .map(text)
+        .collect::<Vec<_>>();
+    let expected: Item = syn::parse_quote! {
+        thread_local! {
+            static LIMIT: Cell<Option<Instant>> = const { Cell::new(None) };
+            static HIT: Cell<bool> = const { Cell::new(false) };
+            static TICKS: Cell<u32> = const { Cell::new(0) };
+        }
+    };
+    check(storage == [text(expected)], "deadline storage")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn scope(timeout: Option<Duration>) -> Scope);
+    let actual = function(&deadline, "", "scope", &text(signature))?;
+    let (minimum_src, minimum) = slot(&actual, quote!(a.min(b)), quote!(a.max(b)), "min", "max");
+    let (install_src, install) = slot(
+        &actual,
+        quote!(Instant::now() >= limit),
+        quote!(Instant::now() > limit),
+        ">=",
+        ">",
+    );
+    let expected: Block = syn::parse_quote!({
+        let previous = LIMIT.get();
+        let previous_hit = HIT.get();
+        let Some(timeout) = timeout else {
+            return Scope {
+                installed: false,
+                previous,
+                previous_hit,
+                _thread_bound: PhantomData,
+            };
+        };
+        let own = Instant::now().checked_add(timeout);
+        let merged = match (previous, own) {
+            (Some(a), Some(b)) => Some(#minimum_src),
+            (a, b) => a.or(b),
+        };
+        LIMIT.set(merged);
+        if matches!(merged, Some(limit) if #install_src) {
+            HIT.set(true);
+        }
+        Scope {
+            installed: true,
+            previous,
+            previous_hit,
+            _thread_bound: PhantomData,
+        }
+    });
+    check(text(&actual) == text(expected), "deadline scope")?;
+
+    let drops = deadline
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(item, Item::Impl(i) if text(&i.self_ty) == "Scope" && i.trait_.is_some())
+        })
+        .collect::<Vec<_>>();
+    let [actual] = drops.as_slice() else {
+        return Err("missing or ambiguous Scope drop".into());
+    };
+    let actual: Block = syn::parse_quote!({#actual});
+    let (restore_src, restore) = slot(
+        &actual,
+        quote!(HIT.set(self.previous_hit);),
+        quote!(HIT.set(false);),
+        "saved.hit",
+        "false",
+    );
+    let expected: Block = syn::parse_quote!({
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                if !self.installed {
+                    return;
+                }
+                LIMIT.set(self.previous);
+                #restore_src
+            }
+        }
+    });
+    check(text(&actual) == text(expected), "deadline drop")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn expired() -> bool);
+    let actual = function(&deadline, "", "expired", &text(signature))?;
+    let (boundary_src, boundary) = slot(
+        &actual,
+        quote!(Instant::now() >= limit),
+        quote!(Instant::now() > limit),
+        ">=",
+        ">",
+    );
+    let expected: Block = syn::parse_quote!({
+        if HIT.get() {
+            return true;
+        }
+        match LIMIT.get() {
+            Some(limit) if #boundary_src => {
+                HIT.set(true);
+                true
+            }
+            _ => false,
+        }
+    });
+    check(text(&actual) == text(expected), "deadline expired")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn tick() -> bool);
+    let actual = function(&deadline, "", "tick", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        if LIMIT.get().is_none() {
+            return false;
+        }
+        if HIT.get() {
+            return true;
+        }
+        let n = TICKS.get().wrapping_add(1);
+        TICKS.set(n);
+        n.is_multiple_of(CHECK_EVERY) && expired()
+    });
+    check(text(&actual) == text(expected), "deadline tick")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn hit() -> bool);
+    let actual = function(&deadline, "", "hit", &text(signature))?;
+    let expected: Block = syn::parse_quote!({ HIT.get() });
+    check(text(&actual) == text(expected), "deadline hit")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult);
+    let actual = function(&smt, "", "settle_deadline", &text(signature))?;
+    let (live_src, live) = slot(
+        &actual,
+        quote!(!crate::deadline::expired()),
+        quote!(crate::deadline::expired() == true),
+        "!expired s now",
+        "expired s now",
+    );
+    let (except_status_src, except_status) = slot(
+        &actual,
+        quote!(result.status == SmtStatus::NotEquivalent),
+        quote!(result.status == SmtStatus::Proven),
+        ".different",
+        ".proven",
+    );
+    let (assumptions_src, assumptions) = slot(
+        &actual,
+        quote!(result.assumptions.clear();),
+        quote!(result.assumptions.shrink_to_fit();),
+        "[]",
+        "v.assumptions",
+    );
+    let (timeout_src, timeout) = slot(
+        &actual,
+        quote!(result.timed_out = true;),
+        quote!(result.timed_out = false;),
+        "true",
+        "false",
+    );
+    let expected: Block = syn::parse_quote!({
+        if #live_src {
+            return result;
+        }
+        if #except_status_src {
+            result.conditions.clear();
+            return result;
+        }
+        let limit = match opts.timeout {
+            Some(t) => format!("the {} ms time limit", t.as_millis()),
+            None => "the time limit".to_string(),
+        };
+        if result.status != SmtStatus::Unknown {
+            result.diagnostics.push(format!(
+                "a {} result was reached after {limit} had passed in some step, and is not reported",
+                match result.status {
+                    SmtStatus::Proven => "proven",
+                    SmtStatus::ProvenConditionally => "conditionally proven",
+                    _ => "decided",
+                }
+            ));
+        } else if !result.reason.is_empty() {
+            let last = format!("last reason before the limit: {}", result.reason);
+            result.diagnostics.push(last);
+        }
+        result.status = SmtStatus::Unknown;
+        result.reason = format!(
+            "{}{limit} was reached before the pair was proven or refuted",
+            crate::deadline::TIMED_OUT_PREFIX
+        );
+        result.method = None;
+        result.counterexample = None;
+        #assumptions_src
+        result.conditions.clear();
+        #timeout_src
+        result
+    });
+    check(text(&actual) == text(expected), "deadline settle_deadline")?;
+
+    let signature: syn::Signature =
+        syn::parse_quote!(fn unknown(reason: impl Into<String>) -> Self);
+    let actual = function(&smt, "SmtEquivalenceResult", "unknown", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        SmtEquivalenceResult {
+            status: SmtStatus::Unknown,
+            reason: reason.into(),
+            method: None,
+            counterexample: None,
+            assumptions: Vec::new(),
+            conditions: Vec::new(),
+            diagnostics: Vec::new(),
+            normalized_left: None,
+            normalized_right: None,
+            timed_out: false,
+            unsupported: false,
+        }
+    });
+    check(text(&actual) == text(expected), "deadline unknown")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn proven(&self) -> bool);
+    let actual = function(&smt, "SmtEquivalenceResult", "proven", &text(signature))?;
+    let expected: Block = syn::parse_quote!({ self.status == SmtStatus::Proven });
+    check(text(&actual) == text(expected), "deadline proven")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult);
+    let actual = function(&smt, "", "dynamic_identity", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        let _limit = crate::deadline::scope(opts.timeout);
+        let result = if crate::deadline::expired() {
+            SmtEquivalenceResult::unknown("")
+        } else {
+            dynamic_identity_within(l, r, opts)
+        };
+        settle_deadline(result, opts)
+    });
+    check(text(&actual) == text(expected), "deadline dynamic_identity")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_with_parser(
+            left: &str,
+            right: &str,
+            opts: &SmtOptions,
+            parse: fn(&str) -> kumosql_sql::Result<Query>,
+        ) -> SmtEquivalenceResult
+    );
+    let actual = function(&smt, "", "prove_with_parser", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        let _limit = crate::deadline::scope(opts.timeout);
+        let parse_side = |sql: &str, side| {
+            if crate::deadline::expired() {
+                return Err(String::new());
+            }
+            parse(sql).map_err(|e| format!("the {side} query does not parse: {e}"))
+        };
+        let result = match crate::sqlx::Input::pair(left, right) {
+            Err(reason) => SmtEquivalenceResult::unknown(reason),
+            Ok((left, right)) => {
+                let bound = opts.schema.and_then(|s| left.schema(s));
+                let opts = &SmtOptions {
+                    schema: bound.as_ref().or(opts.schema),
+                    ..*opts
+                };
+                match parse_side(&left.sql, "left")
+                    .and_then(|l| parse_side(&right.sql, "right").map(|r| (l, r)))
+                {
+                    Ok((l, r)) if left.dynamic => dynamic_identity(&l, &r, opts),
+                    Ok((l, r)) => {
+                        let (mut result, _) =
+                            prove_queries_with_keys(&l, &r, opts, &left.output_keys());
+                        left.restore_smt(&mut result);
+                        result
+                    }
+                    Err(reason) => SmtEquivalenceResult::unknown(reason),
+                }
+            }
+        };
+        settle_deadline(result, opts)
+    });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_with_parser",
+    )?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn prove_equivalent_smt(left: &str, right: &str, opts: &SmtOptions) -> SmtEquivalenceResult);
+    let actual = function(&smt, "", "prove_equivalent_smt", &text(signature))?;
+    let expected: Block =
+        syn::parse_quote!({ prove_with_parser(left, right, opts, kumosql_sql::parse_query) });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_equivalent_smt",
+    )?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_equivalent_smt_extended(
+            left: &str,
+            right: &str,
+            opts: &SmtOptions,
+        ) -> SmtEquivalenceResult
+    );
+    let actual = function(&smt, "", "prove_equivalent_smt_extended", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        prove_with_parser(left, right, opts, kumosql_sql::parse_query_extended)
+    });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_equivalent_smt_extended",
+    )?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_queries_with_keys(
+            l: &Query,
+            r: &Query,
+            opts: &SmtOptions,
+            keys: &[crate::tie_determinism::SqlxKey],
+        ) -> (SmtEquivalenceResult, bool)
+    );
+    let actual = function(&smt, "", "prove_queries_with_keys", &text(signature))?;
+    let (fallback_timeout_src, fallback_timeout) = slot(
+        &actual,
+        quote!(!result.timed_out),
+        quote!(result.timed_out == true),
+        "!v.timedOut",
+        "v.timedOut",
+    );
+    let expected: Block = syn::parse_quote!({
+        let _limit = crate::deadline::scope(opts.timeout);
+        if crate::deadline::expired() {
+            return (
+                settle_deadline(SmtEquivalenceResult::unknown(""), opts),
+                false,
+            );
+        }
+        let forms = match checked_forms(l, r, opts, true, keys) {
+            Ok(forms) => forms,
+            Err(result) => return (settle_deadline(*result, opts), false),
+        };
+        let relies_on_output = keys
+            .iter()
+            .any(|k| forms.assumptions.contains(&k.premise()));
+        let opts = &SmtOptions {
+            counterexamples: opts.counterexamples && !relies_on_output,
+            ..*opts
+        };
+        let structural_only = forms.structural_only;
+        let rewritten = forms.fd.is_some();
+        let result = settle_deadline(prove_queries_within(l, r, opts, forms), opts);
+        let allow_fallback = !structural_only
+            && !relies_on_output
+            && #fallback_timeout_src
+            && matches!(
+                result.status,
+                SmtStatus::Unknown | SmtStatus::ProvenConditionally
+            );
+        (
+            result,
+            allow_fallback && (!rewritten || check_inputs(l, r, opts).is_ok()),
+        )
+    });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_queries_with_keys",
+    )?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_queries_for_fallback(
+            l: &Query,
+            r: &Query,
+            opts: &SmtOptions,
+        ) -> (SmtEquivalenceResult, bool)
+    );
+    let actual = function(&smt, "", "prove_queries_for_fallback", &text(signature))?;
+    let expected: Block = syn::parse_quote!({ prove_queries_with_keys(l, r, opts, &[]) });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_queries_for_fallback",
+    )?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn prove_queries(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult);
+    let actual = function(&smt, "", "prove_queries", &text(signature))?;
+    let expected: Block = syn::parse_quote!({ prove_queries_for_fallback(l, r, opts).0 });
+    check(text(&actual) == text(expected), "deadline prove_queries")?;
+
+    println!(
+        r#"import DeadlineInput
+
+/- Generated with --deadline. The trace abstracts work between checks
+   by a list of direct and amortized clock polls on one thread. -/
+namespace ProverTime
+
+def earlier (x y : Option Nat) :=
+  match x, y with
+  | some a, some b => some ({minimum} a b)
+  | _, _ => x.orElse fun _ => y
+
+def own (q : Request) : Option Nat := do
+  let d ← q.duration
+  if q.start + d ≤ q.maximum then some (q.start + d) else none
+
+def enter (s : Clock) (q : Request) : Clock :=
+  if q.duration.isNone then s else
+  let limit := earlier s.limit (own q)
+  let late := limit.any (fun d => decide (q.installedAt {install} d))
+  ⟨limit,s.hit || late,s.ticks⟩
+
+def leave (saved current : Clock) (q : Request) : Clock :=
+  if q.duration.isNone then current else
+  ⟨saved.limit,{restore},current.ticks⟩
+
+def expired (s : Clock) (now : Nat) :=
+  if s.hit then true else
+  match s.limit with
+  | some d => decide (now {boundary} d)
+  | none => false
+
+def readClock (s : Clock) (now : Nat) : Clock := ⟨s.limit,expired s now,s.ticks⟩
+
+def tick (s : Clock) (now : Nat) : Clock × Bool :=
+  if s.limit.isNone then (s,false)
+  else if s.hit then (s,true)
+  else
+    let n := (s.ticks + 1) % (2^32)
+    let next : Clock := ⟨s.limit,s.hit,n⟩
+    if n % {interval} == 0 then (readClock next now,expired next now) else (next,false)
+
+def poll (s : Clock) : Poll → Clock
+  | .direct now => readClock s now
+  | .step now => (tick s now).1
+
+def settle (s : Clock) (now : Nat) (v : Verdict) : Verdict :=
+  if {live} then v
+  else if v.status == {except_status} then ⟨v.status,v.method,v.witness,v.assumptions,[],v.timedOut⟩
+  else ⟨.unknown,none,none,{assumptions},[],{timeout}⟩
+
+def proven (v : Verdict) : Bool := v.status == .proven
+
+def fallback (g : Gates) (v : Verdict) : Bool :=
+  !g.structuralOnly && !g.reliesOnOutput && {fallback_timeout} &&
+  (v.status == .unknown || v.status == .conditional) &&
+  (!g.rewritten || g.originalsAccepted)
+
+/-- candidate is the outcome of the selected parse, dynamic, or
+    restored parsed path before the outer settlement. -/
+def parser (s : Clock) (q : Request) (work : List Poll) (now : Nat) (candidate : Verdict) :=
+  settle (work.foldl poll (enter s q)) now candidate
+
+/-- Dynamic identity and parsed attempts both read the clock before
+    starting. The early return settles an unknown result. -/
+def identity (s : Clock) (q : Request) (first : Nat) (work : List Poll)
+    (now : Nat) (candidate : Verdict) :=
+  let start := readClock (enter s q) first
+  let result := if start.hit then ({{}} : Verdict) else candidate
+  let finish := if start.hit then start else work.foldl poll start
+  settle finish now result
+
+def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat)
+    (candidate : Verdict) (forms : Option Gates) : Verdict × Bool :=
+  let start := readClock (enter s q) first
+  if start.hit then (settle start now {{}},false)
+  else
+    let finish := work.foldl poll start
+    match forms with
+    | none => (settle finish now candidate,false)
+    | some g =>
+      let v := settle finish now candidate
+      (v,fallback g v)
+
+end ProverTime"#
+    );
+    Ok(())
+}

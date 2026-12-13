@@ -78,3 +78,29 @@ fn disclosure_observations() {
         println!("DISCLOSURE {i} {same_tie_breaking} {projection:?} {labels:?}");
     }
 }
+
+#[test]
+fn expired_dynamic_identity_cannot_prove_or_authorize() {
+    use kumosql_prover::deadline;
+    use std::time::Duration;
+
+    for inherited in [true, false] {
+        let _outer = deadline::scope(inherited.then_some(Duration::ZERO));
+        let options = ProveOptions {
+            timeout: (!inherited).then_some(Duration::ZERO),
+            ..Default::default()
+        };
+        let result = prove_equivalent(TEMPLATE, TEMPLATE, &options);
+        assert!(
+            !result.proven(),
+            "expired identity succeeded, inherited={inherited}"
+        );
+        assert!(result.timed_out);
+        assert!(result.proof_method.is_none());
+        assert!(result.conditions.is_empty() && result.assumptions.is_empty());
+        let report = assess(TEMPLATE, TEMPLATE, &result, &options);
+        assert!(!decide(&report, &AdmissionPolicy::default()).permitted);
+    }
+    assert!(!deadline::hit());
+    assert!(prove_equivalent(TEMPLATE, TEMPLATE, &ProveOptions::default()).proven());
+}

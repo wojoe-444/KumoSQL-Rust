@@ -1,6 +1,6 @@
 import IdentityInput
 
-/- Projection of success and premises on the dynamic branch. -/
+/- Projection of the dynamic candidate before deadline settlement. -/
 namespace DynamicIdentity
 open PremiseRegistry RustSqlx
 

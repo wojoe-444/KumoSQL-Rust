@@ -311,6 +311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--containment") => return admission::containment::run(),
         Some("--closed-types") => return admission::closed_types::run(),
         Some("--closed-union") => return admission::closed_union::run(),
+        Some("--deadline") => return admission::deadline::run(),
         Some("--closed") => return admission::closed::run(),
         Some("--bounded") => return admission::readonly::bounded::run(false),
         Some("--pages") => return admission::readonly::bounded::run(true),

@@ -128,7 +128,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(stats["public_success_producers"], 7)
         self.assertEqual(stats["paths"], 9)
         self.assertEqual(stats["lean_path_level"], {"absent": 5, "partial": 4})
-        self.assertEqual(stats["route_functions"], 52)
+        self.assertEqual(stats["route_functions"], 53)
         self.assertEqual(stats["helpers"], {"pinned": 11})
 
     def test_prose_is_not_implementation_verification(self) -> None:
@@ -397,6 +397,13 @@ class Controls(unittest.TestCase):
     def test_literal_change_in_a_route_function_is_detected(self) -> None:
         """Literal contents are part of the digest; only comments and whitespace are not."""
         self.copy.replace(SRC + "smt.rs", '"the queries are identical"', '"the queries match"')
+        self.assertOnlyRouteChanged("RF-DYNAMIC-WITHIN")
+
+    def test_dynamic_identity_cannot_bypass_deadline(self) -> None:
+        self.copy.replace(
+            SRC + "smt.rs", "dynamic_identity_within(l, r, opts)\n    };\n    settle_deadline(result, opts)",
+            "dynamic_identity_within(l, r, opts)\n    };\n    result",
+        )
         self.assertOnlyRouteChanged("RF-DYNAMIC")
 
     def test_disabled_volatile_gate_is_detected(self) -> None:

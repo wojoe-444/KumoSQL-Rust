@@ -567,6 +567,18 @@ fn prove_with_parser(
 
 /// Only called after comparing the unmasked templates and their enclosing blocks.
 pub(crate) fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
+    // Parsed equivalence and containment can call this without the parser's
+    // outer scope. Enforce the per-attempt limit and any caller deadline here.
+    let _limit = crate::deadline::scope(opts.timeout);
+    let result = if crate::deadline::expired() {
+        SmtEquivalenceResult::unknown("")
+    } else {
+        dynamic_identity_within(l, r, opts)
+    };
+    settle_deadline(result, opts)
+}
+
+fn dynamic_identity_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
     if l != r {
         return SmtEquivalenceResult::unknown(crate::sqlx::DYNAMIC);
     }
@@ -1920,6 +1932,63 @@ mod lean {
 mod tests {
     use super::*;
     use crate::schema::TableSchema;
+
+    // Replay every status with deliberately populated fields. The data
+    // is synthetic and settlement only sees the thread-local deadline.
+    #[test]
+    #[ignore = "emits synthetic observations for experiments/check_lean.py"]
+    fn deadline_observations() {
+        use crate::deadline;
+        use std::time::Duration;
+
+        for (outer, inner) in [(false, false), (false, true), (true, false), (true, true)] {
+            let _caller = deadline::scope(outer.then_some(Duration::ZERO));
+            let opts = SmtOptions {
+                timeout: inner.then_some(Duration::ZERO),
+                ..Default::default()
+            };
+            for status in [
+                SmtStatus::Proven,
+                SmtStatus::ProvenConditionally,
+                SmtStatus::NotEquivalent,
+                SmtStatus::Unknown,
+            ] {
+                let attempt = deadline::scope(opts.timeout);
+                let mut v = SmtEquivalenceResult::unknown("synthetic");
+                v.status = status;
+                v.method = Some("method".into());
+                v.conditions.push(Condition::not_null("t", "c"));
+                v.assumptions = vec!["a".into(), "b".into()];
+                v.counterexample = Some(Counterexample {
+                    tables: Default::default(),
+                    columns: Default::default(),
+                    left_rows: vec![vec![Value::Int(1)]],
+                    right_rows: Vec::new(),
+                    description: "synthetic".into(),
+                });
+                let result = settle_deadline(v, &opts);
+                let hit = deadline::hit();
+                drop(attempt);
+                println!(
+                    "SETTLED {}",
+                    serde_json::json!([
+                        outer,
+                        inner,
+                        status,
+                        result.status,
+                        result.method,
+                        result.counterexample.is_some(),
+                        result.assumptions,
+                        result.conditions.len(),
+                        result.timed_out,
+                        result.proven(),
+                        hit,
+                        deadline::hit()
+                    ])
+                );
+            }
+        }
+    }
 
     fn prove(a: &str, b: &str) -> SmtEquivalenceResult {
         prove_equivalent_smt(a, b, &SmtOptions::default())

@@ -11,6 +11,7 @@ pub mod closed;
 pub mod closed_types;
 pub mod closed_union;
 pub mod containment;
+pub mod deadline;
 pub mod float;
 pub mod identity;
 pub mod readonly;

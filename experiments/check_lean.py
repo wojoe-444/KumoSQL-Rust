@@ -214,6 +214,55 @@ def bounded_posts(tmp):
           f"{sizes[1]} dry only, {sizes[2]} executed on the mock)")
 
 
+def deadlines(tmp):
+    """Replay private settlement with synthetic metadata and real nested scopes."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "smt::tests::deadline_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, option, boolean, _, _ = warehouse_terms()
+    statuses = {"proven": ".proven", "proven_conditionally": ".conditional",
+                "not_equivalent": ".different", "unknown": ".unknown"}
+    lines = ["import DeadlineProof", "open ProverTime"]
+    seen = set()
+
+    def request(zero):
+        if type(zero) is not bool:
+            sys.exit("Invalid scope")
+        return "⟨0,some 0,1,0⟩" if zero else "⟨0,none,1,0⟩"
+
+    for line in result.stdout.splitlines():
+        if "SETTLED " not in line:
+            continue
+        (outer, inner, status, final, method, witness, labels, count, timeout,
+         proven, hit, after) = json.loads(line.partition("SETTLED ")[2])
+        key = (outer, inner, status)
+        if key in seen or type(count) is not int or count not in (0, 1) or type(witness) is not bool:
+            sys.exit("Invalid deadline observation")
+        i = len(seen)
+        seen.add(key)
+        lines.append(f"def caller{i} := enter {{}} {request(outer)}")
+        lines.append(f"def scope{i} := enter caller{i} {request(inner)}")
+        lines.append(f'def raw{i} : Verdict := ⟨{statuses[status]},some "method",some 1,'
+                     '["a","b"],[1],false⟩')
+        evidence = "some 1" if witness else "none"
+        premises = ",".join(map(string, labels))
+        expected = (f"⟨{statuses[final]},{option(method)},{evidence},[{premises}],"
+                    f"{'[1]' if count else '[]'},{boolean(timeout)}⟩")
+        lines.append(f"#guard settle scope{i} 0 raw{i} == {expected}")
+        lines.append(f"#guard proven (settle scope{i} 0 raw{i}) == {boolean(proven)}")
+        lines.append(f"#guard (readClock scope{i} 0).hit == {boolean(hit)}")
+        lines.append(f"#guard (leave caller{i} (readClock scope{i} 0) {request(inner)}).hit "
+                     f"== {boolean(after)}")
+    if len(seen) != 16:
+        sys.exit("Incomplete settlement replay")
+    src = tmp / "DeadlineReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(seen)} deadline settlements and scope restorations")
+
+
 def closed_terms():
     string, _, boolean, _, _ = warehouse_terms()
     ops = {"Plus": ".math .add", "Minus": ".math .sub", "Multiply": ".math .mul",
@@ -1283,6 +1332,7 @@ def check(tmp):
     closed_bags(tmp)
     closed_projections(tmp)
     closed_unions(tmp)
+    deadlines(tmp)
     dynamic_disclosure(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)

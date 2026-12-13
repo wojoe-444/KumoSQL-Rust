@@ -1,4 +1,15 @@
 {
+  "prover/smt:SmtEquivalenceResult::proven": {
+    "SmtStatus::Proven": "Only unconditional success sets the proven accessor."
+  },
+  "prover/smt:settle_deadline": {
+    "SmtStatus::NotEquivalent": "After expiry keep an existing negative verdict but clear conditions. Validity of its evidence remains a separate obligation.",
+    "SmtStatus::Unknown": "On expiry replace every other status, including conditional success, with timed-out Unknown and remove positive evidence."
+  },
+  "prover/smt:prove_queries_with_keys": {
+    "SmtStatus::ProvenConditionally": "Conditional success can reach fallback only if still live and the remaining gates permit.",
+    "SmtStatus::Unknown": "A timed-out unknown never authorizes fallback."
+  },
   "prover/closed:closed_select": {
     "SelectItem::Expr": "Only named expressions on a single implicit input row are modeled.",
     "SelectItem::Wildcard": "Open for derived sources. The current checker excludes star expansion.",
