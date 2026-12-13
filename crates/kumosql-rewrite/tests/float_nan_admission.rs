@@ -130,6 +130,22 @@ fn not_null_evidence_does_not_exclude_nan() {
 }
 
 #[test]
+fn neither_operand_can_be_assumed_ordered_even_under_an_alias() {
+    let db = database(&[Some(f64::NAN)]);
+    let opts = typed("FLOAT64");
+    for (op, opposite) in [("<", ">="), ("<=", ">"), (">", "<="), (">=", "<")] {
+        for (a, b) in [("q.x", "1"), ("1", "q.x")] {
+            let before = format!("SELECT q.x FROM t AS q WHERE NOT ({a} {op} {b})");
+            let after = format!("SELECT q.x FROM t AS q WHERE {a} {opposite} {b}");
+            assert_eq!(rows(&before, &db).len(), 1);
+            assert!(rows(&after, &db).is_empty());
+            assert_conditional_on_nan(&prove_equivalent(&before, &after, &opts));
+            assert_refused(&verify_rewrite_with(&before, &after, None, &opts));
+        }
+    }
+}
+
+#[test]
 fn types_without_nan_keep_the_unconditional_proof() {
     for ty in ["INT64", "NUMERIC", "BIGNUMERIC"] {
         let opts = typed(ty);
@@ -142,6 +158,28 @@ fn types_without_nan_keep_the_unconditional_proof() {
             assert_eq!(v.status, VerificationStatus::Proven, "{ty}: {v:#?}");
             assert!(v.trusted());
         }
+    }
+}
+
+#[test]
+fn a_declaration_covers_only_the_named_operand() {
+    let opts = ProveOptions::default().with_schema(
+        ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["x", "y"])
+                .with_types([("x", "FLOAT64"), ("y", "FLOAT64")])
+                .with_not_nan(["x"]),
+        ),
+    );
+    let left = "SELECT x FROM t WHERE NOT (x < y)";
+    let right = "SELECT x FROM t WHERE x >= y";
+    assert_refused(&verify_rewrite_with(left, right, None, &opts));
+    let proof = prove_equivalent(left, right, &opts.with_not_nan("t", ["y"]));
+    assert!(proof.proven(), "{proof:?}");
+    for column in ["x", "y"] {
+        assert!(proof
+            .assumptions
+            .contains(&format!("t.{column} is not NaN (declared)")));
     }
 }
 

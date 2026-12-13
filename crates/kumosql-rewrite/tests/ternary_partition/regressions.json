@@ -5,17 +5,14 @@
       "id": "planted-nan-blind-negation-computed-nan",
       "kind": "unsafe_marked_safe",
       "left_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 > SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (NOT (0.0 > SAFE_CAST(t.s AS FLOAT64))) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 > SAFE_CAST(t.s AS FLOAT64)) IS NULL)",
-      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. The NaN comes from SAFE_CAST('NaN' AS FLOAT64), not from stored data. The prover's proof discloses the NaN assumption, so this is unsafe_marked_safe, not a false proof.",
+      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. The NaN comes from SAFE_CAST('NaN' AS FLOAT64), not from stored data. The prover leaves the planted rule unproven (#301).",
       "origin": {
         "budget": "smoke",
         "case_seed": "9387088074774581324"
       },
       "prover": {
-        "assumptions": [
-          "FLOAT64 values are never NaN",
-          "runtime errors (division by zero, overflow, failed casts) are not modeled"
-        ],
-        "label": "proven_under_violated_assumption",
+        "assumptions": [],
+        "label": "unknown",
         "nan_reachable": true
       },
       "right_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 > SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 <= SAFE_CAST(t.s AS FLOAT64)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 > SAFE_CAST(t.s AS FLOAT64)) IS NULL)",
@@ -54,17 +51,14 @@
       "id": "planted-nan-blind-negation-stored-nan",
       "kind": "unsafe_marked_safe",
       "left_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 < t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (NOT (0.0 < t.f)) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 < t.f) IS NULL)",
-      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. One stored FLOAT64 NaN separates the sides. The prover's proof discloses the NaN assumption, so this is unsafe_marked_safe, not a false proof.",
+      "note": "Planted: nan_blind_negation claims NOT (a < b) = a >= b. One stored FLOAT64 NaN separates the sides. The prover leaves the planted rule unproven (#301).",
       "origin": {
         "budget": "smoke",
         "case_seed": "1653511432966488200"
       },
       "prover": {
-        "assumptions": [
-          "FLOAT64 values are never NaN",
-          "runtime errors (division by zero, overflow, failed casts) are not modeled"
-        ],
-        "label": "proven_under_violated_assumption",
+        "assumptions": [],
+        "label": "unknown",
         "nan_reachable": true
       },
       "right_sql": "SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 < t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE (0.0 >= t.f) UNION ALL SELECT t.i, t.j, t.f, t.n, t.s, t.d, t.b FROM t AS t WHERE ((0.0 < t.f) IS NULL)",

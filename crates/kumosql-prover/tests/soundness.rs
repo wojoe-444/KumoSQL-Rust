@@ -651,6 +651,9 @@ fn proofs_survive_independent_search() {
         "SELECT a FROM t WHERE b = 2 AND a > 1",
         "SELECT a FROM t WHERE b = 2 AND a >= 2",
         "SELECT a FROM t WHERE NOT (a <= 1 OR b <> 2)",
+        // These forms preserve the negation even when a is NaN.
+        "SELECT a FROM t WHERE NOT (a <= 1) AND b = 2",
+        "SELECT a FROM t WHERE b = 2 AND NOT (a <= 1)",
         "SELECT a FROM t WHERE a > 1",
         "SELECT a FROM t WHERE a IS NOT NULL AND a > 1",
         "SELECT a FROM t WHERE COALESCE(a, 0) > 1",
@@ -739,8 +742,6 @@ fn proofs_survive_independent_search() {
             }
         }
     }
-    // Untyped columns may hold FLOAT64 NaN, so negated orderings such as
-    // `NOT (a BETWEEN 1 AND 2)` against `a < 1 OR a > 2` stay unproven.
-    assert!(proven >= 13, "only {proven} proofs");
+    assert!(proven >= 15, "only {proven} proofs");
     assert!(refuted >= 100, "only {refuted} refutations");
 }

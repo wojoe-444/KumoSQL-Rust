@@ -3550,19 +3550,20 @@ impl<'a> Canon<'a> {
                 };
                 self.norm_logic(dual, negated)
             }
-            // NaN makes every ordered comparison FALSE, so `NOT (a < b)` is TRUE where `a >= b`
-            // is FALSE. Flip an ordered comparison only when neither operand can be NaN.
-            Expr::BinaryOp { left, op, right }
-                if is_comparison(op)
-                    && !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq)
-                    && (self.nan_free(&left).is_none() || self.nan_free(&right).is_none()) =>
-            {
-                Expr::UnaryOp {
-                    op: UnaryOperator::Not,
-                    expr: Box::new(Expr::BinaryOp { left, op, right }),
-                }
-            }
             Expr::BinaryOp { left, op, right } if is_comparison(op) => {
+                // NaN makes both ordered comparisons FALSE. Keep the NOT unless
+                // both operands are ordered, and record only facts we actually use.
+                if !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq) {
+                    let (Some(l), Some(r)) = (self.nan_free(&left), self.nan_free(&right)) else {
+                        return Ok(Expr::UnaryOp {
+                            op: UnaryOperator::Not,
+                            expr: Box::new(Expr::BinaryOp { left, op, right }),
+                        });
+                    };
+                    for fact in [l, r].into_iter().flatten() {
+                        self.assume(fact);
+                    }
+                }
                 let flipped = match op {
                     BinaryOperator::Eq => BinaryOperator::NotEq,
                     BinaryOperator::NotEq => BinaryOperator::Eq,
@@ -3571,12 +3572,6 @@ impl<'a> Canon<'a> {
                     BinaryOperator::Gt => BinaryOperator::LtEq,
                     _ => BinaryOperator::Lt,
                 };
-                if !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq) {
-                    let facts = [self.nan_free(&left), self.nan_free(&right)];
-                    for fact in facts.into_iter().flatten().flatten() {
-                        self.assume(fact);
-                    }
-                }
                 self.step("NOT of a comparison to the opposite comparison");
                 self.norm_binary(*left, flipped, *right)
             }

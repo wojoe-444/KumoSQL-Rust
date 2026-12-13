@@ -162,6 +162,6 @@ Times are for debug builds. The guard oracle checked 3,014 and 5,170 rows in the
 ## Coverage gaps and limits
 
 * **Unproved shapes.** `prove_equivalent` never proved the TLP identity: 2,608 and 2,527 unknown, with no refutation, in the two extended runs. It also never proved `merge_negative_and_null`. The partition recombination of the archived Python prover has no Rust counterpart yet. These are coverage gaps, not errors.
-* **NaN is disclosed, not modeled.** The prover orders FLOAT64 totally and lists the NaN assumption. `nan_blind_negation` is therefore proved under that assumption and caught only by execution.
+* **NaN and negated orderings.** Before #301 the prover accepted the planted inversion under a no-NaN assumption. The stored and computed NaN regressions now require an unknown verdict. Execution still separates the bags on each one-row witness.
 * **One engine, finite pools.** Agreement is evidence on finite pools and small tables under `kumosql_eval`'s reading of BigQuery, not a statement about BigQuery. A fault that needs values outside the pools, more rows, collation, windows, `LIMIT`, arrays or structs is out of reach.
 * **Planted fault exposure.** `nan_blind_negation` separates only when a FLOAT64 ordering comparison meets a reachable NaN. Most random applications agree: 17 of 382 and 14 of 380 in the two extended runs. The dedicated control `nan_blind_negation_is_caught_as_unsafe_marked_safe_not_as_a_false_proof` and the two retained regressions make its detection deterministic.

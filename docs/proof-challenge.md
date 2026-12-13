@@ -134,7 +134,16 @@ To regenerate the fixtures, run this command and review the diff:
 KUMOSQL_PROOF_CHALLENGE_COMMIT=<sha> KUMOSQL_PROOF_CHALLENGE_FIXTURES=$PWD/crates/kumosql/tests/fixtures/proof_challenge/replay cargo test --offline -j 2 -p kumosql --test proof_challenge shrinking
 ```
 
-## Results at `2dbcb90` (Windows x64, 2026-12-12)
+## NaN regression after #301
+
+The unrestricted negated ordering now returns `Unknown` with a structured
+`not_nan` condition. Neither direction has a ledger exception. The dedicated
+test still executes both directions on NaN and the control values. It replays
+the original restricted claim as a planted input to the challenge harness and
+requires the current public gate to refuse the change. The saved witness
+below records the original proof and its premises.
+
+## Historical results at `2dbcb90` (Windows x64, 2026-12-12)
 
 | | Small (seed 303, up to 3 rows and 48 databases per pair) | Extended (seed 303, up to 5 rows and 600 databases per pair) |
 | --- | --- | --- |
