@@ -1,0 +1,56 @@
+{
+  "provenance": {
+    "revision": "014f4d49762296e2981f4b15a07d9165a17865c7",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T03:54:07.198Z"
+  },
+  "settings": {
+    "jobs": 4,
+    "reps": 1,
+    "clean_reps": 1,
+    "reserve_gib": 12,
+    "env": {
+      "CARGO_TARGET_DIR": "<target-dir>",
+      "CARGO_BUILD_JOBS": "4",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "CARGO_INCREMENTAL": "1",
+      "CARGO_TERM_COLOR": "never",
+      "CARGO_TERM_PROGRESS_WHEN": "never",
+      "KUMOSQL_HOME": "<target-dir>/..\\kumosql-home",
+      "KUMOSQL_CACHE_DIR": "<target-dir>/..\\kumosql-cache"
+    },
+    "profile": "dev/test, debuginfo 0, incremental on (cargo default)"
+  },
+  "free_gib_at_start": 17.44,
+  "steps": {
+    "incremental": {
+      "kumosql-sql (root of the graph)": {
+        "file": "crates/kumosql-sql/src/lib.rs",
+        "command": "cargo test --locked --offline --workspace --all-features --no-run",
+        "runs": [
+          565.38
+        ],
+        "seconds": {
+          "n": 1,
+          "min": 565.38,
+          "median": 565.38,
+          "max": 565.38,
+          "mean": 565.38,
+          "sd": 0,
+          "cv": 0
+        }
+      }
+    }
+  }
+}

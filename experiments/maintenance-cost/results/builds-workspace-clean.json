@@ -1,0 +1,425 @@
+{
+  "provenance": {
+    "revision": "014f4d49762296e2981f4b15a07d9165a17865c7",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T02:55:56.380Z"
+  },
+  "settings": {
+    "jobs": 4,
+    "reps": 3,
+    "clean_reps": 1,
+    "reserve_gib": 12,
+    "env": {
+      "CARGO_TARGET_DIR": "<target-dir>",
+      "CARGO_BUILD_JOBS": "4",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "CARGO_INCREMENTAL": "1",
+      "CARGO_TERM_COLOR": "never",
+      "CARGO_TERM_PROGRESS_WHEN": "never",
+      "KUMOSQL_HOME": "<target-dir>/..\\kumosql-home",
+      "KUMOSQL_CACHE_DIR": "<target-dir>/..\\kumosql-cache"
+    },
+    "profile": "dev/test, debuginfo 0, incremental on (cargo default)"
+  },
+  "free_gib_at_start": 81.78,
+  "steps": {
+    "clean-workspace": {
+      "runs": [
+        {
+          "label": "clean-workspace-1",
+          "command": "cargo test --locked --offline --workspace --all-features --no-run --timings",
+          "seconds": 994.51,
+          "exit": 0,
+          "min_free_gib": 53.42,
+          "host_cpu_busy_pct": 42,
+          "log": "<log-dir>\\01-clean-workspace-1.log",
+          "timings": {
+            "units": 502,
+            "sum_unit_seconds": 3836,
+            "per_crate": {
+              "(third-party)": {
+                "units": 277,
+                "unit_seconds": 1332.6,
+                "slowest": [
+                  [
+                    "windows-sys",
+                    52.3
+                  ],
+                  [
+                    "indexmap",
+                    32.9
+                  ],
+                  [
+                    "syn",
+                    32.5
+                  ]
+                ]
+              },
+              "kumosql-analysis": {
+                "units": 27,
+                "unit_seconds": 336,
+                "slowest": [
+                  [
+                    "kumosql-analysis",
+                    66.5
+                  ],
+                  [
+                    "kumosql-analysis joinorder_stats_file \"test\" (test)",
+                    21.2
+                  ],
+                  [
+                    "kumosql-analysis data_profile \"test\" (test)",
+                    20.4
+                  ]
+                ]
+              },
+              "kumosql-pipeline": {
+                "units": 23,
+                "unit_seconds": 330.1,
+                "slowest": [
+                  [
+                    "kumosql-pipeline",
+                    97.1
+                  ],
+                  [
+                    "kumosql-pipeline kumosql_pipeline \"lib\" (test)",
+                    44.1
+                  ],
+                  [
+                    "kumosql-pipeline malloy_check \"test\" (test)",
+                    17.1
+                  ]
+                ]
+              },
+              "kumosql-prover": {
+                "units": 34,
+                "unit_seconds": 271.3,
+                "slowest": [
+                  [
+                    "kumosql-prover kumosql_prover \"lib\" (test)",
+                    43
+                  ],
+                  [
+                    "kumosql-prover",
+                    38.7
+                  ],
+                  [
+                    "kumosql-prover tiny_database_rules \"test\" (test)",
+                    23.9
+                  ]
+                ]
+              },
+              "kumosql-mcp": {
+                "units": 13,
+                "unit_seconds": 220.8,
+                "slowest": [
+                  [
+                    "kumosql-mcp dataform_logs_bench \"test\" (test)",
+                    29.6
+                  ],
+                  [
+                    "kumosql-mcp site_data \"test\" (test)",
+                    29.1
+                  ],
+                  [
+                    "kumosql-mcp parsecheck_sqlx \"test\" (test)",
+                    28.6
+                  ]
+                ]
+              },
+              "kumosql-refactor": {
+                "units": 14,
+                "unit_seconds": 219.5,
+                "slowest": [
+                  [
+                    "kumosql-refactor",
+                    37.8
+                  ],
+                  [
+                    "kumosql-refactor incremental_fit \"test\" (test)",
+                    22.2
+                  ],
+                  [
+                    "kumosql-refactor scopes_and_catalogs \"test\" (test)",
+                    19.3
+                  ]
+                ]
+              },
+              "kumosql-sql": {
+                "units": 11,
+                "unit_seconds": 161.7,
+                "slowest": [
+                  [
+                    "kumosql-sql",
+                    110.7
+                  ],
+                  [
+                    "kumosql-sql kumosql_sql \"lib\" (test)",
+                    12.4
+                  ],
+                  [
+                    "kumosql-sql sqlfluff_layout \"test\" (test)",
+                    9.8
+                  ]
+                ]
+              },
+              "kumosql-rewrite": {
+                "units": 15,
+                "unit_seconds": 147.1,
+                "slowest": [
+                  [
+                    "kumosql-rewrite",
+                    37.8
+                  ],
+                  [
+                    "kumosql-rewrite ternary_partition \"test\" (test)",
+                    20.3
+                  ],
+                  [
+                    "kumosql-rewrite idempotence_and_evidence \"test\" (test)",
+                    17.1
+                  ]
+                ]
+              },
+              "kumosql-types": {
+                "units": 12,
+                "unit_seconds": 140.9,
+                "slowest": [
+                  [
+                    "kumosql-types",
+                    51.4
+                  ],
+                  [
+                    "kumosql-types kumosql_types \"lib\" (test)",
+                    16.8
+                  ],
+                  [
+                    "kumosql-types googlesql_types \"test\" (test)",
+                    16.7
+                  ]
+                ]
+              },
+              "kumosql-assets": {
+                "units": 10,
+                "unit_seconds": 123.9,
+                "slowest": [
+                  [
+                    "kumosql-assets kumosql_assets \"lib\" (test)",
+                    33.8
+                  ],
+                  [
+                    "kumosql-assets",
+                    21.5
+                  ],
+                  [
+                    "kumosql-assets memory_documents \"test\" (test)",
+                    19.9
+                  ]
+                ]
+              },
+              "kumosql-eval": {
+                "units": 7,
+                "unit_seconds": 122.3,
+                "slowest": [
+                  [
+                    "kumosql-eval",
+                    74.2
+                  ],
+                  [
+                    "kumosql-eval kumosql_eval \"lib\" (test)",
+                    25
+                  ],
+                  [
+                    "kumosql-eval lean_behavior \"test\" (test)",
+                    6.7
+                  ]
+                ]
+              },
+              "kumosql-contracts": {
+                "units": 10,
+                "unit_seconds": 119.6,
+                "slowest": [
+                  [
+                    "kumosql-contracts",
+                    29.2
+                  ],
+                  [
+                    "kumosql-contracts provenance \"test\" (test)",
+                    15.7
+                  ],
+                  [
+                    "kumosql-contracts exploratory \"test\" (test)",
+                    14.9
+                  ]
+                ]
+              },
+              "kumosql-facts": {
+                "units": 15,
+                "unit_seconds": 72.2,
+                "slowest": [
+                  [
+                    "kumosql-facts",
+                    34
+                  ],
+                  [
+                    "kumosql-facts kumosql_facts \"lib\" (test)",
+                    5.7
+                  ],
+                  [
+                    "kumosql-facts standalone \"example\"",
+                    3.4
+                  ]
+                ]
+              },
+              "kumosql-bq": {
+                "units": 3,
+                "unit_seconds": 51.7,
+                "slowest": [
+                  [
+                    "kumosql-bq",
+                    34.8
+                  ],
+                  [
+                    "kumosql-bq kumosql_bq \"lib\" (test)",
+                    11.6
+                  ],
+                  [
+                    "kumosql-bq offline_flow \"test\" (test)",
+                    5.3
+                  ]
+                ]
+              },
+              "kumosql-googlesql-fixtures": {
+                "units": 6,
+                "unit_seconds": 50.4,
+                "slowest": [
+                  [
+                    "kumosql-googlesql-fixtures",
+                    28.4
+                  ],
+                  [
+                    "kumosql-googlesql-fixtures kumosql_googlesql_fixtures \"lib\" (test)",
+                    10.5
+                  ],
+                  [
+                    "kumosql-googlesql-fixtures inventory \"example\"",
+                    4.3
+                  ]
+                ]
+              },
+              "kumosql-duckdb": {
+                "units": 4,
+                "unit_seconds": 49.2,
+                "slowest": [
+                  [
+                    "kumosql-duckdb",
+                    39.4
+                  ],
+                  [
+                    "kumosql-duckdb googlesql_expected_results \"test\" (test)",
+                    4.7
+                  ],
+                  [
+                    "kumosql-duckdb kumosql_duckdb \"lib\" (test)",
+                    3.7
+                  ]
+                ]
+              },
+              "kumosql": {
+                "units": 7,
+                "unit_seconds": 42.1,
+                "slowest": [
+                  [
+                    "kumosql four_mode_harness \"test\" (test)",
+                    10.3
+                  ],
+                  [
+                    "kumosql proof_challenge \"test\" (test)",
+                    10
+                  ],
+                  [
+                    "kumosql upstream_intake \"test\" (test)",
+                    8.8
+                  ]
+                ]
+              },
+              "kumosql-cli": {
+                "units": 6,
+                "unit_seconds": 25.7,
+                "slowest": [
+                  [
+                    "kumosql-cli kumosql \"bin\"",
+                    6.3
+                  ],
+                  [
+                    "kumosql-cli commands \"test\" (test)",
+                    5.8
+                  ],
+                  [
+                    "kumosql-cli kumosql_cli \"lib\" (test)",
+                    5.4
+                  ]
+                ]
+              },
+              "kumosql-checks": {
+                "units": 6,
+                "unit_seconds": 14.2,
+                "slowest": [
+                  [
+                    "kumosql-checks fixture_corpus \"test\" (test)",
+                    3.3
+                  ],
+                  [
+                    "kumosql-checks",
+                    2.8
+                  ],
+                  [
+                    "kumosql-checks output \"test\" (test)",
+                    2.8
+                  ]
+                ]
+              },
+              "kumosql-core": {
+                "units": 2,
+                "unit_seconds": 5.1,
+                "slowest": [
+                  [
+                    "kumosql-core",
+                    2.8
+                  ],
+                  [
+                    "kumosql-core kumosql_core \"lib\" (test)",
+                    2.3
+                  ]
+                ]
+              }
+            }
+          },
+          "target_gib": 16.66
+        }
+      ],
+      "seconds": {
+        "n": 1,
+        "min": 994.51,
+        "median": 994.51,
+        "max": 994.51,
+        "mean": 994.51,
+        "sd": 0,
+        "cv": 0
+      }
+    }
+  },
+  "free_gib_at_end": 53.97,
+  "target_gib_at_end": 16.66
+}
