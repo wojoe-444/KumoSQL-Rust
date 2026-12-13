@@ -763,6 +763,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-protocol"
+version = "0.3.2"
+dependencies = [
+ "kumosql-api",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kumosql-prover"
 version = "0.3.2"
 dependencies = [
@@ -785,6 +795,7 @@ name = "kumosql-python"
 version = "0.3.2"
 dependencies = [
  "kumosql-api",
+ "kumosql-protocol",
  "pyo3",
 ]
 

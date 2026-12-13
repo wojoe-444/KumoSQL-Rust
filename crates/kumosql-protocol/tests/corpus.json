@@ -1,0 +1,104 @@
+[
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "analyze",
+        "sql": "SELECT '雪😀' AS label"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "analyze",
+        "sql": "config { type: \"table\" }\nSELECT id FROM ${ref(\"orders\")}"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "format",
+        "sql": "select 1 as n"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "format",
+        "sql": "SELECT (private_marker"
+      }
+    },
+    "expect": "invalid_sql"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "lineage",
+        "sql": "SELECT id FROM orders"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "check",
+        "sql": "SELECT order_id FROM orders"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "prove",
+        "left": "SELECT 1 AS n",
+        "right": "SELECT 1 AS n"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "prove",
+        "left": "SELECT x FROM t WHERE NOT (x < 0)",
+        "right": "SELECT x FROM t WHERE x >= 0"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "rewrite",
+        "sql": "SELECT 1 AS n WHERE TRUE"
+      }
+    },
+    "expect": "ok"
+  },
+  {
+    "input": {
+      "version": 1,
+      "operation": {
+        "op": "run_file",
+        "path": "private_marker.sql"
+      }
+    },
+    "expect": "unsupported"
+  }
+]
