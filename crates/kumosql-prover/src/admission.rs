@@ -136,6 +136,8 @@ pub struct Observation {
     pub bag: bool,
     /// Output column names were compared (`compare_names`).
     pub names: bool,
+    /// A bag proof would discard a change to the outer ORDER BY clause.
+    pub order_change_ignored: bool,
 }
 
 /// What an [`EquivalenceResult`] establishes, classified once.
@@ -176,20 +178,41 @@ pub fn assess(
     result: &EquivalenceResult,
     options: &ProveOptions,
 ) -> ProofAssessment {
+    let schema = options.schema.as_ref();
+    let texts = if result.status == EquivalenceStatus::Unknown {
+        &result.conditional_assumptions
+    } else {
+        &result.assumptions
+    };
+    // Only a pair of static query bodies can use the same masked relations
+    // as the prover. Match the registry against the restored evidence.
+    let pair = (left.contains("${") || right.contains("${"))
+        .then(|| crate::sqlx::Input::pair(left, right).ok())
+        .flatten()
+        .filter(|(l, r)| l.static_query() && r.static_query());
+    let (structure, premises) = if let Some((l, r)) = pair {
+        let bound = schema.and_then(|s| l.schema(s));
+        let schema = bound.as_ref().or(schema);
+        let structure = Structure::of(&l.sql, &r.sql, schema);
+        let mut registry = Registry::new(schema);
+        registry.texts = registry
+            .texts
+            .into_iter()
+            .map(|(text, kind)| (l.restore(text), kind))
+            .collect();
+        let premises = structure.classify(&registry, texts);
+        (structure, premises)
+    } else {
+        let structure = Structure::of(left, right, schema);
+        let premises = structure.premises(schema, texts);
+        (structure, premises)
+    };
     let observation = Observation {
         bag: options.ignore_row_order,
         names: options.compare_names,
+        order_change_ignored: options.ignore_row_order && structure.order_changed,
     };
-    let structure = Structure::of(left, right, options.schema.as_ref());
     let witness = result.status == EquivalenceStatus::NotEquivalent;
-    let premises = structure.premises(
-        options.schema.as_ref(),
-        if result.status == EquivalenceStatus::Unknown {
-            &result.conditional_assumptions
-        } else {
-            &result.assumptions
-        },
-    );
     let (outcome, unresolved) = match result.status {
         EquivalenceStatus::NotEquivalent => (ProofOutcome::WitnessedDifference, None),
         EquivalenceStatus::Unknown if result.timed_out => {
@@ -208,7 +231,9 @@ pub fn assess(
         EquivalenceStatus::Proven => {
             if premises.iter().any(|p| p.discharge == Discharge::External) {
                 (ProofOutcome::Conditional, None)
-            } else if premises.iter().any(|p| p.discharge == Discharge::Scope) || !observation.names
+            } else if premises.iter().any(|p| p.discharge == Discharge::Scope)
+                || !observation.names
+                || observation.order_change_ignored
             {
                 (ProofOutcome::Scoped, None)
             } else {
@@ -394,6 +419,12 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
             "output names were not compared",
         ));
     }
+    if assessment.observation.order_change_ignored {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "a bag comparison cannot establish a change to the final ORDER BY",
+        ));
+    }
     check_premises(&assessment.premises, policy, &mut refusals, &mut relied);
     if !refusals.is_empty() {
         return Admission {
@@ -500,9 +531,13 @@ impl Registry {
                 }
                 for (c, t) in &table.types {
                     let t = base_type(t);
-                    if matches!(t.as_str(), "INT64" | "NUMERIC" | "BIGNUMERIC") {
+                    use crate::comparison::Domain;
+                    if !matches!(
+                        Domain::from_base_type(&t),
+                        Domain::Unknown | Domain::Float64
+                    ) {
                         texts.insert(
-                            format!("{key}.{c} holds {t} values (declared type)"),
+                            crate::schema::column_type_premise(&format!("{key}.{c}"), &t),
                             PremiseKind::DeclaredType,
                         );
                     }
@@ -591,6 +626,7 @@ pub(crate) struct Structure {
     /// The two queries parse to the same tree once grouping parentheses are removed, so they
     /// are the same computation: no premise and no tie can tell them apart.
     same_query: bool,
+    order_changed: bool,
     /// No SQL operation of either query can raise an error.
     cannot_fail: bool,
     /// Neither query reads or computes a FLOAT64 value.
@@ -630,6 +666,7 @@ impl Structure {
     ) -> Self {
         Self {
             same_query,
+            order_changed: l.order_by != r.order_by,
             cannot_fail: query_cannot_fail(l) && query_cannot_fail(r),
             no_float: query_has_no_float(l, schema) && query_has_no_float(r, schema),
             deterministic: same_query
@@ -640,7 +677,10 @@ impl Structure {
     }
 
     pub(crate) fn premises(&self, schema: Option<&ProverSchema>, texts: &[String]) -> Vec<Premise> {
-        let registry = Registry::new(schema);
+        self.classify(&Registry::new(schema), texts)
+    }
+
+    fn classify(&self, registry: &Registry, texts: &[String]) -> Vec<Premise> {
         let mut out: Vec<Premise> = Vec::new();
         for text in texts {
             let premise = registry.premise(text, self);

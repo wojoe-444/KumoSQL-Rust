@@ -25,6 +25,7 @@
 | [Python bindings](python.md) | Get the same reports as Python dicts from the `kumosql` package |
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
 | [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
+| [Walkthrough: removing an unused join](join-removal-walkthrough.md) | Follow one join removal from proofs and contracts to dashboard fields, with the evidence still missing |
 | [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
 | [Testing KumoSQL 0.3](testing-0.3.md) | Review release-specific checks |
 | [GoogleSQL evaluator conformance](googlesql-conformance.md) | Replay typed results and inspect the native evaluator baseline |

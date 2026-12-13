@@ -191,7 +191,8 @@ Evidence mode and scope are two separate labels. Record both.
 | `CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries ...` | One shared clock. | A context that guarantees a single evaluation time, or a bound value. |
 | `user-defined functions are deterministic` (`ROUTINE_ASSUMPTION`) | Routines are pure. | Inline or pin the routine definition and prove it. |
 | `+, - and * are exact ...`, operand, order and fixed-point texts (`exact.rs`) | No rounding, no overflow, undeclared operands exact. Opt-in through `SmtOptions` only. | Declared exact types plus a proof of no overflow in every intermediate. Never by the option. |
-| `(declared ...)` fact texts, `declared keys and NOT NULL columns hold in the data ...`, `... has exactly its declared columns (declared)`, `join columns ... have the same ... type (declared)` | Declared facts hold in the data. | Admission by an authorizing policy (see the modes). |
+| `... has exactly its declared columns (declared)`, `... holds ... values (declared type)` | Column lists and operand types come from the supplied schema. A join proof records the key and probe types separately after checking comparison compatibility. | Match each premise against the bound schema. |
+| `(declared ...)` fact texts, `declared keys and NOT NULL columns hold in the data ...` | Declared facts hold in the data. | Admission by an authorizing policy (see the modes). |
 | `columns joined with USING have the same type on both sides` (`USING_ASSUMPTION`), `a qualified name x.c reads the table aliased x ...` (`QUALIFIED_ASSUMPTION`) | Name and type resolution the schema did not settle. | Supply the missing column lists and types. |
 | `a masked Dataform expression compiles to the same SQL on both sides` | Template stability. | Compiled SQL for both sides. |
 | Backend texts such as `SQLSOLVER_ASSUMPTIONS` and `Z3_ASSUMPTION_*` | Encoding choices, see below. | Per backend. |
@@ -318,6 +319,7 @@ machine-readable `AdmissionReason`s.
 
 `AdmissionPolicy::default()` requires a proof that compares output names.
 The observation records bag or sequence semantics from the proof options.
+A bag proof cannot authorize a change to the final `ORDER BY` clause.
 It does not certify an independently inferred output schema. Callers needing
 exact output types must check them separately and request sequence comparison
 when order matters. `authorized_facts` admits the declared facts of

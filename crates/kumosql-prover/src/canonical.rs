@@ -218,6 +218,7 @@ pub fn canonicalize_sql(sql: &str, opts: &CanonOptions) -> CResult<Canonical> {
         },
     )?;
     result.text = input.document(result.text);
+    input.restore_assumptions(&mut result.assumptions);
     Ok(result)
 }
 
@@ -2427,7 +2428,7 @@ impl<'a> Canon<'a> {
             } else {
                 return None;
             };
-            facts.push(self.join_comparison(key, probe, need)?);
+            facts.extend(self.join_comparison(key, probe, need)?);
             pairs.push((child[0].clone(), child[1].clone(), parent_col));
         }
         (!pairs.is_empty()).then_some(pairs)
@@ -2618,10 +2619,10 @@ impl<'a> Canon<'a> {
                         for (x, other) in [(left, right), (right, left)] {
                             if let Some(p) = column_parts(x.unnested()) {
                                 if p.len() == 2 && p[0] == b && !reads_alias(other, b) {
-                                    if let Some(fact) =
+                                    if let Some(types) =
                                         self.join_comparison(x, other, JoinNeed::Multiplicity)
                                     {
-                                        facts.push(fact);
+                                        facts.extend(types);
                                         pinned.push(p[1].clone());
                                     }
                                 }

@@ -5,6 +5,8 @@ use kumosql_eval::{evaluate, Database, EvalOptions, Table, Value as Cell};
 use kumosql_sql::parse_expr;
 use std::cell::RefCell;
 
+mod ordered;
+
 #[derive(Default)]
 struct Capture {
     formula: Option<(F, Vec<usize>)>,

@@ -76,6 +76,7 @@ fn accepted_sql(a: &str, b: &str) -> bool {
     verify_sql(
         a,
         b,
+        None,
         &ProveOptions::default(),
         &AdmissionPolicy::default(),
         &mut ProofNotes::default(),
@@ -165,7 +166,9 @@ fn sqlx_pair(left: &str, right: &str) {
                     .ok()
                     .filter(|_| sqlx::dynamic_sentinels(&part.text).is_ok_and(|d| d.is_empty()))
             };
-            let mask = masked.map_or("none".into(), |m| format!("some {}", intern(&mut masks, m)));
+            let mask = masked.map_or("none".into(), |m| {
+                format!("some {}", intern(&mut masks, (m, part.text.clone())))
+            });
             let id = intern(&mut texts, part.text);
             out.push(format!("⟨{kind},{id},{blank},{mask}⟩"));
         }
@@ -174,9 +177,20 @@ fn sqlx_pair(left: &str, right: &str) {
     let a = sections(left);
     let b = sections(right);
     let mut proofs = Vec::new();
-    for (i, x) in masks.iter().enumerate() {
-        for (j, y) in masks.iter().enumerate() {
-            if accepted_sql(x, y) {
+    for (i, (x, source_x)) in masks.iter().enumerate() {
+        for (j, (y, source_y)) in masks.iter().enumerate() {
+            let source =
+                (source_x != x || source_y != y).then_some((source_x.as_str(), source_y.as_str()));
+            if verify_sql(
+                x,
+                y,
+                source,
+                &ProveOptions::default(),
+                &AdmissionPolicy::default(),
+                &mut ProofNotes::default(),
+            )
+            .is_ok()
+            {
                 proofs.push((i, j));
             }
         }

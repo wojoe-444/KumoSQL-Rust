@@ -143,6 +143,10 @@ impl<'a> Input<'a> {
         !self.blocks.is_empty() || !self.names.is_empty()
     }
 
+    pub fn static_query(&self) -> bool {
+        self.interpolated() && !self.dynamic && self.blocks.is_empty()
+    }
+
     pub fn interpolated(&self) -> bool {
         !self.names.is_empty()
     }
@@ -272,8 +276,15 @@ impl<'a> Input<'a> {
         }
     }
 
+    pub fn restore_assumptions(&self, assumptions: &mut [String]) {
+        for fact in assumptions {
+            *fact = self.restore(std::mem::take(fact));
+        }
+    }
+
     pub fn restore_smt(&self, out: &mut crate::SmtEquivalenceResult) {
         if self.interpolated() {
+            self.restore_assumptions(&mut out.assumptions);
             out.normalized_left = out.normalized_left.take().map(|s| self.restore(s));
             out.normalized_right = out.normalized_right.take().map(|s| self.restore(s));
             out.counterexample = out.counterexample.take().map(|w| self.restore_witness(w));
@@ -283,13 +294,8 @@ impl<'a> Input<'a> {
 
     pub fn restore_equivalence(&self, out: &mut crate::EquivalenceResult) {
         if self.interpolated() {
-            for text in out
-                .assumptions
-                .iter_mut()
-                .chain(&mut out.conditional_assumptions)
-            {
-                *text = self.restore(std::mem::take(text));
-            }
+            self.restore_assumptions(&mut out.assumptions);
+            self.restore_assumptions(&mut out.conditional_assumptions);
             out.normalized_left = out.normalized_left.take().map(|s| self.restore(s));
             out.normalized_right = out.normalized_right.take().map(|s| self.restore(s));
             out.left_fingerprint = out.normalized_left.as_deref().map(crate::util::fingerprint);

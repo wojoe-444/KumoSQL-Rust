@@ -281,6 +281,23 @@ fn an_unrecognized_premise_fails_closed() {
 }
 
 #[test]
+fn a_bag_proof_cannot_authorize_reversing_the_final_order() {
+    let left = "SELECT a FROM t ORDER BY a ASC";
+    let right = "SELECT a FROM t ORDER BY a DESC";
+    let options = ProveOptions::default();
+    let proof = prove_equivalent(left, right, &options);
+    assert!(proof.proven(), "{proof:?}");
+    let assessment = assess(left, right, &proof, &options);
+    assert!(assessment.observation.order_change_ignored);
+    assert!(!decide(&assessment, &error_scope()).permitted);
+    assert!(!kumosql_rewrite::query_optimizer::prove(
+        left,
+        right,
+        &Catalog::default()
+    ));
+}
+
+#[test]
 fn tie_breaking_premises_and_tie_dependent_results_are_refused() {
     let opts = ProveOptions {
         same_tie_breaking: true,

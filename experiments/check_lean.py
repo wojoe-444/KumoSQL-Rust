@@ -194,6 +194,81 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def ordered(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "logic::lean::ordered::replay_ordered", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    formulas = re.findall(r"\bFORMULA (example : Encodes .+)", result.stdout)
+    floats = re.findall(r"\bFLOAT (example : observed .+)", result.stdout)
+    if len(formulas) != 16 or len(set(formulas)) != 16:
+        sys.exit("Incomplete predicate formula replay")
+    if len(floats) != 16**2 or len({row.partition(" = ")[0] for row in floats}) != 16**2:
+        sys.exit("Incomplete FLOAT64 comparison replay")
+    src = tmp / "OrderedExamples.lean"
+    src.write_text(
+        "import OrderedFormula\nopen OrderedSQL\n" + "\n".join(formulas + floats) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print("Lean checked 16 predicate encodings and 256 nullable FLOAT64 pairs")
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "lean_ordered",
+         "replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = []
+    for tag in ("NANSQL", "NANX"):
+        cases = re.findall(rf"\b{tag} (example : plan .+)", result.stdout)
+        if len(cases) != 6 * 4**2 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
+            sys.exit(f"Incomplete comparison evidence replay for {tag}")
+        examples.extend(cases)
+        flips = re.findall(rf"\bFLIP{tag} (example : ProofAdmission\.flip .+)", result.stdout)
+        if len(flips) != 4 * 6 * 3**2 or len({c.partition(" = ")[0] for c in flips}) != len(flips):
+            sys.exit(f"Incomplete comparison authorization replay for {tag}")
+        examples.extend(flips)
+    policies = re.findall(r"\bPOLICY (example : permits .+)", result.stdout)
+    if len(policies) != 2 * 4 * 6 * 4**2:
+        sys.exit("Incomplete admission policy replay")
+    labels = re.findall(r"\bLABEL (example : (?:bare|trusted) .+)", result.stdout)
+    if len(labels) != 15 or len({c.partition(" = ")[0] for c in labels}) != len(labels):
+        sys.exit("Incomplete verification label replay")
+    src = tmp / "EvidenceExamples.lean"
+    src.write_text(
+        "import ProofAdmission\nopen OrderedSQL ProofAdmission\n"
+        + "\n".join(examples + policies + labels) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} comparison evidence and flip cases, "
+          f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
+
+
+def search_predicates(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
+         "replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cases = re.findall(r"\bSEARCH (example : observed .+)", result.stdout)
+    if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
+        sys.exit("Incomplete membership and range replay")
+    for tag in ("LIST", "ARRAY", "QUERY"):
+        rows = re.findall(rf"\bEVAL{tag} (example : run .+)", result.stdout)
+        if len(rows) != 2 * 4**2 or len({c.partition(" = ")[0] for c in rows}) != len(rows):
+            sys.exit(f"Incomplete membership evaluation replay for {tag}")
+        cases.extend(rows)
+    src = tmp / "SearchExamples.lean"
+    src.write_text(
+        "import SearchPredicates\nopen SearchPredicates\n" + "\n".join(cases) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cases)} SQL and SQLX membership and range cases")
+
+
 def containment(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
@@ -375,6 +450,8 @@ def check(tmp):
     verification(tmp)
     arithmetic(tmp)
     containment(tmp)
+    ordered(tmp)
+    search_predicates(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
