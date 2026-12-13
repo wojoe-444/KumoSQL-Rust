@@ -27,6 +27,21 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.deadline": ({"prover/deadline:" + name for name in (
+                           "scope", "<Scope as Drop>::drop", "expired", "tick", "hit")} |
+                       {"prover/smt:" + name for name in (
+                           "SmtEquivalenceResult::unknown", "SmtEquivalenceResult::proven",
+                           "settle_deadline", "dynamic_identity", "prove_with_parser",
+                           "prove_equivalent_smt", "prove_equivalent_smt_extended",
+                           "prove_queries_with_keys", "prove_queries_for_fallback", "prove_queries")},
+                       {"DeadlineProof." + name for name in (
+                           "earlier_iff", "own_iff", "enter_limit", "enter_hit",
+                           "restore", "expired_iff", "tick_iff", "tick_wrap",
+                           "poll_limit", "poll_sticky", "poll_live", "before_mono",
+                           "trace_limit", "trace_sticky", "trace_iff", "expired_result",
+                           "settled_iff", "fallback_iff", "expired_no_fallback", "scope_iff",
+                           "parser_iff", "outer_expired", "identity_iff", "parsed_eq",
+                           "parsed_iff", "outer_rechecked", "zero_blocks", "skipped_poll")}),
     "proof.closed_union": ({"prover/closed:" + name for name in (
                                "closed_select", "closed_set_expr", "is_closed",
                                "infer_select", "infer_set_expr", "infer_query")} |
@@ -60,7 +75,7 @@ TRANSLATED = {
                          "kinds_perm", "accepts_iff", "prove_iff",
                          "valid_iff", "recheck_iff", "checked_iff",
                          "no_forged_bag", "recheck_implies_prove", "count_bound",
-                         "collision_refused")}),
+                         "collision_refused")} | {"DeadlineProof.closed_success"}),
     "proof.disclosure": ({"prover/volatile:" + name for name in (
                              "order_decides", "count_inner_limits", "classify",
                              "count_inner_limits::<Limits as Visitor>::visit_query")} |
@@ -80,7 +95,8 @@ TRANSLATED = {
                              "per_row_iff", "prefix_disjoint", "approximate_prefix", "call_iff",
                              "hard_iff", "clear_iff", "nonwindow", "no_fresh_key", "checked", "checked_calls")}),
     "proof.identity": ({"prover/smt:" + name for name in (
-                           "SmtEquivalenceResult::unknown", "dynamic_identity", "check_inputs", "checked_forms")} |
+                           "SmtEquivalenceResult::unknown", "dynamic_identity", "dynamic_identity_within",
+                           "check_inputs", "checked_forms")} |
                        {"prover/equivalence:" + name for name in (
                            "EquivalenceResult::unknown", "EquivalenceResult::unsupported",
                            "prove_equivalent", "prove_parsed")} |
@@ -89,7 +105,7 @@ TRANSLATED = {
                        {"IdentityProof." + name for name in (
                            "dedup_mem", "dedup_empty", "output_iff", "checks_iff", "dynamic_iff",
                            "route_iff", "unregistered", "refusal", "observations", "contexts_matter",
-                           "no_automatic_rewrite", "plain_registry", "checked_refusal")}),
+                           "no_automatic_rewrite", "plain_registry", "checked_refusal")} | {"DeadlineProof.dynamic_success"}),
     "proof.schema": ({"prover/admission:Registry::new", "prover/schema:base_type",
                       "prover/comparison:Domain::from_base_type", "prover/schema:normalize_table_key",
                       "prover/schema:resolve_table", "prover/schema:ProverSchema::resolve_key",
@@ -310,6 +326,9 @@ def model_index(claims, vi):
 def evidence(claims):
     verify_graph(claims)
     dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require(all("proof.deadline" in dependencies.get(k, set())
+                for k in ("proof.input", "proof.closed", "proof.identity")),
+            "disconnected deadline gate")
     require({"proof.volatility", "proof.identity"} <= dependencies.get("proof.disclosure", set()),
             "disconnected dynamic disclosure")
     require("proof.volatility" in dependencies.get("proof.input", set()) and
@@ -388,6 +407,8 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
+                "deadline replay misassigned")
         require(("closed_unions" in c["replay"]) == (key == "proof.closed_union"),
                 "closed union replay misassigned")
         require(("closed_projections" in c["replay"]) == (key == "proof.closed_types"),

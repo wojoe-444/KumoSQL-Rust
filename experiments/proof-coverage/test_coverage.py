@@ -27,6 +27,34 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_dynamic_and_closed_routes_require_deadline(self):
+        for key in ("proof.identity", "proof.input", "proof.closed"):
+            deps = self.by_id[key]["requires"]
+            deps.remove("proof.deadline")
+            with self.assertRaisesRegex(ValueError, "disconnected deadline gate"):
+                ledger.evidence(self.claims)
+            deps.append("proof.deadline")
+
+    def test_deadline_requires_clock_and_settlement_composition(self):
+        for key, kind, item in [
+            ("proof.deadline", "translated", "prover/deadline:expired"),
+            ("proof.deadline", "translated", "prover/smt:settle_deadline"),
+            ("proof.deadline", "model", "DeadlineProof.trace_iff"),
+            ("proof.closed", "model", "DeadlineProof.closed_success"),
+            ("proof.identity", "model", "DeadlineProof.dynamic_success"),
+        ]:
+            entries = self.by_id[key][kind]
+            entries.remove(item)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            entries.append(item)
+
+    def test_deadline_replay_requires_its_own_link(self):
+        self.by_id["proof.deadline"]["replay"].remove("deadlines")
+        self.by_id["proof.input"]["replay"].append("deadlines")
+        with self.assertRaisesRegex(ValueError, "deadline replay misassigned"):
+            ledger.evidence(self.claims)
+
     def test_closed_requires_union_inference_and_projection(self):
         for key, dependency in [("proof.closed", "proof.closed_union"),
                                 ("proof.closed_union", "proof.closed_types")]:

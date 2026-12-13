@@ -13,6 +13,7 @@ OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
 SQLX = BEHAVIOR / "RustSqlx.lean"
 PAGES = BEHAVIOR / "RustPages.lean"
+DEADLINE = BEHAVIOR / "RustDeadline.lean"
 CLOSED_UNION = BEHAVIOR / "RustClosedUnion.lean"
 CLOSED_TYPES = BEHAVIOR / "RustClosedTypes.lean"
 CLOSED = BEHAVIOR / "RustClosed.lean"
@@ -41,7 +42,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
-            CLOSED_UNION: "--closed-union"}
+            CLOSED_UNION: "--closed-union", DEADLINE: "--deadline"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -144,6 +145,7 @@ def challenge(lean, compiled):
     challenge_closed(lean, compiled)
     challenge_closed_types(lean, compiled)
     challenge_closed_union(lean, compiled)
+    challenge_deadline(lean, compiled)
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
@@ -429,6 +431,37 @@ def challenge_pages(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "PageProof.lean", PAGES)
     print(f"Result loop controls rejected {len(mutations)} translated mutations")
+
+
+def challenge_deadline(lean, compiled):
+    clock = "crates/kumosql-prover/src/deadline.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock)}
+    mutations = [
+        (clock, "a.min(b)", "a.max(b)", "earlier_iff"),
+        (clock, "Instant::now() >= limit)", "Instant::now() > limit)", "enter_hit"),
+        (clock, "HIT.set(self.previous_hit);", "HIT.set(false);", "restore"),
+        (clock, "Instant::now() >= limit =>", "Instant::now() > limit =>", "expired_iff"),
+        (clock, "CHECK_EVERY: u32 = 32;", "CHECK_EVERY: u32 = 31;", "tick_iff"),
+        (SMT, "!crate::deadline::expired()", "crate::deadline::expired() == true", "expired_result"),
+        (SMT, "result.status == SmtStatus::NotEquivalent", "result.status == SmtStatus::Proven",
+         "expired_result"),
+        (SMT, "result.assumptions.clear();", "result.assumptions.shrink_to_fit();", "expired_result"),
+        (SMT, "result.timed_out = true;", "result.timed_out = false;", "expired_result"),
+        (SMT, "!result.timed_out", "result.timed_out == true", "fallback_iff"),
+    ]
+    proof = BEHAVIOR / "DeadlineProof.lean"
+    verify_mutations(lean, compiled, sources, mutations, proof, DEADLINE)
+    for unit, old, new in [
+        ("dynamic_identity", "dynamic_identity_within(l, r, opts)\n    };\n    settle_deadline(result, opts)",
+         "dynamic_identity_within(l, r, opts)\n    };\n    result"),
+        ("prove_with_parser", "settle_deadline(result, opts)\n}\n\n/// Only called after comparing",
+         "result\n}\n\n/// Only called after comparing"),
+        ("prove_queries_with_keys", "settle_deadline(prove_queries_within(l, r, opts, forms), opts)",
+         "prove_queries_within(l, r, opts, forms)"),
+    ]:
+        verify_mutations(lean, compiled, sources, [(SMT, old, new, None)], proof, DEADLINE,
+                         f"unsupported Rust in deadline {unit}")
+    print(f"Deadline controls rejected {len(mutations)} translated mutations and three bypasses")
 
 
 def challenge_closed_union(lean, compiled):

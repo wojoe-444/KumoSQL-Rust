@@ -2,7 +2,7 @@
   "format_version": 1,
   "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
   "baseline": {
-    "commit": "80a9d86",
+    "commit": "45e49f1",
     "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
     "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. The volatility review moves KEYS.NEW_KEYSET from deterministic to per-row. From supplied scanner visits and tie reports the development checker derives blocker presence, ordered volatility labels and their public restoration. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
   },
@@ -128,7 +128,7 @@
     {"id": "RF-PROVE-QUERIES", "file": "smt.rs", "item": "fn prove_queries", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "fabb2c072c3733f61769ed50804d4eed85eeaad5a10b251769ba7c3a991e64db"},
     {"id": "RF-NONDETERMINISM", "file": "smt.rs", "item": "fn nondeterminism", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "fb0826ea3c42f0b390b3851fddf83df197fd56a223d81d7ebc49b24736e0869b"},
     {"id": "RF-FALLBACK", "file": "smt.rs", "item": "fn prove_queries_for_fallback", "paths": ["VP-02", "VP-03", "VP-04", "VP-08"], "sha256": "40947d499c1dfa9e6dd5a06969f54d06a4342ac96c3ea7a9176f4b38b196e1e3"},
-    {"id": "RF-SETTLE-DEADLINE", "file": "smt.rs", "item": "fn settle_deadline", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "d18b9a2c29c590fcba703a038f78eadbbc44ca42df4ecfb39f2a07ba5cd724a1"},
+    {"id": "RF-SETTLE-DEADLINE", "file": "smt.rs", "item": "fn settle_deadline", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "d18b9a2c29c590fcba703a038f78eadbbc44ca42df4ecfb39f2a07ba5cd724a1"},
     {"id": "RF-FD-FORMS", "file": "smt.rs", "item": "fn fd_forms", "paths": ["VP-03", "VP-04"], "sha256": "d6e4a8e1fea7250e4135082c5565484aeec25c0ba202bb05580720201d93a8d4"},
     {"id": "RF-EXTERNAL-REFUSAL", "file": "smt.rs", "item": "fn external_input_refusal", "paths": ["VP-08", "VP-09"], "sha256": "ff38449d532e2af56d76e46f0ea867816c38820c5075bc701ecaab1346477e78"},
     {"id": "RF-CHECK-INPUTS", "file": "smt.rs", "item": "fn check_inputs", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "e4f251ba440963d45b202842f304cf4733e943e804643bfd042deb19076d49c7"},
@@ -148,7 +148,8 @@
     {"id": "RF-RUN-SQLSOLVER", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "paths": ["VP-08"], "sha256": "5aed1dce7d8532d78fcff5c75e38f061ba46bfec69e46e031622d780d8324aff"},
     {"id": "RF-Z3", "file": "z3.rs", "item": "fn prove_equivalent_z3", "paths": ["VP-09"], "sha256": "8563cf74867a07eaf001c9f2c59604ffd72f512452517f2f584c5f505f17a77d"},
     {"id": "RF-SQLX", "file": "sqlx.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"], "sha256": "fd0eff16ffd8f8a31a3ee9fb4e603844d1ed8fffa669f30fbf67137b89c8b4ac"},
-    {"id": "RF-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity", "paths": ["VP-01"], "sha256": "2f303d5328569d42a4f6822bb69b4beae8106018e4f70bc63ed4de3dc51e2fab"},
+    {"id": "RF-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity", "paths": ["VP-01"], "sha256": "ae9bbf2e42eba725c3fc372e8a890868caa7e632e99c833d304c8695f43a8126"},
+    {"id": "RF-DYNAMIC-WITHIN", "file": "smt.rs", "item": "fn dynamic_identity_within", "paths": ["VP-01"], "sha256": "ce99505f24ffbe983e3f7c684982af570e31e9b68884b136becf3fca0891666b"},
     {"id": "RF-WITH-KEYS", "file": "smt.rs", "item": "fn prove_queries_with_keys", "paths": ["VP-02", "VP-03", "VP-04", "VP-08"], "sha256": "79490712b9aea79adec5c5f6399a4765ec34902872aa03b43a4c676c2f66697c"},
     {"id": "RF-KEYED-GATE", "file": "smt.rs", "item": "fn nondeterminism_with_keys", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "6146025df284a2f27fbdb1ced714c4caa9aeaf8d412bcfbdd172790f2d8ea5ec"},
     {"id": "RF-ROUTINES", "file": "equivalence.rs", "item": "fn script_routine_calls_match", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "43ef787a48e92dbe50ae3865ffab8ae4073a9105ea002450916deb6300a8cf7b"},
@@ -165,7 +166,7 @@
     {"id": "RF-CANONICAL-UNION_RULES-FILE", "file": "canonical/union_rules.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "6ca1452b639b7643b8c330a10489c5f0951c848eba850eb2a0371994672be87d"},
     {"id": "RF-CANONICAL-UNNEST-FILE", "file": "canonical/unnest.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "cdfaf61802cb767818f2a94d73c658bac2a04aabc9f0d38c746428e08e8ea848"},
     {"id": "RF-COMPARISON-FILE", "file": "comparison.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "59f633c7cbfa314b33527ce7c2c12e60cee18fd580dfa1e486beb1d9c58175f9"},
-    {"id": "RF-DEADLINE-FILE", "file": "deadline.rs", "item": "*", "paths": ["VP-02", "VP-03", "VP-04"], "sha256": "eef10a81980e35eade9c66cfb0fd0f4bec4c066538304ddee84a205b4bc34074"},
+    {"id": "RF-DEADLINE-FILE", "file": "deadline.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "eef10a81980e35eade9c66cfb0fd0f4bec4c066538304ddee84a205b4bc34074"},
     {"id": "RF-EVAL-RESHAPE-FILE", "file": "eval/reshape.rs", "item": "*", "paths": ["VP-02"], "sha256": "d642b1eb25901bd04efcad133adfe0a5bceb05d4918a279e4e104784c353225d"},
     {"id": "RF-EXACT-FILE", "file": "exact.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "653827de655e2f4ce5cecf548da116effd7d30bdddb89ef71d5d75cc46ecae39"},
     {"id": "RF-FD-FILE", "file": "fd.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "1e0de2e54cdfeaa023f402e9b4d2da2b9df3876919d964436959e4840740d83b"}
@@ -173,7 +174,7 @@
   "occurrences": [
     {"id": "OCC-EQ-VARIANT", "file": "equivalence.rs", "item": "enum EquivalenceStatus", "token": "T-SUCCESS", "snippet": "Proven,", "role": "declaration"},
     {"id": "OCC-EQ-ACCESSOR", "file": "equivalence.rs", "item": "impl EquivalenceResult::fn proven", "token": "T-SUCCESS", "snippet": "self.status == EquivalenceStatus::Proven", "role": "accessor"},
-    {"id": "OCC-SMT-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity", "token": "T-SUCCESS", "snippet": "out.status = SmtStatus::Proven;", "role": "producer"},
+    {"id": "OCC-SMT-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity_within", "token": "T-SUCCESS", "snippet": "out.status = SmtStatus::Proven;", "role": "producer"},
     {"id": "OCC-EQ-SMT-MAP", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "SmtStatus::Proven => EquivalenceStatus::Proven,", "role": "mapping"},
     {"id": "OCC-EQ-ORACLE-AGREES", "file": "equivalence.rs", "item": "fn consult_oracle", "token": "T-SUCCESS", "snippet": "ResultEquivalenceStatus::Equivalent => out.diagnostics.push(format!(", "role": "non-proof-evidence"},
     {"id": "OCC-EQ-HEADER-PASS", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-GATE", "snippet": "if inner.proven() {", "role": "composition"},
@@ -239,7 +240,7 @@
       "title": "Dynamic SQLX identity",
       "entry_points": ["equivalence::prove_equivalent", "equivalence::prove_statements (query statements, and CREATE/INSERT headers through VP-05)", "smt::prove_equivalent_smt", "smt::prove_equivalent_smt_extended", "sqlsolver::prove_equivalent_with_backend (Auto or Algebraic)"],
       "terminal_occurrences": ["OCC-SMT-DYNAMIC", "OCC-EQ-SMT-MAP"],
-      "route": "Input::pair requires equal block lists and reference maps, plus identical original text for dynamic templates. The parser feeds dynamic_identity, which requires equal query ASTs and check_inputs. prove_parsed maps this SMT result without fallback.",
+      "route": "Input::pair requires equal block lists and reference maps, plus identical original text for dynamic templates. The parser feeds dynamic_identity, which scopes and settles the result of dynamic_identity_within. The candidate requires equal query ASTs and check_inputs. prove_parsed maps this SMT result without fallback.",
       "method": "identical",
       "recorded_assumptions": "Input checks plus the assumption that masked Dataform expressions compile to the same deterministic SQL on both sides.",
       "source_anchors": [
@@ -264,7 +265,12 @@
           {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "tie_disclosed"},
           {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "context_disclosed"},
           {"file": "../sql-foundations/behavior/Disclosure.lean", "name": "routine_disclosed"}
-        ], "gap": "The dynamic checker excludes fresh draws and approximation prefixes on ordinary call visits, sampling and unresolved required tie checks from supplied evidence. The checker reconstructs volatility labels on both sides. A relevant tie site requires opt-in and its restored label. Missing callbacks, window diversion, name resolution, expression equality, report correctness, assumption truth and actual SQL determinism remain open. Twelve public API cases give finite replay only."}}
+        ], "gap": "The dynamic checker excludes fresh draws and approximation prefixes on ordinary call visits, sampling and unresolved required tie checks from supplied evidence. The checker reconstructs volatility labels on both sides. A relevant tie site requires opt-in and its restored label. Missing callbacks, window diversion, name resolution, expression equality, report correctness, assumption truth and actual SQL determinism remain open. Twelve public API cases give finite replay only."}},
+        {"id": "VP-01.O3", "statement": "Direct dynamic SQLX identity respects its per-attempt timeout and any earlier caller deadline before reporting success.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "dynamic_identity_within(l, r, opts)"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "dynamic_success"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "zero_blocks"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "restore"}
+        ], "gap": "The model checks the identity attempt through its settlement observation. Clock samples, representability, stack discipline, the projection of candidate success and correspondence to Rust execution remain assumptions."}}
       ],
       "high_risk_boundaries": ["Compilation depends on external variables, config and includes. Neither SQL determinism nor JavaScript behavior follows from source identity."],
       "lean_path_level": "partial",
@@ -308,7 +314,13 @@
           {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "recheck_iff"},
           {"file": "../sql-foundations/behavior/ClosedProof.lean", "name": "collision_refused"}
         ], "gap": "For supplied schemas and closed cells the projection compares finalized types and typed bags assuming faithful formatting and map primitives. A separate Lean checker compares typed rows directly. Expression typing is checked over normalized scopes. Establishing query closure, scope construction, full query inference, evaluator fidelity, SQL equality and compiled Rust behavior remains open."}},
-        {"id": "VP-02.O3", "statement": "No success is reported after the deadline has passed.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "absent"}}
+        {"id": "VP-02.O3", "statement": "No success is reported after the deadline has passed.", "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {"}], "audit_refs": ["R-GATE-12"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "trace_iff"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "parsed_iff"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "parser_iff"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "closed_success"},
+          {"file": "../sql-foundations/behavior/DeadlineProof.lean", "name": "expired_no_fallback"}
+        ], "gap": "At the final modeled read no successful candidate survives an expired representable bound. Trust monotonic observations, properly nested thread-local scopes, checked addition and the projection. Elapsed time after the last read, other backends, and compiled Rust correspondence remain open."}}
       ],
       "high_risk_boundaries": ["STRING comparisons in closed queries depend on the evaluator's string order matching BigQuery's byte order. No collation is possible in a closed query.", "Evaluator fidelity is trusted: a shared evaluator bug would affect both sides alike and could hide a difference."],
       "lean_path_level": "partial",

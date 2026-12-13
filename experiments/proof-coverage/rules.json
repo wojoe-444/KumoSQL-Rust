@@ -3,7 +3,8 @@
     "obligation": "proof.identity",
     "entry": [
       "prover/sqlx:pair",
-      "prover/smt:dynamic_identity"
+      "prover/smt:dynamic_identity",
+      "prover/smt:dynamic_identity_within"
     ]
   },
   "R-GATE-02": {
@@ -69,8 +70,11 @@
     ]
   },
   "R-GATE-12": {
-    "obligation": "proof.input",
+    "obligation": "proof.deadline",
     "entry": [
+      "prover/deadline:expired",
+      "prover/smt:dynamic_identity",
+      "prover/smt:prove_queries_with_keys",
       "prover/smt:settle_deadline"
     ]
   },
@@ -812,7 +816,8 @@
   "A-12": {
     "obligation": "proof.identity",
     "entry": [
-      "prover/smt:dynamic_identity"
+      "prover/smt:dynamic_identity",
+      "prover/smt:dynamic_identity_within"
     ]
   },
   "A-13": {

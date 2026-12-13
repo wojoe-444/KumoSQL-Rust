@@ -29,6 +29,86 @@
   },
   "obligations": [
     {
+      "id": "proof.deadline",
+      "entry": [
+        "prover/deadline:scope",
+        "prover/deadline:<Scope as Drop>::drop",
+        "prover/deadline:expired",
+        "prover/deadline:tick",
+        "prover/deadline:hit",
+        "prover/smt:SmtEquivalenceResult::unknown",
+        "prover/smt:SmtEquivalenceResult::proven",
+        "prover/smt:settle_deadline",
+        "prover/smt:dynamic_identity",
+        "prover/smt:prove_with_parser",
+        "prover/smt:prove_equivalent_smt",
+        "prover/smt:prove_equivalent_smt_extended",
+        "prover/smt:prove_queries_with_keys",
+        "prover/smt:prove_queries_for_fallback",
+        "prover/smt:prove_queries"
+      ],
+      "rule": "A final clock check blocks proven and conditional statuses at or after any active deadline. Clear stale evidence and prevent fallback on timeout.",
+      "trust": "Supplied monotonic clock samples and representability, thread-local state, properly nested guards, modeled polls and candidate results. Time after settlement, validity of refutations, external backends and compiled correspondence remain open.",
+      "requires": [],
+      "model": [
+        "DeadlineProof.earlier_iff",
+        "DeadlineProof.own_iff",
+        "DeadlineProof.enter_limit",
+        "DeadlineProof.enter_hit",
+        "DeadlineProof.restore",
+        "DeadlineProof.expired_iff",
+        "DeadlineProof.tick_iff",
+        "DeadlineProof.tick_wrap",
+        "DeadlineProof.poll_limit",
+        "DeadlineProof.poll_sticky",
+        "DeadlineProof.poll_live",
+        "DeadlineProof.before_mono",
+        "DeadlineProof.trace_limit",
+        "DeadlineProof.trace_sticky",
+        "DeadlineProof.trace_iff",
+        "DeadlineProof.expired_result",
+        "DeadlineProof.settled_iff",
+        "DeadlineProof.fallback_iff",
+        "DeadlineProof.expired_no_fallback",
+        "DeadlineProof.scope_iff",
+        "DeadlineProof.parser_iff",
+        "DeadlineProof.outer_expired",
+        "DeadlineProof.identity_iff",
+        "DeadlineProof.parsed_eq",
+        "DeadlineProof.parsed_iff",
+        "DeadlineProof.outer_rechecked",
+        "DeadlineProof.zero_blocks",
+        "DeadlineProof.skipped_poll"
+      ],
+      "replay": [
+        "deadlines"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/deadline:scope",
+        "prover/deadline:<Scope as Drop>::drop",
+        "prover/deadline:expired",
+        "prover/deadline:tick",
+        "prover/deadline:hit",
+        "prover/smt:SmtEquivalenceResult::unknown",
+        "prover/smt:SmtEquivalenceResult::proven",
+        "prover/smt:settle_deadline",
+        "prover/smt:dynamic_identity",
+        "prover/smt:prove_with_parser",
+        "prover/smt:prove_equivalent_smt",
+        "prover/smt:prove_equivalent_smt_extended",
+        "prover/smt:prove_queries_with_keys",
+        "prover/smt:prove_queries_for_fallback",
+        "prover/smt:prove_queries"
+      ],
+      "reviewed_dispatch": [
+        "prover/smt:SmtEquivalenceResult::proven",
+        "prover/smt:settle_deadline",
+        "prover/smt:prove_queries_with_keys"
+      ]
+    },
+    {
       "id": "proof.input",
       "entry": [
         "prover/input_checks:check",
@@ -37,10 +117,11 @@
         "prover/smt:prove_queries_with_keys"
       ],
       "rule": "Every accepted original and simplified query is deterministic in the disclosed scope and has compatible outputs.",
-      "trust": "Structural-only, output-key reliance, tie safety, volatility, known labels and no timeout come from Rust.",
+      "trust": "Structural-only, output-key reliance, tie safety, volatility and known labels come from Rust. Deadline settlement assumes faithful time observations and scoped execution.",
       "requires": [
         "proof.ties",
-        "proof.volatility"
+        "proof.volatility",
+        "proof.deadline"
       ],
       "model": [],
       "replay": [],
@@ -113,6 +194,7 @@
         "prover/smt:nondeterminism_with_keys",
         "prover/smt:checked_forms",
         "prover/smt:dynamic_identity",
+        "prover/smt:dynamic_identity_within",
         "prover/equivalence:prove_equivalent",
         "prover/sqlx:restore_equivalence",
         "prover/admission:assess",
@@ -173,6 +255,7 @@
       "entry": [
         "prover/smt:SmtEquivalenceResult::unknown",
         "prover/smt:dynamic_identity",
+        "prover/smt:dynamic_identity_within",
         "prover/smt:check_inputs",
         "prover/smt:checked_forms",
         "prover/equivalence:EquivalenceResult::unknown",
@@ -193,7 +276,8 @@
         "proof.input",
         "proof.registry",
         "sqlx.pair",
-        "sqlx.restore"
+        "sqlx.restore",
+        "proof.deadline"
       ],
       "model": [
         "IdentityProof.dedup_mem",
@@ -208,7 +292,8 @@
         "IdentityProof.contexts_matter",
         "IdentityProof.no_automatic_rewrite",
         "IdentityProof.plain_registry",
-        "IdentityProof.checked_refusal"
+        "IdentityProof.checked_refusal",
+        "DeadlineProof.dynamic_success"
       ],
       "replay": [],
       "certificate": [],
@@ -225,7 +310,8 @@
         "prover/sqlx:restore_assumptions",
         "prover/sqlx:restore_equivalence",
         "prover/admission:assess",
-        "prover/admission:premises"
+        "prover/admission:premises",
+        "prover/smt:dynamic_identity_within"
       ],
       "reviewed_dispatch": [
         "prover/equivalence:prove_parsed"
@@ -371,11 +457,12 @@
         "prover/value:Value::type_name"
       ],
       "rule": "Closed evaluation yields the same typed result bag under the documented order policy.",
-      "trust": "Supplied schemas and rectangular evaluator outputs in the closed domain. Closure, inference, evaluation, order policy, deadlines and BigQuery semantics remain open. The source projection trusts formatting, map and vector primitives. The typed recheck bypasses formatted keys.",
+      "trust": "Supplied schemas and rectangular evaluator outputs in the closed domain. Closure, inference, evaluation, order policy, actual clock behavior and BigQuery semantics remain open. The source projection trusts formatting, map and vector primitives. The typed recheck bypasses formatted keys.",
       "requires": [
         "proof.input",
         "proof.closed_types",
-        "proof.closed_union"
+        "proof.closed_union",
+        "proof.deadline"
       ],
       "model": [
         "ClosedProof.split_code",
@@ -399,7 +486,8 @@
         "ClosedProof.no_forged_bag",
         "ClosedProof.recheck_implies_prove",
         "ClosedProof.count_bound",
-        "ClosedProof.collision_refused"
+        "ClosedProof.collision_refused",
+        "DeadlineProof.closed_success"
       ],
       "replay": [
         "closed_bags"
