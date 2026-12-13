@@ -1,0 +1,506 @@
+//! Admission for containment (#302): a `Contained` status is evidence, the decision is
+//! `kumosql_prover::containment::decide_containment`. Each test runs the real checker and reads
+//! the decision through the public API. No warehouse or credentials are needed.
+use kumosql_prover::admission::{
+    assess, AdmissionCode, AdmissionPolicy, Discharge, PremiseKind, ProofOutcome, UnresolvedCause,
+};
+use kumosql_prover::canonical::{ERRORS_ASSUMPTION, NAN_ASSUMPTION};
+use kumosql_prover::containment::{
+    assess_containment, check_containment_with_ties, decide_containment, ContainmentDecision,
+    ContainmentDirection, ContainmentPolicy, ContainmentResult,
+};
+use kumosql_prover::smt::SAME_TIE_BREAKING_ASSUMPTION;
+use kumosql_prover::{
+    check_containment, check_containment_with, prove_equivalent, ContainmentSemantics,
+    ContainmentStatus, EquivalenceStatus, ProveOptions, ProverSchema, SearchConfig, TableSchema,
+};
+
+const BAG: ContainmentSemantics = ContainmentSemantics::Bag;
+const SET: ContainmentSemantics = ContainmentSemantics::Set;
+
+/// `t` and `u` with complete column lists of non-FLOAT64 types: the NaN note can be discharged.
+fn typed() -> ProverSchema {
+    ProverSchema::new()
+        .with_table(
+            "t",
+            TableSchema::new(Vec::<&str>::new()).with_types([("a", "INT64"), ("b", "INT64")]),
+        )
+        .with_table(
+            "u",
+            TableSchema::new(Vec::<&str>::new()).with_types([("a", "INT64"), ("b", "INT64")]),
+        )
+}
+
+fn check(
+    narrow: &str,
+    broad: &str,
+    schema: Option<&ProverSchema>,
+    semantics: ContainmentSemantics,
+) -> ContainmentResult {
+    check_containment_with(narrow, broad, schema, semantics, &SearchConfig::default())
+}
+
+fn positional(semantics: ContainmentSemantics) -> ContainmentPolicy {
+    ContainmentPolicy {
+        semantics,
+        columns_by_position: true,
+        ..ContainmentPolicy::default()
+    }
+}
+
+fn codes(decision: &ContainmentDecision) -> Vec<AdmissionCode> {
+    decision.admission.reasons.iter().map(|r| r.code).collect()
+}
+
+fn has_reason(decision: &ContainmentDecision, code: AdmissionCode, needle: &str) -> bool {
+    decision
+        .admission
+        .reasons
+        .iter()
+        .any(|r| r.code == code && r.detail.contains(needle))
+}
+
+const NARROW: &str = "SELECT a, b FROM t WHERE a > 10";
+const BROAD: &str = "SELECT a, b FROM t WHERE a > 5";
+
+#[test]
+fn a_stronger_filter_is_admitted_by_position_with_its_premises_discharged() {
+    let schema = typed();
+    let r = check(NARROW, BROAD, Some(&schema), BAG);
+    assert!(r.contained(), "{r:?}");
+    assert!(r.assumptions.iter().any(|a| a == NAN_ASSUMPTION), "{r:?}");
+    assert!(
+        r.assumptions.iter().any(|a| a == ERRORS_ASSUMPTION),
+        "{r:?}"
+    );
+
+    let d = r.decision(NARROW, BROAD, Some(&schema), &positional(BAG));
+    let a = &d.assessment;
+    assert_eq!(
+        a.outcome,
+        ProofOutcome::Scoped,
+        "never unconditional: {a:?}"
+    );
+    assert_eq!(a.direction, ContainmentDirection::NarrowWithinBroad);
+    assert_eq!(a.observation.semantics, BAG);
+    assert!(!a.observation.names && !a.observation.types);
+    assert!(a.deterministic);
+    for text in [NAN_ASSUMPTION, ERRORS_ASSUMPTION] {
+        let p = a.premises.iter().find(|p| p.text == text).expect(text);
+        assert!(matches!(p.discharge, Discharge::Proved(_)), "{p:?}");
+    }
+    assert_eq!(a.external().count(), 0, "{a:?}");
+    assert!(d.admission.permitted, "{d:?}");
+    assert_eq!(codes(&d), [AdmissionCode::Proven]);
+
+    // the default policy relies on names and types, which containment never compares
+    let d = r.decision(NARROW, BROAD, Some(&schema), &ContainmentPolicy::default());
+    assert!(!d.admission.permitted);
+    assert_eq!(codes(&d), [AdmissionCode::OutOfScope]);
+    assert!(has_reason(&d, AdmissionCode::OutOfScope, "column position"));
+
+    // a bag proof serves a set use
+    let d = r.decision(NARROW, BROAD, Some(&schema), &positional(SET));
+    assert!(d.admission.permitted, "{d:?}");
+}
+
+#[test]
+fn an_undischarged_nan_note_keeps_the_containment_conditional() {
+    // no schema: nothing rules out FLOAT64, and no policy authorizes the NaN premise
+    let r = check_containment(NARROW, BROAD, None);
+    assert!(r.contained(), "{r:?}");
+    let all = ContainmentPolicy {
+        semantics: BAG,
+        columns_by_position: true,
+        admission: AdmissionPolicy {
+            authorized_facts: true,
+            accept_error_scope: true,
+        },
+    };
+    let d = r.decision(NARROW, BROAD, None, &all);
+    assert_eq!(d.assessment.outcome, ProofOutcome::Conditional);
+    let nan = d
+        .assessment
+        .premises
+        .iter()
+        .find(|p| p.text == NAN_ASSUMPTION)
+        .unwrap();
+    assert_eq!(
+        (nan.kind, &nan.discharge),
+        (PremiseKind::NoNan, &Discharge::External)
+    );
+    assert!(!d.admission.permitted);
+    assert!(has_reason(
+        &d,
+        AdmissionCode::ExternalPremise,
+        NAN_ASSUMPTION
+    ));
+}
+
+#[test]
+fn an_operation_that_can_fail_scopes_the_containment_to_successful_runs() {
+    // `CAST(b AS INT64)` fails on a STRING that is not a number. The narrow query can then raise
+    // an error where the broad one returns rows: the proof covers only runs where both succeed.
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(Vec::<&str>::new()).with_types([("a", "INT64"), ("b", "STRING")]),
+    );
+    let narrow = "SELECT a FROM t WHERE a > 10 AND CAST(b AS INT64) = 1";
+    let broad = "SELECT a FROM t WHERE a > 5";
+    let r = check(narrow, broad, Some(&schema), BAG);
+    assert!(r.contained(), "{r:?}");
+    let d = r.decision(narrow, broad, Some(&schema), &positional(BAG));
+    let errors = d
+        .assessment
+        .premises
+        .iter()
+        .find(|p| p.text == ERRORS_ASSUMPTION)
+        .unwrap();
+    assert_eq!(errors.discharge, Discharge::Scope);
+    assert_eq!(d.assessment.outcome, ProofOutcome::Scoped);
+    assert!(!d.admission.permitted, "{d:?}");
+    assert!(has_reason(
+        &d,
+        AdmissionCode::OutOfScope,
+        "only inputs on which both queries succeed"
+    ));
+
+    let accepting = ContainmentPolicy {
+        admission: AdmissionPolicy {
+            accept_error_scope: true,
+            ..AdmissionPolicy::default()
+        },
+        ..positional(BAG)
+    };
+    let d = r.decision(narrow, broad, Some(&schema), &accepting);
+    assert!(d.admission.permitted, "{d:?}");
+    assert!(has_reason(
+        &d,
+        AdmissionCode::AuthorizedPremise,
+        ERRORS_ASSUMPTION
+    ));
+}
+
+#[test]
+fn bag_and_set_decisions_stay_apart() {
+    let schema = typed();
+    let plain = "SELECT a FROM t";
+    let distinct = "SELECT DISTINCT a FROM t";
+
+    // as bags: a checked witness (a repeated row), which refutes a bag use only
+    let bag = check(plain, distinct, Some(&schema), BAG);
+    assert_eq!(bag.status, ContainmentStatus::NotContained, "{bag:?}");
+    let d = bag.decision(plain, distinct, Some(&schema), &positional(BAG));
+    assert_eq!(d.assessment.outcome, ProofOutcome::WitnessedDifference);
+    assert!(!d.admission.permitted);
+    assert_eq!(codes(&d), [AdmissionCode::Witness]);
+    let d = bag.decision(plain, distinct, Some(&schema), &positional(SET));
+    assert!(!d.admission.permitted);
+    assert!(has_reason(
+        &d,
+        AdmissionCode::OutOfScope,
+        "bag containment only"
+    ));
+
+    // as sets: contained, which serves a set use and never a bag use
+    let set = check(plain, distinct, Some(&schema), SET);
+    assert!(set.contained(), "{set:?}");
+    let d = set.decision(plain, distinct, Some(&schema), &positional(SET));
+    assert!(d.admission.permitted, "{d:?}");
+    let d = set.decision(plain, distinct, Some(&schema), &positional(BAG));
+    assert!(!d.admission.permitted);
+    assert!(has_reason(&d, AdmissionCode::OutOfScope, "multiplicities"));
+}
+
+#[test]
+fn mutual_containment_is_not_equivalence() {
+    let schema = typed();
+    let plain = "SELECT a FROM t";
+    let distinct = "SELECT DISTINCT a FROM t";
+    // both directions are admitted as set containments...
+    for (n, b) in [(plain, distinct), (distinct, plain)] {
+        let r = check(n, b, Some(&schema), SET);
+        assert!(r.contained(), "{n} in {b}: {r:?}");
+        let d = r.decision(n, b, Some(&schema), &positional(SET));
+        assert!(d.admission.permitted, "{n} in {b}: {d:?}");
+    }
+    // ...and the replacement is still refuted: the decision answers containment only
+    let options = ProveOptions {
+        schema: Some(schema.clone()),
+        ..ProveOptions::default()
+    };
+    let eq = prove_equivalent(plain, distinct, &options);
+    assert_eq!(eq.status, EquivalenceStatus::NotEquivalent, "{eq:?}");
+    let admission = eq.admission(plain, distinct, &options, &AdmissionPolicy::default());
+    assert!(!admission.permitted);
+}
+
+#[test]
+fn an_equal_containment_is_positional_and_no_replacement() {
+    let schema = typed();
+    let (narrow, broad) = ("SELECT a AS x FROM t", "SELECT a AS y FROM t");
+    let r = check(narrow, broad, Some(&schema), BAG);
+    assert!(r.contained(), "{r:?}");
+    assert_eq!(r.method.as_deref(), Some("equal"));
+    let d = r.decision(narrow, broad, Some(&schema), &ContainmentPolicy::default());
+    assert!(!d.admission.permitted);
+    assert!(has_reason(&d, AdmissionCode::OutOfScope, "names and types"));
+    let d = r.decision(narrow, broad, Some(&schema), &positional(BAG));
+    assert!(d.admission.permitted, "{d:?}");
+    assert_eq!(d.assessment.outcome, ProofOutcome::Scoped);
+
+    // the names differ, so the same pair is no equivalence
+    let options = ProveOptions {
+        schema: Some(schema),
+        ..ProveOptions::default()
+    };
+    let eq = prove_equivalent(narrow, broad, &options);
+    assert_eq!(eq.status, EquivalenceStatus::NotEquivalent, "{eq:?}");
+    assert!(
+        !eq.admission(narrow, broad, &options, &AdmissionPolicy::default())
+            .permitted
+    );
+}
+
+#[test]
+fn the_same_text_discharges_nothing_for_a_containment() {
+    // Two runs of one query compared against each other: ties, draws and the clock can differ
+    // between them. The equivalence classification discharges every premise of identical text,
+    // which is right for an unchanged query and wrong for a containment.
+    let schema = typed();
+    let tied = "SELECT a FROM t ORDER BY b LIMIT 1";
+    let authorized = ContainmentPolicy {
+        admission: AdmissionPolicy {
+            authorized_facts: true,
+            accept_error_scope: true,
+        },
+        ..positional(BAG)
+    };
+    for same_tie_breaking in [false, true] {
+        let r = check_containment_with_ties(
+            tied,
+            tied,
+            Some(&schema),
+            BAG,
+            &SearchConfig::default(),
+            same_tie_breaking,
+        );
+        // The checker proves this pair "equal" without recording any tie premise: only the
+        // per-query tie check of the assessment stands between the proof and a permit.
+        assert!(r.contained(), "{r:?}");
+        let d = r.decision(tied, tied, Some(&schema), &authorized);
+        assert!(!d.assessment.deterministic, "{d:?}");
+        assert!(!d.assessment.deterministic_given_facts, "{d:?}");
+        assert!(!d.admission.permitted, "{d:?}");
+        assert!(has_reason(&d, AdmissionCode::OutOfScope, "breaks ties"));
+        if let Some(p) = d
+            .assessment
+            .premises
+            .iter()
+            .find(|p| p.text == SAME_TIE_BREAKING_ASSUMPTION)
+        {
+            assert_eq!(p.discharge, Discharge::External);
+        }
+        // the equivalence classification of the same text calls it deterministic and leaves
+        // nothing external: the shortcut this decision does not take
+        let recorded = kumosql_prover::EquivalenceResult {
+            status: EquivalenceStatus::Proven,
+            assumptions: r.assumptions.clone(),
+            ..kumosql_prover::EquivalenceResult::unknown("")
+        };
+        let options = ProveOptions {
+            schema: Some(schema.clone()),
+            ignore_row_order: true,
+            compare_names: false,
+            ..ProveOptions::default()
+        };
+        let same = assess(tied, tied, &recorded, &options);
+        assert!(same.deterministic, "{same:?}");
+        assert!(same.external().next().is_none(), "{same:?}");
+    }
+
+    // a volatile query is never admitted against itself
+    let drawn = "SELECT a, RAND() AS r FROM t";
+    let r = check(drawn, drawn, Some(&schema), BAG);
+    let d = r.decision(drawn, drawn, Some(&schema), &positional(BAG));
+    assert!(!d.admission.permitted, "{r:?} {d:?}");
+
+    // a stable-call premise is unrecognized and stays external, identical sides or not
+    for (n, b) in [
+        (
+            "SELECT a FROM t WHERE a > 10 AND a < UNIX_DATE(CURRENT_DATE())",
+            "SELECT a FROM t WHERE a > 5 AND a < UNIX_DATE(CURRENT_DATE())",
+        ),
+        (
+            "SELECT a FROM t WHERE a < UNIX_DATE(CURRENT_DATE())",
+            "SELECT a FROM t WHERE a < UNIX_DATE(CURRENT_DATE())",
+        ),
+    ] {
+        let r = check(n, b, Some(&schema), BAG);
+        let d = r.decision(n, b, Some(&schema), &positional(BAG));
+        assert!(!d.admission.permitted, "{n}: {r:?} {d:?}");
+        if r.contained() {
+            assert!(
+                d.assessment
+                    .premises
+                    .iter()
+                    .any(|p| p.kind == PremiseKind::Unrecognized
+                        && p.discharge == Discharge::External),
+                "{d:?}"
+            );
+            assert!(codes(&d).contains(&AdmissionCode::ExternalPremise), "{d:?}");
+        }
+    }
+}
+
+#[test]
+fn a_declared_key_needs_authorization() {
+    // The inner LIMIT keeps the same five rows in both queries only because `a` is unique.
+    let keyed = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(Vec::<&str>::new())
+            .with_types([("a", "INT64"), ("b", "INT64")])
+            .with_unique_key(["a"]),
+    );
+    let narrow = "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 10";
+    let broad = "SELECT a FROM (SELECT a FROM t ORDER BY a LIMIT 5) WHERE a > 5";
+    let r = check(narrow, broad, Some(&keyed), BAG);
+    assert!(r.contained(), "{r:?}");
+    let d = r.decision(narrow, broad, Some(&keyed), &positional(BAG));
+    assert_eq!(d.assessment.outcome, ProofOutcome::Conditional);
+    assert!(!d.assessment.deterministic && d.assessment.deterministic_given_facts);
+    assert!(!d.admission.permitted);
+    assert!(has_reason(
+        &d,
+        AdmissionCode::ExternalPremise,
+        "declared key"
+    ));
+    assert!(has_reason(&d, AdmissionCode::OutOfScope, "breaks ties"));
+
+    let authorized = ContainmentPolicy {
+        admission: AdmissionPolicy {
+            authorized_facts: true,
+            ..AdmissionPolicy::default()
+        },
+        ..positional(BAG)
+    };
+    let d = r.decision(narrow, broad, Some(&keyed), &authorized);
+    assert!(d.admission.permitted, "{d:?}");
+    assert!(has_reason(
+        &d,
+        AdmissionCode::AuthorizedPremise,
+        "declared key"
+    ));
+}
+
+#[test]
+fn unresolved_pairs_name_their_cause() {
+    let r = check_containment("SELECT FROM WHERE", "SELECT a FROM t", None);
+    assert_eq!(r.status, ContainmentStatus::Unknown);
+    assert!(r.unsupported, "{r:?}");
+    let d = r.decision(
+        "SELECT FROM WHERE",
+        "SELECT a FROM t",
+        None,
+        &positional(BAG),
+    );
+    assert_eq!(d.assessment.outcome, ProofOutcome::Unresolved);
+    assert_eq!(d.assessment.unresolved, Some(UnresolvedCause::Unsupported));
+    assert_eq!(codes(&d), [AdmissionCode::Unsupported]);
+
+    // (a < 5 OR a >= 5) is not TRUE for NaN: neither proved nor refuted
+    let (n, b) = (
+        "SELECT a FROM t WHERE a IS NOT NULL AND b > 10",
+        "SELECT a FROM t WHERE (a < 5 OR a >= 5) AND b > 5",
+    );
+    let r = check_containment(n, b, None);
+    assert_eq!(r.status, ContainmentStatus::Unknown, "{r:?}");
+    assert!(!r.unsupported, "{r:?}");
+    let d = r.decision(n, b, None, &positional(BAG));
+    assert_eq!(d.assessment.unresolved, Some(UnresolvedCause::Inconclusive));
+    assert_eq!(codes(&d), [AdmissionCode::Inconclusive]);
+}
+
+#[test]
+fn a_witness_takes_precedence_over_recorded_premises() {
+    let schema = typed();
+    let (n, b) = (
+        "SELECT a FROM t WHERE a > 5",
+        "SELECT a FROM t WHERE a > 10",
+    );
+    let mut r = check(n, b, Some(&schema), BAG);
+    assert_eq!(r.status, ContainmentStatus::NotContained, "{r:?}");
+    assert!(r.counterexample.is_some());
+    // even with premises attached by hand, the witness decides
+    r.assumptions.push("an unrecognized premise".into());
+    let d = r.decision(n, b, Some(&schema), &positional(BAG));
+    assert_eq!(d.assessment.outcome, ProofOutcome::WitnessedDifference);
+    assert_eq!(codes(&d), [AdmissionCode::Witness]);
+}
+
+#[test]
+fn a_set_witness_refutes_a_bag_use_too() {
+    let schema = typed();
+    let (n, b) = (
+        "SELECT a FROM t WHERE a > 5",
+        "SELECT a FROM t WHERE a > 10",
+    );
+    let r = check(n, b, Some(&schema), SET);
+    assert_eq!(r.status, ContainmentStatus::NotContained, "{r:?}");
+    for semantics in [BAG, SET] {
+        let d = r.decision(n, b, Some(&schema), &positional(semantics));
+        assert_eq!(codes(&d), [AdmissionCode::Witness], "{semantics:?}");
+    }
+}
+
+#[test]
+fn the_decision_and_its_evidence_serialize() {
+    let schema = typed();
+    let r = check(NARROW, BROAD, Some(&schema), BAG);
+    let json = serde_json::to_value(&r).unwrap();
+    assert!(json.get("unsupported").is_none(), "{json}");
+
+    let d = r.decision(NARROW, BROAD, Some(&schema), &positional(BAG));
+    let json = serde_json::to_value(&d).unwrap();
+    let a = &json["assessment"];
+    assert_eq!(a["outcome"], "scoped");
+    assert_eq!(a["direction"], "narrow_within_broad");
+    assert_eq!(a["observation"]["semantics"], "bag");
+    assert_eq!(a["observation"]["names"], false);
+    assert_eq!(a["observation"]["types"], false);
+    assert_eq!(a["method"], "stronger filter over the same rows");
+    assert!(a["premises"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["text"] == NAN_ASSUMPTION && p["discharge"]["status"] == "proved"));
+    assert_eq!(json["admission"]["permitted"], true);
+    assert_eq!(json["admission"]["reasons"][0]["code"], "proven");
+
+    let policy = serde_json::to_value(positional(SET)).unwrap();
+    assert_eq!(policy["semantics"], "set");
+    assert_eq!(policy["columns_by_position"], true);
+
+    let unsupported = check_containment("SELECT FROM WHERE", "SELECT a FROM t", None);
+    assert_eq!(
+        serde_json::to_value(&unsupported).unwrap()["unsupported"],
+        true
+    );
+}
+
+#[test]
+fn decide_reads_only_the_assessment() {
+    // A caller can keep the assessment and decide again under another policy.
+    let schema = typed();
+    let r = check(NARROW, BROAD, Some(&schema), BAG);
+    let assessment = assess_containment(NARROW, BROAD, &r, Some(&schema));
+    assert!(!decide_containment(&assessment, &ContainmentPolicy::default()).permitted);
+    assert!(decide_containment(&assessment, &positional(BAG)).permitted);
+    assert_eq!(
+        r.decision(NARROW, BROAD, Some(&schema), &positional(BAG)),
+        ContainmentDecision {
+            admission: decide_containment(&assessment, &positional(BAG)),
+            assessment,
+        }
+    );
+}

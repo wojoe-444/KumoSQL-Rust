@@ -324,6 +324,8 @@ fn compare_queries_proves_refutes_and_admits_unknown() {
     );
     assert_eq!(same["verdict"], "equivalent", "{same}");
     assert_eq!(same["proof"], "unconditional");
+    assert_eq!(same["proof_outcome"], "unconditional", "{same}");
+    assert_eq!(same["admission"]["permitted"], true, "{same}");
     assert_eq!(same["refs_read_as"][0], "ref(stg_orders) = core.stg_orders");
     let differ = ask(
         &p,
@@ -331,6 +333,8 @@ fn compare_queries_proves_refutes_and_admits_unknown() {
         json!({"left": "SELECT order_id FROM core.stg_orders WHERE amount > 5", "right": "SELECT order_id FROM core.stg_orders"}),
     );
     assert_eq!(differ["verdict"], "not_equivalent", "{differ}");
+    assert_eq!(differ["proof_outcome"], "witnessed_difference");
+    assert_eq!(differ["admission"]["permitted"], false);
     assert!(differ["counterexample"]["tables"].is_object());
     let broken = ask(
         &p,
@@ -338,6 +342,8 @@ fn compare_queries_proves_refutes_and_admits_unknown() {
         json!({"left": "SELECT FROM WHERE", "right": "SELECT 1"}),
     );
     assert_eq!(broken["verdict"], "unknown");
+    assert_eq!(broken["proof_outcome"], "unresolved");
+    assert_eq!(broken["admission"]["permitted"], false);
     let (e, failed) = call(
         &p,
         "compare_queries",

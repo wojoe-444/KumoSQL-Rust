@@ -423,6 +423,10 @@ pub struct SmtEquivalenceResult {
     /// [`SmtStatus::Unknown`] means "not decided in time", not "no proof exists".
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// Unknown because the prover does not support the input, not because a search was
+    /// inconclusive.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
 }
 
 impl SmtEquivalenceResult {
@@ -438,6 +442,7 @@ impl SmtEquivalenceResult {
             normalized_left: None,
             normalized_right: None,
             timed_out: false,
+            unsupported: false,
         }
     }
 
@@ -863,8 +868,12 @@ fn checked_forms(
     // Validate the original inputs before any rewrite can hide an invalid reference.
     let mut structural_only = false;
     for (query, side) in [(l, "left"), (r, "right")] {
-        structural_only |= crate::input_checks::check(query, opts.schema, side)
-            .map_err(|reason| Box::new(SmtEquivalenceResult::unknown(reason)))?;
+        structural_only |=
+            crate::input_checks::check(query, opts.schema, side).map_err(|reason| {
+                let mut out = SmtEquivalenceResult::unknown(reason);
+                out.unsupported = true;
+                Box::new(out)
+            })?;
     }
     let fd = if simplify { fd_forms(l, r, opts) } else { None };
     let (pl, pr) = fd.as_ref().map_or((l, r), |f| (&f.0, &f.1));
@@ -952,18 +961,16 @@ fn prove_queries_within(
                 reason,
                 method: Some("closed query evaluation".into()),
                 counterexample: None,
-                assumptions: crate::util::dedup(
-                    assumptions.into_iter().chain([
-                        "queries that read no data are evaluated exactly by the bounded evaluator"
-                            .to_string(),
-                        ERRORS_ASSUMPTION.to_string(),
-                    ]),
-                ),
+                assumptions: crate::util::dedup(assumptions.into_iter().chain([
+                    crate::admission::CLOSED_EVALUATION_NOTE.to_string(),
+                    ERRORS_ASSUMPTION.to_string(),
+                ])),
                 conditions: Vec::new(),
                 diagnostics: Vec::new(),
                 normalized_left: None,
                 normalized_right: None,
                 timed_out: false,
+                unsupported: false,
             };
         }
     }
@@ -1004,9 +1011,11 @@ fn prove_queries_within(
             normalized_left: proof.normalized.as_ref().map(|n| n.0.clone()),
             normalized_right: proof.normalized.as_ref().map(|n| n.1.clone()),
             timed_out: false,
+            unsupported: false,
         };
     }
     let mut result = SmtEquivalenceResult::unknown(proof.reason.clone());
+    result.unsupported = proof.unsupported;
     result.diagnostics = proof.diagnostics.clone();
     result.normalized_left = proof.normalized.as_ref().map(|n| n.0.clone());
     result.normalized_right = proof.normalized.as_ref().map(|n| n.1.clone());
@@ -1049,6 +1058,8 @@ fn prove_queries_within(
 /// A static proof attempt.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StaticProof {
+    /// A query could not be canonicalized because it holds an unsupported construct.
+    pub unsupported: bool,
     pub proven: bool,
     pub reason: String,
     pub method: String,
@@ -1095,6 +1106,7 @@ fn static_proof_with(
         Err(e) => {
             return StaticProof {
                 reason: format!("the left query could not be normalized conservatively: {e}"),
+                unsupported: true,
                 ..StaticProof::default()
             }
         }
@@ -1104,6 +1116,7 @@ fn static_proof_with(
         Err(e) => {
             return StaticProof {
                 reason: format!("the right query could not be normalized conservatively: {e}"),
+                unsupported: true,
                 ..StaticProof::default()
             }
         }
@@ -1139,6 +1152,7 @@ fn static_proof_with(
             assumptions,
             diagnostics,
             normalized,
+            unsupported: false,
         };
     }
     if let Some(alignment) = align_with_rows(&lc, &rc, schema) {
@@ -1146,6 +1160,9 @@ fn static_proof_with(
         let mut used = Vec::new();
         let mut scoped = false;
         let mut values = false;
+        // Pairs the three-valued predicate solver decides need no NaN disclosure: it models NaN
+        // (unordered comparison atoms), so only pairs left to row conditions record it.
+        let mut beyond_solver = false;
         for (a, b) in &alignment.pairs {
             if a.expr == b.expr {
                 continue;
@@ -1172,6 +1189,7 @@ fn static_proof_with(
                     used.extend(proof.notes);
                     scoped = true;
                     values |= !is_filter;
+                    beyond_solver = true;
                 }
                 None => {
                     diagnostics.extend(a.facts.inapplicable.iter().cloned());
@@ -1182,7 +1200,7 @@ fn static_proof_with(
         }
         if all {
             assumptions.extend(used);
-            if alignment.pairs.iter().any(|(a, b)| a.expr != b.expr) {
+            if beyond_solver {
                 assumptions.push(crate::canonical::NAN_ASSUMPTION.to_string());
             }
             let reason = match (scoped, values) {
@@ -1197,6 +1215,7 @@ fn static_proof_with(
                 assumptions: crate::util::dedup(assumptions),
                 diagnostics,
                 normalized,
+                unsupported: false,
             };
         }
     }

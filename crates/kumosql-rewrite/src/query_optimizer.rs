@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_prover::{prove_equivalent, ProveOptions, ProverSchema, TableSchema};
 use kumosql_sql::ast::*;
 use serde::Serialize;
@@ -230,6 +231,10 @@ pub struct OptimizeOptions {
     pub max_deletion_proofs: usize,
     /// When set, a rewrite is kept only if its estimate is at most 2% above the input's.
     pub cost: Option<CostFn>,
+    /// What a rewrite may rely on beyond an unconditional proof. The default admits neither the
+    /// catalog's keys and NOT NULL columns nor the successful-results scope: set
+    /// `authorized_facts` to let declared facts the caller vouches for justify a rewrite.
+    pub admission: AdmissionPolicy,
 }
 
 impl Default for OptimizeOptions {
@@ -239,6 +244,7 @@ impl Default for OptimizeOptions {
             max_steps: 200,
             max_deletion_proofs: 64,
             cost: None,
+            admission: AdmissionPolicy::default(),
         }
     }
 }
@@ -250,6 +256,7 @@ impl std::fmt::Debug for OptimizeOptions {
             .field("max_steps", &self.max_steps)
             .field("max_deletion_proofs", &self.max_deletion_proofs)
             .field("cost", &self.cost.is_some())
+            .field("admission", &self.admission)
             .finish()
     }
 }
@@ -1633,19 +1640,36 @@ fn rewrite_candidates_with(
     out
 }
 
-/// Whether the prover shows two queries equivalent under the catalog's facts.
+/// Whether `rewritten` may replace `original` automatically: proven equivalent with the catalog's
+/// facts as evidence, and admitted under the default (strict) [`AdmissionPolicy`].
 pub fn prove(original: &str, rewritten: &str, catalog: &Catalog) -> bool {
-    prove_reason(original, rewritten, catalog).0
+    prove_admitted(original, rewritten, catalog, &AdmissionPolicy::default())
 }
 
-fn prove_reason(original: &str, rewritten: &str, catalog: &Catalog) -> (bool, String) {
+/// [`prove`] under an explicit [`AdmissionPolicy`].
+pub fn prove_admitted(
+    original: &str,
+    rewritten: &str,
+    catalog: &Catalog,
+    policy: &AdmissionPolicy,
+) -> bool {
+    prove_reason(original, rewritten, catalog, policy).0
+}
+
+fn prove_reason(
+    original: &str,
+    rewritten: &str,
+    catalog: &Catalog,
+    policy: &AdmissionPolicy,
+) -> (bool, String) {
     let options = ProveOptions::default().with_schema(catalog.prover_schema());
     if kumosql_sql::looks_like_sqlx(original) || kumosql_sql::looks_like_sqlx(rewritten) {
         // The rewrite verifier checks the blocks and uses content-based identities. A
         // positional mask would equate unrelated refs and treat dynamic SQL as a column.
         let ok = parse_single_query(original).is_some()
             && parse_single_query(rewritten).is_some()
-            && crate::verify_rewrite_with(original, rewritten, None, &options).trusted();
+            && crate::verify_rewrite_admitting(original, rewritten, None, &options, policy)
+                .trusted();
         return (
             ok,
             if ok {
@@ -1657,7 +1681,18 @@ fn prove_reason(original: &str, rewritten: &str, catalog: &Catalog) -> (bool, St
         );
     }
     let r = prove_equivalent(original, rewritten, &options);
-    (r.proven(), r.reason)
+    let admission = r.admission(original, rewritten, &options, policy);
+    if r.proven() && !admission.permitted {
+        let reasons: Vec<String> = admission.reasons.into_iter().map(|r| r.detail).collect();
+        return (
+            false,
+            format!(
+                "proven, but automatic use is refused: {}",
+                reasons.join("; ")
+            ),
+        );
+    }
+    (admission.permitted, r.reason)
 }
 
 /// A rough size used to rank proven candidates: syntax-tree nodes.
@@ -1695,8 +1730,9 @@ fn prove_chain(
     sql: &str,
     candidate: &Candidate,
     catalog: &Catalog,
+    policy: &AdmissionPolicy,
 ) -> (Option<String>, Vec<String>, Vec<String>) {
-    let (ok, reason) = prove_reason(sql, &candidate.sql, catalog);
+    let (ok, reason) = prove_reason(sql, &candidate.sql, catalog, policy);
     if ok {
         return (
             Some(candidate.sql.clone()),
@@ -1712,7 +1748,7 @@ fn prove_chain(
             done = index + 1;
             continue;
         }
-        let (ok, reason) = prove_reason(&current, text, catalog);
+        let (ok, reason) = prove_reason(&current, text, catalog, policy);
         if !ok {
             reasons.push(format!("step {} {step}: {reason}", index + 1));
             break;
@@ -2022,12 +2058,24 @@ fn grouping_violations(query: &Query) -> usize {
 
 /// Greedily delete `DISTINCT`s, `GROUP BY`s, joins and predicates the prover shows redundant.
 ///
-/// Returns the SQL and the deletions kept; each is proven equivalent to the query before it.
+/// Returns the SQL and the deletions kept; each is proven equivalent to the query before it and
+/// admitted under the default (strict) [`AdmissionPolicy`].
 pub fn search_deletions(
     sql: &str,
     catalog: &Catalog,
     max_proofs: usize,
     cost: Option<&CostFn>,
+) -> (String, Vec<String>) {
+    search_deletions_admitting(sql, catalog, max_proofs, cost, &AdmissionPolicy::default())
+}
+
+/// [`search_deletions`] under an explicit [`AdmissionPolicy`].
+pub fn search_deletions_admitting(
+    sql: &str,
+    catalog: &Catalog,
+    max_proofs: usize,
+    cost: Option<&CostFn>,
+    policy: &AdmissionPolicy,
 ) -> (String, Vec<String>) {
     let mut current = sql.to_string();
     let mut steps = Vec::new();
@@ -2055,7 +2103,7 @@ pub fn search_deletions(
                 break 'outer;
             }
             proofs += 1;
-            if prove(&current, &text, catalog) {
+            if prove_admitted(&current, &text, catalog, policy) {
                 if let (Some(c), Some(before)) = (cost, current_cost) {
                     match c(&text) {
                         Some(after) if after <= before * 1.02 => {}
@@ -2103,7 +2151,7 @@ pub fn optimize_with_rules(
     let mut reasons = Vec::new();
     let mut proven: Vec<(usize, String, Vec<String>)> = Vec::new();
     for candidate in &candidates {
-        let (text, steps, why) = prove_chain(sql, candidate, catalog);
+        let (text, steps, why) = prove_chain(sql, candidate, catalog, &options.admission);
         reasons.extend(why);
         let Some(text) = text else { continue };
         if let (Some(cost), Some(base)) = (&options.cost, base_cost) {
@@ -2126,11 +2174,12 @@ pub fn optimize_with_rules(
             .first()
             .map(|p| p.1.clone())
             .unwrap_or_else(|| sql.to_string());
-        let (text, extra) = search_deletions(
+        let (text, extra) = search_deletions_admitting(
             &base,
             catalog,
             options.max_deletion_proofs,
             options.cost.as_ref(),
+            &options.admission,
         );
         if !extra.is_empty() {
             let mut steps = proven.first().map(|p| p.2.clone()).unwrap_or_default();

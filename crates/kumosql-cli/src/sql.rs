@@ -129,6 +129,7 @@ pub struct RewriteOutput {
     pub sql: String,
     pub changed: bool,
     pub status: VerificationStatus,
+    pub admission: kumosql_prover::admission::AdmissionSummary,
     pub rules: Vec<String>,
 }
 
@@ -153,6 +154,7 @@ pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, C
             changed: output != sql,
             sql: output,
             status: result.verification.status,
+            admission: result.verification.admission.summary(),
             rules,
         },
     ))
@@ -224,6 +226,8 @@ pub fn lineage(sql: &str) -> Result<Envelope<LineageOutput>, CliError> {
 #[derive(Debug, Serialize)]
 pub struct ProofOutput<S> {
     pub status: S,
+    pub proof_outcome: kumosql_prover::ProofOutcome,
+    pub admission: kumosql_prover::admission::AdmissionSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantics: Option<ContainmentSemantics>,
     pub reason: String,
@@ -283,18 +287,31 @@ pub fn query_containment(
     } else {
         ContainmentSemantics::Bag
     };
+    let n = comparison_input(narrow)?;
+    let b = comparison_input(broad)?;
     let result = check_containment_with_ties(
-        &comparison_input(narrow)?,
-        &comparison_input(broad)?,
+        &n,
+        &b,
         None,
         semantics,
         &Default::default(),
         same_tie_breaking,
     );
+    let decision = result.decision(
+        &n,
+        &b,
+        None,
+        &kumosql_prover::ContainmentPolicy {
+            semantics,
+            ..Default::default()
+        },
+    );
     Ok(Envelope::new(
         Command::QueryContainment,
         ProofOutput {
             status: result.status,
+            proof_outcome: decision.assessment.outcome,
+            admission: decision.admission.summary(),
             semantics: Some(result.semantics),
             details: None,
             reason: result.reason,

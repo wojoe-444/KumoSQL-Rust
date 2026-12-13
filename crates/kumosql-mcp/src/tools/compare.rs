@@ -645,6 +645,8 @@ pub fn time_limit(args: &Args, default: i64) -> Result<u64, ToolError> {
 
 struct Outcome {
     result: EquivalenceResult,
+    proof_outcome: kumosql_prover::ProofOutcome,
+    admission: kumosql_prover::admission::AdmissionSummary,
     with_facts: bool,
     /// The plain check's bag-comparison query.
     verifier_sql: Option<String>,
@@ -667,28 +669,30 @@ fn options(mode: Comparison, schema: Option<ProverSchema>, conditional: bool) ->
 }
 
 fn prove_pair(left: &str, right: &str, mode: Comparison, schema: &ProverSchema) -> Outcome {
-    let first = prove_equivalent(left, right, &options(mode, None, false));
+    let plain = options(mode, None, false);
+    let first = prove_equivalent(left, right, &plain);
     let verifier_sql = first.verifier_sql.clone();
+    // Include assessment in the same time budget as the proof. Only reason
+    // codes leave this boundary, never raw diagnostics from a failed proof.
+    let finish = |result: EquivalenceResult, opts: &ProveOptions| {
+        let assessment = kumosql_prover::assess(left, right, &result, opts);
+        Outcome {
+            admission: kumosql_prover::decide(&assessment, &Default::default()).summary(),
+            proof_outcome: assessment.outcome,
+            result,
+            with_facts: opts.schema.is_some(),
+            verifier_sql,
+        }
+    };
     if first.status == EquivalenceStatus::Proven || schema.is_empty() {
-        return Outcome {
-            result: first,
-            with_facts: false,
-            verifier_sql,
-        };
+        return finish(first, &plain);
     }
-    let second = prove_equivalent(left, right, &options(mode, Some(schema.clone()), false));
+    let scoped = options(mode, Some(schema.clone()), false);
+    let second = prove_equivalent(left, right, &scoped);
     if second.status == EquivalenceStatus::Unknown && first.status == EquivalenceStatus::Unknown {
-        return Outcome {
-            result: first,
-            with_facts: false,
-            verifier_sql,
-        };
+        return finish(first, &plain);
     }
-    Outcome {
-        result: second,
-        with_facts: true,
-        verifier_sql,
-    }
+    finish(second, &scoped)
 }
 
 /// A conditional proof as plain data: the conditions in one line, and each with its check query.
@@ -707,7 +711,7 @@ fn conditional_of(result: &EquivalenceResult) -> Option<Conditional> {
     Some(Conditional {
         when: texts.join(" and "),
         how: result.reason.clone(),
-        assumptions: result.assumptions.clone(),
+        assumptions: result.conditional_assumptions.clone(),
         conditions: result
             .conditions
             .iter()
@@ -955,6 +959,14 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
                 "Unknown: the check failed (the prover stopped with an error).".into()
             };
             answer.field("verdict", "unknown");
+            answer.field("proof_outcome", "unresolved");
+            answer.field(
+                "admission",
+                J::from(serde_json::json!({
+                    "permitted": false,
+                    "reasons": [if failure == "timeout" { "timed_out" } else { "inconclusive" }]
+                })),
+            );
             answer.unknown(
                 "whether the queries are equivalent",
                 if failure == "timeout" {
@@ -1035,6 +1047,8 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             Listing::new(facts.withheld.iter().map(|e| clip(e, 280)).collect()).keep(1),
         );
     }
+    answer.field("proof_outcome", outcome.proof_outcome.as_str());
+    answer.field("admission", J::from(serde_json::json!(outcome.admission)));
     let mut assumptions: Vec<String> = Vec::new();
     for a in &result.assumptions {
         let a = clip(a, 140);

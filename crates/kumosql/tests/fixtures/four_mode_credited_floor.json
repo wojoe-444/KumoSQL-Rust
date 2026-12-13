@@ -4,6 +4,11 @@
     "schema": "refuted",
     "sql": "refuted"
   },
+  "smoke_date_inclusive_vs_exclusive_bound": {
+    "project": "proved",
+    "schema": "proved",
+    "sql": "proved"
+  },
   "smoke_date_off_by_one_day": {
     "project": "refuted",
     "schema": "refuted",

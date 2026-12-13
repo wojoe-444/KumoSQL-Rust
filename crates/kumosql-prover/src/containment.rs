@@ -22,10 +22,42 @@
 //!
 //! A refutation is a checked database on which `narrow` returns a row `broad` does not return as
 //! often (bags) or at all (sets).
+//!
+//! # Admission
+//!
+//! [`ContainmentResult::contained`] describes the proof, never permission to rely on it.
+//! [`assess_containment`] classifies a result once into a [`ContainmentAssessment`]: the
+//! [`ProofOutcome`], the direction and semantics asked, the positional observation, every
+//! consumed [`Premise`] with its [`Discharge`], and why an unresolved pair stayed open.
+//! [`decide_containment`] turns it and a [`ContainmentPolicy`] into one [`Admission`] with
+//! machine-readable reasons. [`ContainmentResult::decision`] does both and returns the
+//! serializable [`ContainmentDecision`].
+//!
+//! The decision is about the containment claim only: every row `narrow` returns, `broad`
+//! returns (as often, for bags), compared by column position. It never authorizes replacing one
+//! query with the other. Containment in both directions is not equivalence: names and types are
+//! not compared, set containment ignores multiplicity, and each direction rests on its own
+//! premises. Use [`crate::prove_equivalent`] and [`crate::admission`] for a replacement.
+//!
+//! The decision applies the policy of [`crate::admission`], with three differences that keep it
+//! from borrowing an equivalence shortcut:
+//!
+//! * Queries with the same text get no discharge for it. A containment claim compares two
+//!   separate executions, which can break ties, draw volatile values or read the clock
+//!   differently, so every premise and the tie check stand on their own.
+//! * A containment result never compares output names or types, so its outcome is at best
+//!   [`ProofOutcome::Scoped`], and automatic use requires
+//!   [`ContainmentPolicy::columns_by_position`].
+//! * Bag containment implies set containment, not the converse, and a bag witness does not
+//!   refute set containment. The policy names the semantics the caller relies on.
 
 use kumosql_sql::ast::*;
 use serde::Serialize;
 
+use crate::admission::{
+    check_premises, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge, Premise,
+    ProofOutcome, Structure, UnresolvedCause,
+};
 use crate::canonical::{canonicalize_query, CanonOptions};
 use crate::logic::{filter_equivalent, implies, Decision, PredicateFacts};
 use crate::schema::ProverSchema;
@@ -40,11 +72,29 @@ pub enum ContainmentStatus {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainmentSemantics {
+    /// Every row `narrow` returns, `broad` returns at least as often. The default.
+    #[default]
     Bag,
+    /// Every row `narrow` returns, `broad` returns (multiplicities ignored).
     Set,
+}
+
+impl ContainmentSemantics {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainmentSemantics::Bag => "bag",
+            ContainmentSemantics::Set => "set",
+        }
+    }
+
+    /// Whether a containment proved under `self` also holds under `needed`. Bag containment
+    /// implies set containment. Set containment says nothing about multiplicities.
+    pub fn implies(self, needed: ContainmentSemantics) -> bool {
+        self == needed || self == ContainmentSemantics::Bag
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,15 +105,38 @@ pub struct ContainmentResult {
     pub method: Option<String>,
     pub assumptions: Vec<String>,
     pub counterexample: Option<Counterexample>,
+    /// The pair stayed unknown because the prover could not read or does not model the input,
+    /// not because a search was inconclusive.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
 }
 
 impl ContainmentResult {
-    /// Was containment proven? The proof is conditional: it holds under every entry of
-    /// [`assumptions`](Self::assumptions) (FLOAT64 never NaN, runtime errors not modeled, stable
-    /// `CURRENT_*` calls, routine behavior, judged inner limits, declared keys), which a caller
-    /// that needs more than that must check before relying on `true`.
+    /// Was containment proven? This describes the proof, never permission to rely on it. The
+    /// proof holds under every entry of [`assumptions`](Self::assumptions) (FLOAT64 never NaN,
+    /// only inputs on which both queries succeed, stable `CURRENT_*` calls, routine behavior,
+    /// judged inner limits, declared keys), for the stated direction and semantics, by column
+    /// position. Call [`ContainmentResult::decision`] before relying on it automatically.
     pub fn contained(&self) -> bool {
         self.status == ContainmentStatus::Contained
+    }
+
+    /// Classify this result and decide automatic use of the containment under `policy`. See
+    /// [`assess_containment`] and [`decide_containment`]. `narrow`, `broad` and `schema` must be
+    /// what produced this result.
+    pub fn decision(
+        &self,
+        narrow: &str,
+        broad: &str,
+        schema: Option<&ProverSchema>,
+        policy: &ContainmentPolicy,
+    ) -> ContainmentDecision {
+        let assessment = assess_containment(narrow, broad, self, schema);
+        let admission = decide_containment(&assessment, policy);
+        ContainmentDecision {
+            assessment,
+            admission,
+        }
     }
 
     fn unknown(semantics: ContainmentSemantics, reason: impl Into<String>) -> Self {
@@ -74,6 +147,14 @@ impl ContainmentResult {
             method: None,
             assumptions: Vec::new(),
             counterexample: None,
+            unsupported: false,
+        }
+    }
+
+    fn unsupported(semantics: ContainmentSemantics, reason: impl Into<String>) -> Self {
+        ContainmentResult {
+            unsupported: true,
+            ..ContainmentResult::unknown(semantics, reason)
         }
     }
 
@@ -89,6 +170,7 @@ impl ContainmentResult {
             method: Some(method.into()),
             assumptions,
             counterexample: None,
+            unsupported: false,
         }
     }
 }
@@ -131,7 +213,7 @@ pub fn check_containment_with_ties(
 ) -> ContainmentResult {
     let (narrow, broad) = match crate::sqlx::Input::pair(narrow, broad) {
         Ok(pair) => pair,
-        Err(reason) => return ContainmentResult::unknown(semantics, reason),
+        Err(reason) => return ContainmentResult::unsupported(semantics, reason),
     };
     let (n, b) = match (
         kumosql_sql::parse_query(&narrow.sql),
@@ -139,7 +221,7 @@ pub fn check_containment_with_ties(
     ) {
         (Ok(n), Ok(b)) => (n, b),
         (Err(e), _) | (_, Err(e)) => {
-            return ContainmentResult::unknown(semantics, format!("parse error: {e}"))
+            return ContainmentResult::unsupported(semantics, format!("parse error: {e}"))
         }
     };
     let bound = schema.and_then(|s| narrow.schema(s));
@@ -159,10 +241,14 @@ pub fn check_containment_with_ties(
         return if proof.proven() {
             ContainmentResult::contained_by(semantics, "identical", proof.assumptions)
         } else {
-            ContainmentResult::unknown(semantics, proof.reason)
+            ContainmentResult {
+                unsupported: proof.unsupported,
+                ..ContainmentResult::unknown(semantics, proof.reason)
+            }
         };
     }
-    if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0) {
+    let mut unsupported = false;
+    if let Some(r) = prove_contained(&n, &b, semantics, &opts, 0, &mut unsupported) {
         return r;
     }
     let cmp = match semantics {
@@ -177,9 +263,13 @@ pub fn check_containment_with_ties(
             method: Some("bounded counterexample search".into()),
             assumptions: Vec::new(),
             counterexample: Some(narrow.restore_witness(Counterexample::from_found(&found))),
+            unsupported: false,
         };
     }
-    ContainmentResult::unknown(semantics, "no proof and no counterexample was found")
+    ContainmentResult {
+        unsupported,
+        ..ContainmentResult::unknown(semantics, "no proof and no counterexample was found")
+    }
 }
 
 /// `q` observed as a set of rows: its output with duplicates removed.
@@ -229,6 +319,7 @@ fn prove_contained(
     semantics: ContainmentSemantics,
     opts: &SmtOptions,
     depth: usize,
+    unsupported: &mut bool,
 ) -> Option<ContainmentResult> {
     if depth > 3 {
         return None;
@@ -237,6 +328,7 @@ fn prove_contained(
         ContainmentSemantics::Set => {
             // queries that return the same bag return the same set, whatever picks their rows
             let eq = prove_queries(n, b, opts);
+            *unsupported |= depth == 0 && eq.unsupported;
             if eq.status == SmtStatus::Proven {
                 return Some(ContainmentResult::contained_by(
                     semantics,
@@ -249,6 +341,7 @@ fn prove_contained(
         ContainmentSemantics::Bag => (n.clone(), b.clone()),
     };
     let eq = prove_queries(&n, &b, opts);
+    *unsupported |= depth == 0 && eq.unsupported;
     if eq.status == SmtStatus::Proven {
         return Some(ContainmentResult::contained_by(
             semantics,
@@ -291,9 +384,14 @@ fn prove_contained(
                 _ => vec![],
             };
             for (side, sem) in candidates {
-                if let Some(r) =
-                    prove_contained(&Query::from_body(side.clone()), &b, sem, opts, depth + 1)
-                {
+                if let Some(r) = prove_contained(
+                    &Query::from_body(side.clone()),
+                    &b,
+                    sem,
+                    opts,
+                    depth + 1,
+                    unsupported,
+                ) {
                     return Some(ContainmentResult {
                         method: Some(format!("set operation+{}", r.method.unwrap_or_default())),
                         semantics,
@@ -308,9 +406,14 @@ fn prove_contained(
         let parts = branches(&b.body, semantics == ContainmentSemantics::Set);
         if parts.len() > 1 {
             for part in parts {
-                if let Some(r) =
-                    prove_contained(&n, &Query::from_body(part), semantics, opts, depth + 1)
-                {
+                if let Some(r) = prove_contained(
+                    &n,
+                    &Query::from_body(part),
+                    semantics,
+                    opts,
+                    depth + 1,
+                    unsupported,
+                ) {
                     return Some(ContainmentResult {
                         method: Some(format!("union branch+{}", r.method.unwrap_or_default())),
                         ..r
@@ -434,6 +537,255 @@ fn stronger_filter(
         "stronger filter over the same rows",
         crate::util::dedup(assumptions),
     ))
+}
+
+// ------------------------------------------------------------------ admission
+
+/// Which way a containment claim runs. Only `narrow` within `broad` is ever claimed. The converse
+/// is a separate question with its own result and premises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainmentDirection {
+    /// Every row of `narrow` is a row of `broad` (as often, for bags).
+    NarrowWithinBroad,
+}
+
+/// What a containment check compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContainmentObservation {
+    /// Bags (multiplicities count) or sets.
+    pub semantics: ContainmentSemantics,
+    /// Output column names were compared. Containment compares rows by position, so this is
+    /// always false.
+    pub names: bool,
+    /// Output column types were compared. Always false: the schema is not checked.
+    pub types: bool,
+}
+
+/// What a [`ContainmentResult`] establishes, classified once. It is never a
+/// [`crate::ProofAssessment`]: no containment, in either or both directions, is an equivalence.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContainmentAssessment {
+    /// [`ProofOutcome::Scoped`] at best: a containment never compares names or types. A checked
+    /// witness is [`ProofOutcome::WitnessedDifference`] and takes precedence.
+    pub outcome: ProofOutcome,
+    pub direction: ContainmentDirection,
+    pub observation: ContainmentObservation,
+    /// The proof or refutation method, as the result recorded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// The premises the proof consumed, with how each stands for this claim.
+    pub premises: Vec<Premise>,
+    /// Set for [`ProofOutcome::Unresolved`]. Containment has no time budget, so it is never
+    /// [`UnresolvedCause::TimedOut`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<UnresolvedCause>,
+    /// Neither query's rows depend on how tied rows are broken, judged without declared keys.
+    /// Judged for each query alone, even when both are the same text: two runs of one
+    /// tie-dependent query can return different rows.
+    pub deterministic: bool,
+    /// The same once the declared keys, NOT NULL columns and dependencies are granted.
+    pub deterministic_given_facts: bool,
+}
+
+impl ContainmentAssessment {
+    /// Premises that remain external (unrecognized ones included).
+    pub fn external(&self) -> impl Iterator<Item = &Premise> {
+        self.premises
+            .iter()
+            .filter(|p| p.discharge == Discharge::External)
+    }
+}
+
+/// What automatic use of a containment may rely on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ContainmentPolicy {
+    /// The semantics the caller relies on. A bag containment serves a set use. A set containment
+    /// never serves a bag use. Bags by default.
+    pub semantics: ContainmentSemantics,
+    /// The caller relies on the containment by column position only, or has checked separately
+    /// that both queries return the same columns, in the same order, with the same names and
+    /// types. Containment compares neither names nor types. Off by default.
+    pub columns_by_position: bool,
+    /// Premises the caller authorizes, as for an equivalence (declared facts, the
+    /// successful-results scope).
+    pub admission: AdmissionPolicy,
+}
+
+/// The decision and the evidence it was made from, ready to serialize.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContainmentDecision {
+    pub assessment: ContainmentAssessment,
+    pub admission: Admission,
+}
+
+/// Classify a containment result for `narrow` within `broad`.
+///
+/// `narrow`, `broad` and `schema` must be what produced `result`. Premises are recognized as
+/// [`crate::admission`] recognizes them, by identity with the recorded texts, and discharged only
+/// by checks that hold for every database: no operation of either query can raise an SQL error,
+/// no value either query reads or computes can be a FLOAT64, no declared fact is consumed. An
+/// unrecognized text stays external. Two queries with the same text discharge nothing.
+pub fn assess_containment(
+    narrow: &str,
+    broad: &str,
+    result: &ContainmentResult,
+    schema: Option<&ProverSchema>,
+) -> ContainmentAssessment {
+    let observation = ContainmentObservation {
+        semantics: result.semantics,
+        names: false,
+        types: false,
+    };
+    // read the queries the way the check read them: SQLX inputs are paired and bound first
+    let paired = crate::sqlx::Input::pair(narrow, broad).ok();
+    let bound = match (&paired, schema) {
+        (Some((n, _)), Some(s)) => n.schema(s),
+        _ => None,
+    };
+    let schema = bound.as_ref().or(schema);
+    let (narrow_sql, broad_sql) = match &paired {
+        Some((n, b)) => (n.sql.to_string(), b.sql.to_string()),
+        None => (narrow.to_string(), broad.to_string()),
+    };
+    let shape = match (
+        kumosql_sql::parse_query(&narrow_sql),
+        kumosql_sql::parse_query(&broad_sql),
+    ) {
+        (Ok(n), Ok(b)) if paired.is_some() => Structure::pair(&n, &b, schema, false),
+        _ => Structure::default(),
+    };
+    let premises = shape.premises(schema, &result.assumptions);
+    let (outcome, unresolved) = match result.status {
+        ContainmentStatus::NotContained => (ProofOutcome::WitnessedDifference, None),
+        ContainmentStatus::Unknown if result.unsupported => {
+            (ProofOutcome::Unresolved, Some(UnresolvedCause::Unsupported))
+        }
+        ContainmentStatus::Unknown => (
+            ProofOutcome::Unresolved,
+            Some(UnresolvedCause::Inconclusive),
+        ),
+        ContainmentStatus::Contained
+            if premises.iter().any(|p| p.discharge == Discharge::External) =>
+        {
+            (ProofOutcome::Conditional, None)
+        }
+        // names and types are never compared: a narrower observation than a full result
+        ContainmentStatus::Contained => (ProofOutcome::Scoped, None),
+    };
+    ContainmentAssessment {
+        outcome,
+        direction: ContainmentDirection::NarrowWithinBroad,
+        observation,
+        method: result.method.clone(),
+        premises,
+        unresolved,
+        deterministic: shape.deterministic,
+        deterministic_given_facts: shape.deterministic_given_facts,
+    }
+}
+
+/// Decide automatic use of a containment: rely on every row of `narrow` being a row of `broad`
+/// under [`ContainmentPolicy::semantics`], by column position. Never permission to replace one
+/// query with the other.
+pub fn decide_containment(
+    assessment: &ContainmentAssessment,
+    policy: &ContainmentPolicy,
+) -> Admission {
+    let proved = assessment.observation.semantics;
+    let needed = policy.semantics;
+    match assessment.outcome {
+        ProofOutcome::WitnessedDifference => {
+            // A row `narrow` returns and `broad` never returns refutes both semantics. A row
+            // `broad` returns less often refutes only bag containment.
+            return if proved == needed || proved == ContainmentSemantics::Set {
+                Admission::refuse(AdmissionReason::new(
+                    AdmissionCode::Witness,
+                    match proved {
+                        ContainmentSemantics::Bag => {
+                            "a checked database on which narrow returns a row more often than broad"
+                        }
+                        ContainmentSemantics::Set => {
+                            "a checked database on which narrow returns a row broad does not return"
+                        }
+                    },
+                ))
+            } else {
+                Admission::refuse(AdmissionReason::new(
+                    AdmissionCode::OutOfScope,
+                    "the witness refutes bag containment only: set containment was not decided",
+                ))
+            };
+        }
+        ProofOutcome::Unresolved => {
+            let (code, detail) = match assessment.unresolved {
+                Some(UnresolvedCause::Unsupported) => (
+                    AdmissionCode::Unsupported,
+                    "the prover does not support the input",
+                ),
+                Some(UnresolvedCause::TimedOut) => {
+                    (AdmissionCode::TimedOut, "the time budget ran out")
+                }
+                _ => (AdmissionCode::Inconclusive, "neither proved nor refuted"),
+            };
+            return Admission::refuse(AdmissionReason::new(code, detail));
+        }
+        _ => {}
+    }
+    let mut refusals: Vec<AdmissionReason> = Vec::new();
+    let mut relied: Vec<AdmissionReason> = Vec::new();
+    if !proved.implies(needed) {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "set containment ignores multiplicities: a bag use needs bag containment",
+        ));
+    }
+    let full_columns = assessment.observation.names && assessment.observation.types;
+    if !full_columns && !policy.columns_by_position {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "output names and types were not compared: the containment holds by column position",
+        ));
+    }
+    if !assessment.deterministic
+        && !(policy.admission.authorized_facts && assessment.deterministic_given_facts)
+    {
+        refusals.push(AdmissionReason::new(
+            AdmissionCode::OutOfScope,
+            "a result depends on how BigQuery breaks ties, so the rows of one run need not be \
+             among the rows of another",
+        ));
+    }
+    check_premises(
+        &assessment.premises,
+        &policy.admission,
+        &mut refusals,
+        &mut relied,
+    );
+    if !refusals.is_empty() {
+        return Admission {
+            permitted: false,
+            reasons: refusals,
+        };
+    }
+    let mut reasons = vec![AdmissionReason::new(
+        AdmissionCode::Proven,
+        format!(
+            "a {} proof that narrow is within broad as {}s, by column position{}",
+            assessment.outcome.as_str(),
+            proved.as_str(),
+            if relied.is_empty() {
+                String::new()
+            } else {
+                ", whose premises the policy authorizes".to_string()
+            }
+        ),
+    )];
+    reasons.extend(relied);
+    Admission {
+        permitted: true,
+        reasons,
+    }
 }
 
 #[cfg(test)]

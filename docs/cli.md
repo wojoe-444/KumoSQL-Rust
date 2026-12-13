@@ -83,6 +83,8 @@ These commands need no files, project, or schema. SQLX checks, lineage, and comp
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
+The `prove` and `query-containment` responses include `proof_outcome` and `admission`. Check `admission.permitted` before acting on evidence and inspect `admission.reasons` for the decision codes. A proof can succeed under premises the default policy refuses. Containment compares columns by position and never permits substituting one query for the other. The `rewrite` response also includes `admission`. An unchanged input needs no proof. See [proof admission](equivalence-contract.md#admission-in-rust).
+
 ## Offline guarantee
 
 kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.

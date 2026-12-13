@@ -251,10 +251,14 @@ pub(crate) fn prove_with_contracts_and_schema(
         ..ProveOptions::default()
     };
     let result = prove_equivalent(&l, &r, &options);
+    let assessment = kumosql_prover::assess(&l, &r, &result, &options);
+    let admission = kumosql_prover::decide(&assessment, &Default::default());
     Ok(Envelope::new(
         Command::Prove,
         crate::ProofOutput {
             status: result.status,
+            proof_outcome: assessment.outcome,
+            admission: admission.summary(),
             semantics: None,
             reason: reason(&result).into(),
             details: Some(ProofDetails {

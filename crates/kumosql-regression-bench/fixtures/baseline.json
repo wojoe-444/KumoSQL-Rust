@@ -81,9 +81,9 @@
           "pass": 48
         },
         "rewrite_exec": {
-          "declined (semantic)": 52,
+          "declined (semantic)": 79,
           "handled (layout)": 90,
-          "handled (semantic)": 83
+          "handled (semantic)": 56
         }
       },
       "held_out": {
@@ -94,9 +94,9 @@
           "pass": 8
         },
         "rewrite_exec": {
-          "declined (semantic)": 10,
+          "declined (semantic)": 21,
           "handled (layout)": 16,
-          "handled (semantic)": 14
+          "handled (semantic)": 3
         }
       }
     },
@@ -111,8 +111,9 @@
           "pass": 32
         },
         "rewrite_exec": {
+          "declined (semantic)": 93,
           "handled (layout)": 4,
-          "handled (semantic)": 151
+          "handled (semantic)": 58
         }
       },
       "held_out": {
@@ -123,8 +124,9 @@
           "pass": 12
         },
         "rewrite_exec": {
+          "declined (semantic)": 36,
           "handled (layout)": 2,
-          "handled (semantic)": 58
+          "handled (semantic)": 22
         }
       }
     },
@@ -191,8 +193,9 @@
           "pass": 85
         },
         "rewrite_exec": {
+          "declined (semantic)": 287,
           "handled (layout)": 116,
-          "handled (semantic)": 309
+          "handled (semantic)": 22
         }
       },
       "held_out": {
@@ -203,8 +206,9 @@
           "pass": 15
         },
         "rewrite_exec": {
+          "declined (semantic)": 47,
           "handled (layout)": 24,
-          "handled (semantic)": 51
+          "handled (semantic)": 4
         }
       }
     }

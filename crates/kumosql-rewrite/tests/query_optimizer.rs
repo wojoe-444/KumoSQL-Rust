@@ -32,7 +32,7 @@ fn rewrite(sql: &str, options: &OptimizeOptions) -> String {
     let out = optimize(sql, &catalog(), options);
     let text = out.sql.unwrap_or_else(|| panic!("{sql}: {}", out.reason));
     assert!(
-        prove(sql, &text, &catalog()),
+        query_optimizer::prove_admitted(sql, &text, &catalog(), &options.admission),
         "returned rewrite must be proven: {text}"
     );
     flat(&text)
@@ -119,13 +119,23 @@ fn one_row_join_kept_when_its_value_matters() {
 fn merge_projection_folds_a_derived_table() {
     let sql =
         "SELECT x.c + 1 AS d FROM (SELECT a * 2 AS c, b FROM t WHERE b > 0) AS x WHERE x.b > 4";
-    let out = rewrite(sql, &no_deletions());
+    // `a * 2` can overflow, so the merge is proved only for inputs on which both queries
+    // succeed: refused by default, returned once the caller accepts that scope
+    assert!(optimize(sql, &catalog(), &no_deletions()).sql.is_none());
+    let scoped = OptimizeOptions {
+        admission: kumosql_rewrite::AdmissionPolicy {
+            accept_error_scope: true,
+            ..Default::default()
+        },
+        ..no_deletions()
+    };
+    let out = rewrite(sql, &scoped);
     assert!(!out.contains("(SELECT"), "{out}");
     assert!(out.contains("b > 0") && out.contains("b > 4"), "{out}");
     // a computed column read twice would be computed twice: not merged
     let twice =
         "SELECT x.c + 1 AS d FROM (SELECT a * 2 AS c FROM t WHERE b > 0) AS x WHERE x.c > 4";
-    assert!(optimize(twice, &catalog(), &no_deletions()).sql.is_none());
+    assert!(optimize(twice, &catalog(), &scoped).sql.is_none());
 }
 
 #[test]

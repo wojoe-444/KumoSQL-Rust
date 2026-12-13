@@ -10,6 +10,15 @@
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "sql": {"type": "string"},
     "changed": {"type": "boolean"},
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": {"type": "boolean"},
+        "reasons": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "status": {"enum": ["unchanged", "proven", "planner_checked", "unproven", "failed"]},
     "rules": {"type": "array", "items": {"type": "string"}}
   }

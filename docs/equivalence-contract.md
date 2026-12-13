@@ -132,9 +132,9 @@ evidence to classify, never a verdict by itself.
 | Current evidence | Interpretation and limits |
 | --- | --- |
 | `EquivalenceResult.status = Proven` or `SmtStatus::Proven` | Candidate proof under the selected options and `assumptions`. The `proven()` helpers check status only. Classify it with the next subsection. The status never reaches unconditional on its own, even if no user facts were used |
-| `SmtStatus::ProvenConditionally` | `conditionally_proven()` identifies the implication. Read all `conditions` together and retain `assumptions`. The public adapter maps it to `EquivalenceStatus::Unknown`, copies conditions and clears assumptions. Preserve the SMT result if those dependencies matter |
+| `SmtStatus::ProvenConditionally` | `conditionally_proven()` identifies the implication. Read all `conditions` together and retain `assumptions`. The public adapter maps it to `EquivalenceStatus::Unknown`, copies conditions and moves the assumptions to `conditional_assumptions` (see [Admission in Rust](#admission-in-rust)) |
 | Either `NotEquivalent` | Inspect the checked `counterexample` or a statically established schema discrepancy (arity or known names can differ without a database). Check witness validity, types, premises and observable difference. Conditions can coexist with a witness |
-| Either `Unknown` | Check `timed_out` first (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. No dedicated unsupported variant. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
+| Either `Unknown` | Check `timed_out` first (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. `unsupported` marks unsupported or unreadable input. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
 | `ContainmentResult.status` | `Contained`, `NotContained` with witness, or `Unknown`, for the specified direction and `semantics` (`Bag` by default or `Set`). Comparison ignores names and row order. Retain `method` and `assumptions`. There is no timeout flag or conditions field here |
 
 The public `proof_method` corresponds to SMT `method`.
@@ -198,8 +198,8 @@ Evidence mode and scope are two separate labels. Record both.
 
 **No error note does not mean total evaluation.** Every native proof appends
 `ERRORS_ASSUMPTION`, so on the native paths its absence marks a result that is
-not a plain native proof. The public adapter clears `assumptions` on a
-conditional proof, so that result carries no note and no scope. A Z3 result
+not a plain native proof. The public adapter leaves `assumptions` empty on a
+conditional proof and lists the note under `conditional_assumptions`. A Z3 result
 lists its own overflow text (only when it encoded `INT64` arithmetic) and
 never `ERRORS_ASSUMPTION`. A hand-built or translated result may list
 nothing. Read each of these as an unrecorded error surface. Nothing in the evaluation order or error behavior was proved
@@ -274,6 +274,107 @@ Containment (`check_containment`) is a separate API with these boundaries.
 * `Contained` is for the specified direction and semantics only. Two
   containments in opposite directions give bag equality only as stated under
   Containment above.
+
+## Admission in Rust
+
+`kumosql_prover::admission` encodes the decision table above once (#302).
+`assess(left, right, &result, &options)` returns a `ProofAssessment`. It holds
+one `ProofOutcome` (`unconditional`, `scoped`, `conditional`,
+`witnessed_difference`, `unresolved`), the `Observation` compared (bag or
+sequence, names or positions), every consumed `Premise` with its
+`PremiseKind` and `Discharge`, the `missing` conditions of a conditional
+proof and, when unresolved, an `UnresolvedCause` (`unsupported`,
+`timed_out`, `inconclusive`). `decide(&assessment, &policy)` and
+`EquivalenceResult::admission` return one `Admission`: `permitted` plus
+machine-readable `AdmissionReason`s.
+
+* A checked witness takes precedence. Conditions found next to it are not
+  reported as missing obligations of the original question.
+* Premises are recognized by identity with the public constants and with the
+  fact texts the supplied schema can produce. A text that is not recognized
+  is an external premise. Nothing is parsed out of prose.
+* Discharges are structural and hold for every database:
+  * Two queries that parse to the same tree once grouping parentheses are
+    removed preserve the computation, including its possible tie choices.
+    Unrecognized premises still block admission.
+  * `ERRORS_ASSUMPTION` and the closed-evaluation note are discharged only
+    when no operation of either query can raise an SQL error (column reads,
+    literals, comparisons, logical connectives, `IS`, `IN`, `EXISTS`, `CASE`,
+    `COUNT`, `COUNTIF`, `MIN`, `MAX`, `COALESCE`, `IFNULL`, `IF`,
+    `LOGICAL_AND`, `LOGICAL_OR`, literal `LIMIT`). Otherwise the proof is
+    scoped to successful runs.
+  * `NAN_ASSUMPTION` is discharged only when every table both queries read
+    is declared with a complete column list of known types other than
+    FLOAT64 and no expression can produce a FLOAT64.
+  * `DECLARED_FACTS_NOTE` is discharged when no declared key, foreign key,
+    NOT NULL or no-NaN fact is consumed (declared types alone add the note).
+* Declared types and column lists are bound inputs. Declared keys, foreign
+  keys, NOT NULL and no-NaN columns stay external premises.
+* A result that depends on how ties are broken is refused, judged from the
+  declared types (or also from declared keys when they are authorized).
+* `EquivalenceResult::conditional_assumptions` keeps what a conditional proof
+  rests on besides its conditions. `EquivalenceResult::unsupported` marks an
+  unknown caused by unsupported or unreadable input.
+
+`AdmissionPolicy::default()` requires a proof that compares output names.
+The observation records bag or sequence semantics from the proof options.
+A bag proof cannot authorize a change to the final `ORDER BY` clause.
+It does not certify an independently inferred output schema. Callers needing
+exact output types must check them separately and request sequence comparison
+when order matters. `authorized_facts` admits the declared facts of
+the supplied schema for this operation. `accept_error_scope` admits the
+successful-results scope. Neither admits an unrecognized premise, a missing
+condition, a positional (`compare_names = false`) proof or a witness. A
+planner check, a passing sample or a solver suggestion never discharges a
+premise.
+
+The native filter alignment no longer lists `NAN_ASSUMPTION` for filters the
+three-valued predicate solver decides: it models NaN as unordered. Only pairs
+proved through row conditions still record it.
+
+### Compatibility
+
+`VerificationStatus::Proven` is now reported only when the rewrite gate also
+admits the change, so `Verification::trusted`, `RewriteResult::success` and
+`PipelineResult::success` keep meaning "may be applied automatically". A
+proof the gate refuses is labelled `unproven`. Its `equivalence_proof` check
+lists each statement's outcome, premises and decision under `proofs`, and
+`Verification::admission` (JSON `admission`) gives the reasons. Unchanged
+text stays `unchanged` and is admitted without a proof. A `Verification`
+built by hand with `Verification::new` is admitted only when it is
+`unchanged`; a caller with its own verifier attaches its decision with
+`Verification::with_admission`. `verify_rewrite_admitting`,
+`query_optimizer::prove_admitted`, `search_deletions_admitting` and
+`OptimizeOptions::admission` take an explicit policy. The defaults are
+strict, so a rewrite or optimization that relied on declared keys or NOT NULL
+columns, on operations that can fail, or on the NaN disclosure now returns
+unproven or no rewrite until the caller authorizes it.
+`EquivalenceResult::proven()` and the status are unchanged: they describe
+the proof, never permission. The public adapter now moves the assumptions of
+a conditional SMT proof into `conditional_assumptions` instead of dropping
+them, and `assumptions` stays empty for it as before.
+
+### Consumer audit
+
+`no_new_consumer_reads_a_proof_status_without_the_decision`
+in `crates/kumosql-rewrite/tests/proof_admission.rs` fails when production
+code in these crates reads a proof status more often than audited here.
+
+| Site | What it does | Status after #302 |
+| --- | --- | --- |
+| `kumosql-rewrite` `rewrite.rs` `verify_sql`, `verify_inner` | Rewrite gate for rules, pipelines, CLI `rewrite`, MCP `clean` | Every changed statement is assessed and decided. `proven` requires a permitted admission |
+| `rewrite.rs` `combine_steps` | Trusts a chain of trusted steps, else proves end to end | Chain admission is the conjunction of step admissions. The end-to-end fallback uses the same strict gate, so it cannot authorize what a step lost |
+| `rewrite.rs` planner and `synthetic_check.rs` evidence | Relabel a verification | Can only demote. Neither creates an admission |
+| `evidence_summary.rs` | Counts labels for a report | Reporting only |
+| `query_optimizer.rs` `prove_reason`, `prove_chain`, deletions | Returns a rewritten query | Uses `EquivalenceResult::admission` under `OptimizeOptions::admission` |
+| `kumosql-cli` `sql.rs` rewrite, `kumosql-mcp` `clean.rs` | Return changed SQL only on `success()` | Inherit the gate |
+| `kumosql-cli` `proofs.rs`, `kumosql-mcp` `compare.rs` | Report comparison results | Expose `proof_outcome` and the default policy decision with reason codes. The Python CLI adapters share the same response fields |
+| `kumosql-analysis` `shared_logic.rs`, `malloy_serving.rs` | Report a prover status or level | Reporting only |
+| `kumosql-rewrite` `rewrite/lean.rs` | Replay proof evidence | Uses the same default gate for changed SQL |
+| `kumosql-analysis` `model_reuse.rs` | Reports a replacement as `proven` with its assumptions | Suggestion with listed premises. Does not edit. Outstanding: classify with `assess` |
+| `kumosql-refactor` `refactor.rs`, `pipeline_equivalence.rs`, `shared_models.rs`, `table_minimizer.rs` | Accept a project edit on a proven model-level result | Accept only `Proven`, so conditions never turn into an acceptance, and carry the assumptions and declared contracts in the result. Not yet decided by an admission policy: a scoped or fact-dependent model proof is still accepted with its premises listed. Outstanding |
+| `kumosql-refactor` `materialization.rs` | Selects candidates whose caller-supplied evidence label is `proven` | Label supplied by the caller, not a prover result |
+| `kumosql-prover` `containment.rs` | Directional containment | `ContainmentResult::decision` checks the observation and premises under a [containment policy](containment-admission.md). The CLI reports the decision. `contained()` alone grants no permission |
 
 ## Offline examples
 

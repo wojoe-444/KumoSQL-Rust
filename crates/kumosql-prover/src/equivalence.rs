@@ -67,9 +67,32 @@ pub struct EquivalenceResult {
     /// "not decided in time", not "no proof exists".
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// What a conditional proof rests on besides [`EquivalenceResult::conditions`]. Kept apart
+    /// from `assumptions`, which describe only a proof of the question asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditional_assumptions: Vec<String>,
+    /// The pair stayed unknown because the prover does not support the input (a construct it
+    /// does not model, or text it could not read), not because a search was inconclusive.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
 }
 
 impl EquivalenceResult {
+    /// Whether the change may be applied automatically, under `policy`: see [`crate::admission`].
+    /// `left`, `right` and `options` must be what produced this result.
+    pub fn admission(
+        &self,
+        left: &str,
+        right: &str,
+        options: &ProveOptions,
+        policy: &crate::admission::AdmissionPolicy,
+    ) -> crate::admission::Admission {
+        crate::admission::decide(
+            &crate::admission::assess(left, right, self, options),
+            policy,
+        )
+    }
+
     pub fn unknown(reason: impl Into<String>) -> Self {
         EquivalenceResult {
             status: EquivalenceStatus::Unknown,
@@ -85,9 +108,21 @@ impl EquivalenceResult {
             counterexample: None,
             conditions: Vec::new(),
             timed_out: false,
+            conditional_assumptions: Vec::new(),
+            unsupported: false,
         }
     }
 
+    /// A result for input the prover does not support.
+    pub fn unsupported(reason: impl Into<String>) -> Self {
+        EquivalenceResult {
+            unsupported: true,
+            ..EquivalenceResult::unknown(reason)
+        }
+    }
+
+    /// The status alone: a proof under the recorded premises. Never permission to apply a
+    /// change; use [`EquivalenceResult::admission`] for that.
     pub fn proven(&self) -> bool {
         self.status == EquivalenceStatus::Proven
     }
@@ -259,15 +294,15 @@ fn bound_options(input: &Input, opts: &ProveOptions) -> Option<ProveOptions> {
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
         Ok(pair) => pair,
-        Err(reason) => return EquivalenceResult::unknown(reason),
+        Err(reason) => return EquivalenceResult::unsupported(reason),
     };
     let l = match single_query(&left.sql, "left", opts.extended_syntax) {
         Ok(q) => q,
-        Err(e) => return EquivalenceResult::unknown(e),
+        Err(e) => return EquivalenceResult::unsupported(e),
     };
     let r = match single_query(&right.sql, "right", opts.extended_syntax) {
         Ok(q) => q,
-        Err(e) => return EquivalenceResult::unknown(e),
+        Err(e) => return EquivalenceResult::unsupported(e),
     };
     let bound = bound_options(&left, opts);
     let mut result = prove_parsed(
@@ -316,13 +351,15 @@ pub(crate) fn prove_parsed(
         counterexample: smt.counterexample.clone(),
         conditions: smt.conditions.clone(),
         timed_out: smt.timed_out,
+        conditional_assumptions: Vec::new(),
+        unsupported: smt.unsupported,
     };
     if smt.status == SmtStatus::ProvenConditionally {
         out.reason = format!(
             "not proven unconditionally; {} (see conditions)",
             smt.reason
         );
-        out.assumptions.clear();
+        out.conditional_assumptions = std::mem::take(&mut out.assumptions);
     }
     if allow_fallback {
         if let Some(oracle) = &opts.oracle {
@@ -478,7 +515,7 @@ pub fn script_routine_calls_match(left: &[Statement], right: &[Statement]) -> bo
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
         Ok(pair) => pair,
-        Err(reason) => return EquivalenceResult::unknown(reason),
+        Err(reason) => return EquivalenceResult::unsupported(reason),
     };
     let bound = bound_options(&left, opts);
     let opts = bound.as_ref().unwrap_or(opts);
@@ -486,11 +523,15 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     let parse = statement_parser(opts.extended_syntax);
     let ls = match parse(&left.sql) {
         Ok(s) => s,
-        Err(e) => return EquivalenceResult::unknown(format!("the left SQL does not parse: {e}")),
+        Err(e) => {
+            return EquivalenceResult::unsupported(format!("the left SQL does not parse: {e}"))
+        }
     };
     let rs = match parse(&right.sql) {
         Ok(s) => s,
-        Err(e) => return EquivalenceResult::unknown(format!("the right SQL does not parse: {e}")),
+        Err(e) => {
+            return EquivalenceResult::unsupported(format!("the right SQL does not parse: {e}"))
+        }
     };
     if ls.len() != rs.len() {
         return EquivalenceResult::unknown(format!(
@@ -531,9 +572,17 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
                 i + 1,
                 r.reason
             ));
-            out.diagnostics = r.diagnostics;
+            // The witness, if any, is for this statement in isolation. A script
+            // prefix can change the database, so keep the script unresolved.
+            diagnostics.extend(r.diagnostics);
+            out.diagnostics = crate::util::dedup(diagnostics);
             out.counterexample = r.counterexample;
             out.conditions = r.conditions;
+            out.unsupported = r.unsupported;
+            out.timed_out = r.timed_out;
+            assumptions.extend(r.conditional_assumptions);
+            out.conditional_assumptions = crate::util::dedup(assumptions);
+            left.restore_equivalence(&mut out);
             return out;
         }
         assumptions.extend(r.assumptions);
@@ -547,6 +596,7 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     out.proof_method = Some("statement by statement".into());
     out.assumptions = crate::util::dedup(assumptions);
     out.diagnostics = crate::util::dedup(diagnostics);
+    left.restore_equivalence(&mut out);
     out
 }
 
