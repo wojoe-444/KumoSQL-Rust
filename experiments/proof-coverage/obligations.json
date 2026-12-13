@@ -3,6 +3,7 @@
     "prover": "A successful verdict follows from the stated semantics and every premise survives assessment. Check AST lowering, normalization, solver encoding, schema and tie evidence.",
     "rewrite": "Only an authorized change preserves the promised observations. Check every rule, its preconditions, source binding and evidence composition.",
     "sql": "Text, tokens, statements and printed or restored SQL preserve scope, structure, offsets and read-only restrictions. Check syntax classification and complete AST traversal.",
+    "arrow": "Check typed batch conversion, nulls, bounds, ownership and rejection of lossy representations.",
     "eval": "For typed inputs return the correct bag, order, types, NULLs or failure. Check coercion, volatility, expression evaluation and physical operators.",
     "types": "Type and nullability judgments follow from scoped bindings. Check overload selection, implicit coercions and unknown types.",
     "facts": "Each propagated fact is valid on the output relation. Check source trust, join multiplicities, scope and NULL semantics.",
