@@ -18,9 +18,9 @@ fn visibility(ast: &File) -> Result<&'static str> {
             )
         )),
     )?;
-    // Pin the push/pop boundaries. ORDER BY and pipe traversal are
+    // Pin the push/pop boundaries. ORDER BY, LIMIT and pipe traversal are
     // deliberately outside the projection, as is the body traversal.
-    let [push, body, _, _, pop] = query.stmts.as_slice() else {
+    let [push, body, _, _, _, pop] = query.stmts.as_slice() else {
         return Err("unsupported query traversal".into());
     };
     for (condition, lean) in [
@@ -70,7 +70,13 @@ fn binding(ast: &File) -> Result<(&'static str, &'static str)> {
             && m.arms.first().is_some_and(|arm| {
                 text(arm)
                     == text(quote!(
-                        TableFactor::Table { name, .. } => {
+                        TableFactor::Table { name, system_time, sample, .. } => {
+                            if let Some(time) = system_time {
+                                visit_expr_tables_mut(time, scopes, f);
+                            }
+                            if let Some(sample) = sample {
+                                visit_expr_tables_mut(&mut sample.size, scopes, f);
+                            }
                             let is_cte = bound(scopes, &name.table_name());
                             f(factor, is_cte);
                         }

@@ -877,6 +877,79 @@ def dynamic_disclosure(tmp):
     print("Lean checked eight ordered assumption lists and four dynamic refusals")
 
 
+def read_tree(tmp):
+    """Project complete fixed parser trees without borrowing CTE flags or visitor paths."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "sqlx::read_replay::tree_observations", "--", "--ignored", "--exact", "--nocapture"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    string, _, boolean, number, _ = warehouse_terms()
+
+    def nodes(xs):
+        return "[" + ",".join(xs) + "]"
+
+    def project(x):
+        # Collect every nested relation in these syntactic fixtures. Ordinary fields
+        # do not change visibility. The map comparison ignores callback order.
+        if isinstance(x, list):
+            return [child for v in x for child in project(v)]
+        if not isinstance(x, dict):
+            return []
+        if "with" in x and "body" in x:
+            parts = [nodes(project(x[k])) for k in ("body", "order_by", "limit", "pipes")]
+            body = ".seq (lower (.query " + " ".join(parts) + "))"
+            w = x["with"]
+            if w is None:
+                return [body]
+            defs = nodes(f"({string(c['name']['value'])}, .seq {nodes(project(c['query']))})"
+                         for c in w["ctes"])
+            return [f".scope {boolean(w['recursive'])} {defs} ({body})"]
+        if set(x) == {"Table"}:
+            table = x["Table"]
+            path = table if isinstance(table, list) else table["name"]
+            parts = nodes(string(p["value"]) for p in path)
+            if any("." in p["value"] for p in path):
+                sys.exit("Unexpected composite identifier in read fixture")
+            leaf = f".leaf (some {parts})"
+            if isinstance(table, list):
+                return [leaf]
+            times = nodes(project(table["system_time"]))
+            sample = nodes(project(table["sample"]))
+            return [f".seq (lower (.table {times} {sample} [{leaf}]))"]
+        children = [child for v in x.values() for child in project(v)]
+        if set(x) == {"TableFunction"}:
+            children.append(".leaf none")
+        return children
+
+    rows = [json.loads(s.removeprefix("READ_TREE ")) for s in result.stdout.splitlines()
+            if s.startswith("READ_TREE ")]
+    if len(rows) != 20 or sum(x[-1] for x in rows) != 11 or sum(x[-2] for x in rows) != 2:
+        sys.exit("Incomplete read-tree replay")
+    lines = ["import ReadTreeProof", "open ReadTree PhysicalRead",
+             "def agrees (ts : Parsed) (rows : List (String × Nat)) : Bool :=",
+             "  (physical ts).eraseDups.length == rows.length &&",
+             "    rows.all fun (k,n) => 0 < n && reads (callbacks ts) k == n",
+             "def check (old new : Parsed) (sql k : String) (dyn bound : Bool) : Bool :=",
+             '  let input : RustSqlx.Prepared := ⟨"",[],false,[(k,"ref")],[(k,"orders")]⟩',
+             "  let b : Document := ⟨input, sql, old, fun _ => false⟩",
+             "  let dynamic := (finish (before b)).dynamic",
+             '  let ok := !dynamic && bindOk (callbacks old) (callbacks new) [("orders",occurrences sql k)]',
+             "  (dynamic == dyn) && (ok == bound)"]
+    for i, (key, sql, old, new, orig, final, dyn, ok) in enumerate(rows):
+        for name, statements, counts in [(f"old{i}", old, orig), (f"new{i}", new, final)]:
+            trees = nodes(f".seq {nodes(project(s['Query']))}" for s in statements)
+            pairs = nodes(f"({string(k)},{number(v)})" for k, v in counts.items())
+            lines.append(f"def {name} : Parsed := some {trees}")
+            lines.append(f"#guard agrees {name} {pairs}")
+        term = f"check old{i} new{i} {string(sql)} {string(key)} {boolean(dyn)}"
+        lines.extend([f"#guard {term} {boolean(ok)}", f"#guard !{term} {boolean(not ok)}"])
+    src = tmp / "ReadTreeReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked 40 physical maps, 20 SQLX decisions and rejected flipped bindings")
+
+
 def physical_reads(tmp):
     """Check finite visitor outputs and masked SQL against hand-written scope paths."""
     result = subprocess.run(
@@ -1556,6 +1629,7 @@ def check(tmp):
     predicates(tmp)
     schema_registry(tmp)
     physical_reads(tmp)
+    read_tree(tmp)
     warehouse_text(tmp)
     bounded_posts(tmp)
     query_pages(tmp)

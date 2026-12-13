@@ -1074,6 +1074,80 @@
       ]
     },
     {
+      "id": "sqlx.read_tree",
+      "entry": [
+        "sql/ast:visit_query_tables_mut",
+        "sql/ast:visit_order_tables_mut",
+        "sql/ast:visit_limit_tables_mut",
+        "sql/ast:visit_items_tables_mut",
+        "sql/ast:visit_group_tables_mut",
+        "sql/ast:visit_window_tables_mut",
+        "sql/ast:visit_pivot_tables_mut",
+        "sql/ast:visit_unpivot_tables_mut",
+        "sql/ast:visit_set_expr_tables_mut",
+        "sql/ast:visit_twj_tables_mut",
+        "sql/ast:visit_factor_tables_mut",
+        "sql/ast:visit_function_tables_mut",
+        "sql/ast:visit_expr_tables_mut",
+        "sql/ast:MatchRecognize::exprs_mut",
+        "sql/ast:Align::exprs_mut",
+        "prover/sqlx:concrete"
+      ],
+      "rule": "Derive ordered physical reads and multiplicities from projected trees by resolving nested and recursive WITH definitions. Every checked reference and every alias supporting an admitted restored premise has positive reads on both sides at the corresponding masked multiplicities. The final concrete guard excludes existing targets and requires exact positive counts after substitution.",
+      "trust": "Rust parsing, statement dispatch, grouping AST fields into trees, object name parts, ASCII folding, target generation, substitution and counter bounds remain open. The concrete proof starts with the binding list and two projected parse results. A missing parse contributes no reads. The SQLX pair certificate adds development-only checks. Mutable rewrites and compiled behavior are outside this proof.",
+      "requires": [
+        "sqlx.reads"
+      ],
+      "model": [
+        "ReadTreeProof.outer",
+        "ReadTreeProof.initial",
+        "ReadTreeProof.direct_eq",
+        "ReadTreeProof.lower_eq",
+        "ReadTreeProof.field_reads",
+        "ReadTreeProof.all_reads",
+        "ReadTreeProof.multiplicity",
+        "ReadTreeProof.static_iff",
+        "ReadTreeProof.static_read",
+        "ReadTreeProof.checked_pair",
+        "ReadTreeProof.admitted_alias",
+        "ReadTreeProof.binding_iff",
+        "ReadTreeProof.collision",
+        "ReadTreeProof.captured"
+      ],
+      "replay": [
+        "read_tree"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "sql/ast:visit_query_tables_mut",
+        "sql/ast:visit_order_tables_mut",
+        "sql/ast:visit_limit_tables_mut",
+        "sql/ast:visit_items_tables_mut",
+        "sql/ast:visit_group_tables_mut",
+        "sql/ast:visit_window_tables_mut",
+        "sql/ast:visit_pivot_tables_mut",
+        "sql/ast:visit_unpivot_tables_mut",
+        "sql/ast:visit_set_expr_tables_mut",
+        "sql/ast:visit_twj_tables_mut",
+        "sql/ast:visit_factor_tables_mut",
+        "sql/ast:visit_function_tables_mut",
+        "sql/ast:visit_expr_tables_mut",
+        "sql/ast:MatchRecognize::exprs_mut",
+        "sql/ast:Align::exprs_mut",
+        "prover/sqlx:concrete"
+      ],
+      "reviewed_dispatch": [
+        "sql/ast:visit_items_tables_mut",
+        "sql/ast:visit_group_tables_mut",
+        "sql/ast:visit_window_tables_mut",
+        "sql/ast:visit_twj_tables_mut",
+        "sql/ast:visit_set_expr_tables_mut",
+        "sql/ast:visit_function_tables_mut",
+        "sql/ast:visit_expr_tables_mut"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -1096,7 +1170,8 @@
         "sqlx.registry",
         "sqlx.binding",
         "sqlx.reads",
-        "proof.float_walk"
+        "proof.float_walk",
+        "sqlx.read_tree"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",

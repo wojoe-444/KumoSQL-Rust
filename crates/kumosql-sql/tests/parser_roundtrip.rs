@@ -540,3 +540,58 @@ fn both_walkers_visit_sample_sizes_and_pattern_collations_once() {
         assert_eq!(q, parse_query(&sql.replace("@p", "1")).unwrap());
     }
 }
+
+#[test]
+fn nested_physical_reads() {
+    for sql in [
+        "SELECT 1 LIMIT (SELECT a FROM hidden)",
+        "SELECT 1 LIMIT 5 OFFSET (SELECT a FROM hidden)",
+        "SELECT 1 ORDER BY 1 COLLATE (SELECT a FROM hidden)",
+        "SELECT * FROM t FOR SYSTEM_TIME AS OF (SELECT a FROM hidden)",
+        "SELECT * FROM t TABLESAMPLE SYSTEM ((SELECT a FROM hidden) PERCENT)",
+        "SELECT * FROM (SELECT 1) TABLESAMPLE SYSTEM ((SELECT a FROM hidden) PERCENT)",
+        "SELECT 1 GROUP BY ROLLUP((SELECT a FROM hidden))",
+        "SELECT 1 GROUP BY GROUPING SETS (CUBE((SELECT a FROM hidden)))",
+        "SELECT 1 WINDOW w AS (ORDER BY (SELECT a FROM hidden))",
+        "SELECT SUM(1) OVER (PARTITION BY (SELECT a FROM hidden))",
+        "SELECT SUM(1) OVER (ORDER BY a ROWS BETWEEN 5 PRECEDING AND (SELECT a FROM hidden) FOLLOWING) FROM t",
+        "SELECT ARRAY_AGG(a ORDER BY (SELECT a FROM hidden)) FROM t",
+        "SELECT ARRAY_AGG(a LIMIT (SELECT a FROM hidden)) FROM t",
+        "SELECT CAST(x AS STRING FORMAT (SELECT a FROM hidden))",
+        "SELECT EXTRACT(YEAR FROM ts AT TIME ZONE (SELECT a FROM hidden))",
+        "SELECT INTERVAL (SELECT a FROM hidden) DAY",
+        "SELECT (SELECT AS STRUCT a FROM hidden).*",
+        "FROM t |> SELECT * REPLACE ((SELECT a FROM hidden) AS a)",
+        "FROM t |> ORDER BY (SELECT a FROM hidden)",
+        "FROM t |> LIMIT 2 OFFSET (SELECT a FROM hidden)",
+        "FROM t |> TABLESAMPLE SYSTEM ((SELECT a FROM hidden) PERCENT)",
+        "FROM t |> ASSERT EXISTS(SELECT a FROM hidden)",
+        "FROM t |> ASSERT TRUE, (SELECT a FROM hidden)",
+        "FROM t |> MATCH_RECOGNIZE (ORDER BY a MEASURES (SELECT a FROM hidden) AS n PATTERN (x))",
+        "FROM t |> UNPIVOT (v FOR k IN (a AS (SELECT a FROM hidden)))",
+        "SELECT * FROM t PIVOT (SUM((SELECT a FROM hidden)) FOR a IN (1))",
+        "FROM t |> PIVOT (SUM(a) FOR a IN ((SELECT a FROM hidden)))",
+        "SELECT * FROM t UNPIVOT (v FOR k IN (a AS (SELECT a FROM hidden)))",
+        "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY (SELECT a FROM hidden) MEASURES COUNT(*) AS n PATTERN (x))",
+        "FROM t |> ALIGN (PERIOD INTERVAL 1 MINUTE METRICS SUM((SELECT a FROM hidden)) AS n)",
+        "SELECT * FROM t ALIGN (PERIOD INTERVAL 1 MINUTE PARTITION BY (SELECT a FROM hidden) AS n)",
+        "SELECT * FROM tvf(TABLE hidden)",
+        "SELECT * FROM t WHERE EXISTS (SELECT * FROM hidden)",
+    ] {
+        let mut q = parse_query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let count = q.referenced_tables().iter().filter(|t| t.name == "hidden").count();
+        assert_eq!(count, 1, "{sql}");
+        let mut seen = 0;
+        q.visit_tables_mut(&mut |factor, local| {
+            if let TableFactor::Table { name, .. } = factor {
+                if name.dotted() == "hidden" {
+                    assert!(!local);
+                    seen += 1;
+                    *name = ObjectName::new(["renamed"]);
+                }
+            }
+        });
+        assert_eq!(seen, 1, "{sql}");
+        assert_eq!(q, parse_query(&sql.replace("hidden","renamed")).unwrap(), "{sql}");
+    }
+}

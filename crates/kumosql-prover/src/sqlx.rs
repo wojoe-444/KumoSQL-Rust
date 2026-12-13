@@ -187,11 +187,12 @@ impl<'a> Input<'a> {
         if !bound.is_empty() {
             // A CTE can capture a short target, or an existing plain table can collapse
             // two unrelated inputs. Neither is an exact binding.
+            // A preexisting read can mask a captured substitution in the final count.
+            let original = physical_reads(&self.sql);
             let reads = physical_reads(&sql);
-            if bound
-                .into_iter()
-                .any(|(target, count)| reads.get(target) != Some(&count))
-            {
+            if bound.into_iter().any(|(target, count)| {
+                original.contains_key(target) || reads.get(target) != Some(&count)
+            }) {
                 return Err("SQLX: ambiguous or shadowed table binding".into());
             }
         }
@@ -328,6 +329,80 @@ fn physical_reads(sql: &str) -> BTreeMap<String, usize> {
 #[cfg(test)]
 mod read_replay {
     use super::*;
+
+    #[test]
+    fn nested_reads_prevent_ambiguous_binding() {
+        let input = Input::new(
+            "SELECT SUM(1) OVER (PARTITION BY (SELECT MAX(id) FROM orders)) FROM ${ref('orders')}",
+        )
+        .unwrap();
+        assert!(input.static_query());
+        assert!(input.concrete(|t| t == "orders").is_err());
+    }
+
+    #[test]
+    fn nested_references_obey_cte_scope() {
+        let input =
+            Input::new("FROM t |> SELECT * REPLACE ((SELECT MAX(id) FROM ${ref('orders')}) AS id)")
+                .unwrap();
+        assert!(input.static_query());
+        let sql = input.concrete(|t| t == "orders").unwrap();
+        assert!(sql.contains("FROM `orders`"));
+        let shadow = Input::new(
+            "WITH orders AS (SELECT 1 AS id) FROM t |> SELECT * REPLACE ((SELECT MAX(id) FROM ${ref('orders')}) AS id)",
+        ).unwrap();
+        assert!(shadow.static_query());
+        assert!(shadow.concrete(|t| t == "orders").is_err());
+    }
+
+    #[test]
+    fn captured_ref_cannot_be_offset_by_a_plain_read() {
+        let input = Input::new(
+            "SELECT * FROM orders UNION ALL (WITH orders AS (SELECT 1 AS id) SELECT * FROM ${ref('orders')})",
+        ).unwrap();
+        assert!(input.static_query());
+        assert!(input.concrete(|t| t == "orders").is_err());
+    }
+
+    #[test]
+    #[ignore = "compare parsed before/after queries and SQLX decisions in Lean"]
+    fn tree_observations() {
+        for sql in [
+            "SELECT * FROM ${ref('orders')}",
+            "SELECT * FROM ${ref('orders')} UNION ALL SELECT * FROM ${ref('orders')}",
+            "WITH orders AS (SELECT 1 AS id) SELECT * FROM ${ref('orders')}",
+            "WITH orders AS (SELECT * FROM ${ref('orders')}) SELECT * FROM orders",
+            "WITH RECURSIVE orders AS (SELECT * FROM ${ref('orders')}) SELECT * FROM orders",
+            "WITH a AS (SELECT * FROM ${ref('orders')}), orders AS (SELECT * FROM a) SELECT * FROM orders",
+            "WITH orders AS (SELECT 1 AS id), a AS (SELECT * FROM ${ref('orders')}) SELECT * FROM a",
+            "SELECT * FROM orders UNION ALL (WITH orders AS (SELECT 1 AS id) SELECT * FROM ${ref('orders')})",
+            "SELECT SUM(1) OVER (PARTITION BY (SELECT MAX(id) FROM orders)) FROM ${ref('orders')}",
+            "FROM t |> SELECT * REPLACE ((SELECT MAX(id) FROM ${ref('orders')}) AS id)",
+            "WITH orders AS (SELECT 1 AS id) FROM t |> SELECT * REPLACE ((SELECT MAX(id) FROM ${ref('orders')}) AS id)",
+            "SELECT ARRAY_AGG(id ORDER BY (SELECT MAX(id) FROM ${ref('orders')})) FROM t",
+            "SELECT * FROM t FOR SYSTEM_TIME AS OF (SELECT ts FROM ${ref('orders')})",
+            "SELECT 1 LIMIT (SELECT id FROM ${ref('orders')})",
+            "FROM t |> ASSERT EXISTS(SELECT * FROM ${ref('orders')})",
+            "SELECT * FROM tvf(TABLE ${ref('orders')})",
+            "WITH orders AS (SELECT 1) SELECT * FROM d.orders, ${ref('orders')}",
+            "SELECT 1 GROUP BY ROLLUP((SELECT id FROM ${ref('orders')}))",
+            "SELECT ${ref('orders')} FROM ${ref('orders')}",
+            "SELECT * FROM d.${ref('orders')}",
+        ] {
+            let input = Input::new(sql).unwrap();
+            let key = content_sentinel("${ref('orders')}");
+            assert_eq!(input.names.len(), 1);
+            assert_eq!(input.targets[&key], "orders");
+            let after = input.sql.replace(&key, "`orders`");
+            let parsed = |s: &str| kumosql_sql::parse_statements_extended(s).unwrap();
+            let row = (
+                &key, &input.sql, parsed(&input.sql), parsed(&after),
+                physical_reads(&input.sql), physical_reads(&after),
+                input.dynamic, input.concrete(|name| name == "orders").is_ok(),
+            );
+            println!("READ_TREE {}", serde_json::to_string(&row).unwrap());
+        }
+    }
 
     // Fixed inputs only. Lean supplies the expected scope paths independently.
     #[test]
