@@ -98,7 +98,7 @@ pub fn dispatch_until(input: &[u8], cancelled: impl Fn() -> bool) -> Value {
 
 fn decode(input: &[u8]) -> Value {
     if input.len() > MAX_REQUEST_BYTES {
-        return error("too_large");
+        return too_large();
     }
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
         return error("invalid_request");
