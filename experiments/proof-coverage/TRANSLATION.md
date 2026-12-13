@@ -19,6 +19,16 @@ The note exception previously checked only the text and discharge. An assessment
 
 [AdmissionPipeline](../sql-foundations/behavior/AdmissionPipeline.lean) composes the decision with the SQL, SQLX and rewrite evidence models. For a trusted changed rewrite, meaningful changed sections have static masks and pass the layout shortcut or the parsed route. On the parsed route every corresponding changed query pair preserves final order, has a positive verdict and satisfies the policy. Config and other block contents are preserved. The theorem requires the modeled verification flow. A caller attaching a separate decision is responsible for it.
 
+## FLOAT64 and NaN discharge
+
+An integer argument can be coerced by its container. For example, `STRUCT<x FLOAT64>(1)` has a floating field. The earlier visitor checked the child and missed the annotation. In the [containment regression](../../crates/kumosql-prover/tests/containment_admission.rs), the filter implication still succeeds, but the decision now reports the external NaN premise and refuses automatic use. The example demonstrates a faulty discharge. It does not show that the two result bags violate containment.
+
+The [extractor](src/admission/float.rs) checks the visitor structure, reads the schema and function allowlists, and translates the relevant field of `Structure::pair`, the expression tests and recursive type checks into [RustFloat](../sql-foundations/behavior/RustFloat.lean). [FloatGuardProof](../sql-foundations/behavior/FloatGuardProof.lean) proves both directions of the path criterion for every finite type tree. An unknown or floating leaf anywhere under a cast, array, range or record blocks the check. Either side suffices. The proof also covers missing tables, empty declarations, missing or unreviewed types, unreviewed calls, parameters, floating literals, division and unsupported table factors.
+
+For distinct queries with the NaN label registered correctly, `projection_blocked` combines predicate disclosure for a differing projection with classification and admission. The proof starts from a successful modeled verdict and a hazard on either trace. For directional containment, `containment_refused` starts from a report carrying the premise. Neither policy can waive this external premise.
+
+The [trace](../sql-foundations/behavior/FloatInput.lean) still comes from Rust. Completeness of table collection and AST traversal, schema binding, base-type normalization, function resolution, implicit conversions and actual evaluation of allowed operations remain open. In particular an accepted trace alone cannot establish the absence of NaN in every intermediate value.
+
 ## Aligned predicate verdicts
 
 The [predicate extractor](src/admission/verdict.rs) checks the aligned branch of `static_proof_with` in [smt.rs](../../crates/kumosql-prover/src/smt.rs) and the string specialization of `util::dedup`. It starts after canonicalization and earlier exits. [VerdictProof](../sql-foundations/behavior/VerdictProof.lean) proves that every differing projection of an accepted alignment has a value proof. Filter agreement alone can drop both FALSE and UNKNOWN. Projection must distinguish them. The loop preserves declared labels, scoped premises, proof notes and the NaN restriction through deduplication. A registered fact in the resulting list requires fact authority under the hypotheses of `fact_required`.
@@ -113,6 +123,7 @@ python3 -ISB experiments/check_lean.py
 The first command regenerates all projections in memory and compares them with the committed files. The second builds the original modules and translates temporary copies with deliberate errors.
 
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
+- Eleven FLOAT64 mutations skip array, cast, range, struct, division, nested element, field or leaf checks, allow AVG or FLOAT64, or accept just one side of a pair.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
 - Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
 - Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
@@ -130,7 +141,7 @@ A syntax-directed translator works here because the decision has a small finite 
 The remaining assumptions are substantive.
 
 - The translator, syntax parser, name and type resolution, standard macros, normal termination, Boolean operations, enum mapping, iteration, allocation and vector semantics are trusted. The kernel checks the generated functions. No Rust compiler correctness, typed intermediate representation correspondence or executable equivalence proof is provided.
-- Rust supplies the assessment. Proof status, completeness of the premise registry, resolution of declared facts, same-query checks, floating-point exclusion, failure analysis and determinism remain open. In particular a wrongly classified `Proved` premise can still pass policy.
+- Rust supplies the assessment. Proof status, completeness of the premise registry, resolution of declared facts, same-query checks, floating-point exclusion beyond the checked trace, failure analysis and determinism remain open. In particular a wrongly classified `Proved` premise can still pass policy.
 - The modeled SQLX flow takes source identities, static masks, parsed statements, layout, routine agreement, proof evidence, independence and planner status as inputs. Linking those values back to exact SQL and the caller's policy remains open. Authorization alone cannot prove that two queries return equal results.
 
 The next steps for this route are to check the registry against the bound schema, verify the completeness of the supplied premise list and establish the structural judgments from the actual queries. For larger Rust fragments, type-resolved extraction would reduce the reliance on spelling and manual control-flow templates. It would still need semantics for the selected library operations and a checked relation to the Lean input types.

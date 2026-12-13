@@ -82,21 +82,23 @@ fn types(file: &File) -> Result<String> {
     check(text(&f) == text(expected), "nested float type")?;
     let bad: syn::LitBool = syn::parse2(quote!(#leaf))?;
     let nested = match text(inner).as_str() {
-        "may_hold_float (inner)" => "risk t",
-        "false" => "false",
+        "may_hold_float (inner)" => ".array t | .range t => risk t",
+        "false" => ".array _ | .range _ => false",
         _ => return Err("unsupported element check".into()),
     };
     let record = match text(fields).as_str() {
-        "fields . iter () . any (| f | may_hold_float (& f . data_type))" => "fieldRisk ts",
-        "false" => "false",
+        "fields . iter () . any (| f | may_hold_float (& f . data_type))" => {
+            ".record ts => fieldRisk ts"
+        }
+        "false" => ".record _ => false",
         _ => return Err("unsupported field check".into()),
     };
     Ok(format!(
         r#"mutual
   def risk : Ty → Bool
     | .floating | .unknown => {}
-    | .array t | .range t => {nested}
-    | .record ts => {record}
+    | {nested}
+    | {record}
     | .scalar => false
   def fieldRisk : List Ty → Bool
     | [] => false
