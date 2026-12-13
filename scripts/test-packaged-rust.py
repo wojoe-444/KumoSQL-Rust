@@ -19,7 +19,7 @@ def main():
     metadata = json.loads(cargo("metadata", "--format-version", "1", "--no-deps", "--locked"))
     excluded = {"kumosql-api", "kumosql-protocol", "kumosql-cli",
                 "kumosql-googlesql-fixtures", "kumosql-regression-bench"}
-    packages = {p["name"]: p["version"] for p in metadata["packages"] if p["name"] not in excluded}
+    packages = {p["name"]: p["version"] for p in metadata["packages"] if p["name"] not in excluded and Path(p["manifest_path"]).parent.parent == ROOT / "crates"}
     with tempfile.TemporaryDirectory(prefix="kumosql-app-") as folder:
         app = Path(folder)
         target = Path(os.environ.get("CARGO_TARGET_DIR", metadata["target_directory"])).resolve()
