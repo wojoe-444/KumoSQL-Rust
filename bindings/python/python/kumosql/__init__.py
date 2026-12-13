@@ -44,6 +44,7 @@ __all__ = [
     "read_malloy_text",
     "resolve_fields",
     "resolve_fields_text",
+    "request_json",
     "rewrite",
     "serve",
     "serve_text",
@@ -469,3 +470,8 @@ def mcp_call(
     return _document(
         _native.mcp_call(project_dir, tool, payload, *_schema_args(schema, schema_text))
     )
+
+
+def request_json(request: str) -> dict[str, Any]:
+    """Return a versioned inline response, including protocol errors as data."""
+    return json.loads(_native.request_json(request))
