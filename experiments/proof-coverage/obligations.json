@@ -1148,6 +1148,50 @@
       ]
     },
     {
+      "id": "sqlx.substitution",
+      "entry": [
+        "sql/sqlx:is_table_reference",
+        "prover/sqlx:new",
+        "prover/sqlx:concrete"
+      ],
+      "rule": "Strict decoded arguments gate discovered targets. Concrete success is equivalent to ordered edits for all keys absent from the caller, distinct simple known targets, exact output text, no preexisting target reads and matching positive physical multiplicities. Each replacement starts from a literal call with the expected masked read count. For checked canonical refs, schema binding and evaluator resolution agree on its registered target.",
+      "trust": "Strict argument parsing, lenient path discovery, repeated reference consistency, the initial dynamic bit, ordered unique content keys, the caller catalog and the parser from text to read trees remain inputs. TextSplit models nonoverlapping matches on Unicode scalar values. Rust UTF-8 and string operations, resource limits, target identity, external compilation and execution remain open.",
+      "requires": [
+        "sqlx.read_tree",
+        "sqlx.pair"
+      ],
+      "model": [
+        "SubstitutionProof.literal_iff",
+        "SubstitutionProof.candidate_iff",
+        "SubstitutionProof.simple_iff",
+        "SubstitutionProof.splice_eq",
+        "SubstitutionProof.write_eq",
+        "SubstitutionProof.loop_spec",
+        "SubstitutionProof.run_spec",
+        "SubstitutionProof.plans",
+        "SubstitutionProof.reverse_unique",
+        "SubstitutionProof.concrete_iff",
+        "SubstitutionProof.collected",
+        "SubstitutionProof.prepared_iff",
+        "SubstitutionProof.planned",
+        "SubstitutionProof.reference",
+        "SubstitutionProof.registered_read"
+      ],
+      "replay": [
+        "substitution"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "sql/sqlx:is_table_reference",
+        "prover/sqlx:new",
+        "prover/sqlx:concrete"
+      ],
+      "reviewed_dispatch": [
+        "sql/sqlx:is_table_reference"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -1171,7 +1215,8 @@
         "sqlx.binding",
         "sqlx.reads",
         "proof.float_walk",
-        "sqlx.read_tree"
+        "sqlx.read_tree",
+        "sqlx.substitution"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
@@ -1488,7 +1533,7 @@
         "prover/sqlx:bindings"
       ],
       "rule": "Bindings are injective, collision-free and uncaptured in both input queries.",
-      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. Concrete substitution and computed targets remain open.",
+      "trust": "Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. The substitution proof separately models concrete edits. Target discovery from JS source remains open.",
       "requires": [
         "sqlx.sections"
       ],

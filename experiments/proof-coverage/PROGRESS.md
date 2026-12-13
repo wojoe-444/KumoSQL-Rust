@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 218 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,631 functions, 435 have individual links and 9,196 have only a family obligation. Of 17,575 dispatch labels, 642 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 221 Lean source files, 136 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,631 functions, 436 have individual links and 9,195 have only a family obligation. Of 17,575 dispatch labels, 649 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
 1. Verify premise completeness and structural discharges from successful proof producers. Extend the [projected FLOAT64 traversal](TRANSLATION.md#from-projected-query-trees-to-admission) to complete physical reads, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
-2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. Verify mask construction, projection from parser nodes, concrete substitution, computed targets and restoration beyond the static assessment path.
+2. Derive the [SQLX read trace](TRANSLATION.md#physical-reads) from parsed text. Verify mask construction, projection from parser nodes, target discovery, edit boundaries and restoration beyond the static assessment path.
 3. Derive strict parser results and visitor traces for AST validation. Verify UTF-8 byte scanning, URL and JSON correspondence, cell rendering and the termination assumptions for [query results](TRANSLATION.md#bounded-query-results).
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -48,7 +48,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
 | rewrite | 14 | 374 | 91 | 635 | 8 | 28 | 346 |
-| sql | 14 | 815 | 255 | 2579 | 188 | 62 | 753 |
+| sql | 14 | 815 | 255 | 2579 | 195 | 63 | 752 |
 | types | 11 | 609 | 158 | 1903 | 0 | 1 | 608 |
 | web | 1 | 3 | 3 | 0 | 0 | 0 | 3 |
 
@@ -305,6 +305,18 @@ Rust parsing, statement dispatch, grouping AST fields into trees, object name pa
 - **Finite replay** `read_tree`
 - **Open prerequisites** `sqlx.reads`
 
+### sqlx.substitution
+
+Strict decoded arguments gate discovered targets. Concrete success is equivalent to ordered edits for all keys absent from the caller, distinct simple known targets, exact output text, no preexisting target reads and matching positive physical multiplicities. Each replacement starts from a literal call with the expected masked read count. For checked canonical refs, schema binding and evaluator resolution agree on its registered target.
+
+Strict argument parsing, lenient path discovery, repeated reference consistency, the initial dynamic bit, ordered unique content keys, the caller catalog and the parser from text to read trees remain inputs. TextSplit models nonoverlapping matches on Unicode scalar values. Rust UTF-8 and string operations, resource limits, target identity, external compilation and execution remain open.
+
+- **Open operation rules** `sql/sqlx:is_table_reference`
+- **Source projection** `sql/sqlx:is_table_reference`, `prover/sqlx:new`, `prover/sqlx:concrete`
+- **Model theorems** `SubstitutionProof.literal_iff`, `SubstitutionProof.candidate_iff`, `SubstitutionProof.simple_iff`, `SubstitutionProof.splice_eq`, `SubstitutionProof.write_eq`, `SubstitutionProof.loop_spec`, `SubstitutionProof.run_spec`, `SubstitutionProof.plans`, `SubstitutionProof.reverse_unique`, `SubstitutionProof.concrete_iff`, `SubstitutionProof.collected`, `SubstitutionProof.prepared_iff`, `SubstitutionProof.planned`, `SubstitutionProof.reference`, `SubstitutionProof.registered_read`
+- **Finite replay** `substitution`
+- **Open prerequisites** `sqlx.read_tree`, `sqlx.pair`
+
 ### proof.assess
 
 Every successful proof yields a complete premise list with sound discharge classifications.
@@ -314,7 +326,7 @@ Source translation covers registry construction from a supplied bound catalog, l
 - **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`, `sqlx.binding`, `sqlx.reads`, `proof.float_walk`, `sqlx.read_tree`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`, `sqlx.binding`, `sqlx.reads`, `proof.float_walk`, `sqlx.read_tree`, `sqlx.substitution`
 
 ### proof.authorize
 
@@ -408,7 +420,7 @@ Rust supplies context, token and relation kinds and the correspondence between b
 
 Bindings are injective, collision-free and uncaptured in both input queries.
 
-Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. Concrete substitution and computed targets remain open.
+Source projection starts after Input::new and models effective table lookup. The independent literal-ref check is development-only. It assumes correct source extraction, catalog contents, map order, nonempty sentinel construction and the compile context. The final read test has a separate trace proof. The substitution proof separately models concrete edits. Target discovery from JS source remains open.
 
 - **Source projection** `prover/sqlx:pair`, `prover/sqlx:interpolated`, `prover/sqlx:static_query`, `prover/sqlx:bindings`
 - **Model theorems** `SqlxBinding.pair_iff`, `SqlxBinding.static_iff`, `SqlxBinding.binding_lookup`, `SqlxTargets.exact_target`, `SqlxTargets.separate_targets`

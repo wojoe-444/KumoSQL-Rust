@@ -30,6 +30,7 @@ FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
 BINDING = BEHAVIOR / "RustSchemaBinding.lean"
+SUBSTITUTION = BEHAVIOR / "RustSubstitution.lean"
 READ_TREE = BEHAVIOR / "RustReadTree.lean"
 READS = BEHAVIOR / "RustReads.lean"
 VOLATILITY = BEHAVIOR / "RustVolatility.lean"
@@ -45,7 +46,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             FLOAT_WALK: "--float-walk",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
-            READ_TREE: "--read-tree", READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
+            SUBSTITUTION: "--substitution", READ_TREE: "--read-tree",
+            READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
@@ -165,6 +167,7 @@ def challenge(lean, compiled):
     challenge_binding(lean, compiled)
     challenge_reads(lean, compiled)
     challenge_read_tree(lean, compiled)
+    challenge_substitution(lean, compiled)
     challenge_identity(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
@@ -213,6 +216,45 @@ def challenge_identity(lean, compiled):
          "FLOAT64 values are never NaN", "unregistered"),
     ], BEHAVIOR / "IdentityProof.lean", IDENTITY)
     print("Dynamic identity controls rejected seven translated mutations")
+
+
+def challenge_substitution(lean, compiled):
+    sql = "crates/kumosql-sql/src/sqlx.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (sql, INPUT)}
+    mutations = [
+        (sql, "(1..=3).contains(&names.len())",
+         "(1..=4).contains(&names.len())", "literal_iff"),
+        (sql, "map.contains_key(\"name\")",
+         "map.contains_key(\"schema\")", "literal_iff"),
+        (sql, "value.as_str().is_some()",
+         "value.as_str().is_none()", "literal_iff"),
+        (INPUT, "kumosql_sql::sqlx::is_table_reference(&item.original)",
+         "!kumosql_sql::sqlx::is_table_reference(&item.original)", "candidate_iff"),
+        (INPUT, "!part.is_empty()",
+         "part.len() == 0", "simple_iff"),
+        (INPUT, "b == b'-'",
+         "b == b'/'", "simple_iff"),
+        (INPUT, "sql.replace(&format!(\"`{key}`\"), key)",
+         "sql.replace(&format!(\"`{key}`\"), &format!(\"`{key}`\"))", "write_eq"),
+        (INPUT, ".replace(key, &format!(\"`{target}`\"))",
+         ".replace(key, target)", "write_eq"),
+        (INPUT, ".insert(target, self.sql.matches(key).count())",
+         ".insert(target, self.sql.matches(key).count() + 1)", "write_eq"),
+        (INPUT, "if known(key) {",
+         "if !known(key) {", "loop_spec"),
+        (INPUT, "known(t)\n                        && t.split",
+         "!known(t)\n                        && t.split", "loop_spec"),
+        (INPUT, ".insert(target, self.sql.matches(key).count())\n                .is_some()",
+         ".insert(target, self.sql.matches(key).count())\n                .is_none()", "loop_spec"),
+        (INPUT, "if self.dynamic {\n            return Err(DYNAMIC.into());",
+         "if !self.dynamic {\n            return Err(DYNAMIC.into());", "run_spec"),
+    ]
+    module = BEHAVIOR / "SubstitutionProof.lean"
+    verify_mutations(lean, compiled, sources, mutations, module, SUBSTITUTION)
+    verify_mutations(lean, compiled, sources, [
+        (INPUT, ".filter(|_| kumosql_sql::sqlx::is_table_reference(&item.original))", "", None),
+    ], module, SUBSTITUTION, "unsupported Rust in SQLX substitution new")
+    print(f"Substitution rejected {len(mutations)} mutations and a literal gate bypass")
 
 
 def challenge_read_tree(lean, compiled):
