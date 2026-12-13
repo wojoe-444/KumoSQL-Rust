@@ -75,6 +75,33 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### Character and byte conversions
+
+[HexSQL](HexSQL.lean) proves byte round trips, odd-length zero padding,
+decoded length and the exact rejection condition for hexadecimal input.
+[Base64SQL](Base64SQL.lean) proves that successful decoding is equivalent
+to the input being the canonical padded encoding of the returned octets.
+It derives the encoding length and the two spare-bit tests for padded
+final groups. Invalid hex raises a runtime error. Noncanonical Base64
+is unsupported and remains unsupported under SAFE.
+
+[Utf8SQL](Utf8SQL.lean) proves that encoding a scalar list gives the
+byte count in [TextSize](TextSize.lean), that decoding recovers the
+scalars and that a strict cast accepts precisely their exact encodings.
+The model of `SAFE_CONVERT_BYTES_TO_STRING` replaces a single bad byte
+with U+FFFD. It refuses an unfinished sequence after consuming two or
+more bytes of a scalar. [CodePoints](CodePoints.lean) proves that a
+NULL array element takes priority over conversion errors anywhere in
+the array. Otherwise the first invalid code determines the failure.
+[CodecReplay](CodecReplay.lean) connects these models. Octets round trip
+through code point arrays, while Unicode scalar lists round trip through
+those arrays precisely when they contain no zero.
+
+These are proofs of list models over typed values. The Rust UTF-8
+validator, hex and Base64 crates, argument coercion, error routing
+and SQLX binding remain implementation dependencies. The replay checks
+finite observations of those dependencies.
+
 ### STRING and BYTES operations
 
 The [text evaluator](../../../crates/kumosql-eval/src/functions/string.rs)
@@ -736,6 +763,11 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [conversion replay](../../../crates/kumosql-eval/tests/lean_codecs.rs)
+  checks 2,288 SQL and SQLX cases. These include 778 encodings, 284
+  decoding inputs, 505 UTF-8 reads, 16 UTF-8 writes, 284 code point
+  extractions, 19 CHR inputs and 402 nullable arrays. It exercises every
+  single byte and every final Base64 symbol in both padding positions.
 * The [text replay](../../../crates/kumosql-eval/tests/lean_text.rs)
   checks 1,970 cases through SQL and SQLX. It covers 630 slices, 1,080
   searches, 24 length and concatenation cases, 48 split and replacement
