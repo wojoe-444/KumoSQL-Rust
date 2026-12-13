@@ -9,13 +9,13 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 39 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 162 Lean source files, 101 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,568 functions, 315 have individual links and 9,253 have only a family obligation. Of 17,452 dispatch labels, 225 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 166 Lean source files, 103 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,568 functions, 321 have individual links and 9,247 have only a family obligation. Of 17,452 dispatch labels, 254 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
-1. Derive registry writes from bound schemas and verify premise completeness and structural discharges. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
-2. Connect the SQLX registry checker to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
+1. Check catalog binding and verify premise completeness and structural discharges. Connect the FLOAT64 guard to complete AST traversal, schema resolution and SQL coercions. Extend the [predicate recheck](TRANSLATION.md) to nested slot alignment, shallow call traversal, typed comparisons and general predicate implications.
+2. Connect SQLX table identity checks to actual map iteration, mask construction, physical reads, scope, computed targets and evidence restoration beyond the static assessment path.
 3. Connect the [read-only decisions](TRANSLATION.md) to text through strict parsing, tokenization, visitor traces and the warehouse dry-run checks.
 4. Expand evaluator and parser review by operation, including failure behavior.
 
@@ -43,12 +43,12 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 44 | 1414 | 502 | 2452 | 0 | 12 | 1402 |
 | protocol | 1 | 9 | 3 | 10 | 0 | 0 | 9 |
-| prover | 39 | 919 | 258 | 2872 | 176 | 181 | 738 |
+| prover | 39 | 919 | 258 | 2872 | 205 | 184 | 735 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 984 | 560 | 664 | 0 | 1 | 983 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
 | rewrite | 14 | 374 | 91 | 635 | 8 | 28 | 346 |
-| sql | 14 | 808 | 255 | 2558 | 10 | 23 | 785 |
+| sql | 14 | 808 | 255 | 2558 | 10 | 26 | 782 |
 | types | 11 | 609 | 158 | 1903 | 0 | 1 | 608 |
 | web | 1 | 3 | 3 | 0 | 0 | 0 | 3 |
 
@@ -161,23 +161,35 @@ The translated pair field and visitor checks consume schema lookups, base names,
 
 Every lookup matches exactly a registry write. Arbitrary schema prefixes and insertion order preserve fixed kinds and separate declared types from facts. A fact for a distinct pair requires authorization. NaN registration follows for both projection and containment checks.
 
-The projected registry consumes schema presence and the actual sequence of schema writes with arbitrary formatted prefixes. The translator, formatting, key equality and map semantics are trusted. Establish which writes follow from bound tables, type normalization, domain tests, fact identity, name resolution and coverage of every producer. Same-kind identity collisions remain possible.
+The general registry projection accepts arbitrary schema writes. The catalog proof derives them from projected bound tables. Formatting, key equality and map semantics are trusted. Completeness of producers and the identity of same-kind facts remain open in production.
 
 - **Open operation rules** `prover/admission:Registry::new`, `prover/schema:ScopedUniqueKey::text`
 - **Source projection** `prover/admission:Registry::new`, `prover/schema:column_type_premise`, `prover/schema:not_nan_fact`, `prover/schema:ScopedUniqueKey::text`
 - **Model theorems** `RegistryProof.fixed_kinds`, `RegistryProof.schema_kinds`, `RegistryProof.independent`, `RegistryProof.distinct_labels`, `RegistryProof.note_write`, `RegistryProof.written_kind`, `RegistryProof.fold_lookup`, `RegistryProof.registered`, `RegistryProof.fixed_present`, `RegistryProof.note_present`, `RegistryProof.missing_label`, `RegistryProof.event_origin`, `RegistryProof.type_origin`, `RegistryProof.fact_policy`, `RegistryProof.nan_registered`, `RegistryProof.guarded_projection`, `RegistryProof.guarded_containment`
 - **Open prerequisites** `proof.resolve`, `proof.facts`, `proof.float`
 
+### proof.schema
+
+For any bound catalog, registry lookup agrees in both directions with the fixed labels, the general note when present and the supported declarations. Used facts require authority in distinct-query admission and containment. Checked SQLX restoration preserves the source table under label separation.
+
+Rust supplies the bound catalog and the actual proof labels. The translator assumes Rust string, whitespace, ASCII case, iteration and map semantics. Field validity, name binding, completeness of producers and truth of caller declarations are open. The SQLX checker is development-only and conservatively rejects duplicate labels. Six finite private-map comparisons provide replay evidence.
+
+- **Open operation rules** `prover/schema:base_type`, `prover/comparison:Domain::from_base_type`
+- **Source projection** `prover/admission:Registry::new`, `prover/schema:base_type`, `prover/comparison:Domain::from_base_type`, `prover/schema:normalize_table_key`, `prover/schema:resolve_table`, `prover/schema:ProverSchema::resolve_key`, `sql/ast:TableName::parse`, `sql/ast:TableName::from_parts`, `sql/ast:TableName::dotted`
+- **Model theorems** `SchemaProof.alias_table`, `SchemaProof.canonical`, `SchemaProof.floating_alias`, `SchemaProof.eligible_iff`, `SchemaProof.decimal_iff`, `SchemaProof.scan_parts`, `SchemaProof.join_tail`, `SchemaProof.dotted_parts`, `SchemaProof.normalize_eq`, `SchemaProof.resolution`, `SchemaProof.parent_source`, `SchemaProof.scope_text`, `SchemaProof.foreign_text`, `SchemaProof.type_rows`, `SchemaProof.column_row`, `SchemaProof.table_rows`, `SchemaProof.event_iff`, `SchemaProof.lookup_iff`, `SchemaProof.declared_iff`, `SchemaProof.fact_iff`, `SchemaProof.fact_event`, `SchemaProof.requires_authority`, `SchemaProof.fact_not_note`, `SchemaProof.containment_authority`, `SchemaProof.sqlx_iff`, `SchemaProof.sqlx_authority`, `SchemaCertificate.source_write`, `SchemaCertificate.unique_table`, `SchemaCertificate.represented`, `SchemaCertificate.unique_restored_table`
+- **Finite replay** `schema_registry`
+- **Open prerequisites** `proof.registry`, `proof.resolve`, `sqlx.registry`
+
 ### proof.assess
 
 Every successful proof yields a complete premise list with sound discharge classifications.
 
-Source translation covers registry writes, lookup, discharge, duplicate removal and the declared-facts note exception. Rust supplies schema events, FLOAT64 traces, premise completeness, same-query, infallibility and determinism.
+Source translation covers registry construction from a supplied bound catalog, lookup, discharge, duplicate removal and the declared-facts note exception. Binding, the FLOAT64 trace, premise completeness, same-query, infallibility and determinism remain Rust inputs.
 
 - **Open operation rules** `prover/admission:assess`, `prover/admission:premise`, `prover/admission:classify`
 - **Source projection** `prover/admission:premise`, `prover/admission:classify`
 - **Model theorems** `AdmissionClassification.discharge_agrees`, `AdmissionClassification.dedup_unique`, `AdmissionClassification.fact_detection`, `AdmissionClassification.unknown_external`, `AdmissionClassification.classified_iff`, `AdmissionClassification.missing_refused`, `AdmissionClassification.unknown_adds_refusal`, `AdmissionClassification.fact_needs_authority`
-- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
+- **Open prerequisites** `proof.identity`, `proof.closed`, `proof.predicates`, `proof.float`, `proof.registry`, `proof.schema`, `proof.statements`, `proof.search`, `proof.backend`, `sqlx.registry`
 
 ### proof.authorize
 
@@ -282,7 +294,7 @@ Source projection starts after Input::new and models effective table lookup. The
 
 Static SQLX assessment must preserve each premise kind and require authority for distinct-query declared facts after restoring quoted or bare references.
 
-The replacement loop is projected. The Lean checker compares proposed rows with all translated writes for a supplied schema trace, checks piece restoration, rejects same-kind and cross-kind collisions and preserves fixed labels. Trace provenance, masks, span binding, map semantics, the actual assessment path and enforcement in production remain open.
+The replacement loop is projected. The Lean checker compares proposed rows with the supplied registry, checks restoration and rejects merged keys. The schema proof checks source table identity before and after restoration. Binding, masks, span provenance, map semantics, caller paths and enforcement in production remain open.
 
 - **Source projection** `prover/sqlx:restore`
 - **Model theorems** `SqlxBinding.restore_step`, `SqlxRegistry.same_inputs`, `SqlxRegistry.restored`, `SqlxRegistry.collision_refused`, `SqlxRegistry.checked_fact`, `RegistrySqlx.exact_iff`, `RegistrySqlx.collision`, `RegistrySqlx.transfer`, `RegistrySqlx.restored_fact`, `RegistrySqlx.restored_projection`
@@ -414,7 +426,7 @@ Rust independently rechecks the supplied certificate against SQL and schema. Low
 
 Name resolution, column expansion and alias substitution preserve ownership and scope.
 
-Catalog completeness, suffix uniqueness, qualification and CTE shadowing are Rust judgments.
+The separate catalog proof covers dotted key normalization, exact match priority and unique suffix selection for foreign keys. Catalog completeness, alias qualification, CTE shadowing and column ownership in the actual query remain open.
 
 - **Open prerequisites** `sqlx.pair`
 

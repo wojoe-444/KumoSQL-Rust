@@ -6,6 +6,8 @@ use quote::quote;
 use std::fs;
 use syn::{visit::Visit, Block, Expr, ExprPath, File, Item, Lit};
 
+pub mod schema;
+
 const COLUMNS: &str = "{key} has exactly its declared columns (declared)";
 const TYPED: &str = "{column} holds {ty} values (declared type)";
 const DECIMAL: &str = "{key}.{c} holds exact NUMERIC values (declared type)";
@@ -53,8 +55,15 @@ fn label(file: &File, name: &str) -> Result<String> {
 }
 
 #[derive(Default)]
-struct Kinds<'a>(Vec<&'a ExprPath>);
+struct Kinds<'a>(Vec<&'a ExprPath>, Vec<&'a Expr>);
 impl<'ast> Visit<'ast> for Kinds<'ast> {
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        if !matches!(&*e.cond, Expr::Let(_)) {
+            self.1.push(&e.cond);
+        }
+        syn::visit::visit_expr_if(self, e);
+    }
+
     fn visit_expr_path(&mut self, p: &'ast ExprPath) {
         if p.path.segments[0].ident == "PremiseKind" {
             self.0.push(p);
@@ -63,7 +72,7 @@ impl<'ast> Visit<'ast> for Kinds<'ast> {
     }
 }
 
-fn kinds(file: &File) -> Result<Vec<String>> {
+fn kinds(file: &File) -> Result<(Vec<String>, schema::Guards)> {
     let body = function(
         file,
         "Registry",
@@ -77,6 +86,10 @@ fn kinds(file: &File) -> Result<Vec<String>> {
     else {
         return Err("unexpected number of registry labels".into());
     };
+    let [has_columns, eligible, exact] = paths.1.as_slice() else {
+        return Err("expected three schema guards".into());
+    };
+    let guards = schema::guards(has_columns, eligible, exact)?;
     let expected: Block = syn::parse_quote!({
         let mut texts: HashMap<String, PremiseKind> = HashMap::new();
         let fixed: [(&str, PremiseKind); 11] = [
@@ -111,7 +124,7 @@ fn kinds(file: &File) -> Result<Vec<String>> {
         if let Some(schema) = schema {
             texts.insert(DECLARED_FACTS_NOTE.to_string(), #note);
             for (key, table) in &schema.tables {
-                if !table.columns.is_empty() {
+                if #has_columns {
                     texts.insert(
                         format!(#COLUMNS),
                         #columns,
@@ -120,16 +133,13 @@ fn kinds(file: &File) -> Result<Vec<String>> {
                 for (c, t) in &table.types {
                     let t = base_type(t);
                     use crate::comparison::Domain;
-                    if !matches!(
-                        Domain::from_base_type(&t),
-                        Domain::Unknown | Domain::Float64
-                    ) {
+                    if #eligible {
                         texts.insert(
                             crate::schema::column_type_premise(&format!("{key}.{c}"), &t),
                             #typed,
                         );
                     }
-                    if matches!(t.as_str(), "NUMERIC" | "BIGNUMERIC") {
+                    if #exact {
                         texts.insert(
                             format!(#DECIMAL),
                             #decimal,
@@ -175,7 +185,7 @@ fn kinds(file: &File) -> Result<Vec<String>> {
         Registry { texts }
     });
     check(text(&body) == text(expected), "registry writes")?;
-    paths
+    let kinds = paths
         .0
         .into_iter()
         .map(|p| {
@@ -183,7 +193,8 @@ fn kinds(file: &File) -> Result<Vec<String>> {
             check(text(p) == text(quote!(PremiseKind::#name)), "registry kind")?;
             Ok(name.to_string())
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((kinds, guards))
 }
 
 fn helpers(schema: &File) -> Result<()> {
@@ -231,7 +242,7 @@ pub fn run() -> Result<()> {
     let smt = source("smt")?;
     let exact = source("exact")?;
     helpers(&schema)?;
-    let kinds = kinds(&admission)?;
+    let (kinds, _) = kinds(&admission)?;
     let fixed = [
         (&canonical, "ERRORS_ASSUMPTION"),
         (&admission, "CLOSED_EVALUATION_NOTE"),
