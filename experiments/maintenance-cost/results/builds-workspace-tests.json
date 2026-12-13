@@ -1,0 +1,3781 @@
+{
+  "provenance": {
+    "revision": "014f4d49762296e2981f4b15a07d9165a17865c7",
+    "tracked_changes": 0,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "host": "x86_64-pc-windows-gnu",
+    "platform": "win32 x64",
+    "cpus": {
+      "logical": 16,
+      "model": "AMD Ryzen 7 7700X 8-Core Processor",
+      "memory_gib": 31.1
+    },
+    "node": "v22.23.5",
+    "recorded_at": "2026-12-13T03:12:51.759Z"
+  },
+  "settings": {
+    "jobs": 4,
+    "reps": 2,
+    "clean_reps": 1,
+    "reserve_gib": 12,
+    "env": {
+      "CARGO_TARGET_DIR": "<target-dir>",
+      "CARGO_BUILD_JOBS": "4",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "CARGO_INCREMENTAL": "1",
+      "CARGO_TERM_COLOR": "never",
+      "CARGO_TERM_PROGRESS_WHEN": "never",
+      "KUMOSQL_HOME": "<target-dir>/..\\kumosql-home",
+      "KUMOSQL_CACHE_DIR": "<target-dir>/..\\kumosql-cache"
+    },
+    "profile": "dev/test, debuginfo 0, incremental on (cargo default)"
+  },
+  "free_gib_at_start": 53.96,
+  "steps": {
+    "tests": {
+      "wall_seconds": {
+        "n": 2,
+        "min": 784.97,
+        "median": 1121.46,
+        "max": 1457.94,
+        "mean": 1121.46,
+        "sd": 475.86,
+        "cv": 0.42
+      },
+      "libtest_seconds": {
+        "n": 2,
+        "min": 337.63,
+        "median": 376.54,
+        "max": 415.45,
+        "mean": 376.54,
+        "sd": 55.03,
+        "cv": 0.15
+      },
+      "doc_test_seconds": {
+        "n": 2,
+        "min": 103.42,
+        "median": 162.04,
+        "max": 220.65,
+        "mean": 162.04,
+        "sd": 82.89,
+        "cv": 0.51
+      },
+      "exits": [
+        101,
+        101
+      ],
+      "binaries": [
+        {
+          "binary": "kumosql_refactor doc-tests",
+          "crate": "kumosql-refactor",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 49.4,
+            "median": 50.75,
+            "max": 52.09,
+            "mean": 50.75,
+            "sd": 1.9,
+            "cv": 0.04
+          }
+        },
+        {
+          "binary": "kumosql-facts::join_soundness tests\\join_soundness.rs",
+          "crate": "kumosql-facts",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 41.86,
+            "median": 49.07,
+            "max": 56.27,
+            "mean": 49.07,
+            "sd": 10.19,
+            "cv": 0.21
+          }
+        },
+        {
+          "binary": "kumosql doc-tests",
+          "crate": "kumosql",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 8.24,
+            "median": 36.39,
+            "max": 64.55,
+            "mean": 36.39,
+            "sd": 39.82,
+            "cv": 1.09
+          }
+        },
+        {
+          "binary": "kumosql_checks doc-tests",
+          "crate": "kumosql-checks",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 2.84,
+            "median": 19.84,
+            "max": 36.83,
+            "mean": 19.84,
+            "sd": 24.03,
+            "cv": 1.21
+          }
+        },
+        {
+          "binary": "kumosql_pipeline doc-tests",
+          "crate": "kumosql-pipeline",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 12.5,
+            "median": 15.28,
+            "max": 18.05,
+            "mean": 15.28,
+            "sd": 3.92,
+            "cv": 0.26
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::ternary_partition tests\\ternary_partition.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 16,
+          "ignored": 2,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 12.71,
+            "median": 14.45,
+            "max": 16.19,
+            "mean": 14.45,
+            "sd": 2.46,
+            "cv": 0.17
+          }
+        },
+        {
+          "binary": "kumosql-facts::propagation_soundness tests\\propagation_soundness.rs",
+          "crate": "kumosql-facts",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 12.44,
+            "median": 13.42,
+            "max": 14.39,
+            "mean": 13.42,
+            "sd": 1.38,
+            "cv": 0.1
+          }
+        },
+        {
+          "binary": "kumosql-checks::differential tests\\differential.rs",
+          "crate": "kumosql-checks",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 9.5,
+            "median": 9.89,
+            "max": 10.28,
+            "mean": 9.89,
+            "sd": 0.55,
+            "cv": 0.06
+          }
+        },
+        {
+          "binary": "kumosql::check_mining_roundtrip tests\\check_mining_roundtrip.rs",
+          "crate": "kumosql",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 8.7,
+            "median": 9.44,
+            "max": 10.18,
+            "mean": 9.44,
+            "sd": 1.05,
+            "cv": 0.11
+          }
+        },
+        {
+          "binary": "kumosql_contracts doc-tests",
+          "crate": "kumosql-contracts",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 5,
+            "median": 9.44,
+            "max": 13.88,
+            "mean": 9.44,
+            "sd": 6.28,
+            "cv": 0.67
+          }
+        },
+        {
+          "binary": "kumosql::four_mode_harness tests\\four_mode_harness\\main.rs",
+          "crate": "kumosql",
+          "tests": 77,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 5.26,
+            "median": 8.88,
+            "max": 12.5,
+            "mean": 8.88,
+            "sd": 5.12,
+            "cv": 0.58
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::kumosql_pipeline unittests src\\lib.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 105,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 7.08,
+            "median": 7.94,
+            "max": 8.8,
+            "mean": 7.94,
+            "sd": 1.22,
+            "cv": 0.15
+          }
+        },
+        {
+          "binary": "kumosql_facts doc-tests",
+          "crate": "kumosql-facts",
+          "tests": 2,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 4.22,
+            "median": 7.94,
+            "max": 11.66,
+            "mean": 7.94,
+            "sd": 5.26,
+            "cv": 0.66
+          }
+        },
+        {
+          "binary": "kumosql_rewrite doc-tests",
+          "crate": "kumosql-rewrite",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 6.78,
+            "median": 7.32,
+            "max": 7.85,
+            "mean": 7.32,
+            "sd": 0.76,
+            "cv": 0.1
+          }
+        },
+        {
+          "binary": "kumosql-mcp::warm tests\\warm.rs",
+          "crate": "kumosql-mcp",
+          "tests": 8,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 1.95,
+            "median": 6.78,
+            "max": 11.61,
+            "mean": 6.78,
+            "sd": 6.83,
+            "cv": 1.01
+          }
+        },
+        {
+          "binary": "kumosql-mcp::duckdb tests\\duckdb.rs",
+          "crate": "kumosql-mcp",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 6.47,
+            "max": 12.85,
+            "mean": 6.47,
+            "sd": 9.03,
+            "cv": 1.4
+          }
+        },
+        {
+          "binary": "kumosql-cli::malloy_text tests\\malloy_text.rs",
+          "crate": "kumosql-cli",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 5.68,
+            "median": 6.35,
+            "max": 7.01,
+            "mean": 6.35,
+            "sd": 0.94,
+            "cv": 0.15
+          }
+        },
+        {
+          "binary": "kumosql-mcp::dataform_logs_bench tests\\dataform_logs_bench.rs",
+          "crate": "kumosql-mcp",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 4.64,
+            "median": 6.11,
+            "max": 7.57,
+            "mean": 6.11,
+            "sd": 2.07,
+            "cv": 0.34
+          }
+        },
+        {
+          "binary": "kumosql-refactor::crosswalk_equivalence tests\\crosswalk_equivalence.rs",
+          "crate": "kumosql-refactor",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.07,
+            "median": 5.99,
+            "max": 11.91,
+            "mean": 5.99,
+            "sd": 8.37,
+            "cv": 1.4
+          }
+        },
+        {
+          "binary": "kumosql_eval doc-tests",
+          "crate": "kumosql-eval",
+          "tests": 2,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 4.51,
+            "median": 5.97,
+            "max": 7.42,
+            "mean": 5.97,
+            "sd": 2.06,
+            "cv": 0.34
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::git_options tests\\git_options.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 4.83,
+            "median": 4.92,
+            "max": 5,
+            "mean": 4.92,
+            "sd": 0.12,
+            "cv": 0.02
+          }
+        },
+        {
+          "binary": "kumosql-refactor::refactors tests\\refactors.rs",
+          "crate": "kumosql-refactor",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 1.83,
+            "median": 4.58,
+            "max": 7.33,
+            "mean": 4.58,
+            "sd": 3.89,
+            "cv": 0.85
+          }
+        },
+        {
+          "binary": "kumosql-mcp::protocol tests\\protocol.rs",
+          "crate": "kumosql-mcp",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.16,
+            "median": 4.41,
+            "max": 8.65,
+            "mean": 4.41,
+            "sd": 6,
+            "cv": 1.36
+          }
+        },
+        {
+          "binary": "kumosql_prover doc-tests",
+          "crate": "kumosql-prover",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 3.74,
+            "median": 4.22,
+            "max": 4.71,
+            "mean": 4.22,
+            "sd": 0.69,
+            "cv": 0.16
+          }
+        },
+        {
+          "binary": "kumosql::upstream_intake tests\\upstream_intake\\main.rs",
+          "crate": "kumosql",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 3.68,
+            "median": 4.17,
+            "max": 4.65,
+            "mean": 4.17,
+            "sd": 0.69,
+            "cv": 0.16
+          }
+        },
+        {
+          "binary": "kumosql_sql doc-tests",
+          "crate": "kumosql-sql",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 3.15,
+            "median": 3.49,
+            "max": 3.82,
+            "mean": 3.49,
+            "sd": 0.47,
+            "cv": 0.14
+          }
+        },
+        {
+          "binary": "kumosql::proof_challenge tests\\proof_challenge\\main.rs",
+          "crate": "kumosql",
+          "tests": 18,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 2.96,
+            "median": 3.26,
+            "max": 3.56,
+            "mean": 3.26,
+            "sd": 0.42,
+            "cv": 0.13
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::actions_report tests\\actions_report.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.1,
+            "median": 3.26,
+            "max": 6.41,
+            "mean": 3.26,
+            "sd": 4.46,
+            "cv": 1.37
+          }
+        },
+        {
+          "binary": "kumosql-prover::functional_dependencies tests\\functional_dependencies.rs",
+          "crate": "kumosql-prover",
+          "tests": 21,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 2.75,
+            "median": 2.81,
+            "max": 2.87,
+            "mean": 2.81,
+            "sd": 0.08,
+            "cv": 0.03
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::dataform_project tests\\dataform_project.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.21,
+            "median": 2.8,
+            "max": 5.39,
+            "mean": 2.8,
+            "sd": 3.66,
+            "cv": 1.31
+          }
+        },
+        {
+          "binary": "kumosql-bq::kumosql_bq unittests src\\lib.rs",
+          "crate": "kumosql-bq",
+          "tests": 130,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 2.06,
+            "median": 2.63,
+            "max": 3.2,
+            "mean": 2.63,
+            "sd": 0.81,
+            "cv": 0.31
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::context tests\\context.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.14,
+            "median": 2.39,
+            "max": 4.64,
+            "mean": 2.39,
+            "sd": 3.18,
+            "cv": 1.33
+          }
+        },
+        {
+          "binary": "kumosql-mcp::kumosql_mcp unittests src\\lib.rs",
+          "crate": "kumosql-mcp",
+          "tests": 35,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 2.21,
+            "max": 4.38,
+            "mean": 2.21,
+            "sd": 3.08,
+            "cv": 1.39
+          }
+        },
+        {
+          "binary": "kumosql-prover::soundness tests\\soundness.rs",
+          "crate": "kumosql-prover",
+          "tests": 23,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 2.15,
+            "median": 2.16,
+            "max": 2.17,
+            "mean": 2.16,
+            "sd": 0.01,
+            "cv": 0.01
+          }
+        },
+        {
+          "binary": "kumosql-prover::exact_and_timeout tests\\exact_and_timeout.rs",
+          "crate": "kumosql-prover",
+          "tests": 23,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 1.98,
+            "median": 2.01,
+            "max": 2.05,
+            "mean": 2.01,
+            "sd": 0.05,
+            "cv": 0.02
+          }
+        },
+        {
+          "binary": "kumosql-mcp::merge_key_proofs tests\\merge_key_proofs.rs",
+          "crate": "kumosql-mcp",
+          "tests": 27,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 1.71,
+            "median": 1.91,
+            "max": 2.1,
+            "mean": 1.91,
+            "sd": 0.28,
+            "cv": 0.14
+          }
+        },
+        {
+          "binary": "kumosql-types::googlesql_types tests\\googlesql_types\\main.rs",
+          "crate": "kumosql-types",
+          "tests": 9,
+          "ignored": 5,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 1.82,
+            "max": 3.57,
+            "mean": 1.82,
+            "sd": 2.48,
+            "cv": 1.37
+          }
+        },
+        {
+          "binary": "kumosql-refactor::incremental_fit tests\\incremental_fit.rs",
+          "crate": "kumosql-refactor",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.9,
+            "median": 1.63,
+            "max": 2.35,
+            "mean": 1.63,
+            "sd": 1.03,
+            "cv": 0.63
+          }
+        },
+        {
+          "binary": "kumosql-googlesql-fixtures::bad_inputs tests\\bad_inputs.rs",
+          "crate": "kumosql-googlesql-fixtures",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 1.55,
+            "max": 3.04,
+            "mean": 1.55,
+            "sd": 2.11,
+            "cv": 1.36
+          }
+        },
+        {
+          "binary": "kumosql-mcp::tools tests\\tools.rs",
+          "crate": "kumosql-mcp",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.19,
+            "median": 1.51,
+            "max": 2.83,
+            "mean": 1.51,
+            "sd": 1.87,
+            "cv": 1.24
+          }
+        },
+        {
+          "binary": "kumosql-mcp::bounds tests\\bounds.rs",
+          "crate": "kumosql-mcp",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.69,
+            "median": 1.49,
+            "max": 2.28,
+            "mean": 1.49,
+            "sd": 1.12,
+            "cv": 0.76
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::lineage_goldens tests\\lineage_goldens.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 1.45,
+            "median": 1.48,
+            "max": 1.5,
+            "mean": 1.48,
+            "sd": 0.04,
+            "cv": 0.02
+          }
+        },
+        {
+          "binary": "kumosql-types::sqlx tests\\sqlx.rs",
+          "crate": "kumosql-types",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 1.38,
+            "max": 2.72,
+            "mean": 1.38,
+            "sd": 1.9,
+            "cv": 1.38
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::git_objects tests\\git_objects.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 2,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.8,
+            "median": 1.27,
+            "max": 1.74,
+            "mean": 1.27,
+            "sd": 0.66,
+            "cv": 0.52
+          }
+        },
+        {
+          "binary": "kumosql-mcp::sync tests\\sync.rs",
+          "crate": "kumosql-mcp",
+          "tests": 39,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.9,
+            "median": 0.95,
+            "max": 1,
+            "mean": 0.95,
+            "sd": 0.07,
+            "cv": 0.07
+          }
+        },
+        {
+          "binary": "kumosql_assets doc-tests",
+          "crate": "kumosql-assets",
+          "tests": 2,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.19,
+            "median": 0.84,
+            "max": 1.49,
+            "mean": 0.84,
+            "sd": 0.92,
+            "cv": 1.09
+          }
+        },
+        {
+          "binary": "kumosql-analysis::assertion_facts tests\\assertion_facts.rs",
+          "crate": "kumosql-analysis",
+          "tests": 59,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.8,
+            "median": 0.82,
+            "max": 0.84,
+            "mean": 0.82,
+            "sd": 0.03,
+            "cv": 0.03
+          }
+        },
+        {
+          "binary": "kumosql-assets::rename_asset tests\\rename_asset.rs",
+          "crate": "kumosql-assets",
+          "tests": 21,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.36,
+            "median": 0.71,
+            "max": 1.06,
+            "mean": 0.71,
+            "sd": 0.49,
+            "cv": 0.7
+          }
+        },
+        {
+          "binary": "kumosql-analysis::crosswalk tests\\crosswalk.rs",
+          "crate": "kumosql-analysis",
+          "tests": 23,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.23,
+            "median": 0.69,
+            "max": 1.15,
+            "mean": 0.69,
+            "sd": 0.65,
+            "cv": 0.94
+          }
+        },
+        {
+          "binary": "kumosql-analysis::malloy_serving tests\\malloy_serving.rs",
+          "crate": "kumosql-analysis",
+          "tests": 20,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.67,
+            "median": 0.68,
+            "max": 0.68,
+            "mean": 0.68,
+            "sd": 0.01,
+            "cv": 0.01
+          }
+        },
+        {
+          "binary": "kumosql-prover::tiny_database_rules tests\\tiny_database_rules.rs",
+          "crate": "kumosql-prover",
+          "tests": 32,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.61,
+            "median": 0.62,
+            "max": 0.63,
+            "mean": 0.62,
+            "sd": 0.01,
+            "cv": 0.02
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::flexible_inputs tests\\flexible_inputs.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.25,
+            "median": 0.57,
+            "max": 0.89,
+            "mean": 0.57,
+            "sd": 0.45,
+            "cv": 0.79
+          }
+        },
+        {
+          "binary": "kumosql_cli doc-tests",
+          "crate": "kumosql-cli",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.16,
+            "median": 0.57,
+            "max": 0.99,
+            "mean": 0.57,
+            "sd": 0.59,
+            "cv": 1.02
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder_folding tests\\joinorder_folding.rs",
+          "crate": "kumosql-analysis",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.42,
+            "median": 0.49,
+            "max": 0.56,
+            "mean": 0.49,
+            "sd": 0.1,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::malloy_model tests\\malloy_model.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.4,
+            "median": 0.42,
+            "max": 0.43,
+            "mean": 0.42,
+            "sd": 0.02,
+            "cv": 0.05
+          }
+        },
+        {
+          "binary": "kumosql-assets::asset_index tests\\asset_index.rs",
+          "crate": "kumosql-assets",
+          "tests": 30,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.4,
+            "median": 0.4,
+            "max": 0.4,
+            "mean": 0.4,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::scopes_and_catalogs tests\\scopes_and_catalogs.rs",
+          "crate": "kumosql-refactor",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.13,
+            "median": 0.4,
+            "max": 0.67,
+            "mean": 0.4,
+            "sd": 0.38,
+            "cv": 0.95
+          }
+        },
+        {
+          "binary": "kumosql-prover::numeric_witness_lab tests\\numeric_witness_lab.rs",
+          "crate": "kumosql-prover",
+          "tests": 1,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.36,
+            "median": 0.37,
+            "max": 0.38,
+            "mean": 0.37,
+            "sd": 0.01,
+            "cv": 0.04
+          }
+        },
+        {
+          "binary": "kumosql-prover::bigquery_analyst_fixtures tests\\bigquery_analyst_fixtures.rs",
+          "crate": "kumosql-prover",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 0.35,
+            "max": 0.63,
+            "mean": 0.35,
+            "sd": 0.4,
+            "cv": 1.17
+          }
+        },
+        {
+          "binary": "kumosql-analysis::data_profile tests\\data_profile.rs",
+          "crate": "kumosql-analysis",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.14,
+            "median": 0.25,
+            "max": 0.36,
+            "mean": 0.25,
+            "sd": 0.16,
+            "cv": 0.62
+          }
+        },
+        {
+          "binary": "kumosql-prover::conditional_proofs tests\\conditional_proofs.rs",
+          "crate": "kumosql-prover",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.24,
+            "median": 0.25,
+            "max": 0.25,
+            "mean": 0.25,
+            "sd": 0.01,
+            "cv": 0.03
+          }
+        },
+        {
+          "binary": "kumosql-prover::contract_search_lab tests\\contract_search_lab.rs",
+          "crate": "kumosql-prover",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.23,
+            "median": 0.24,
+            "max": 0.25,
+            "mean": 0.24,
+            "sd": 0.01,
+            "cv": 0.06
+          }
+        },
+        {
+          "binary": "kumosql-prover::join_comparisons tests\\join_comparisons.rs",
+          "crate": "kumosql-prover",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.22,
+            "median": 0.23,
+            "max": 0.24,
+            "mean": 0.23,
+            "sd": 0.01,
+            "cv": 0.06
+          }
+        },
+        {
+          "binary": "kumosql-sql::formatting tests\\formatting.rs",
+          "crate": "kumosql-sql",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.16,
+            "median": 0.21,
+            "max": 0.25,
+            "mean": 0.21,
+            "sd": 0.06,
+            "cv": 0.31
+          }
+        },
+        {
+          "binary": "kumosql-assets::report_dependencies tests\\report_dependencies.rs",
+          "crate": "kumosql-assets",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.19,
+            "max": 0.36,
+            "mean": 0.19,
+            "sd": 0.24,
+            "cv": 1.27
+          }
+        },
+        {
+          "binary": "kumosql-prover::prover_canary tests\\prover_canary.rs",
+          "crate": "kumosql-prover",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.16,
+            "median": 0.19,
+            "max": 0.22,
+            "mean": 0.19,
+            "sd": 0.04,
+            "cv": 0.22
+          }
+        },
+        {
+          "binary": "kumosql-facts::graph tests\\graph.rs",
+          "crate": "kumosql-facts",
+          "tests": 14,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.15,
+            "median": 0.18,
+            "max": 0.21,
+            "mean": 0.18,
+            "sd": 0.04,
+            "cv": 0.24
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::source_preservation tests\\source_preservation.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.17,
+            "median": 0.18,
+            "max": 0.18,
+            "mean": 0.18,
+            "sd": 0.01,
+            "cv": 0.04
+          }
+        },
+        {
+          "binary": "kumosql-types::qualify tests\\qualify.rs",
+          "crate": "kumosql-types",
+          "tests": 8,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.17,
+            "max": 0.33,
+            "mean": 0.17,
+            "sd": 0.23,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-assets::bi_workbook tests\\bi_workbook.rs",
+          "crate": "kumosql-assets",
+          "tests": 29,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.14,
+            "median": 0.15,
+            "max": 0.16,
+            "mean": 0.15,
+            "sd": 0.01,
+            "cv": 0.09
+          }
+        },
+        {
+          "binary": "kumosql-refactor::flexible_inputs tests\\flexible_inputs.rs",
+          "crate": "kumosql-refactor",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.1,
+            "median": 0.15,
+            "max": 0.19,
+            "mean": 0.15,
+            "sd": 0.06,
+            "cv": 0.44
+          }
+        },
+        {
+          "binary": "kumosql-sql::source_spans tests\\source_spans.rs",
+          "crate": "kumosql-sql",
+          "tests": 26,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.13,
+            "median": 0.15,
+            "max": 0.16,
+            "mean": 0.15,
+            "sd": 0.02,
+            "cv": 0.15
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::malloy_check tests\\malloy_check.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.13,
+            "median": 0.13,
+            "max": 0.13,
+            "mean": 0.13,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::comparison_domains tests\\comparison_domains.rs",
+          "crate": "kumosql-prover",
+          "tests": 17,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.09,
+            "median": 0.11,
+            "max": 0.12,
+            "mean": 0.11,
+            "sd": 0.02,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::query_optimizer tests\\query_optimizer.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 17,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.1,
+            "median": 0.11,
+            "max": 0.11,
+            "mean": 0.11,
+            "sd": 0.01,
+            "cv": 0.07
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::fact_propagation_fixtures tests\\fact_propagation_fixtures.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.09,
+            "median": 0.1,
+            "max": 0.1,
+            "mean": 0.1,
+            "sd": 0.01,
+            "cv": 0.07
+          }
+        },
+        {
+          "binary": "kumosql-prover::join_premise_lab tests\\join_premise_lab.rs",
+          "crate": "kumosql-prover",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.09,
+            "median": 0.1,
+            "max": 0.1,
+            "mean": 0.1,
+            "sd": 0.01,
+            "cv": 0.07
+          }
+        },
+        {
+          "binary": "kumosql-prover::scoped_row_condition_fixtures tests\\scoped_row_condition_fixtures.rs",
+          "crate": "kumosql-prover",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.09,
+            "median": 0.1,
+            "max": 0.11,
+            "mean": 0.1,
+            "sd": 0.01,
+            "cv": 0.14
+          }
+        },
+        {
+          "binary": "kumosql-types::schema_snapshot tests\\schema_snapshot.rs",
+          "crate": "kumosql-types",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 0.1,
+            "max": 0.13,
+            "mean": 0.1,
+            "sd": 0.05,
+            "cv": 0.52
+          }
+        },
+        {
+          "binary": "kumosql-analysis::flexible_inputs tests\\flexible_inputs.rs",
+          "crate": "kumosql-analysis",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.09,
+            "max": 0.09,
+            "mean": 0.09,
+            "sd": 0.01,
+            "cv": 0.08
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder_python_parity tests\\joinorder_python_parity.rs",
+          "crate": "kumosql-analysis",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.09,
+            "max": 0.14,
+            "mean": 0.09,
+            "sd": 0.08,
+            "cv": 0.92
+          }
+        },
+        {
+          "binary": "kumosql-eval::googlesql_conformance tests\\googlesql_conformance.rs",
+          "crate": "kumosql-eval",
+          "tests": 15,
+          "ignored": 2,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.09,
+            "max": 0.09,
+            "mean": 0.09,
+            "sd": 0.01,
+            "cv": 0.08
+          }
+        },
+        {
+          "binary": "kumosql-googlesql-fixtures::kumosql_googlesql_fixtures unittests src\\lib.rs",
+          "crate": "kumosql-googlesql-fixtures",
+          "tests": 24,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.09,
+            "max": 0.15,
+            "mean": 0.09,
+            "sd": 0.09,
+            "cv": 1.08
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::lineage tests\\lineage.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 13,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.09,
+            "max": 0.09,
+            "mean": 0.09,
+            "sd": 0.01,
+            "cv": 0.08
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::transforms tests\\transforms.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 31,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.09,
+            "max": 0.09,
+            "mean": 0.09,
+            "sd": 0.01,
+            "cv": 0.08
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::idempotence_and_evidence tests\\idempotence_and_evidence.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 21,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.09,
+            "max": 0.1,
+            "mean": 0.09,
+            "sd": 0.01,
+            "cv": 0.16
+          }
+        },
+        {
+          "binary": "kumosql-analysis::incremental tests\\incremental.rs",
+          "crate": "kumosql-analysis",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.07,
+            "median": 0.08,
+            "max": 0.08,
+            "mean": 0.08,
+            "sd": 0.01,
+            "cv": 0.09
+          }
+        },
+        {
+          "binary": "kumosql-assets::kumosql_assets unittests src\\lib.rs",
+          "crate": "kumosql-assets",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.07,
+            "median": 0.08,
+            "max": 0.09,
+            "mean": 0.08,
+            "sd": 0.01,
+            "cv": 0.18
+          }
+        },
+        {
+          "binary": "kumosql-mcp::contracts tests\\contracts.rs",
+          "crate": "kumosql-mcp",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.07,
+            "median": 0.08,
+            "max": 0.08,
+            "mean": 0.08,
+            "sd": 0.01,
+            "cv": 0.09
+          }
+        },
+        {
+          "binary": "kumosql-prover::conditional_error_lab tests\\conditional_error_lab.rs",
+          "crate": "kumosql-prover",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.08,
+            "median": 0.08,
+            "max": 0.08,
+            "mean": 0.08,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-bq::offline_flow tests\\offline_flow.rs",
+          "crate": "kumosql-bq",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.07,
+            "max": 0.12,
+            "mean": 0.07,
+            "sd": 0.08,
+            "cv": 1.2
+          }
+        },
+        {
+          "binary": "kumosql-facts::replay tests\\replay.rs",
+          "crate": "kumosql-facts",
+          "tests": 17,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 0.07,
+            "max": 0.08,
+            "mean": 0.07,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-prover::conditional_coercion tests\\conditional_coercion.rs",
+          "crate": "kumosql-prover",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 0.07,
+            "max": 0.07,
+            "mean": 0.07,
+            "sd": 0.01,
+            "cv": 0.11
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder_to_sql tests\\joinorder_to_sql.rs",
+          "crate": "kumosql-analysis",
+          "tests": 17,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.06,
+            "max": 0.06,
+            "mean": 0.06,
+            "sd": 0.01,
+            "cv": 0.13
+          }
+        },
+        {
+          "binary": "kumosql-prover::kumosql_prover unittests src\\lib.rs",
+          "crate": "kumosql-prover",
+          "tests": 212,
+          "ignored": 2,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.06,
+            "max": 0.06,
+            "mean": 0.06,
+            "sd": 0.01,
+            "cv": 0.13
+          }
+        },
+        {
+          "binary": "kumosql-refactor::costs_and_advisor tests\\costs_and_advisor.rs",
+          "crate": "kumosql-refactor",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.06,
+            "max": 0.09,
+            "mean": 0.06,
+            "sd": 0.05,
+            "cv": 0.9
+          }
+        },
+        {
+          "binary": "kumosql-refactor::inline_refactors tests\\inline_refactors.rs",
+          "crate": "kumosql-refactor",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.06,
+            "max": 0.06,
+            "mean": 0.06,
+            "sd": 0.01,
+            "cv": 0.13
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::direct_sqlx tests\\direct_sqlx.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.06,
+            "median": 0.06,
+            "max": 0.06,
+            "mean": 0.06,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql::sqlx_public_api tests\\sqlx_public_api.rs",
+          "crate": "kumosql",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.05,
+            "max": 0.05,
+            "mean": 0.05,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::overlap_rollups tests\\overlap_rollups.rs",
+          "crate": "kumosql-analysis",
+          "tests": 13,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.05,
+            "max": 0.05,
+            "mean": 0.05,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::repeated_and_shared tests\\repeated_and_shared.rs",
+          "crate": "kumosql-analysis",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.05,
+            "max": 0.05,
+            "mean": 0.05,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::rules tests\\rules.rs",
+          "crate": "kumosql-prover",
+          "tests": 29,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.05,
+            "max": 0.05,
+            "mean": 0.05,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::file_roundtrip tests\\file_roundtrip.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.05,
+            "median": 0.05,
+            "max": 0.05,
+            "mean": 0.05,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder_legacy_stats tests\\joinorder_legacy_stats.rs",
+          "crate": "kumosql-analysis",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-analysis::model_reuse tests\\model_reuse.rs",
+          "crate": "kumosql-analysis",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.04,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-googlesql-fixtures::offline_sample tests\\offline_sample.rs",
+          "crate": "kumosql-googlesql-fixtures",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.04,
+            "max": 0.06,
+            "mean": 0.04,
+            "sd": 0.03,
+            "cv": 0.71
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::impact tests\\impact.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 8,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::job_lineage tests\\job_lineage.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.04,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::project_checks_sync tests\\project_checks_sync.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::sqlx_config tests\\sqlx_config.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-prover::reshape tests\\reshape.rs",
+          "crate": "kumosql-prover",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.04,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::inline_and_registry tests\\inline_and_registry.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 28,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0.01,
+            "cv": 0.2
+          }
+        },
+        {
+          "binary": "kumosql-sql::sqlx_adversarial tests\\sqlx_adversarial.rs",
+          "crate": "kumosql-sql",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.04,
+            "median": 0.04,
+            "max": 0.04,
+            "mean": 0.04,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::audit_columns tests\\audit_columns.rs",
+          "crate": "kumosql-analysis",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::duplicates tests\\duplicates.rs",
+          "crate": "kumosql-analysis",
+          "tests": 14,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::expression_search tests\\expression_search.rs",
+          "crate": "kumosql-analysis",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::key_check tests\\key_check.rs",
+          "crate": "kumosql-analysis",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::reconcile tests\\reconcile.rs",
+          "crate": "kumosql-analysis",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::table_profile tests\\table_profile.rs",
+          "crate": "kumosql-analysis",
+          "tests": 36,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::value_containment tests\\value_containment.rs",
+          "crate": "kumosql-analysis",
+          "tests": 14,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-assets::memory_documents tests\\memory_documents.rs",
+          "crate": "kumosql-assets",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-assets::notebook_text tests\\notebook_text.rs",
+          "crate": "kumosql-assets",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-contracts::bridge tests\\bridge.rs",
+          "crate": "kumosql-contracts",
+          "tests": 20,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-duckdb::googlesql_expected_results tests\\googlesql_expected_results\\main.rs",
+          "crate": "kumosql-duckdb",
+          "tests": 10,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-mcp::site_data tests\\site_data.rs",
+          "crate": "kumosql-mcp",
+          "tests": 0,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.03,
+            "max": 0.06,
+            "mean": 0.03,
+            "sd": 0.04,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::assertion_scope tests\\assertion_scope.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::fact_propagation tests\\fact_propagation.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 13,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::jaffle_shop tests\\jaffle_shop.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::coverage tests\\coverage.rs",
+          "crate": "kumosql-prover",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-prover::equality_domains tests\\equality_domains.rs",
+          "crate": "kumosql-prover",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::z3_backend tests\\z3_backend.rs",
+          "crate": "kumosql-prover",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::change_reports tests\\change_reports.rs",
+          "crate": "kumosql-refactor",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::cleanup_rules tests\\cleanup_rules.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 29,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::sqlx_adversarial tests\\sqlx_adversarial.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-sql::kumosql_sql unittests src\\lib.rs",
+          "crate": "kumosql-sql",
+          "tests": 59,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.03,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-sql::scripts tests\\scripts.rs",
+          "crate": "kumosql-sql",
+          "tests": 18,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-sql::sqlfluff_layout tests\\sqlfluff_layout.rs",
+          "crate": "kumosql-sql",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.03,
+            "max": 0.03,
+            "mean": 0.03,
+            "sd": 0.01,
+            "cv": 0.28
+          }
+        },
+        {
+          "binary": "kumosql-analysis::fingerprint tests\\fingerprint.rs",
+          "crate": "kumosql-analysis",
+          "tests": 2,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder tests\\joinorder.rs",
+          "crate": "kumosql-analysis",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::joinorder_stats_file tests\\joinorder_stats_file.rs",
+          "crate": "kumosql-analysis",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::roles_and_grain tests\\roles_and_grain.rs",
+          "crate": "kumosql-analysis",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-assets::flexible_inputs tests\\flexible_inputs.rs",
+          "crate": "kumosql-assets",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-assets::memory_rename tests\\memory_rename.rs",
+          "crate": "kumosql-assets",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-checks::fixture_corpus tests\\fixture_corpus.rs",
+          "crate": "kumosql-checks",
+          "tests": 3,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::provenance tests\\provenance.rs",
+          "crate": "kumosql-contracts",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-core::kumosql_core unittests src\\lib.rs",
+          "crate": "kumosql-core",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.03,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.71
+          }
+        },
+        {
+          "binary": "kumosql-eval::eval tests\\eval.rs",
+          "crate": "kumosql-eval",
+          "tests": 48,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-eval::parity tests\\parity.rs",
+          "crate": "kumosql-eval",
+          "tests": 13,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::trust tests\\trust.rs",
+          "crate": "kumosql-facts",
+          "tests": 18,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::declared_keys tests\\declared_keys.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-pipeline::inline_sql tests\\inline_sql.rs",
+          "crate": "kumosql-pipeline",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::certificate tests\\certificate.rs",
+          "crate": "kumosql-prover",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-prover::features tests\\features.rs",
+          "crate": "kumosql-prover",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::inline_facts tests\\inline_facts.rs",
+          "crate": "kumosql-prover",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::input_checks tests\\input_checks.rs",
+          "crate": "kumosql-prover",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::scoped_row_conditions tests\\scoped_row_conditions.rs",
+          "crate": "kumosql-prover",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-prover::sqlx_inputs tests\\sqlx_inputs.rs",
+          "crate": "kumosql-prover",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::unnest tests\\unnest.rs",
+          "crate": "kumosql-prover",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::verdict_contract tests\\verdict_contract.rs",
+          "crate": "kumosql-prover",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::inline_advisors tests\\inline_advisors.rs",
+          "crate": "kumosql-refactor",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-refactor::inline_workload_costs tests\\inline_workload_costs.rs",
+          "crate": "kumosql-refactor",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::filter_pushdown tests\\filter_pushdown.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.03,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.71
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::flexible_inputs tests\\flexible_inputs.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::sql_simplify tests\\sql_simplify.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 18,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::verification tests\\verification.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 30,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-sql::parser_roundtrip tests\\parser_roundtrip.rs",
+          "crate": "kumosql-sql",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.02,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-types::kumosql_types unittests src\\lib.rs",
+          "crate": "kumosql-types",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.02,
+            "max": 0.02,
+            "mean": 0.02,
+            "sd": 0.01,
+            "cv": 0.47
+          }
+        },
+        {
+          "binary": "kumosql-checks::output tests\\output.rs",
+          "crate": "kumosql-checks",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-cli::kumosql_cli unittests src\\lib.rs",
+          "crate": "kumosql-cli",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::attribution tests\\attribution.rs",
+          "crate": "kumosql-contracts",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::example tests\\example.rs",
+          "crate": "kumosql-contracts",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::exploratory tests\\exploratory.rs",
+          "crate": "kumosql-contracts",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-duckdb::kumosql_duckdb unittests src\\lib.rs",
+          "crate": "kumosql-duckdb",
+          "tests": 23,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.01,
+            "max": 0.02,
+            "mean": 0.01,
+            "sd": 0.01,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-duckdb::sqlx tests\\sqlx.rs",
+          "crate": "kumosql-duckdb",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-eval::sqlx tests\\sqlx.rs",
+          "crate": "kumosql-eval",
+          "tests": 5,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::admission tests\\admission.rs",
+          "crate": "kumosql-facts",
+          "tests": 26,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::conflicts tests\\conflicts.rs",
+          "crate": "kumosql-facts",
+          "tests": 16,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::joins tests\\joins.rs",
+          "crate": "kumosql-facts",
+          "tests": 28,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::propagation tests\\propagation.rs",
+          "crate": "kumosql-facts",
+          "tests": 49,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-mcp::parsecheck_sqlx tests\\parsecheck_sqlx.rs",
+          "crate": "kumosql-mcp",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::reshape_eval tests\\reshape_eval.rs",
+          "crate": "kumosql-prover",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::table_identity tests\\table_identity.rs",
+          "crate": "kumosql-prover",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::kumosql_refactor unittests src\\lib.rs",
+          "crate": "kumosql-refactor",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::inline_object_rules tests\\inline_object_rules.rs",
+          "crate": "kumosql-refactor",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0.01,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-sql::sqlx_parser tests\\sqlx_parser.rs",
+          "crate": "kumosql-sql",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-types::infer tests\\infer.rs",
+          "crate": "kumosql-types",
+          "tests": 23,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0.01,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-types::operands tests\\operands.rs",
+          "crate": "kumosql-types",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0.01,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-types::pipes tests\\pipes.rs",
+          "crate": "kumosql-types",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0.01,
+            "cv": 1.41
+          }
+        },
+        {
+          "binary": "kumosql-types::static_checks tests\\static_checks.rs",
+          "crate": "kumosql-types",
+          "tests": 19,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0.01,
+            "median": 0.01,
+            "max": 0.01,
+            "mean": 0.01,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql::kumosql unittests src\\lib.rs",
+          "crate": "kumosql",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::kumosql_analysis unittests src\\lib.rs",
+          "crate": "kumosql-analysis",
+          "tests": 12,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-analysis::duckdb tests\\duckdb.rs",
+          "crate": "kumosql-analysis",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-checks::kumosql_checks unittests src\\lib.rs",
+          "crate": "kumosql-checks",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-cli::kumosql unittests src\\main.rs",
+          "crate": "kumosql-cli",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::kumosql_contracts unittests src\\lib.rs",
+          "crate": "kumosql-contracts",
+          "tests": 1,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::manifest tests\\manifest.rs",
+          "crate": "kumosql-contracts",
+          "tests": 13,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-contracts::spellings tests\\spellings.rs",
+          "crate": "kumosql-contracts",
+          "tests": 8,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-eval::kumosql_eval unittests src\\lib.rs",
+          "crate": "kumosql-eval",
+          "tests": 22,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-eval::lean_behavior tests\\lean_behavior.rs",
+          "crate": "kumosql-eval",
+          "tests": 0,
+          "ignored": 7,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::kumosql_facts unittests src\\lib.rs",
+          "crate": "kumosql-facts",
+          "tests": 8,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::identity tests\\identity.rs",
+          "crate": "kumosql-facts",
+          "tests": 10,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-facts::semantics tests\\semantics.rs",
+          "crate": "kumosql-facts",
+          "tests": 15,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-googlesql-fixtures::full_checkout tests\\full_checkout.rs",
+          "crate": "kumosql-googlesql-fixtures",
+          "tests": 0,
+          "ignored": 1,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::comparison tests\\comparison.rs",
+          "crate": "kumosql-prover",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-prover::family_split_audit tests\\family_split_audit.rs",
+          "crate": "kumosql-prover",
+          "tests": 4,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-refactor::inline_usage_sources tests\\inline_usage_sources.rs",
+          "crate": "kumosql-refactor",
+          "tests": 6,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-rewrite::kumosql_rewrite unittests src\\lib.rs",
+          "crate": "kumosql-rewrite",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-sql::extended_syntax tests\\extended_syntax.rs",
+          "crate": "kumosql-sql",
+          "tests": 7,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-sql::lean_literals tests\\lean_literals.rs",
+          "crate": "kumosql-sql",
+          "tests": 0,
+          "ignored": 2,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-types::gtype tests\\gtype.rs",
+          "crate": "kumosql-types",
+          "tests": 11,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql-types::signatures tests\\signatures.rs",
+          "crate": "kumosql-types",
+          "tests": 9,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_analysis doc-tests",
+          "crate": "kumosql-analysis",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_bq doc-tests",
+          "crate": "kumosql-bq",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_core doc-tests",
+          "crate": "kumosql-core",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_duckdb doc-tests",
+          "crate": "kumosql-duckdb",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_googlesql_fixtures doc-tests",
+          "crate": "kumosql-googlesql-fixtures",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_mcp doc-tests",
+          "crate": "kumosql-mcp",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        },
+        {
+          "binary": "kumosql_types doc-tests",
+          "crate": "kumosql-types",
+          "tests": 0,
+          "ignored": 0,
+          "runs": 2,
+          "failed_runs": 0,
+          "seconds": {
+            "n": 2,
+            "min": 0,
+            "median": 0,
+            "max": 0,
+            "mean": 0,
+            "sd": 0,
+            "cv": 0
+          }
+        }
+      ]
+    }
+  },
+  "free_gib_at_end": 19.45,
+  "target_gib_at_end": 16.66
+}
