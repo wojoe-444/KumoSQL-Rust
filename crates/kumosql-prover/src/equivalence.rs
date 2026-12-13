@@ -572,9 +572,17 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
                 i + 1,
                 r.reason
             ));
-            out.diagnostics = r.diagnostics;
+            // The witness, if any, is for this statement in isolation. A script
+            // prefix can change the database, so keep the script unresolved.
+            diagnostics.extend(r.diagnostics);
+            out.diagnostics = crate::util::dedup(diagnostics);
             out.counterexample = r.counterexample;
             out.conditions = r.conditions;
+            out.unsupported = r.unsupported;
+            out.timed_out = r.timed_out;
+            assumptions.extend(r.conditional_assumptions);
+            out.conditional_assumptions = crate::util::dedup(assumptions);
+            left.restore_equivalence(&mut out);
             return out;
         }
         assumptions.extend(r.assumptions);
@@ -588,6 +596,7 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     out.proof_method = Some("statement by statement".into());
     out.assumptions = crate::util::dedup(assumptions);
     out.diagnostics = crate::util::dedup(diagnostics);
+    left.restore_equivalence(&mut out);
     out
 }
 

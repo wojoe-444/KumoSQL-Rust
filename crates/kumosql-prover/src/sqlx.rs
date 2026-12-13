@@ -283,6 +283,13 @@ impl<'a> Input<'a> {
 
     pub fn restore_equivalence(&self, out: &mut crate::EquivalenceResult) {
         if self.interpolated() {
+            for text in out
+                .assumptions
+                .iter_mut()
+                .chain(&mut out.conditional_assumptions)
+            {
+                *text = self.restore(std::mem::take(text));
+            }
             out.normalized_left = out.normalized_left.take().map(|s| self.restore(s));
             out.normalized_right = out.normalized_right.take().map(|s| self.restore(s));
             out.left_fingerprint = out.normalized_left.as_deref().map(crate::util::fingerprint);

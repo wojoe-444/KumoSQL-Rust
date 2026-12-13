@@ -79,6 +79,25 @@ fn an_error_free_canonical_proof_is_unconditional_and_permitted() {
 }
 
 #[test]
+fn script_failure_keeps_the_prefix_scope_and_the_unmet_condition() {
+    let left = "SELECT a / b FROM t WHERE TRUE; SELECT a FROM t WHERE b IS NOT NULL";
+    let right = "SELECT a / b FROM t; SELECT a FROM t";
+    let options = ProveOptions {
+        counterexamples: false,
+        ..Default::default()
+    };
+    let result = kumosql_prover::prove_statements(left, right, &options);
+    let assessment = assess(left, right, &result, &options);
+    assert_eq!(assessment.outcome, ProofOutcome::Conditional, "{result:?}");
+    assert_eq!(assessment.missing.len(), 1);
+    assert!(assessment
+        .premises
+        .iter()
+        .any(|p| p.kind == PremiseKind::SuccessfulResultsScope));
+    assert!(!decide(&assessment, &error_scope()).permitted);
+}
+
+#[test]
 fn queries_that_differ_only_in_parentheses_need_no_premise() {
     // `a / b` can fail and `x` may be a FLOAT64, yet removing grouping parentheses changes
     // neither: the parsed queries are the same computation
@@ -410,6 +429,45 @@ fn a_scoped_rewrite_is_refused_by_default() {
     assert!(v.trusted());
 }
 
+#[test]
+fn pushing_a_fallible_join_filter_may_introduce_an_error() {
+    use kumosql_eval::{evaluate, Database, EvalFailure, EvalOptions, Table, Value};
+    // FJ-5 from #315. The empty left input never examines the ON predicate,
+    // while the derived table evaluates DIV before joining.
+    let before = "SELECT t.k, t.v, u.w FROM t LEFT JOIN u ON t.k = u.k AND DIV(1, u.w) = 1";
+    let after = "SELECT t.k, t.v, p.w FROM t LEFT JOIN (SELECT * FROM u WHERE DIV(1, w) = 1) AS p ON t.k = p.k";
+    let mut schema = ProverSchema::new();
+    let mut db = Database::new();
+    for (name, value, rows) in [
+        ("t", "v", vec![]),
+        ("u", "w", vec![vec![Value::Null, Value::Int64(0)]]),
+    ] {
+        let cols = [("k", "INT64"), (value, "INT64")];
+        schema = schema.with_table(name, TableSchema::new(["k", value]).with_types(cols));
+        db.add(name, Table::with_types(&cols, rows).unwrap());
+    }
+    let eval = EvalOptions::default();
+    assert!(evaluate(before, &db, &eval).unwrap().rows.is_empty());
+    assert!(matches!(
+        evaluate(after, &db, &eval),
+        Err(EvalFailure::RuntimeError(_))
+    ));
+    let opts = ProveOptions::default().with_schema(schema);
+    let v = verify_rewrite_with(before, after, None, &opts);
+    assert!(!v.trusted(), "{v:?}");
+    assert!(
+        v.admission
+            .reasons
+            .iter()
+            .any(|r| r.code == AdmissionCode::OutOfScope),
+        "{v:?}"
+    );
+    let record = &v.checks[0].evidence["proofs"][0];
+    assert_eq!(record["outcome"], "scoped");
+    assert_eq!(record["permitted"], false);
+    assert_eq!(record["observation"]["names"], true);
+}
+
 /// Rewrites `SELECT DISTINCT` into `SELECT`: correct only under a unique key.
 struct DropDistinct;
 
@@ -549,6 +607,11 @@ fn the_optimizer_needs_authorization_for_catalog_facts() {
 /// routed through `kumosql_prover::admission` or added here with its audit row.
 const AUDITED: &[(&str, &str, usize)] = &[
     (
+        "kumosql-rewrite/src/rewrite/lean.rs",
+        "VerificationStatus::Proven",
+        1,
+    ),
+    (
         "kumosql-rewrite/src/evidence_summary.rs",
         "VerificationStatus::Proven",
         2,
@@ -641,15 +704,15 @@ fn no_new_consumer_reads_a_proof_status_without_the_decision() {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                // production code only: stop at the unit-test module
-                let production = text.split("#[cfg(test)]").next().unwrap_or("");
+                // A test-only module declaration can precede the entire implementation.
+                // Include test helpers in src/ so it cannot hide later consumers.
                 let relative = path
                     .strip_prefix(&crates)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
                 for pattern in PATTERNS {
-                    let count = production
+                    let count = text
                         .lines()
                         .filter(|l| !l.trim_start().starts_with("//"))
                         .map(|l| l.matches(pattern).count())

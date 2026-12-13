@@ -89,8 +89,9 @@ pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
 pub use containment::{
-    check_containment, check_containment_with, ContainmentResult, ContainmentSemantics,
-    ContainmentStatus,
+    assess_containment, check_containment, check_containment_with, decide_containment,
+    ContainmentAssessment, ContainmentDecision, ContainmentDirection, ContainmentObservation,
+    ContainmentPolicy, ContainmentResult, ContainmentSemantics, ContainmentStatus,
 };
 pub use difference_surface::{find_difference_surface, DifferenceKind, DifferenceSurface};
 pub use equivalence::{

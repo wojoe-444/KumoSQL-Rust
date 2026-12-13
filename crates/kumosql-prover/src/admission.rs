@@ -180,39 +180,16 @@ pub fn assess(
         bag: options.ignore_row_order,
         names: options.compare_names,
     };
-    let registry = Registry::new(options.schema.as_ref());
     let structure = Structure::of(left, right, options.schema.as_ref());
-    let classify = |texts: &[String]| -> Vec<Premise> {
-        let mut out: Vec<Premise> = Vec::new();
-        for text in texts {
-            let premise = registry.premise(text, &structure);
-            if !out.contains(&premise) {
-                out.push(premise);
-            }
-        }
-        // The note that declared facts hold in the data accompanies any declared text, types
-        // included. With no declared fact consumed, it asserts nothing.
-        let consumes_fact = out
-            .iter()
-            .any(|p| p.kind == PremiseKind::DeclaredFact && p.text != DECLARED_FACTS_NOTE);
-        if !consumes_fact {
-            for p in out.iter_mut().filter(|p| p.text == DECLARED_FACTS_NOTE) {
-                if p.discharge == Discharge::External {
-                    p.discharge = Discharge::Proved(
-                        "no declared key, foreign key, NOT NULL or no-NaN fact is consumed"
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        out
-    };
     let witness = result.status == EquivalenceStatus::NotEquivalent;
-    let premises = classify(if result.status == EquivalenceStatus::Unknown {
-        &result.conditional_assumptions
-    } else {
-        &result.assumptions
-    });
+    let premises = structure.premises(
+        options.schema.as_ref(),
+        if result.status == EquivalenceStatus::Unknown {
+            &result.conditional_assumptions
+        } else {
+            &result.assumptions
+        },
+    );
     let (outcome, unresolved) = match result.status {
         EquivalenceStatus::NotEquivalent => (ProofOutcome::WitnessedDifference, None),
         EquivalenceStatus::Unknown if result.timed_out => {
@@ -317,7 +294,28 @@ pub struct Admission {
     pub reasons: Vec<AdmissionReason>,
 }
 
+/// Decision for command and tool interfaces that must not echo SQL, identifiers
+/// or free-form diagnostics. The scope is the observation of the enclosing report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdmissionSummary {
+    pub permitted: bool,
+    pub reasons: Vec<AdmissionCode>,
+}
+
 impl Admission {
+    pub fn summary(&self) -> AdmissionSummary {
+        let mut reasons = Vec::new();
+        for reason in &self.reasons {
+            if !reasons.contains(&reason.code) {
+                reasons.push(reason.code);
+            }
+        }
+        AdmissionSummary {
+            permitted: self.permitted,
+            reasons,
+        }
+    }
+
     pub fn permit(reason: AdmissionReason) -> Self {
         Admission {
             permitted: true,
@@ -396,7 +394,37 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
             "output names were not compared",
         ));
     }
-    for premise in &assessment.premises {
+    check_premises(&assessment.premises, policy, &mut refusals, &mut relied);
+    if !refusals.is_empty() {
+        return Admission {
+            permitted: false,
+            reasons: refusals,
+        };
+    }
+    let mut reasons = vec![AdmissionReason::new(
+        AdmissionCode::Proven,
+        match assessment.outcome {
+            ProofOutcome::Unconditional => "an unconditional proof".to_string(),
+            other => format!(
+                "a {} proof whose premises the policy authorizes",
+                other.as_str()
+            ),
+        },
+    )];
+    reasons.extend(relied);
+    Admission {
+        permitted: true,
+        reasons,
+    }
+}
+
+pub(crate) fn check_premises(
+    premises: &[Premise],
+    policy: &AdmissionPolicy,
+    refusals: &mut Vec<AdmissionReason>,
+    relied: &mut Vec<AdmissionReason>,
+) {
+    for premise in premises {
         match (&premise.discharge, premise.kind) {
             (Discharge::Input, _) | (Discharge::Proved(_), _) => {}
             (Discharge::Scope, _) if policy.accept_error_scope => relied.push(
@@ -419,27 +447,6 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
                 premise.text.clone(),
             )),
         }
-    }
-    if !refusals.is_empty() {
-        return Admission {
-            permitted: false,
-            reasons: refusals,
-        };
-    }
-    let mut reasons = vec![AdmissionReason::new(
-        AdmissionCode::Proven,
-        match assessment.outcome {
-            ProofOutcome::Unconditional => "an unconditional proof".to_string(),
-            other => format!(
-                "a {} proof whose premises the policy authorizes",
-                other.as_str()
-            ),
-        },
-    )];
-    reasons.extend(relied);
-    Admission {
-        permitted: true,
-        reasons,
     }
 }
 
@@ -579,7 +586,8 @@ impl Registry {
 // ------------------------------------------------------------------ structural discharges
 
 /// Facts about both queries that hold on every database.
-struct Structure {
+#[derive(Default)]
+pub(crate) struct Structure {
     /// The two queries parse to the same tree once grouping parentheses are removed, so they
     /// are the same computation: no premise and no tie can tell them apart.
     same_query: bool,
@@ -588,9 +596,9 @@ struct Structure {
     /// Neither query reads or computes a FLOAT64 value.
     no_float: bool,
     /// Neither result depends on how tied rows are broken.
-    deterministic: bool,
+    pub(crate) deterministic: bool,
     /// The same, once declared keys and NOT NULL columns are granted.
-    deterministic_given_facts: bool,
+    pub(crate) deterministic_given_facts: bool,
 }
 
 impl Structure {
@@ -602,26 +610,60 @@ impl Structure {
             kumosql_sql::parse_query(sql).ok()
         };
         match (parse(left), parse(right)) {
-            (Some(l), Some(r)) => {
-                let same_query = without_parentheses(&l) == without_parentheses(&r);
-                Structure {
-                    same_query,
-                    cannot_fail: query_cannot_fail(&l) && query_cannot_fail(&r),
-                    no_float: query_has_no_float(&l, schema) && query_has_no_float(&r, schema),
-                    deterministic: same_query
-                        || (deterministic(&l, schema, false) && deterministic(&r, schema, false)),
-                    deterministic_given_facts: same_query
-                        || (deterministic(&l, schema, true) && deterministic(&r, schema, true)),
+            (Some(l), Some(r)) => Self::pair(
+                &l,
+                &r,
+                schema,
+                without_parentheses(&l) == without_parentheses(&r),
+            ),
+            _ => Self::default(),
+        }
+    }
+
+    // Equality of syntax can establish that an edit preserves the computation.
+    // It cannot make two independent executions pick identical rows for containment.
+    pub(crate) fn pair(
+        l: &Query,
+        r: &Query,
+        schema: Option<&ProverSchema>,
+        same_query: bool,
+    ) -> Self {
+        Self {
+            same_query,
+            cannot_fail: query_cannot_fail(l) && query_cannot_fail(r),
+            no_float: query_has_no_float(l, schema) && query_has_no_float(r, schema),
+            deterministic: same_query
+                || (deterministic(l, schema, false) && deterministic(r, schema, false)),
+            deterministic_given_facts: same_query
+                || (deterministic(l, schema, true) && deterministic(r, schema, true)),
+        }
+    }
+
+    pub(crate) fn premises(&self, schema: Option<&ProverSchema>, texts: &[String]) -> Vec<Premise> {
+        let registry = Registry::new(schema);
+        let mut out: Vec<Premise> = Vec::new();
+        for text in texts {
+            let premise = registry.premise(text, self);
+            if !out.contains(&premise) {
+                out.push(premise);
+            }
+        }
+        // The note that declared facts hold in the data accompanies any declared text, types
+        // included. With no declared fact consumed, it asserts nothing.
+        let consumes_fact = out
+            .iter()
+            .any(|p| p.kind == PremiseKind::DeclaredFact && p.text != DECLARED_FACTS_NOTE);
+        if !consumes_fact {
+            for p in out.iter_mut().filter(|p| p.text == DECLARED_FACTS_NOTE) {
+                if p.discharge == Discharge::External {
+                    p.discharge = Discharge::Proved(
+                        "no declared key, foreign key, NOT NULL or no-NaN fact is consumed"
+                            .to_string(),
+                    );
                 }
             }
-            _ => Structure {
-                same_query: false,
-                cannot_fail: false,
-                no_float: false,
-                deterministic: false,
-                deterministic_given_facts: false,
-            },
         }
+        out
     }
 }
 

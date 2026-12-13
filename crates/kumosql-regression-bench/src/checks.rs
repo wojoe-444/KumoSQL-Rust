@@ -324,7 +324,16 @@ pub fn rewrite(sql: &str) -> Result<Rewritten, String> {
         layout_only: changed && layout_only_change(sql, &result.sql),
         changed,
         trusted: result.verification.trusted(),
-        status: format!("{:?}", result.verification.status).to_lowercase(),
+        status: if result.verification.trusted() {
+            format!("{:?}", result.verification.status).to_lowercase()
+        } else {
+            // Report stable reason codes without copying any SQL into the log.
+            format!(
+                "{} {}",
+                format!("{:?}", result.verification.status).to_lowercase(),
+                serde_json::json!(result.verification.admission.summary().reasons)
+            )
+        },
         sql: result.sql,
         rule_failures,
     })

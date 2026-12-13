@@ -295,8 +295,8 @@ machine-readable `AdmissionReason`s.
   is an external premise. Nothing is parsed out of prose.
 * Discharges are structural and hold for every database:
   * Two queries that parse to the same tree once grouping parentheses are
-    removed are the same computation. Every premise is discharged and ties
-    cannot tell them apart.
+    removed preserve the computation, including its possible tie choices.
+    Unrecognized premises still block admission.
   * `ERRORS_ASSUMPTION` and the closed-evaluation note are discharged only
     when no operation of either query can raise an SQL error (column reads,
     literals, comparisons, logical connectives, `IS`, `IN`, `EXISTS`, `CASE`,
@@ -316,8 +316,11 @@ machine-readable `AdmissionReason`s.
   rests on besides its conditions. `EquivalenceResult::unsupported` marks an
   unknown caused by unsupported or unreadable input.
 
-`AdmissionPolicy::default()` admits only an unconditional proof over the
-names-and-types observation. `authorized_facts` admits the declared facts of
+`AdmissionPolicy::default()` requires a proof that compares output names.
+The observation records bag or sequence semantics from the proof options.
+It does not certify an independently inferred output schema. Callers needing
+exact output types must check them separately and request sequence comparison
+when order matters. `authorized_facts` admits the declared facts of
 the supplied schema for this operation. `accept_error_scope` admits the
 successful-results scope. Neither admits an unrecognized premise, a missing
 condition, a positional (`compare_names = false`) proof or a witness. A
@@ -352,7 +355,7 @@ them, and `assumptions` stays empty for it as before.
 
 ### Consumer audit
 
-Read at `2dbcb90`. `no_new_consumer_reads_a_proof_status_without_the_decision`
+`no_new_consumer_reads_a_proof_status_without_the_decision`
 in `crates/kumosql-rewrite/tests/proof_admission.rs` fails when production
 code in these crates reads a proof status more often than audited here.
 
@@ -364,11 +367,13 @@ code in these crates reads a proof status more often than audited here.
 | `evidence_summary.rs` | Counts labels for a report | Reporting only |
 | `query_optimizer.rs` `prove_reason`, `prove_chain`, deletions | Returns a rewritten query | Uses `EquivalenceResult::admission` under `OptimizeOptions::admission` |
 | `kumosql-cli` `sql.rs` rewrite, `kumosql-mcp` `clean.rs` | Return changed SQL only on `success()` | Inherit the gate |
-| `kumosql-cli` `proofs.rs`, `kumosql-mcp` `compare.rs`, `kumosql-analysis` `shared_logic.rs`, `malloy_serving.rs` | Report a prover status or level | Reporting only. Not an edit |
+| `kumosql-cli` `proofs.rs`, `kumosql-mcp` `compare.rs` | Report comparison results | Expose `proof_outcome` and the default policy decision with reason codes. The Python CLI adapters share the same response fields |
+| `kumosql-analysis` `shared_logic.rs`, `malloy_serving.rs` | Report a prover status or level | Reporting only |
+| `kumosql-rewrite` `rewrite/lean.rs` | Replay proof evidence | Uses the same default gate for changed SQL |
 | `kumosql-analysis` `model_reuse.rs` | Reports a replacement as `proven` with its assumptions | Suggestion with listed premises. Does not edit. Outstanding: classify with `assess` |
 | `kumosql-refactor` `refactor.rs`, `pipeline_equivalence.rs`, `shared_models.rs`, `table_minimizer.rs` | Accept a project edit on a proven model-level result | Accept only `Proven`, so conditions never turn into an acceptance, and carry the assumptions and declared contracts in the result. Not yet decided by an admission policy: a scoped or fact-dependent model proof is still accepted with its premises listed. Outstanding |
 | `kumosql-refactor` `materialization.rs` | Selects candidates whose caller-supplied evidence label is `proven` | Label supplied by the caller, not a prover result |
-| `kumosql-prover` `containment.rs` | Containment results | Not assessed: containment has no admission yet. Outstanding |
+| `kumosql-prover` `containment.rs` | Directional containment | `ContainmentResult::decision` checks the observation and premises under a [containment policy](containment-admission.md). The CLI reports the decision. `contained()` alone grants no permission |
 
 ## Offline examples
 

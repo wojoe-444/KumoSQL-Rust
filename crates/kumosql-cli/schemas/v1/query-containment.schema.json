@@ -8,6 +8,16 @@
   "properties": {
     "schema": {"const": "kumosql/query-containment/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "proof_outcome": {"enum": ["unconditional", "scoped", "conditional", "witnessed_difference", "unresolved"]},
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": {"type": "boolean"},
+        "reasons": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "status": {"enum": ["contained", "not_contained", "unknown"]},
     "semantics": {"enum": ["bag", "set"]},
     "reason": {"type": "string"},

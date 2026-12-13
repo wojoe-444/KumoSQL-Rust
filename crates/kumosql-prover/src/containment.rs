@@ -55,13 +55,12 @@ use kumosql_sql::ast::*;
 use serde::Serialize;
 
 use crate::admission::{
-    query_cannot_fail, query_has_no_float, Admission, AdmissionCode, AdmissionPolicy,
-    AdmissionReason, Discharge, Premise, PremiseKind, ProofOutcome, UnresolvedCause,
+    check_premises, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge, Premise,
+    ProofOutcome, Structure, UnresolvedCause,
 };
 use crate::canonical::{canonicalize_query, CanonOptions};
-use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
 use crate::logic::{filter_equivalent, implies, Decision, PredicateFacts};
-use crate::schema::{ProverSchema, DECLARED_FACTS_NOTE};
+use crate::schema::ProverSchema;
 use crate::search::{find_counterexample, Comparison, SearchConfig};
 use crate::smt::{align, prove_queries, Counterexample, SlotKind, SmtOptions, SmtStatus};
 
@@ -649,15 +648,14 @@ pub fn assess_containment(
         Some((n, b)) => (n.sql.to_string(), b.sql.to_string()),
         None => (narrow.to_string(), broad.to_string()),
     };
-    let queries = match (
+    let shape = match (
         kumosql_sql::parse_query(&narrow_sql),
         kumosql_sql::parse_query(&broad_sql),
     ) {
-        (Ok(n), Ok(b)) if paired.is_some() => Some((n, b)),
-        _ => None,
+        (Ok(n), Ok(b)) if paired.is_some() => Structure::pair(&n, &b, schema, false),
+        _ => Structure::default(),
     };
-    let shape = Shape::of(queries.as_ref(), schema);
-    let premises = containment_premises(&narrow_sql, &broad_sql, result, schema, &shape);
+    let premises = shape.premises(schema, &result.assumptions);
     let (outcome, unresolved) = match result.status {
         ContainmentStatus::NotContained => (ProofOutcome::WitnessedDifference, None),
         ContainmentStatus::Unknown if result.unsupported => {
@@ -758,33 +756,12 @@ pub fn decide_containment(
              among the rows of another",
         ));
     }
-    for premise in &assessment.premises {
-        match (&premise.discharge, premise.kind) {
-            (Discharge::Input, _) | (Discharge::Proved(_), _) => {}
-            (Discharge::Scope, _) if policy.admission.accept_error_scope => relied.push(
-                AdmissionReason::new(AdmissionCode::AuthorizedPremise, premise.text.clone()),
-            ),
-            (Discharge::Scope, _) => refusals.push(AdmissionReason::new(
-                AdmissionCode::OutOfScope,
-                format!(
-                    "only inputs on which both queries succeed: {}",
-                    premise.text
-                ),
-            )),
-            (Discharge::External, PremiseKind::DeclaredFact)
-                if policy.admission.authorized_facts =>
-            {
-                relied.push(AdmissionReason::new(
-                    AdmissionCode::AuthorizedPremise,
-                    premise.text.clone(),
-                ))
-            }
-            (Discharge::External, _) => refusals.push(AdmissionReason::new(
-                AdmissionCode::ExternalPremise,
-                premise.text.clone(),
-            )),
-        }
-    }
+    check_premises(
+        &assessment.premises,
+        &policy.admission,
+        &mut refusals,
+        &mut relied,
+    );
     if !refusals.is_empty() {
         return Admission {
             permitted: false,
@@ -809,123 +786,6 @@ pub fn decide_containment(
         permitted: true,
         reasons,
     }
-}
-
-/// The premises of `result`, recognized by [`crate::admission`] and discharged for a containment.
-///
-/// Recognition is by text and schema alone. The equivalence classification also discharges
-/// every premise of two queries with the same text, which a containment between two executions
-/// cannot use, so only the kinds are kept and every discharge is made here.
-fn containment_premises(
-    narrow: &str,
-    broad: &str,
-    result: &ContainmentResult,
-    schema: Option<&ProverSchema>,
-    shape: &Shape,
-) -> Vec<Premise> {
-    if result.assumptions.is_empty() {
-        return Vec::new();
-    }
-    let recorded = EquivalenceResult {
-        status: EquivalenceStatus::Proven,
-        assumptions: result.assumptions.clone(),
-        ..EquivalenceResult::unknown("containment premises")
-    };
-    let options = ProveOptions {
-        schema: schema.cloned(),
-        ignore_row_order: true,
-        compare_names: false,
-        ..ProveOptions::default()
-    };
-    let kinds: Vec<(PremiseKind, String)> =
-        crate::admission::assess(narrow, broad, &recorded, &options)
-            .premises
-            .into_iter()
-            .map(|p| (p.kind, p.text))
-            .collect();
-    let consumes_fact = kinds
-        .iter()
-        .any(|(kind, text)| *kind == PremiseKind::DeclaredFact && text != DECLARED_FACTS_NOTE);
-    kinds
-        .into_iter()
-        .map(|(kind, text)| {
-            let discharge = match kind {
-                PremiseKind::DeclaredType => Discharge::Input,
-                PremiseKind::SuccessfulResultsScope | PremiseKind::ClosedEvaluation => {
-                    if shape.cannot_fail {
-                        Discharge::Proved(
-                            "no operation of either query can raise an SQL error".to_string(),
-                        )
-                    } else {
-                        Discharge::Scope
-                    }
-                }
-                PremiseKind::NoNan if shape.no_float => {
-                    Discharge::Proved("neither query reads or computes a FLOAT64 value".to_string())
-                }
-                PremiseKind::DeclaredFact if text == DECLARED_FACTS_NOTE && !consumes_fact => {
-                    Discharge::Proved(
-                        "no declared key, foreign key, NOT NULL or no-NaN fact is consumed"
-                            .to_string(),
-                    )
-                }
-                _ => Discharge::External,
-            };
-            Premise {
-                kind,
-                text,
-                discharge,
-            }
-        })
-        .collect()
-}
-
-/// Facts about both queries that hold on every database. Unlike the equivalence structure, no
-/// fact follows from the two queries having the same text.
-struct Shape {
-    cannot_fail: bool,
-    no_float: bool,
-    deterministic: bool,
-    deterministic_given_facts: bool,
-}
-
-impl Shape {
-    fn of(queries: Option<&(Query, Query)>, schema: Option<&ProverSchema>) -> Self {
-        match queries {
-            Some((n, b)) => Shape {
-                cannot_fail: query_cannot_fail(n) && query_cannot_fail(b),
-                no_float: query_has_no_float(n, schema) && query_has_no_float(b, schema),
-                deterministic: ties_decided(n, schema, false) && ties_decided(b, schema, false),
-                deterministic_given_facts: ties_decided(n, schema, true)
-                    && ties_decided(b, schema, true),
-            },
-            None => Shape {
-                cannot_fail: false,
-                no_float: false,
-                deterministic: false,
-                deterministic_given_facts: false,
-            },
-        }
-    }
-}
-
-/// Whether no row choice or value of `query` depends on how ties are broken: judged from the
-/// declared types alone, or (`facts`) also from declared keys, NOT NULL columns and functional
-/// dependencies.
-fn ties_decided(query: &Query, schema: Option<&ProverSchema>, facts: bool) -> bool {
-    let facts = match schema {
-        Some(s) if facts => s.tie_facts(),
-        Some(s) => crate::tie_determinism::TieFacts {
-            types: s
-                .tables
-                .iter()
-                .map(|(k, t)| (k.clone(), t.types.clone().into_iter().collect()))
-                .collect(),
-            ..Default::default()
-        },
-        None => Default::default(),
-    };
-    crate::tie_determinism::check_query_ties_with(query, &facts).deterministic()
 }
 
 #[cfg(test)]

@@ -101,11 +101,11 @@ Recorded in [`fixtures/baseline.json`](fixtures/baseline.json). The offline test
 | --- | --- | --- |
 | dataform | 24 + 4 | `parse` 23 pass; `format_reparse` 17 pass, 6 unsupported; `types` 17 pass, 6 excluded; `rewrite` 17 handled (layout), 6 declined; `kind` 28 pass; `refs` 17 pass; `config_deps` 2 pass; `columns` 17 pass |
 | bigquery_sql | 2 + 1 | `parse`, `format_reparse`, `types`, `statement`, `refs`, `columns` 3 pass each; `rewrite` 3 handled (layout) |
-| engine | 85 + 15 | `parse` 100 pass; `expected` 100 pass; `rewrite_exec` 360 handled (semantic), 140 handled (layout) |
-| bq_edge | 48 + 8 | `parse` 56 pass, `expected` 55 pass and 1 adjudicated failure. `rewrite_exec` handled 97 semantic and 106 layout changes and declined 62 semantic changes. |
-| bq_udf | 37 + 12 | `parse` 44 pass; `expected` 43 pass, 1 unsupported, 5 excluded; `rewrite_exec` 209 handled (semantic), 6 handled (layout) |
+| engine | 85 + 15 | `parse` and `expected` both pass 100. `rewrite_exec` handled 26 semantic and 140 layout changes and declined 334 semantic changes. |
+| bq_edge | 48 + 8 | `parse` 56 pass, `expected` 55 pass and 1 adjudicated failure. `rewrite_exec` handled 59 semantic and 106 layout changes and declined 100 semantic changes. |
+| bq_udf | 37 + 12 | `parse` 44 pass, `expected` 43 pass, 1 unsupported, 5 excluded. `rewrite_exec` handled 80 semantic and 6 layout changes and declined 129 semantic changes. |
 
-No crash and no unsafe acceptance. No declined rewrite would have changed a result. The run takes about 25 seconds in a debug build.
+The sample exposed no crash or unsafe acceptance. The default [admission policy](../../docs/equivalence-contract.md#admission-in-rust) declined 501 more semantic changes than the original baseline. Expected results and layout counts stayed the same. Of 459 development refusals, 407 were outside the permitted scope (143 also depended on external premises), 46 were unsupported and six were inconclusive. Use `--details` to inspect the reason codes. The held-out review used aggregate counts only. Agreement on sample rows cannot authorize a rewrite.
 
 ### Findings
 

@@ -73,7 +73,14 @@ fn structures() {
 }
 
 fn accepted_sql(a: &str, b: &str) -> bool {
-    verify_sql(a, b, &ProveOptions::default(), &mut ProofNotes::default()).is_ok()
+    verify_sql(
+        a,
+        b,
+        &ProveOptions::default(),
+        &AdmissionPolicy::default(),
+        &mut ProofNotes::default(),
+    )
+    .is_ok()
 }
 
 fn sql_pair(left: &str, right: &str) {
@@ -115,14 +122,16 @@ fn sql_pair(left: &str, right: &str) {
     let mut proofs = Vec::new();
     for (i, x) in queries.iter().enumerate() {
         for (j, y) in queries.iter().enumerate() {
-            if i != j
-                && prove_equivalent(
-                    &kumosql_sql::query_to_sql(x),
-                    &kumosql_sql::query_to_sql(y),
-                    &ProveOptions::default(),
-                )
-                .status
-                    == EquivalenceStatus::Proven
+            if i == j {
+                continue;
+            }
+            let left = kumosql_sql::query_to_sql(x);
+            let right = kumosql_sql::query_to_sql(y);
+            let opts = ProveOptions::default();
+            let proof = prove_equivalent(&left, &right, &opts);
+            if proof
+                .admission(&left, &right, &opts, &AdmissionPolicy::default())
+                .permitted
             {
                 proofs.push((i, j));
             }
@@ -176,6 +185,7 @@ fn sqlx_pair(left: &str, right: &str) {
         left,
         right,
         &ProveOptions::default(),
+        &AdmissionPolicy::default(),
         &mut ProofNotes::default(),
     )
     .is_ok();
@@ -282,6 +292,7 @@ fn labels() {
                         &[],
                         rule,
                         &ProveOptions::default(),
+                        &AdmissionPolicy::default(),
                     );
                     println!("STATUS example : result {same} {success} {independent} {proof} {p} = ({},{}) := by decide +kernel",
                         status(v.status),v.trusted());
@@ -325,6 +336,7 @@ fn make_step(x: usize, y: usize, variant: usize) -> RewriteResult {
         &[],
         Some(rule),
         &ProveOptions::default(),
+        &AdmissionPolicy::default(),
     );
     if variant == 5 {
         v.checks

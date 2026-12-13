@@ -496,8 +496,14 @@ fn verify_sql(
         notes.proofs.push(json!({
             "statement_index": index,
             "outcome": assessment.outcome,
+            "observation": assessment.observation,
             "premises": assessment.premises,
+            "missing": assessment.missing,
+            "unresolved": assessment.unresolved,
+            "deterministic": assessment.deterministic,
+            "deterministic_given_facts": assessment.deterministic_given_facts,
             "permitted": admission.permitted,
+            "reasons": admission.reasons,
         }));
         notes.admit(admission.clone());
         if proof.status == EquivalenceStatus::Proven && !admission.permitted {

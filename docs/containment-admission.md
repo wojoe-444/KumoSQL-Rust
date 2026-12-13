@@ -135,8 +135,6 @@ never admitted on that ground alone.
 
 ## Audit
 
-Read at `a2c005c`.
-
 | Site | Finding | Status |
 | --- | --- | --- |
 | `ContainmentResult::contained` | Status read only. The workspace's only callers outside the module are tests (`crates/kumosql/tests/sqlx_public_api.rs`). No production code edits on a containment result | Documented as evidence only. `ContainmentResult::decision` is the decision |
@@ -149,10 +147,9 @@ Read at `a2c005c`.
 | Dynamic SQLX identity | Records the masked-expression premise | Unrecognized, so external |
 | Unknown results | No way to tell unsupported input from an inconclusive search | `ContainmentResult::unsupported` for unreadable or unpaired input, and for a top-level equality attempt the prover could not read |
 
-Suggested replacement for the `containment.rs` row in the consumer audit of
-`docs/equivalence-contract.md`:
-
-> | `kumosql-prover` `containment.rs` | Containment results | `ContainmentResult::decision`, `assess_containment` and `decide_containment` classify and decide containment under a `ContainmentPolicy`. `contained()` stays evidence. No production consumer. See [containment admission](containment-admission.md) |
+The CLI reports the default decision in `query-containment`. The default
+refuses a positional observation until the caller checks the output schema
+and opts in through the Rust API.
 
 ## Limits
 
