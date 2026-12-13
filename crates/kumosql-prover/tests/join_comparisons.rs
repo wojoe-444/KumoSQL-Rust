@@ -188,6 +188,56 @@ fn inspect_actual_operands_before_simplifying() {
 }
 
 #[test]
+fn join_removal_checks_both_bound_types_separately_from_the_key() {
+    let authorized = AdmissionPolicy {
+        authorized_facts: true,
+        ..Default::default()
+    };
+    for (probe, ty) in [
+        ("BIGINT", "INT64"),
+        ("DATE", "DATE"),
+        ("DECIMAL(12,2)", "NUMERIC"),
+    ] {
+        let opts = ProveOptions::default().with_schema(keys(probe, ty, true, false));
+        let proof = prove_equivalent(LEFT, BASE, &opts);
+        let assessment = assess(LEFT, BASE, &proof, &opts);
+        assert_eq!(assessment.outcome, ProofOutcome::Conditional, "{proof:?}");
+        for column in ["dim.k", "probes.x"] {
+            assert!(
+                assessment.premises.iter().any(|p| p.text
+                    == format!("{column} holds {ty} values (declared type)")
+                    && p.kind == PremiseKind::DeclaredType
+                    && p.discharge == Discharge::Input),
+                "{assessment:?}"
+            );
+        }
+        assert!(!decide(&assessment, &AdmissionPolicy::default()).permitted);
+        assert!(decide(&assessment, &authorized).permitted, "{assessment:?}");
+
+        // A type premise that no longer matches the inputs must fail closed,
+        // even if the caller authorizes every key in the catalog.
+        for table in ["dim", "probes"] {
+            let mut incomplete = opts.clone();
+            incomplete
+                .schema
+                .as_mut()
+                .unwrap()
+                .tables
+                .get_mut(table)
+                .unwrap()
+                .types
+                .clear();
+            let decision = proof.admission(LEFT, BASE, &incomplete, &authorized);
+            assert!(!decision.permitted);
+            assert!(decision
+                .reasons
+                .iter()
+                .any(|r| r.code == AdmissionCode::ExternalPremise));
+        }
+    }
+}
+
+#[test]
 fn coverage_and_multiplicity_are_independent() {
     let complete = keys("BIGINT", "INT64", true, true);
     check(INNER, BASE, complete.clone(), true);

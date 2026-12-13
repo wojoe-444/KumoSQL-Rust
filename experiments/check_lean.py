@@ -246,6 +246,29 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
+def search_predicates(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
+         "replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cases = re.findall(r"\bSEARCH (example : observed .+)", result.stdout)
+    if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
+        sys.exit("Incomplete membership and range replay")
+    for tag in ("LIST", "ARRAY", "QUERY"):
+        rows = re.findall(rf"\bEVAL{tag} (example : run .+)", result.stdout)
+        if len(rows) != 2 * 4**2 or len({c.partition(" = ")[0] for c in rows}) != len(rows):
+            sys.exit(f"Incomplete membership evaluation replay for {tag}")
+        cases.extend(rows)
+    src = tmp / "SearchExamples.lean"
+    src.write_text(
+        "import SearchPredicates\nopen SearchPredicates\n" + "\n".join(cases) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cases)} SQL and SQLX membership and range cases")
+
+
 def containment(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
@@ -428,6 +451,7 @@ def check(tmp):
     arithmetic(tmp)
     containment(tmp)
     ordered(tmp)
+    search_predicates(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)

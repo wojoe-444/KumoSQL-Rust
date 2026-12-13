@@ -75,6 +75,27 @@ resolved operand classes. They leave parsing, coercion, floating-point
 arithmetic, schema resolution, general solver search and propagation
 through arbitrary query contexts outside the theorem.
 
+### Membership, struct equality and ranges
+
+[SearchPredicates](SearchPredicates.lean) checks the three-valued
+search loops in [expr.rs](../../../crates/kumosql-eval/src/expr.rs)
+and [value.rs](../../../crates/kumosql-eval/src/value.rs).
+For any list of comparison results, a match wins over UNKNOWN. A row
+passes NOT IN exactly when every comparison is FALSE. The empty
+subquery or array gives FALSE for IN even with a NULL left operand.
+Struct equality folds field comparisons with AND, so a mismatched
+field wins over UNKNOWN. The model assumes aligned, comparable fields.
+
+For successful evaluation after coercion, BETWEEN is TRUE precisely
+for three ordered values in inclusive range. Lean also characterizes
+when negating the range differs from testing the two strict opposites.
+The error model distinguishes an item failing at runtime from SQL NULL.
+Given a successful left operand, a nonempty literal list can skip
+later items after a match, or all items when the left operand is NULL.
+An array or subquery must materialize all items first. These claims
+concern the local evaluator. They assume type checking, item outcomes
+and the iteration order supplied by Rust.
+
 ### Query containment
 
 The [containment prover](../../../crates/kumosql-prover/src/containment.rs)
@@ -598,6 +619,12 @@ fixture needs an explicit expectation and corresponding replay count.
   check bare labels and both possible admission decisions per label.
   Rust compares disclosed premises and conditions, and a regression
   executes the generated SQLX violation query locally.
+* The [membership replay](../../../crates/kumosql-eval/tests/lean_search.rs)
+  checks 16 outputs for each of 125 triples drawn from NULL, NaN and
+  three ordered values. It exercises IN lists, UNNEST, one-column
+  subqueries, empty inputs, ranges and struct comparisons in SQL and
+  SQLX. Another 96 cases vary the left operand and the order of matches,
+  misses, NULLs and division errors in the three forms of membership.
 * The [containment replay](../../../crates/kumosql-prover/src/search/lean.rs)
   checks 294 comparisons from seven concrete row lists, two arity cases
   and three comparison modes. For SQL and static SQLX it independently
