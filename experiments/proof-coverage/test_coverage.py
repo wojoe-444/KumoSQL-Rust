@@ -1,6 +1,7 @@
 """Exercise source drift and invalid evidence without writing to tracked files."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,22 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mappings changed"):
             ledger.audited_rules([], links, self.by_id)
 
+    def test_reviewed_operation_site_cannot_disappear(self):
+        del self.by_id["readonly.lex"]["reviewed_dispatch"]
+        with self.assertRaisesRegex(ValueError, "reviewed dispatch sites changed"):
+            ledger.evidence(self.claims)
+
+    def test_reviewed_operation_site_must_belong_to_claim(self):
+        self.by_id["readonly.ast"]["reviewed_dispatch"].append("prover/smt:static_proof_with")
+        with self.assertRaisesRegex(ValueError, "invalid operation scope"):
+            ledger.evidence(self.claims)
+
+    def test_two_names_cannot_replace_one_sites_rules(self):
+        item = dict(operations=["Run"], obligations=["execution"])
+        with self.assertRaisesRegex(ValueError, "duplicate operation site"):
+            ledger.operation_rules({"run": [item], "self::run": [item]},
+                                   {"run": {"Run": "check"}, "self::run": {"Run": "replace"}})
+
     def test_new_operation_in_reviewed_match(self):
         item = dict(operations=["Accept", "Bypass"], obligations=["decision"])
         with self.assertRaisesRegex(ValueError, "operation set changed"):
@@ -144,6 +161,57 @@ class Controls(unittest.TestCase):
                 self.assertEqual(actual.split()[1:], expected.split()[1:3])
                 with self.assertRaisesRegex(ValueError, "coverage drift"):
                     ledger.compare(expected, actual + "  " + file)
+
+    def test_nested_dispatch_and_keyword_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "guards.rs"
+            path.write_bytes(b'''
+                fn route(x: Expr, key: &str) {
+                    let Expr::Call { args: [Arg::Name("COUNT" | "SUM")], .. } = x else { return };
+                    if let Some(Bin::And | Bin::Or) = op() {}
+                    match x {
+                        Expr::Wrap(inner @ Expr::Op { op: Op::Plus, .. })
+                            if key == "IF" && key != "EXCEPT" => (),
+                        _ => (),
+                    }
+                    if std::matches!(x, | Expr::Lit(Lit::Bool(_)) | Expr::Other
+                        if matches!(key, "TRUE" | "NULL"),) {}
+                    if key.eq_ignore_ascii_case("SELECT") || BLOCKED.contains(&key) {}
+                    if parser.peek_nth_keyword(1, "WITH") && parser.parse_keywords(&["ORDER","BY"]) {}
+                    if tok.is_symbol(";") && parser.consume_punct(Punct::Dot) {}
+                    if "UNION" == key && key != "||" && status == Status::Unknown {}
+                    fn inner() { if matches!(key, "INNER") {} }
+                    report("DIAGNOSTIC");
+                }
+                const BLOCKED: &[&str] = &["CREATE", "MERGE"];
+                const UNUSED: &[&str] = &["UNUSED"];
+            ''')
+            sites = ledger.index([str(path)])[str(path)]
+            ops = {x["symbol"]: x["operations"] for x in sites}
+            self.assertEqual(ops["route::inner"], ["INNER"])
+            self.assertEqual(ops["route"], sorted([
+                "Arg::Name", "Bin::And", "Bin::Or", "COUNT", "SUM", "Expr::Call",
+                "Expr::Wrap", "Expr::Op", "Op::Plus", "IF", "EXCEPT", "Expr::Lit",
+                "Lit::Bool", "Expr::Other", "TRUE", "NULL", "SELECT", "CREATE", "MERGE",
+                "WITH", "ORDER", "BY", ";", "Punct::Dot", "UNION", "||", "Status::Unknown",
+            ]))
+
+    def test_guarded_operation_drift_requires_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changed.rs"
+            path.write_bytes(b'fn f() { if matches!(x, Call::Op(Op::Add | Op::Div)) {} }')
+            item, = ledger.index([str(path)])[str(path)]
+            item["obligations"] = ["eval"]
+            with self.assertRaisesRegex(ValueError, "operation set changed"):
+                ledger.operation_rules({"f": [item]}, {"f": {"Call::Op": "op", "Op::Add": "add"}})
+
+    def test_unparsed_matches_body_fails_the_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unparsed.rs"
+            path.write_bytes(b'fn f() { let ok = matches!(x, Kind::Sql, ignored); }')
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                ledger.index([str(path)], stderr=subprocess.PIPE)
+            self.assertIn("matches! at line 1", caught.exception.stderr)
 
     def test_site_and_operation_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
