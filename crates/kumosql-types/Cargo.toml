@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "GoogleSQL type system, built-in function signatures, conservative type inference (pipe syntax included), operand checks, the eight BigQuery static checks, column qualification and offline schema snapshots for KumoSQL-Rust"
+# The GoogleSQL type benchmark needs the unpublished fixture crate and its recorded baselines:
+# development tooling, not part of the published package.
+exclude = ["tests/googlesql_types/"]
 
 [dependencies]
 kumosql-core.workspace = true
@@ -22,3 +25,6 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Development-only GoogleSQL compliance fixtures for the type benchmark (tests/googlesql_types).
+# An unversioned path dev-dependency: cargo leaves it out of the published package.
+kumosql-googlesql-fixtures = { path = "../kumosql-googlesql-fixtures" }
