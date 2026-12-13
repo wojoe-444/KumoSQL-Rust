@@ -14,8 +14,9 @@ uint32_t kumosql_abi_version(void);
 size_t kumosql_request_limit(void);
 
 /* Input is borrowed, UTF-8 JSON, stable and readable for len bytes during the call.
- * Null input, excessive length or an ABI failure returns NULL. Protocol errors
- * such as invalid UTF-8 return an owned JSON error response. Calls are independent. */
+ * Null input or an ABI failure returns NULL. Protocol errors such as invalid UTF-8,
+ * or a len over kumosql_request_limit() (never read), return an owned JSON error
+ * response, as in the Python and web bindings. Calls are independent. */
 kumosql_response *kumosql_request(const uint8_t *data, size_t len);
 
 /* Borrowed bytes have no terminating NUL. They remain valid until release.

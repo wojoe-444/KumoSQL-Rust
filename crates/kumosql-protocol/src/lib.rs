@@ -71,6 +71,12 @@ pub fn capabilities() -> &'static [&'static str] {
     }
 }
 
+/// The response for a request longer than [`MAX_REQUEST_BYTES`]. Hosts that see only a
+/// length (such as the C ABI) return it without reading the bytes, as [`dispatch`] would.
+pub fn too_large() -> Value {
+    error("too_large")
+}
+
 /// Decode a single bounded request. Errors contain codes only, never the input.
 pub fn dispatch(input: &[u8]) -> Value {
     dispatch_until(input, || false)

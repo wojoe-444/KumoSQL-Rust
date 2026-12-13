@@ -26,3 +26,12 @@ def test_shared_reports():
     for case in json.loads(golden.read_text(encoding="utf-8")):
         assert kumosql.request_json(json.dumps(case["input"], ensure_ascii=False)) == case["output"]
     assert kumosql.request_json('{"version":2,"operation":{"op":"format","sql":"select 1"}}')["code"] == "unsupported_version"
+
+
+def test_lone_surrogates_are_error_data():
+    request = '{"version":1,"operation":{"op":"format","sql":"\ud800"}}'
+    assert kumosql.request_json(request) == {
+        "version": 1, "status": "error", "code": "invalid_request"
+    }
+    oversized = "\ud800" * (kumosql._native.MAX_REQUEST_BYTES // 3 + 1)
+    assert kumosql.request_json(oversized)["code"] == "too_large"

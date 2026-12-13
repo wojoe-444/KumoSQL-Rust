@@ -13,6 +13,7 @@ MAX_CONTAINMENT_BYTES: int
 MAX_BUSINESS_CHECKS_BYTES: int
 BUSINESS_CHECKS_REQUEST: str
 MAX_SCHEMA_BYTES: int
+MAX_REQUEST_BYTES: int
 
 def request_json(request: str) -> str: ...
 def scan_tableau(path: _Path) -> tuple[int, str]: ...

@@ -60,9 +60,10 @@ fn strict_requests() {
     }
     assert_eq!(dispatch(&[255])["code"], "invalid_request");
     assert_eq!(
-        dispatch(&vec![0; MAX_REQUEST_BYTES + 1])["code"],
-        "too_large"
+        dispatch(&vec![0; MAX_REQUEST_BYTES + 1]),
+        kumosql_protocol::too_large()
     );
+    assert_eq!(kumosql_protocol::too_large()["code"], "too_large");
 }
 
 #[test]
