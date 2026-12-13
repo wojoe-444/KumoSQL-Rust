@@ -16,6 +16,7 @@
 | [Standalone contracts and the prover](contracts.md) | Load a manifest of contracts, admit them under a policy and hand the prover only what is admitted |
 | [Row conditions in proofs](row-conditions.md) | Ranges, enums, cross-column inequalities and guarded nullability in predicate and expression proofs, with exact premises |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
+| [Project sessions](project-session.md) | Keep a Dataform project open in memory across edits, with incremental analysis |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
