@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use kumosql_sql::ast::{ObjectName, Statement, TableFactor, TableName};
+use kumosql_sql::ast::{CopyKind, ObjectName, Statement, TableFactor, TableName};
 use kumosql_sql::scripts::{
     analyse_script, lex, script_tree, token_reads, Disposition, NodeKind, ScriptNode, TokKind,
 };
@@ -61,13 +61,14 @@ const STEP_KEYS: [&str; 3] = ["step", "destination", "statement"];
 const TOP_KEYS: [&str; 2] = ["defaults", "jobs"];
 const DEFAULT_KEYS: [&str; 2] = ["project", "dataset"];
 /// Statement kinds that write values into a table's columns (DELETE, TRUNCATE and DROP do not).
-const VALUE_WRITES: [&str; 6] = [
+const VALUE_WRITES: [&str; 7] = [
     "create_table",
     "create_view",
     "insert",
     "merge",
     "update",
     "clone",
+    "copy",
 ];
 const CONTEXT: [&str; 2] = ["declare", "set"];
 const OPAQUE: [&str; 3] = ["call", "execute", "other"];
@@ -1779,7 +1780,12 @@ pub fn qualify_statement(
         }
     };
     match &mut parsed {
-        Statement::CreateTable(c) => target(&mut c.name),
+        Statement::CreateTable(c) => {
+            target(&mut c.name);
+            if let Some(copy) = c.copy.as_mut().filter(|copy| copy.kind == CopyKind::Copy) {
+                target(&mut copy.source);
+            }
+        }
         Statement::CreateView(c) => target(&mut c.name),
         Statement::Insert(i) => target(&mut i.table),
         Statement::Update(u) => target(&mut u.table),

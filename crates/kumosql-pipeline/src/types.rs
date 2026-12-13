@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 /// Declared columns of tables the project reads but does not build: table key -> column -> type.
 ///
 /// Column order is kept (a `SELECT *` over the table expands in this order).
+/// Include the key `"*"` with an empty type when the list is incomplete.
+/// Lineage uses the listed columns and leaves the other columns of a wildcard unresolved.
 pub type SourceSchema = BTreeMap<String, IndexMap<String, String>>;
 
 /// Declared column facts: column -> attribute (`description`, `timezone`, `unit`, `scale`) -> text.

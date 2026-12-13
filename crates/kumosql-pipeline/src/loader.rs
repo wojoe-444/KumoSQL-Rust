@@ -2140,6 +2140,7 @@ fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>,
 
 /// Read declared source columns from JSON or YAML: `{"p.d.t": {"col": "TYPE"}}`,
 /// `{"p.d.t": ["col", ...]}` or `{"p.d.t": [{"name": "col", "type": "STRING"}, ...]}` (BigQuery schema).
+/// Include `"*"` in a list or as a column key with an empty type to mark an incomplete schema.
 pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
     let Some(map) = value.as_object() else {
         return Err(PipelineError::Invalid(

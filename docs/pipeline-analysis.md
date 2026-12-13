@@ -25,6 +25,8 @@ Open a local Dataform or SQL folder with `kumosql::pipeline::load_sqlx_project` 
 
 Use `Pipeline::report` for a structured project report and `Pipeline::trace_column` to follow a column upstream. Use `kumosql::pipeline::assess_change` to see which outputs a proposed schema change could affect.
 
+For a script that checks a staging table, copies it with `CREATE TABLE … COPY`, and drops the staging table, column lineage follows the copy when the source columns are known. Whole-script analysis records the validation query as a separate read. BigQuery evaluates the validation when the script runs.
+
 Load scheduled jobs with `pipeline::job_sql::load_job_sql` and add them to a pipeline using `job_sql::with_jobs`. Use `pipeline::boundary` to describe upstream producers and downstream readers outside the project. Inspect coverage and unresolved references before acting on a lineage result.
 
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
@@ -104,3 +106,18 @@ The consumers read both runs:
 - `analysis::incremental::scan_pipeline` checks the compiled or SQLX merge as it runs, via `incremental_model_from_pipeline`. A model whose run cannot be read gets an `unsupported` verdict under every contract (rule `execution`) rather than a verdict about a substitute model.
 - `refactor::change_report::build_change_report` lists the changed parts by name in `definition_changed` (`disabled`, `incremental_query`, `incremental_pre_operations`, `incremental_post_operations`, `merge_key`, `update_partition_filter`, `incremental_settings`). See [change reports](cost-and-change-reports.md#change-reports).
 - `pipeline::project_checks` checks partition filters on each run with that run's own operations and script variables. A finding on an incremental table ends with the run (`on incremental runs`, `on full-refresh runs`). An identical finding on both runs is listed once (`on full-refresh and incremental runs`). A run whose query cannot be read, on a model that reads a partitioned table, is a `partition_check_incomplete` finding, so a missing filter is not hidden behind a zero count. Disabled models are not checked.
+
+## Supply upstream columns locally
+
+Use a JSON or YAML file when you have column names from another team, a catalog export, or other local documentation. Use the full table name as it appears in the SQL. Add `"*"` to mark an incomplete list.
+
+```yaml
+partner-project.shared.orders:
+  - order_id
+  - order_date
+  - "*"
+```
+
+Read the file with `kumosql::pipeline::loader::read_source_schema` and pass the result as `Some(schema)` to `load_sqlx_project`, or set `LoadOptions::source_schema`. You can also supply a `SourceSchema` directly. Column types are optional for lineage. For a typed map, use an empty string as the type of the `"*"` marker.
+
+This uses the supplied names locally without BigQuery credentials. KumoSQL carries the listed columns through wildcard projections and keeps a gap for the unlisted columns. A list without the marker represents the full schema. If the upstream team's SQL is unavailable, the trace ends at the columns of their table.

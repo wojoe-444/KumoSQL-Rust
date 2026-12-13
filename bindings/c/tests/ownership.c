@@ -17,7 +17,9 @@ int main(void) {
     assert(kumosql_response_len(NULL) == 0);
     kumosql_response_free(NULL);
     static const uint8_t valid[] = "{\"version\":1,\"operation\":{\"op\":\"capabilities\"}}";
-    assert(!kumosql_request(valid, kumosql_request_limit() + 1));
+    kumosql_response *oversized = kumosql_request(valid, kumosql_request_limit() + 1);
+    assert(oversized && contains(oversized, "\"code\":\"too_large\""));
+    kumosql_response_free(oversized);
     static const uint8_t invalid[] = {0xff};
     for (int i = 0; i < 1000; i++) {
         kumosql_response *a = kumosql_request(valid, sizeof valid - 1);

@@ -46,6 +46,9 @@
 //! assert_eq!(query.tables(), ["d.t"]);
 //! # }
 //! ```
+//!
+//! For editor buffers, `editor::Editor` wraps a `Kumo` with a bounded cache, byte limits,
+//! deadlines and cooperative cancellation, and reports syntax errors as positioned diagnostics.
 
 #[cfg(feature = "rewrite")]
 pub mod editor;

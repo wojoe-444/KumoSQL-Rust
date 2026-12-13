@@ -420,6 +420,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(containment_json, m)?)?;
     m.add_function(wrap_pyfunction!(containment_values, m)?)?;
     m.add_function(wrap_pyfunction!(request_json, m)?)?;
+    m.add("MAX_REQUEST_BYTES", kumosql_protocol::MAX_REQUEST_BYTES)?;
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;

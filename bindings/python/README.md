@@ -19,7 +19,7 @@ pip install kumosql
 From a [GitHub release](https://github.com/wojoe-444/KumoSQL-Rust/releases): download the wheel for your platform (`kumosql-<version>-cp39-abi3-<platform>.whl`) and install the file:
 
 ```sh
-pip install kumosql-0.3.0-cp39-abi3-manylinux_2_28_x86_64.whl
+pip install kumosql-0.3.5-cp39-abi3-manylinux_2_28_x86_64.whl
 ```
 
 From source, with Rust 1.90 or newer:

@@ -7,7 +7,11 @@ open DynamicIdentity
 /-- Independent spelling policy for calls that cannot be justified by
     breaking ties alike. Names here have passed through base_name. -/
 def Fresh (n : String) : Prop :=
-  n = "RAND" ∨ n = "GENERATE_UUID" ∨ n = "NEWID" ∨ n = "UUID" ∨ n = "KEYS.NEW_KEYSET"
+  n = "RAND" ∨ n = "GENERATE_UUID" ∨ n = "NEWID" ∨ n = "UUID" ∨ n = "KEYS.NEW_KEYSET" ∨
+  n = "KEYS.NEW_WRAPPED_KEYSET" ∨ n = "KEYS.ROTATE_KEYSET" ∨ n = "KEYS.ROTATE_WRAPPED_KEYSET" ∨
+  n = "AEAD.ENCRYPT" ∨ n = "KEYS.REWRAP_KEYSET" ∨ n = "AI.GENERATE" ∨
+  n = "AI.GENERATE_BOOL" ∨ n = "AI.GENERATE_DOUBLE" ∨ n = "AI.GENERATE_INT" ∨ n = "AI.IF" ∨
+  n = "AI.SCORE" ∨ n = "AI.CLASSIFY" ∨ n = "AI.EMBED" ∨ n = "AI.SIMILARITY"
 
 abbrev Approx (n : String) : Prop :=
   "APPROX_".toList.isPrefixOf n.toList = true ∨ "HLL_COUNT.".toList.isPrefixOf n.toList = true
@@ -91,7 +95,7 @@ theorem no_fresh_key {e : Trace} {c : Call} {same : Bool}
     c.name ≠ "KEYS.NEW_KEYSET" ∧ c.name ≠ "SAFE.KEYS.NEW_KEYSET" := by
   have h := (nonwindow clear seen plain).1
   constructor <;> intro hn <;> apply h <;> rw [hn] <;>
-    exact Or.inr (Or.inr (Or.inr (Or.inr rfl)))
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
 
 variable {α : Type} [DecidableEq α]
 
@@ -131,6 +135,9 @@ private def test (left right : Trace) (same := true) :=
 #guard test {} {}
 #guard !test {calls := [{name := "KEYS.NEW_KEYSET"}]} {}
 #guard !test {} {calls := [{name := "SAFE.KEYS.NEW_KEYSET"}]}
+#guard !test {calls := [{name := "AEAD.ENCRYPT"}]} {}
+#guard !test {} {calls := [{name := "AI.GENERATE"}]}
+#guard !test {} {calls := [{name := "SAFE.KEYS.ROTATE_KEYSET"}]}
 #guard !test {} {calls := [{name := "APPROX_FUTURE"}]}
 #guard !test {samples := [.derived]} {}
 #guard !test {} {samples := [.pipe]}

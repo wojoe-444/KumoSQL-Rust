@@ -24,7 +24,29 @@ pub enum Volatility {
     Routine,
 }
 
-const PER_ROW: &[&str] = &["RAND", "GENERATE_UUID", "NEWID", "UUID", "KEYS.NEW_KEYSET"];
+/// Do not assume that repeated calls produce the same random value, key material,
+/// ciphertext or model output, even with identical inputs.
+const PER_ROW: &[&str] = &[
+    "RAND",
+    "GENERATE_UUID",
+    "NEWID",
+    "UUID",
+    "KEYS.NEW_KEYSET",
+    "KEYS.NEW_WRAPPED_KEYSET",
+    "KEYS.ROTATE_KEYSET",
+    "KEYS.ROTATE_WRAPPED_KEYSET",
+    "AEAD.ENCRYPT",
+    "KEYS.REWRAP_KEYSET",
+    "AI.GENERATE",
+    "AI.GENERATE_BOOL",
+    "AI.GENERATE_DOUBLE",
+    "AI.GENERATE_INT",
+    "AI.IF",
+    "AI.SCORE",
+    "AI.CLASSIFY",
+    "AI.EMBED",
+    "AI.SIMILARITY",
+];
 const STABLE: &[&str] = &[
     "CURRENT_DATE",
     "CURRENT_DATETIME",

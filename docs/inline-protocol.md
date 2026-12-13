@@ -6,6 +6,17 @@ Applications that already have the SQL text can call `kumosql_protocol::dispatch
 {"version":1,"operation":{"op":"format","sql":"select 1 as n"}}
 ```
 
+For a Rust application, run `cargo add kumosql-protocol@=0.3.5` and pass the UTF-8 bytes directly.
+
+```rust
+fn main() {
+    let request = br#"{"version":1,"operation":{"op":"format","sql":"select 1 as n"}}"#;
+    let response = kumosql_protocol::dispatch(request);
+    assert_eq!(response["status"], "ok");
+    assert_eq!(response["report"]["sql"], "SELECT 1 AS n");
+}
+```
+
 Try the same request from a shell in this repository.
 
 ```sh

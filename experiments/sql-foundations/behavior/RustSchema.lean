@@ -86,7 +86,8 @@ def typeWrites (key : String) (ct : String × String) : List Event :=
 def scopedWrite (key : String) (s : Scoped) : Event :=
   (if s.sqlEquality then .exempt else .scoped,
    "(" ++ String.intercalate ", " s.columns ++ ") is unique in " ++ key ++
-     " among the rows where " ++ String.intercalate " AND " s.scope)
+     " among the rows where " ++ (if s.scope.length == 1 then String.intercalate "" s.scope
+       else String.intercalate " AND " (s.scope.map (fun term => "(" ++ term ++ ")"))))
 
 def foreignWrite (db : Catalog) (key : String) (f : Foreign) : Event :=
   (.foreignKey, key ++ "(" ++ String.intercalate ", " f.columns ++ ") references " ++

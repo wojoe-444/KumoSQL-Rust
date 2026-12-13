@@ -2887,6 +2887,20 @@ impl Query {
 }
 
 impl Statement {
+    /// Visit named data sources, including the source of a table copy.
+    pub(crate) fn visit_table_names_mut(&mut self, mut f: impl FnMut(&mut ObjectName, bool)) {
+        if let Statement::CreateTable(create) = self {
+            if let Some(copy) = create.copy.as_mut().filter(|c| c.kind == CopyKind::Copy) {
+                f(&mut copy.source, false);
+            }
+        }
+        self.visit_tables_mut(&mut |factor, is_cte| {
+            if let TableFactor::Table { name, .. } = factor {
+                f(name, is_cte);
+            }
+        });
+    }
+
     /// Mutable access to every table reference with whether a CTE in scope binds its name.
     /// Written targets (`INSERT INTO t`, `MERGE t`) are not table factors and are not visited.
     pub fn visit_tables_mut(&mut self, f: &mut dyn FnMut(&mut TableFactor, bool)) {
@@ -3466,11 +3480,8 @@ struct TableCollector {
 }
 
 impl TableCollector {
-    fn add(&mut self, factor: &TableFactor, is_cte: bool) {
-        if is_cte {
-            return;
-        }
-        if let TableFactor::Table { name, .. } = factor {
+    fn add(&mut self, name: &ObjectName, is_cte: bool) {
+        if !is_cte {
             let table = name.table_name();
             self.seen.entry(table.key()).or_insert(table);
         }
@@ -3478,12 +3489,16 @@ impl TableCollector {
 
     fn query(&mut self, query: &Query) {
         let mut copy = query.clone();
-        copy.visit_tables_mut(&mut |factor, is_cte| self.add(factor, is_cte));
+        copy.visit_tables_mut(&mut |factor, is_cte| {
+            if let TableFactor::Table { name, .. } = factor {
+                self.add(name, is_cte);
+            }
+        });
     }
 
     fn statement(&mut self, statement: &Statement) {
         let mut copy = statement.clone();
-        copy.visit_tables_mut(&mut |factor, is_cte| self.add(factor, is_cte));
+        copy.visit_table_names_mut(|name, is_cte| self.add(name, is_cte));
     }
 
     fn finish(self) -> Vec<TableName> {

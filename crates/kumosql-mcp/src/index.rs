@@ -421,6 +421,9 @@ impl Session {
             let _ = project.roles();
             let _ = project.column_types();
             let _ = project.expression_index();
+            // A merge key may be withheld from proofs, requiring a separate profiling pass.
+            self.stage(98, "preparing comparison facts");
+            let _ = crate::tools::compare::project_facts(&project);
         });
         if let Err(place) = &warmed {
             // the index is still served: each question computes what it needs and reports what fails

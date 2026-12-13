@@ -383,6 +383,15 @@ fn default_dataset_qualifies_later_names() {
     assert_eq!(names(&w.sources), vec!["analytics.src", "other.t"]);
     let a = analyse_script("IF x THEN SET @@dataset_id = 'a'; END IF;");
     assert!(a.unknown().iter().any(|s| s.kind == "set"));
+
+    let a = analyse_script(
+        "SET @@dataset_id = 'analytics'; CREATE TABLE out COPY src; DROP TABLE src;",
+    );
+    assert_eq!(
+        names(&write_of(&a, "analytics.out").sources),
+        ["analytics.src"]
+    );
+    assert_eq!(write_of(&a, "analytics.src").kind, "drop");
 }
 
 #[test]
@@ -426,6 +435,54 @@ fn ddl_and_definitions() {
     assert_eq!(kinds[4], ("alter", Disposition::Ignored));
     assert_eq!(kinds[5], ("assert", Disposition::Ignored));
     assert_eq!(kinds[6], ("export_data", Disposition::Kept));
+}
+
+#[test]
+fn table_copy_is_the_output_of_a_validate_copy_drop_script() {
+    let sql = "CREATE TEMPORARY FUNCTION CHECK_PK(x INT64) RETURNS INT64
+                   AS (IF(x > 1, ERROR('duplicate key'), x));
+               SELECT PK, CHECK_PK(COUNT(*)) FROM `p.d.TABLE_STAGING`
+               GROUP BY 1 HAVING COUNT(*) > 1 LIMIT 1;
+               CREATE OR REPLACE TABLE `p.d.TABLE_PROD` COPY `p.d.TABLE_STAGING`;
+               DROP TABLE `p.d.TABLE_STAGING`;";
+    let analysis = analyse_script(sql);
+    assert!(analysis.unknown().is_empty(), "{}", analysis.report());
+    assert_eq!(analysis.final_target().unwrap().dotted(), "p.d.TABLE_PROD");
+    assert_eq!(analysis.statements[1].kind, "select");
+    assert!(!analysis.statements[1].traced);
+    assert_eq!(analysis.statements[2].kind, "copy");
+    assert!(analysis.statements[2].traced);
+    assert_eq!(analysis.statements[3].kind, "drop");
+    assert_eq!(
+        names(&analysis.final_statement().unwrap().referenced_tables()),
+        ["p.d.TABLE_STAGING"]
+    );
+    assert_eq!(
+        names(&analysis.final_query().unwrap().referenced_tables()),
+        ["p.d.TABLE_STAGING"]
+    );
+    assert_eq!(
+        names(&write_of(&analysis, "p.d.TABLE_PROD").sources),
+        ["p.d.TABLE_STAGING"]
+    );
+    assert!(kumosql_sql::validate_readonly_query(sql).is_err());
+}
+
+#[test]
+fn copy_keeps_its_temporary_source_after_cleanup() {
+    let analysis = analyse_script(
+        "SET @@dataset_id = 'd';
+         CREATE TEMP TABLE staged AS SELECT id FROM src;
+         CREATE TABLE prod COPY _SESSION.staged;
+         DROP TABLE _SESSION.staged;",
+    );
+    let query = analysis.final_query_with_temps().unwrap();
+    assert_eq!(names(&query.referenced_tables()), ["d.src"]);
+    assert_eq!(names(&write_of(&analysis, "d.prod").sources), ["d.src"]);
+    assert!(analysis.opaque_temps.is_empty());
+    assert!(analyse_script("CREATE TABLE d.out LIKE d.src")
+        .final_query()
+        .is_none());
 }
 
 #[test]

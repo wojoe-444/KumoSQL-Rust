@@ -1,6 +1,6 @@
 {
   "name": "@kumosql/core",
-  "version": "0.3.2",
+  "version": "0.3.5",
   "description": "Local SQL and Dataform SQLX analysis and formatting with WebAssembly",
   "license": "MIT",
   "type": "module",

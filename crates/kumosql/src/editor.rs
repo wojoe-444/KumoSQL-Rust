@@ -1,9 +1,21 @@
 //! Request-scoped controls and reusable, local analysis for editor buffers.
 //! Results contain no permission to apply a rewrite.
+//!
+//! ```
+//! use kumosql::editor::{Budget, Editor};
+//! use kumosql::Kumo;
+//!
+//! let mut editor = Editor::new(Kumo::new(), 16);
+//! let result = editor.inspect("SELECT (1", &Budget::default())?;
+//! assert!(!result.complete());
+//! assert_eq!(result.diagnostics[0].code, "parse_error");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 use crate::{Kumo, Lineage, QueryError};
 use kumosql_pipeline::SchemaFile;
 use kumosql_sql::{parse_query, Span, SqlError};
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -11,23 +23,34 @@ use std::sync::{
 use std::time::Instant;
 
 /// Share a token between a worker and its caller. Cancellation is one-way.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
 
 impl Cancellation {
+    /// A token that is not cancelled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask every holder of this token (and its clones) to stop at the next checkpoint.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
+    /// [`Cancellation::cancel`] was called on this token or one of its clones.
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
 
 /// Limits apply to each input, with one absolute deadline shared by the batch.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Budget {
+    /// The largest input analyzed, in UTF-8 bytes. Default 1 MiB.
     pub max_bytes: usize,
+    /// Stop at the first checkpoint at or after this instant.
     pub deadline: Option<Instant>,
+    /// Stop at the first checkpoint after this token is cancelled.
     pub cancellation: Cancellation,
 }
 
@@ -41,13 +64,32 @@ impl Default for Budget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why an input was not analyzed. A stopped input is never cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Stop {
+    /// The budget's [`Cancellation`] was cancelled.
     Cancelled,
+    /// The budget's deadline passed.
     Deadline,
+    /// The input is longer than [`Budget::max_bytes`].
     TooLarge,
+    /// Tracing the query exceeded the lineage time limit.
     TraceTimeout,
 }
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Stop::Cancelled => "the request was cancelled",
+            Stop::Deadline => "the request deadline passed",
+            Stop::TooLarge => "the input is larger than the byte budget",
+            Stop::TraceTimeout => "tracing the query took longer than the time limit",
+        })
+    }
+}
+
+impl std::error::Error for Stop {}
 
 impl Budget {
     fn check(&self, len: usize) -> Result<(), Stop> {
@@ -72,6 +114,8 @@ pub struct Edit {
     pub replacement: &'static str,
 }
 
+/// One problem with an input. `code` is one of `lex_error`, `parse_error`, `sqlx_error`,
+/// `unavailable` (the query could not be traced) or `incomplete_lineage`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -93,13 +137,20 @@ impl Inspection {
     }
 }
 
+/// The result for one input, shared with the cache when cached.
 pub type Outcome = Result<Arc<Inspection>, Stop>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The checkpoints reported to [`Editor::inspect_with`]'s progress callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Phase {
+    /// The input passed the budget checks.
     Start,
+    /// The input was parsed, successfully or not.
     Parsed,
+    /// The analysis finished. It is cached only if this checkpoint passes.
     Analyzed,
+    /// The result came from the cache.
     Cached,
 }
 
@@ -111,7 +162,18 @@ pub struct Editor {
     cache: VecDeque<(String, Arc<Inspection>)>,
 }
 
+// Never print cached buffers: they may hold sensitive SQL.
+impl fmt::Debug for Editor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Editor")
+            .field("capacity", &self.capacity)
+            .field("cached", &self.cache.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Editor {
+    /// An editor over `engine`'s schema context that caches up to `capacity` results.
     pub fn new(engine: Kumo, capacity: usize) -> Self {
         Self {
             engine,
@@ -120,6 +182,22 @@ impl Editor {
         }
     }
 
+    /// The engine, and so the schema context, that inputs are analyzed with.
+    pub fn engine(&self) -> &Kumo {
+        &self.engine
+    }
+
+    /// The most results kept. Zero disables caching.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The number of results cached now.
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Drop every cached input and result.
     pub fn clear(&mut self) {
         self.cache.clear();
     }

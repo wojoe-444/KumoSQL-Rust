@@ -112,3 +112,46 @@ fn batch_is_ordered_with_per_document_failures() {
         assert_eq!(result, uncached.inspect(text, &budget));
     }
 }
+
+#[test]
+fn stops_are_errors_and_debug_output_never_shows_cached_sql() {
+    fn inspect_boxed(
+        editor: &mut Editor,
+        text: &str,
+        budget: &Budget,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(editor.inspect(text, budget)?.complete())
+    }
+
+    let secret = "SELECT ssn FROM secret_people";
+    let mut editor = Editor::new(Kumo::new(), 4);
+    let budget = Budget::default();
+    assert!(inspect_boxed(&mut editor, secret, &budget).is_ok());
+    assert_eq!(editor.cached(), 1);
+    assert_eq!(editor.capacity(), 4);
+    assert!(editor.engine().schema().is_empty());
+
+    let debug = format!("{editor:?}");
+    assert!(debug.contains("cached: 1"), "{debug}");
+    assert!(
+        !debug.contains("ssn") && !debug.contains("secret"),
+        "{debug}"
+    );
+    assert!(format!("{budget:?}").contains("max_bytes"));
+
+    let cancelled = Budget::default();
+    cancelled.cancellation.cancel();
+    let error = inspect_boxed(&mut editor, secret, &cancelled).unwrap_err();
+    assert_eq!(error.downcast_ref::<Stop>(), Some(&Stop::Cancelled));
+    for stop in [
+        Stop::Cancelled,
+        Stop::Deadline,
+        Stop::TooLarge,
+        Stop::TraceTimeout,
+    ] {
+        assert!(!stop.to_string().is_empty());
+    }
+
+    editor.clear();
+    assert_eq!(editor.cached(), 0);
+}

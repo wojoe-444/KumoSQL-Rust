@@ -53,9 +53,13 @@ fn load(profiles: &Path) -> (Project, Duration) {
         duckdb_cli: None,
     };
     let project = Project::new(pipeline, Arc::new(settings));
-    // the one-time analysis the reference runs at load (`session.records()`)
-    let _ = project.pipeline.explain_lineage();
+    // Mirror Session's warm-up in index.rs. Report load time separately from each tool call.
+    let _ = project.records();
+    let _ = project.profiles();
+    let _ = project.roles();
+    let _ = project.column_types();
     let _ = project.expression_index();
+    let _ = kumosql_mcp::tools::compare::project_facts(&project);
     (project, started.elapsed())
 }
 

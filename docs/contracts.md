@@ -19,7 +19,7 @@ manifest or builders ──▶ ContractSet (FactGraph + EvidenceTable)
 
 ## Trying a proof with inline assumptions
 
-With `kumosql = "=0.3.2"` from crates.io, declare each assumption on a
+With `kumosql = "=0.3.5"` from crates.io, declare each assumption on a
 `TableSchema`. This program checks two rewrites independently. The first needs
 a unique key and the second needs a non-null column.
 
@@ -45,7 +45,7 @@ fn main() {
 }
 ```
 
-In 0.3.2 you can replace the two `options(...)` calls with
+Since 0.3.2 you can replace the two `options(...)` calls with
 `ProveOptions::default().with_unique_key("orders", ["id"])` and
 `ProveOptions::default().with_not_null("orders", ["id"])`, respectively.
 These chainable methods also work on `ProverSchema::new()` and leave the

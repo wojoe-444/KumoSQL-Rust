@@ -6,7 +6,7 @@ The `kumosql` crate is a facade over the workspace crates. Each of its modules h
 so an application that only parses SQL, only proves queries or only reads a Dataform project can
 build just that part. You choose features by what the application does, not by the workspace layout.
 
-The ordinary dependency is unchanged: `kumosql = "0.3.2"` turns on the default `local` feature,
+The ordinary dependency is unchanged: `kumosql = "0.3.5"` turns on the default `local` feature,
 which exposes every module that runs on your machine, as before. The `bigquery` and `mcp` features
 are still explicit opt-ins, and the default build still has no HTTPS transport.
 
@@ -17,7 +17,7 @@ Turn the default features off and name the profile:
 ```toml
 [dependencies]
 # Parse, print and format GoogleSQL.
-kumosql = { version = "0.3.2", default-features = false, features = ["parser", "formatter"] }
+kumosql = { version = "0.3.5", default-features = false, features = ["parser", "formatter"] }
 ```
 
 | Profile | Features | Modules exposed | For |
@@ -69,7 +69,7 @@ The `kumosql` crate's own documentation carries the same table.
 ## What each build contains
 
 These are packages in the normal dependency graph (`cargo tree -e normal`, build and dev
-dependencies excluded), resolved from the repository's `Cargo.lock` at 0.3.2. "Workspace crates"
+dependencies excluded), resolved from the repository's `Cargo.lock` while the workspace version was 0.3.2, before the 0.3.5 release. "Workspace crates"
 counts `kumosql` and the `kumosql-*` crates among them.
 
 | Profile | Features (default-features = false) | Packages | Workspace crates |
@@ -152,7 +152,7 @@ crates into its cache.
 
 * **`kumosql = "…"` with default features:** nothing changes. The default `local` feature exposes
   the same modules as before.
-* **`default-features = false`:** up to 0.3.2 the `kumosql` crate had no default features, so this
+* **`default-features = false`:** through 0.3.2 the `kumosql` crate had no default features, so this
   setting changed nothing and every module was present. It now leaves only `kumosql::core`. Add the
   modules or a profile you use, or `features = ["local"]` to keep everything. No crate on crates.io
   depends on `kumosql` (checked on the crates.io reverse-dependency API), and no manifest in this

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use indexmap::IndexMap;
-use kumosql_sql::ast::{InsertSource, Query, Statement, TableName};
+use kumosql_sql::ast::{CopyKind, InsertSource, Query, Statement, TableName};
 use kumosql_sql::scripts::{
     analyse_script_with, collect_procedures, collect_table_functions, column_words, Disposition,
     Procedure, ScriptAnalysis, TableFunction,
@@ -132,11 +132,22 @@ pub(crate) fn known_schema(pipeline: &Pipeline) -> HashMap<String, Vec<String>> 
         schema.insert(name.to_lowercase(), cols);
     }
     for (key, outputs) in &pipeline.analysis().outputs {
-        if !outputs.is_empty() && !outputs.iter().any(|o| o == "*") {
-            schema.insert(key.to_lowercase(), outputs.clone());
-        }
+        remember_outputs(&mut schema, key, outputs);
     }
     schema
+}
+
+fn remember_outputs(schema: &mut HashMap<String, Vec<String>>, key: &str, names: &[String]) {
+    if names.iter().all(|name| name == "*") {
+        return;
+    }
+    let key = key.to_lowercase();
+    if names.iter().any(|name| name == "*") {
+        // Preserve declared schemas when analysis only establishes some of a model's outputs.
+        schema.entry(key).or_insert_with(|| names.to_vec());
+    } else {
+        schema.insert(key, names.to_vec());
+    }
 }
 
 impl Catalog for SchemaCatalog<'_> {
@@ -771,10 +782,17 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             if model.is_query() {
                 prepared = prepare(&sa);
             } else if let (Some(found), Some(target)) = (prepare(&sa), sa.final_target()) {
-                let is_write = matches!(
-                    sa.final_statement(),
-                    Some(Statement::Merge(_) | Statement::Insert(_))
-                );
+                let is_write = match sa.final_statement() {
+                    Some(Statement::Merge(_) | Statement::Insert(_)) => true,
+                    Some(Statement::CreateTable(create)) => {
+                        create.query.is_none()
+                            && create
+                                .copy
+                                .as_ref()
+                                .is_some_and(|copy| copy.kind == CopyKind::Copy)
+                    }
+                    _ => false,
+                };
                 if is_write {
                     match pipeline.resolve(&target.dotted()) {
                         Some(resolved) if &resolved == key => prepared = Some(found),
@@ -1425,8 +1443,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 a.outputs.insert(key.clone(), names.clone());
                 a.filters.insert(key.clone(), filters.clone());
             }
-            if !names.is_empty() && !names.iter().any(|n| n == "*") && !unit.prepared.partial {
-                schema.insert(key.to_lowercase(), names.clone());
+            if !unit.prepared.partial {
+                remember_outputs(&mut schema, &key, &names);
             }
             let hidden = script_opaque.get(&unit.writer).cloned().unwrap_or_default();
             for column in &traced.columns {
