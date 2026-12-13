@@ -34,6 +34,10 @@ use crate::engine::{
 };
 use crate::format::layout_only_change;
 
+#[cfg(test)]
+#[path = "rewrite/lean.rs"]
+mod lean;
+
 /// Rules whose every changed statement must also pass a checker that shares no code with the
 /// rule or the prover. The table belongs to this acceptance layer, keyed by rule name, so a rule
 /// cannot opt out; such a step is accepted only if both the prover and the independent checker
@@ -91,7 +95,7 @@ impl std::fmt::Display for VerificationStatus {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct VerificationCheck {
     /// `change_detection`, `equivalence_proof`, `independent_check`, `planner`,
-    /// `synthetic_results`, `rewrite`.
+    /// `synthetic_results`, `rewrite`, `step_continuity`.
     pub kind: String,
     /// `passed`, `failed`, `not_proven`, `not_run`, `inconclusive`, `refuted`.
     pub outcome: String,
@@ -389,9 +393,7 @@ fn verify_sql(
                 .to_string(),
         ]);
     }
-    if (left_script || right_script)
-        && kumosql_sql::scripts::script_skeleton(before)
-            != kumosql_sql::scripts::script_skeleton(after)
+    if (left_script || right_script) && !kumosql_sql::scripts::same_script_structure(before, after)
     {
         return Err(vec![
             "script structure changed: control flow, conditions or declarations outside the queries differ"
@@ -840,6 +842,7 @@ pub fn apply_rules_in<S: AsRef<str>>(
 }
 
 /// The verification of a chain of verified steps (each step's input is the previous output).
+/// The first step must start at `sql`. A gap anywhere in the chain prevents trust.
 ///
 /// Every step's checks are kept (planner checks marked `scope: step`). A failed step fails the
 /// chain; a safeguarded step that was not accepted makes the chain untrusted even if a later
@@ -867,6 +870,10 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
         })
         .collect();
     let rule_succeeded = steps.iter().all(|s| s.rule_success);
+    let gap = std::iter::once(sql)
+        .chain(steps.iter().map(|s| s.sql.as_str()))
+        .zip(&steps)
+        .position(|(expected, step)| step.input_sql != expected);
     let mut failure_details: Vec<String> = steps
         .iter()
         .filter(|s| !s.rule_success)
@@ -917,6 +924,16 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             &ProveOptions::default(),
         );
         joined(base, &step_checks)
+    } else if let Some(index) = gap {
+        let detail = format!("step {index} does not start at the expected input");
+        let mut checks = step_checks.clone();
+        checks.push(VerificationCheck::new("step_continuity", "failed", &detail));
+        Verification::with(
+            VerificationStatus::Unproven,
+            "the rewrite steps do not form a continuous chain",
+            vec![detail],
+            checks,
+        )
     } else if !refused.is_empty() {
         // neither a later step that undoes the change nor an end-to-end proof (by the same
         // prover the checker guards) can rescue a safeguarded step that was not accepted

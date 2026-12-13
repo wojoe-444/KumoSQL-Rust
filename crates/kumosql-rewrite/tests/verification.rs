@@ -143,6 +143,48 @@ fn dynamic_sqlx_cannot_hide_a_filter_behind_a_trailing_comment() {
 }
 
 #[test]
+fn script_verification_preserves_case_sensitive_names_outside_queries() {
+    for (before, after) in [
+        (
+            "BEGIN CALL p(); SELECT 1; END;",
+            "BEGIN CALL P(); SELECT 1; END;",
+        ),
+        (
+            "IF d.f(1) THEN SELECT 1; END IF;",
+            "IF d.F(1) THEN SELECT 1; END IF;",
+        ),
+        (
+            "BEGIN SET x = (SELECT id FROM t); END;",
+            "BEGIN SET x = (SELECT id FROM T); END;",
+        ),
+    ] {
+        let result = verify_rewrite(before, after, None);
+        assert_eq!(result.status, VerificationStatus::Unproven, "{result:?}");
+    }
+}
+
+#[test]
+fn disconnected_steps_cannot_establish_equivalence() {
+    let initial = "SELECT 1";
+    let other = "SELECT 2";
+    let same = |sql| step("identity", sql, sql, verify_rewrite(sql, sql, None));
+    for steps in [
+        vec![same(other)],
+        vec![same(initial), same(other)],
+        vec![same(other), same(initial)],
+    ] {
+        let result = combine_steps(initial, steps);
+        assert!(!result.success(), "{result:?}");
+        assert_eq!(result.verification.status, VerificationStatus::Unproven);
+        assert!(result
+            .verification
+            .checks
+            .iter()
+            .any(|c| c.kind == "step_continuity" && c.outcome == "failed"));
+    }
+}
+
+#[test]
 fn script_control_flow_must_not_change() {
     let result = verify_rewrite(
         "DECLARE n INT64 DEFAULT 1;\nIF n > 0 THEN\n  SELECT 1 AS x;\nEND IF;",

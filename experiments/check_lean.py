@@ -193,6 +193,41 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def verification(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--lib",
+         "rewrite::lean::replay_verification", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    # Include every pair of script structures, both directions for SQL and
+    # SQLX, all planner labels, and six variants of each link in eight chains.
+    counts = {
+        "FOLD": 12, "STRUCT": 12**2, "SQLCHECK": 14 * 2, "XCHECK": 12 * 2,
+        "STATUS": 4 * 2 * 2 * 5, "ATTACH": 5 * 4, "CHAIN": 1 + 8 * 6**2,
+    }
+    examples = []
+    for tag, expected in counts.items():
+        rows = re.findall(rf"\b{tag} (example : .+)", result.stdout)
+        if len(rows) != expected:
+            sys.exit(f"Incomplete rewrite verification replay for {tag}")
+        examples.extend(rows)
+    src = tmp / "VerificationReplay.lean"
+    src.write_text(
+        "import RewriteGate\nimport RewriteChain\nopen RewriteEvidence RewriteChain\n"
+        "def facts (pairs : List (Nat × Nat)) (x y : Nat) := pairs.contains (x,y)\n"
+        "def result (same success independent proof : Bool) (p : Plan) :=\n"
+        "  let s := verify same success independent proof p\n"
+        "  (s, trusted s)\n"
+        "def pipeline (steps : List Step) (direct : Bool) :=\n"
+        "  let s := combine 0 steps direct\n"
+        "  (finish 0 steps, s, steps.all Step.success && trusted s)\n"
+        + "\n".join(examples) + "\n", encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQL and SQLX rewrite verification examples")
+
+
 def scripts(tmp, files):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
@@ -283,6 +318,7 @@ def check(tmp):
     print(f"Checked {len(sources)} source files and generated Darwin.lean")
     files = observations(tmp)
     scripts(tmp, files)
+    verification(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
