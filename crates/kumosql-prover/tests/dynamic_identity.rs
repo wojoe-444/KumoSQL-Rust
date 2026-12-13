@@ -1,0 +1,47 @@
+//! Finite public API controls for the dynamic identity proof.
+use kumosql_prover::{
+    assess, decide, prove_equivalent, AdmissionPolicy, Discharge, PremiseKind, ProofOutcome,
+    ProveOptions, ProverSchema, TableSchema,
+};
+
+const TEMPLATE: &str = "SELECT a FROM t ${when(incremental(), \"WHERE x > 1\")}";
+const PREMISE: &str =
+    "a masked Dataform expression compiles to the same deterministic SQL on both sides";
+
+#[test]
+fn dynamic_success_discloses_the_compile_premise_and_cannot_authorize_a_rewrite() {
+    let schema = ProverSchema::new().with_table("t", TableSchema::new(["a", "x"]));
+    for schema in [None, Some(schema)] {
+        let options = ProveOptions {
+            schema,
+            ..Default::default()
+        };
+        let result = prove_equivalent(TEMPLATE, TEMPLATE, &options);
+        assert!(result.proven());
+        assert_eq!(result.proof_method.as_deref(), Some("identical"));
+        assert_eq!(result.assumptions.last().map(String::as_str), Some(PREMISE));
+        let report = assess(TEMPLATE, TEMPLATE, &result, &options);
+        assert_eq!(report.outcome, ProofOutcome::Conditional);
+        assert!(report.premises.iter().any(|p| p.text == PREMISE
+            && p.kind == PremiseKind::Unrecognized
+            && p.discharge == Discharge::External));
+        for authorized_facts in [false, true] {
+            for accept_error_scope in [false, true] {
+                let policy = AdmissionPolicy {
+                    authorized_facts,
+                    accept_error_scope,
+                };
+                assert!(!decide(&report, &policy).permitted);
+            }
+        }
+    }
+}
+
+#[test]
+fn mismatched_sources_and_volatile_identity_do_not_prove() {
+    let options = ProveOptions::default();
+    let other = TEMPLATE.replace("x > 1", "x > 2");
+    assert!(!prove_equivalent(TEMPLATE, &other, &options).proven());
+    let volatile = TEMPLATE.replace("SELECT a", "SELECT RAND()");
+    assert!(!prove_equivalent(&volatile, &volatile, &options).proven());
+}

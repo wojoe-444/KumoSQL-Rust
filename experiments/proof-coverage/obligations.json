@@ -49,19 +49,65 @@
     {
       "id": "proof.identity",
       "entry": [
+        "prover/smt:SmtEquivalenceResult::unknown",
         "prover/smt:dynamic_identity",
-        "prover/sqlx:pair"
+        "prover/smt:check_inputs",
+        "prover/smt:checked_forms",
+        "prover/equivalence:EquivalenceResult::unknown",
+        "prover/equivalence:EquivalenceResult::unsupported",
+        "prover/equivalence:prove_equivalent",
+        "prover/equivalence:prove_parsed",
+        "prover/sqlx:restore_assumptions",
+        "prover/sqlx:restore_equivalence",
+        "prover/sqlx:pair",
+        "prover/smt:nondeterminism_with_keys",
+        "prover/admission:premises",
+        "prover/admission:assess",
+        "prover/admission:decide"
       ],
-      "rule": "Reflexivity applies only under identical source, equal ASTs and deterministic compilation.",
-      "trust": "The compile context, AST equality and effective routine bindings are trusted.",
+      "rule": "On the dynamic branch of prove_equivalent, success requires the same source, blocks, names and parsed query, successful input checks, no reported blockers and compatible known outputs. Preserve the compilation premise and refuse automatic rewriting when it survives restoration.",
+      "trust": "Only the direct dynamic query branch is projected. Observation equality assumes a shared compilation function and deterministic runs. Prepared inputs, AST equality, validation and tie analysis, output metadata, primitive operations and actual contexts remain open. A development checker compares reported labels and requires stable restoration. Public API tests are finite controls.",
       "requires": [
         "proof.input",
-        "sqlx.pair"
+        "proof.registry",
+        "sqlx.pair",
+        "sqlx.restore"
       ],
-      "model": [],
+      "model": [
+        "IdentityProof.dedup_mem",
+        "IdentityProof.dedup_empty",
+        "IdentityProof.output_iff",
+        "IdentityProof.checks_iff",
+        "IdentityProof.dynamic_iff",
+        "IdentityProof.route_iff",
+        "IdentityProof.unregistered",
+        "IdentityProof.refusal",
+        "IdentityProof.observations",
+        "IdentityProof.contexts_matter",
+        "IdentityProof.no_automatic_rewrite",
+        "IdentityProof.plain_registry",
+        "IdentityProof.checked_refusal"
+      ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [],
+      "translated": [
+        "prover/smt:SmtEquivalenceResult::unknown",
+        "prover/smt:dynamic_identity",
+        "prover/smt:check_inputs",
+        "prover/smt:checked_forms",
+        "prover/equivalence:EquivalenceResult::unknown",
+        "prover/equivalence:EquivalenceResult::unsupported",
+        "prover/equivalence:prove_equivalent",
+        "prover/equivalence:prove_parsed",
+        "prover/sqlx:restore_assumptions",
+        "prover/sqlx:restore_equivalence",
+        "prover/admission:assess",
+        "prover/admission:premises"
+      ],
+      "reviewed_dispatch": [
+        "prover/equivalence:prove_parsed"
+      ]
     },
     {
       "id": "proof.closed",

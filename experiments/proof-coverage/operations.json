@@ -1,4 +1,10 @@
 {
+  "prover/equivalence:prove_parsed": {
+    "SmtStatus::Proven": "Carry a successful method and all assumptions through the public result mapping. Dynamic identity must not consult a fallback.",
+    "SmtStatus::ProvenConditionally": "Return unknown and move outstanding assumptions to conditional evidence.",
+    "SmtStatus::NotEquivalent": "Preserve the discrepancy and any counterexample without turning it into success.",
+    "SmtStatus::Unknown": "Retain uncertainty. A fallback may refute a claim but cannot promote sample agreement to a proof."
+  },
   "prover/admission:assess": {
     "EquivalenceStatus::Proven": "External premises force conditional scope. Otherwise restricted observations or scoped premises prevent unconditional credit.",
     "EquivalenceStatus::Unknown": "Timeout takes precedence over missing conditions. Neither missing conditions nor unsupported or inconclusive results authorize a change.",

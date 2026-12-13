@@ -2,7 +2,7 @@
   "format_version": 1,
   "issue": "https://github.com/wojoe-444/KumoSQL-Rust/issues/179",
   "baseline": {
-    "commit": "4b5216e",
+    "commit": "84fcfdc",
     "history": "First read at a1dd04e. The drift check then failed after #127 and #89 merged (four problems), and the inventory was re-read at 9eaa6ff: functional-dependency rewriting before the canonical proof, row conditions and select-list value slots in the predicate path. 15aa16d (#178) changed no prover source and added Lean PremiseClassifier, cited under VP-03.O6 and VP-03.O7.",
     "note": "Re-audited the success routes after SQLX input handling moved into Input, keyed tie analysis and proof admission. The SQLX read replay adds a test-only module to the shared route file. The sqlx.reads proof covers the final guard on supplied visitor paths. Dynamic template compilation, complete traversal and public verdict soundness remain open. Model references record partial claims. This scan establishes no correspondence with machine execution."
   },
@@ -249,11 +249,16 @@
       ],
       "audit_refs": ["R-GATE-01"],
       "obligations": [
-        {"id": "VP-01.O1", "statement": "Identical dynamic template source, matching blocks and equal parsed queries compile to the same deterministic SQL in the two compilation contexts.", "audit_refs": ["R-GATE-01"], "lean": {"level": "absent"}},
+        {"id": "VP-01.O1", "statement": "Identical dynamic template source, matching blocks and equal parsed queries compile to the same deterministic SQL in the two compilation contexts.", "audit_refs": ["R-GATE-01"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "route_iff"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "observations"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "contexts_matter"},
+          {"file": "../sql-foundations/behavior/IdentityProof.lean", "name": "checked_refusal"}
+        ], "gap": "For the direct dynamic query route, the success projection requires identical source, blocks, name maps and equal supplied ASTs. Observation equality assumes a common compiler and deterministic execution. The checker verifies premise disclosure and refuses automatic use. It cannot establish JavaScript behavior, independent compilation contexts, correctness of supplied analyses or correspondence to compiled Rust."}},
         {"id": "VP-01.O2", "statement": "A query equals itself only when it is deterministic: the nondeterminism gate must block every volatile, approximate, sampled or tie-dependent construct, as it does for an unmasked pair.", "audit_refs": ["R-GATE-04", "R-GATE-07", "R-GATE-09"], "lean": {"level": "absent"}}
       ],
       "high_risk_boundaries": ["Compilation depends on external variables, config and includes. Neither SQL determinism nor JavaScript behavior follows from source identity."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Reflexivity only. Says nothing about the SQL that a masked expression produces."
     },
     {

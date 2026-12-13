@@ -186,7 +186,7 @@ fn restore(file: &File) -> Result<String> {
 
 // Pin the schema wrapper and the entire static registry arm. The proof
 // begins after Input::pair succeeds and leaves Structure::of abstract.
-fn fallback(file: &File, admission: &File) -> Result<&'static str> {
+pub(super) fn fallback(file: &File, admission: &File) -> Result<&'static str> {
     let wrapper = function(
         file,
         OWNER,
@@ -228,6 +228,11 @@ fn fallback(file: &File, admission: &File) -> Result<&'static str> {
         let premises = structure.classify(&registry, texts);
         (structure, premises)
     });
+    let plain: Expr = syn::parse_quote!({
+        let structure = Structure::of(left, right, schema);
+        let premises = structure.premises(schema, texts);
+        (structure, premises)
+    });
     let prefix: syn::Block = syn::parse_quote!({
         let schema = options.schema.as_ref();
         let texts = if result.status == EquivalenceStatus::Unknown {
@@ -246,7 +251,11 @@ fn fallback(file: &File, admission: &File) -> Result<&'static str> {
             && text(&dispatch.pat) == text(quote!((structure, premises)))
             && branch.attrs.is_empty()
             && text(&branch.cond) == text(quote!(let Some((l, r)) = pair))
-            && text(&branch.then_branch) == text(expected),
+            && text(&branch.then_branch) == text(expected)
+            && branch
+                .else_branch
+                .as_ref()
+                .is_some_and(|(_, e)| text(e) == text(plain)),
         "SQLX schema dispatch",
     )?;
     if text(select) == text(quote!(let schema = bound.as_ref().or(schema);)) {

@@ -27,6 +27,17 @@ TESTS = {
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
 TRANSLATED = {
+    "proof.identity": ({"prover/smt:" + name for name in (
+                           "SmtEquivalenceResult::unknown", "dynamic_identity", "check_inputs", "checked_forms")} |
+                       {"prover/equivalence:" + name for name in (
+                           "EquivalenceResult::unknown", "EquivalenceResult::unsupported",
+                           "prove_equivalent", "prove_parsed")} |
+                       {"prover/sqlx:restore_assumptions", "prover/sqlx:restore_equivalence",
+                        "prover/admission:assess", "prover/admission:premises"},
+                       {"IdentityProof." + name for name in (
+                           "dedup_mem", "dedup_empty", "output_iff", "checks_iff", "dynamic_iff",
+                           "route_iff", "unregistered", "refusal", "observations", "contexts_matter",
+                           "no_automatic_rewrite", "plain_registry", "checked_refusal")}),
     "proof.schema": ({"prover/admission:Registry::new", "prover/schema:base_type",
                       "prover/comparison:Domain::from_base_type", "prover/schema:normalize_table_key",
                       "prover/schema:resolve_table", "prover/schema:ProverSchema::resolve_key",
@@ -227,6 +238,8 @@ def model_index(claims, vi):
 def evidence(claims):
     verify_graph(claims)
     dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require({"proof.input", "proof.registry", "sqlx.pair", "sqlx.restore"} <=
+            dependencies.get("proof.identity", set()), "disconnected dynamic identity proof")
     require("sqlx.binding" in dependencies.get("proof.assess", set()) and
             {"proof.schema", "sqlx.pair", "sqlx.registry"} <= dependencies.get("sqlx.binding", set()),
             "disconnected SQLX catalog proof")
@@ -251,7 +264,8 @@ def evidence(claims):
     tests = read(ROOT / "crates/kumosql-prover/tests/certificate.rs")
     sources = {HERE.parent / "check_lean.py", ROOT / "crates/kumosql-prover/tests/certificate.rs",
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
-               ROOT / "crates/kumosql-prover/tests/containment_admission.rs"}
+               ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
+               ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs"}
     for c in claims:
         key = c["id"]
         fields = {"id", "rule", "entry", "requires", "trust", "model", "replay",
@@ -381,6 +395,7 @@ def inventory():
     require(not problems, "\n".join(problems))
     models = model_index(claims, vi)
     routes = data["verdict_routes"]
+    require(routes.get("VP-01") == "proof.identity", "dynamic identity route misassigned")
     require(routes.keys() == {p["id"] for p in vi["paths"]} and set(routes.values()) <= ids,
             "incomplete verdict route mapping")
     files = source_files(ROOT)

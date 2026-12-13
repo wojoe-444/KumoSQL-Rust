@@ -140,6 +140,25 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disconnected SQLX catalog proof"):
             ledger.evidence(self.claims)
 
+    def test_dynamic_success_requires_disclosure_and_limits(self):
+        claim = self.by_id["proof.identity"]
+        for proof in ("route_iff", "checks_iff", "observations", "contexts_matter",
+                      "plain_registry", "checked_refusal"):
+            claim["model"].remove("IdentityProof." + proof)
+            with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+                ledger.evidence(self.claims)
+            claim["model"].append("IdentityProof." + proof)
+
+    def test_dynamic_identity_cannot_claim_volatility_scan(self):
+        self.by_id["proof.identity"]["translated"].append("prover/smt:nondeterminism_with_keys")
+        with self.assertRaisesRegex(ValueError, "incomplete translation links"):
+            ledger.evidence(self.claims)
+
+    def test_dynamic_identity_needs_registry(self):
+        self.by_id["proof.identity"]["requires"].remove("proof.registry")
+        with self.assertRaisesRegex(ValueError, "disconnected dynamic identity proof"):
+            ledger.evidence(self.claims)
+
     def test_read_proof_requires_scope_and_authority(self):
         claim = self.by_id["sqlx.reads"]
         for name in ("visible_iff", "read_count", "dynamic_iff", "uncaptured", "admitted_read"):

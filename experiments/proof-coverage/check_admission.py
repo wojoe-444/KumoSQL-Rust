@@ -20,6 +20,8 @@ REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
 BINDING = BEHAVIOR / "RustSchemaBinding.lean"
 READS = BEHAVIOR / "RustReads.lean"
+IDENTITY = BEHAVIOR / "RustIdentity.lean"
+EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
@@ -29,7 +31,7 @@ UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
-            READS: "--physical-reads"}
+            READS: "--physical-reads", IDENTITY: "--identity"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -133,6 +135,24 @@ def challenge(lean, compiled):
     challenge_schema(lean, compiled)
     challenge_binding(lean, compiled)
     challenge_reads(lean, compiled)
+    challenge_identity(lean, compiled)
+
+
+def challenge_identity(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (SMT, EQUIVALENCE, INPUT, ADMISSION)}
+    verify_mutations(lean, compiled, sources, [
+        (SMT, "if ln.len() != rn.len()", "if ln.len() == rn.len()", "output_iff"),
+        (SMT, "&& ln != rn", "&& ln == rn", "output_iff"),
+        (SMT, "if !blocking.is_empty()", "if blocking.is_empty()", "checks_iff"),
+        (SMT, "if structural_only {\n        assumptions.push(crate::canonical",
+         "if !structural_only {\n        assumptions.push(crate::canonical", "checks_iff"),
+        (SMT, "if opts.exact_arithmetic && !structural_only",
+         "if opts.exact_arithmetic || !structural_only", "checks_iff"),
+        (SMT, "if l != r {", "if l == r {", "dynamic_iff"),
+        (SMT, "a masked Dataform expression compiles to the same deterministic SQL on both sides",
+         "FLOAT64 values are never NaN", "unregistered"),
+    ], BEHAVIOR / "IdentityProof.lean", IDENTITY)
+    print("Dynamic identity controls rejected seven translated mutations")
 
 
 def challenge_reads(lean, compiled):
