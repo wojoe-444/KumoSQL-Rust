@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A unique contract limited to some rows (say, active customers) now reaches the prover as a [scoped key](docs/contracts.md#keys-unique-within-a-scope) (#401). A `LEFT JOIN` whose `ON` pins the key and applies exactly the contract's filter can be removed; the proof names the scoped key, and `ApplyReport::sources_of` traces it to the contract. The key is never used as a table key. Counterexample search and the synthetic oracle discard databases that break it.
+
+### Migrating from 0.3.2
+
+- `ProverBridge` converts an admitted scoped unique fact with an exact SQL filter instead of carrying it. `ProverFact::ScopedUniqueKey`, `TableSchema::scoped_unique_keys` and `search::TableSpec::scoped_unique_keys` are new: exhaustive matches and struct literals need updating.
+
 ## 0.3.2
 
 - The [offline CLI](docs/cli.md) now supports formatting, verified rewrites, proof and containment decisions, lineage, asset inspection, project comparisons, local MCP tools and contract checks.
