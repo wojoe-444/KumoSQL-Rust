@@ -35,6 +35,7 @@ mod witness;
 
 mod records;
 mod scan;
+mod sqlglot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -271,6 +272,20 @@ fn cross_problems(intake: &Intake, index: &[scan::Indexed], held: &Protected) ->
     }
     for review in &intake.reviews {
         for c in &review.candidates {
+            // Only use test sources already scanned. Draft records may supply arbitrary paths.
+            if let Some(file) = &c.covered_by {
+                let named = file.ends_with(".rs")
+                    && file.contains("/tests/")
+                    && index
+                        .iter()
+                        .any(|f| rel(&f.path) == *file && f.text.contains(&scan::normalize(&c.id)));
+                if !named {
+                    problems.push(format!(
+                        "{}: covered_by {file} must name an indexed Rust test containing the candidate ID",
+                        c.id
+                    ));
+                }
+            }
             // a probe of a construct BigQuery lacks must be refused by the GoogleSQL parser
             if let (Some(Exclusion::NoBigqueryEquivalent), Some(probe)) = (c.exclusion, &c.probe) {
                 if kumosql::sql::parse_query(&probe.left_sql).is_ok() {
@@ -473,7 +488,7 @@ fn pilot_review(upstream: &str) -> Review {
 fn planted_review_defects_are_reported() {
     let good = pilot_review("duckdb");
     assert!(records::review_problems(&good).is_empty());
-    let cases: [Plant<Review>; 9] = [
+    let cases: [Plant<Review>; 10] = [
         ("40-digit", |r| r.range.to_commit = "8d78114".into()),
         ("the range is empty", |r| {
             r.range.from_commit = r.range.to_commit.clone()
@@ -509,6 +524,15 @@ fn planted_review_defects_are_reported() {
                 .find(|c| c.exclusion.is_some())
                 .unwrap();
             c.exclusion = Some(Exclusion::Duplicate);
+        }),
+        ("not_a_pair names the focused test", |r| {
+            let c = r
+                .candidates
+                .iter_mut()
+                .find(|c| c.exclusion.is_some())
+                .unwrap();
+            c.exclusion = Some(Exclusion::NotAPair);
+            c.covered_by = None;
         }),
     ];
     for (want, plant) in cases {
@@ -578,6 +602,18 @@ fn a_copied_pair_or_held_out_sql_is_refused() {
     let index = scan::index(&scan::corpus_files(&repo_root().join("crates"), &dir));
     let held = protected();
     assert!(cross_problems(&intake, &index, &held).is_empty());
+    // A path that would resolve to a real test via traversal must fail the index check.
+    let coverage = intake
+        .reviews
+        .iter_mut()
+        .flat_map(|r| &mut r.candidates)
+        .find_map(|c| c.covered_by.as_mut())
+        .unwrap();
+    *coverage = format!("crates/../{coverage}");
+    assert!(cross_problems(&intake, &index, &held)
+        .iter()
+        .any(|p| p.contains("must name an indexed Rust test")));
+    intake = load_intake(&dir);
     // the DataFusion duplicate's probe, planted as an accepted case
     let probe = intake
         .reviews

@@ -1,0 +1,48 @@
+{
+  "format_version": 1,
+  "id": "sqlglot-9518-window-into-correlated-subquery",
+  "family": "window",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT (SELECT q.rn FROM shop.customers AS u WHERE u.customer_id = 1) AS n FROM (SELECT ROW_NUMBER() OVER (ORDER BY customer_id) AS rn FROM shop.customers) AS q",
+  "right_sql": "SELECT (SELECT ROW_NUMBER() OVER (ORDER BY c.customer_id) FROM shop.customers AS u WHERE u.customer_id = 1) AS n FROM shop.customers AS c",
+  "schema": {"shop.customers": {"customer_id": "INT64"}},
+  "witness": {
+    "tables": {"shop.customers": [{"customer_id": 1}, {"customer_id": 2}]},
+    "left_bag": [[1], [2]],
+    "right_bag": [[1], [1]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "merging a derived table moves its window into a correlated subquery, where it numbers the subquery's rows"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery window and correlated scalar subquery semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover); the prover's bounded evaluator declines window functions",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "sqlglot",
+    "repository": "https://github.com/tobymao/sqlglot",
+    "license": "MIT",
+    "status": "independent",
+    "attribution": "Behaviour reported in tobymao/sqlglot#9518 and fixed by tobymao/sqlglot#9523 (SQLGlot, MIT). Only the idea is used.",
+    "issue": "https://github.com/tobymao/sqlglot/issues/9518",
+    "fix": "https://github.com/tobymao/sqlglot/pull/9523",
+    "fix_commit": "a6bbacbd54983319953b83e26c0280fda76db8d5",
+    "versions": {"affected": "30.38.0", "fixed": "30.39.0"},
+    "dialect": "Dialect-neutral subquery merging; the case is BigQuery GoogleSQL. The right query is SQLGlot 30.35.0's BigQuery output for the left one, with aliases renamed.",
+    "classification": "upstream_defect",
+    "preconditions": "Distinct customer ids, so the row numbers do not depend on ties, and a customer with id 1, so the subquery returns a row.",
+    "expected_observation": "The left query numbers all customers (1, 2) and the subquery returns that number once per outer row. In the right query the window runs inside the subquery over its one row, so every outer row gets 1. SQLGlot 30.35.0 produced the right query; 30.39.0 keeps the derived table.",
+    "evidence": "Upstream merge_subqueries.sql cases added with the fix; tests/upstream_intake/sqlglot_compare.py prints both versions; the witness is re-evaluated here by kumosql-eval.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); window family of the four-mode scoring",
+    "related": ["duckdb-27811-row-number-offset-filter"],
+    "observed_at": "1b2ac90",
+    "observed": {"sql": "unknown", "schema": "unknown", "project": "unknown", "contracts": "unsupported"}
+  },
+  "notes": "A window function is computed over the rows of the SELECT it is written in. Moving it into a correlated subquery changes those rows to the subquery's, here one row per outer row."
+}

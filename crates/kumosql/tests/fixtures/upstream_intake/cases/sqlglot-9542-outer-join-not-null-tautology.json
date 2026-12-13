@@ -1,0 +1,57 @@
+{
+  "format_version": 1,
+  "id": "sqlglot-9542-outer-join-not-null-tautology",
+  "family": "join",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT c.customer_id FROM shop.customers AS c LEFT JOIN shop.orders AS o ON o.customer_id = c.customer_id WHERE o.is_gift OR NOT o.is_gift",
+  "right_sql": "SELECT c.customer_id FROM shop.customers AS c LEFT JOIN shop.orders AS o ON o.customer_id = c.customer_id",
+  "schema": {
+    "shop.customers": {"customer_id": "INT64"},
+    "shop.orders": {"order_id": "INT64", "customer_id": "INT64", "is_gift": "BOOL"}
+  },
+  "contracts": [
+    {"kind": "not_null", "table": "shop.orders", "columns": ["is_gift"]}
+  ],
+  "witness": {
+    "tables": {
+      "shop.customers": [{"customer_id": 1}, {"customer_id": 2}],
+      "shop.orders": [{"order_id": 10, "customer_id": 1, "is_gift": true}]
+    },
+    "left_bag": [[1]],
+    "right_bag": [[1], [2]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "a NOT NULL column read through the nullable side of an outer join can be NULL, so a tautology over it still filters"
+  },
+  "review": {
+    "expected_derived_by": "hand, from BigQuery LEFT JOIN and three-valued OR/NOT semantics, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover) and the prover's bounded evaluator",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "sqlglot",
+    "repository": "https://github.com/tobymao/sqlglot",
+    "license": "MIT",
+    "status": "independent",
+    "attribution": "Behaviour reported in tobymao/sqlglot#9542 and fixed by tobymao/sqlglot#9545 (SQLGlot, MIT). Only the idea is used.",
+    "issue": "https://github.com/tobymao/sqlglot/issues/9542",
+    "fix": "https://github.com/tobymao/sqlglot/pull/9545",
+    "fix_commit": "dcbcd067c8ff0e67add94e9e594ea2d63a043ba0",
+    "versions": {"affected": "30.39.0", "fixed": "30.40.0"},
+    "dialect": "Dialect-neutral type annotation and simplifier; the case is BigQuery GoogleSQL. BigQuery enforces NOT NULL on stored columns, so the contract is a fact a table can hold.",
+    "classification": "upstream_defect",
+    "preconditions": "is_gift is NOT NULL in shop.orders, and a customer has no order, so the outer join supplies a NULL is_gift.",
+    "expected_observation": "Customer 2 has no order, so o.is_gift is NULL and NULL OR NOT NULL is NULL: the left query drops customer 2 and the right keeps it. SQLGlot 30.35.0 removed the WHERE clause from the left query; 30.40.0 keeps it, and still removes it after an inner join, where it is TRUE on every row.",
+    "evidence": "Upstream test_outer_join_column_nullability and DuckDB runs with the fix; tests/upstream_intake/sqlglot_compare.py prints both versions and the NOT NULL marks; the witness is re-evaluated here by kumosql-eval and the bounded evaluator. sqlglot.rs checks that KumoSQL type inference does not call the outer-joined column required.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); join family of the four-mode scoring",
+    "related": [],
+    "observed_at": "1b2ac90",
+    "observed": {"sql": "refuted", "schema": "refuted", "project": "refuted", "contracts": "refuted"}
+  },
+  "notes": "The contract makes every stored is_gift TRUE or FALSE, but the LEFT JOIN pads an unmatched customer with NULL. The pair stays different in contracts mode; an engine that reads the column's NOT NULL through the outer join proves it wrongly."
+}
