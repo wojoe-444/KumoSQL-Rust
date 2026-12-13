@@ -102,6 +102,37 @@ def predicates(tmp):
     print(f"Lean checked {len(records)} Boolean decisions against SQL and SQLX evaluation")
 
 
+def schema_registry(tmp):
+    """Compare every Rust map entry in six fixed catalogs with the Lean projection."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "admission::schema_replay::registry_rows", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cases = [[] for _ in range(6)]
+    for record in result.stdout.splitlines():
+        if "SCHEMA_ROW " not in record:
+            continue
+        match = re.fullmatch(r'([0-5]) ([A-Za-z]+) ("[^"\\]*")', record.partition("SCHEMA_ROW ")[2])
+        if not match:
+            sys.exit("Malformed registry observation")
+        index, kind, label = match.groups()
+        cases[int(index)].append(f"⟨{label}, .{kind}, []⟩")
+    if list(map(len, cases)) != [12, 13, 21, 21, 21, 14]:
+        sys.exit("Unexpected Rust schema registry sizes")
+    lines = ["import SchemaCertificate", "open PremiseRegistry BoundSchema",
+             "#guard replayCases.length == 6"]
+    for i, rows in enumerate(cases):
+        lines.append(f"def rows{i} : Rows := [{', '.join(rows)}]")
+        lines.append(f"#guard exactRows (trace replayCases[{i}]) rows{i}")
+        lines.append(f"#guard !exactRows (trace replayCases[{i}]) rows{i}.tail")
+    src = tmp / "SchemaReplay.lean"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print("Lean checked six Rust schema registries and rejected each with one entry removed")
+
+
 def predicate_verdicts(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
@@ -703,6 +734,7 @@ def check(tmp):
     text_operations(tmp)
     codecs(tmp)
     predicates(tmp)
+    schema_registry(tmp)
     predicate_verdicts(tmp)
     partitions(tmp)
     union_partition_challenge(LEAN, tmp)

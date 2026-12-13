@@ -930,3 +930,66 @@ fn deterministic(query: &Query, schema: Option<&ProverSchema>, facts: bool) -> b
     let report = crate::tie_determinism::check_query_ties_with(query, &facts);
     report.deterministic()
 }
+
+#[cfg(test)]
+mod schema_replay {
+    use super::*;
+    use crate::{ForeignKey, ScopedUniqueKey, TableSchema};
+
+    // Mirror the synthetic bound catalogs in SchemaCertificate.lean. Read the
+    // actual private map so missing and extra entries are observable as well.
+    #[test]
+    #[ignore = "consumed by experiments/check_lean.py"]
+    fn registry_rows() {
+        let mut t = TableSchema::new(["k", "amount", "x", "y"])
+            .with_not_nan(["x"])
+            .with_unique_key(["k", "amount"])
+            .with_scoped_unique_key(
+                ScopedUniqueKey::new(["k"], ["x > 0", "y IS NULL"])
+                    .unwrap()
+                    .sql_matching(),
+            );
+        for (name, ty) in [
+            ("k", " INTEGER "),
+            ("amount", "BigDecimal(20, 2)"),
+            ("x", "double"),
+            ("y", "opaque"),
+        ] {
+            t.types.insert(name.into(), ty.into());
+        }
+        t.foreign_keys.push(ForeignKey {
+            columns: vec!["k".into()],
+            parent: "`parent`".into(),
+            parent_columns: vec!["id".into()],
+        });
+        let unique = ProverSchema::new()
+            .with_table("t", t)
+            .with_table("dataset.parent", TableSchema::default());
+        let ambiguous = unique
+            .clone()
+            .with_table("other.parent", TableSchema::default());
+        let exact = ambiguous
+            .clone()
+            .with_table("parent", TableSchema::default());
+        let collision = ProverSchema::new()
+            .with_table("_ref_", TableSchema::default().with_not_null(["b.c"]))
+            .with_table("_ref_.b", TableSchema::default().with_not_null(["c"]));
+        for (i, schema) in [
+            None,
+            Some(ProverSchema::new()),
+            Some(unique),
+            Some(ambiguous),
+            Some(exact),
+            Some(collision),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut rows: Vec<_> = Registry::new(schema.as_ref()).texts.into_iter().collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            for (label, kind) in rows {
+                println!("SCHEMA_ROW {i} {kind:?} {label:?}");
+            }
+        }
+    }
+}
