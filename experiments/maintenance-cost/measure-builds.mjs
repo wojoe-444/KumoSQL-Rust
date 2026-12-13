@@ -12,7 +12,7 @@
 // so nothing lands in the user's own KumoSQL folders. No network: every cargo call is
 // `--locked --offline`.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, openSync, closeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, openSync, closeSync } from "node:fs";
 import { cpus } from "node:os";
 import { join, resolve } from "node:path";
 import { binaryStats, freeBytes, GiB, parseArgs, parseTestOutput, provenance, ROOT, stats, writeJson } from "./lib.mjs";
@@ -29,9 +29,14 @@ const opts = parseArgs(process.argv.slice(2), {
   incremental: 1,
 });
 if (!opts["target-dir"]) throw new Error("--target-dir is required (use a dedicated, disposable directory)");
+for (const key of ["jobs", "reps", "clean-reps", "reserve-gib"]) {
+  if (!Number.isSafeInteger(opts[key]) || opts[key] < 1) throw new Error(`--${key} must be a positive integer`);
+}
+if (![0, 1].includes(opts.incremental)) throw new Error("--incremental must be 0 or 1");
 const TARGET = resolve(opts["target-dir"]);
 const LOGS = resolve(opts["log-dir"] || join(TARGET, "..", "maintenance-cost-logs"));
 const MARKER = join(TARGET, ".kumosql-maintenance-cost");
+const MARKER_TEXT = "Disposable build directory for experiments/maintenance-cost. Safe to delete.\n";
 const RESERVE = opts["reserve-gib"] * GiB;
 mkdirSync(LOGS, { recursive: true });
 
@@ -50,16 +55,23 @@ const ENV = {
   KUMOSQL_CACHE_DIR: join(TARGET, "..", "kumosql-cache"),
 };
 
-function prepareTarget() {
-  if (existsSync(TARGET) && !existsSync(MARKER)) {
-    if (readdirSync(TARGET).length) throw new Error(`${TARGET} exists without ${MARKER}; refusing to use it`);
+function checkMarker() {
+  if (!lstatSync(TARGET).isDirectory() || !existsSync(MARKER) || !lstatSync(MARKER).isFile()
+      || readFileSync(MARKER, "utf8") !== MARKER_TEXT) {
+    throw new Error(`refusing to use ${TARGET} without a valid disposable target marker`);
   }
+}
+
+function prepareTarget() {
   mkdirSync(TARGET, { recursive: true });
-  writeFileSync(MARKER, "Disposable build directory for experiments/maintenance-cost. Safe to delete.\n");
+  if (lstatSync(TARGET).isDirectory() && !readdirSync(TARGET).length) {
+    writeFileSync(MARKER, MARKER_TEXT, { flag: "wx" });
+  }
+  checkMarker();
 }
 
 function emptyTarget() {
-  if (!existsSync(MARKER)) throw new Error(`refusing to empty ${TARGET}: no marker`);
+  checkMarker();
   for (const e of readdirSync(TARGET)) if (join(TARGET, e) !== MARKER) rmSync(join(TARGET, e), { recursive: true, force: true });
 }
 
@@ -112,13 +124,15 @@ function cargo(label, args) {
         child.kill();
       }
     }, 5000);
-    child.on("exit", (code) => {
+    child.once("error", fail);
+    child.once("close", (code, signal) => {
       clearInterval(timer);
       closeSync(fd);
       const seconds = Number(process.hrtime.bigint() - t0) / 1e9;
       const rec = { label, command: `cargo ${full.join(" ")}`, seconds: Math.round(seconds * 100) / 100, exit: code, min_free_gib: gib(minFree), host_cpu_busy_pct: load.mean(), log };
       console.log(`${label.padEnd(34)} ${rec.seconds.toFixed(1).padStart(8)} s  exit ${code}  min free ${rec.min_free_gib} GiB  host CPU ${rec.host_cpu_busy_pct}%`);
       if (aborted) return fail(new Error(`stopped ${label}: free space fell below the ${gib(RESERVE)} GiB reserve`));
+      if (code !== 0) return fail(new Error(`${label}: cargo failed (${signal ?? code}), see ${log}`));
       done(rec);
     });
   });
@@ -260,6 +274,9 @@ if (steps.has("tests")) {
   for (let i = 0; i < opts.reps; i++) {
     const rec = await cargo(`tests-${i + 1}`, ["test", "--workspace", "--all-features", "--no-fail-fast"]);
     rec.binaries = parseTests(rec.log);
+    if (!rec.binaries.length || rec.binaries.some((b) => !b.ok)) {
+      throw new Error(`no complete passing test sample in ${rec.log}`);
+    }
     runs.push(rec);
   }
   const binaries = binaryStats(runs.map((r) => r.binaries));

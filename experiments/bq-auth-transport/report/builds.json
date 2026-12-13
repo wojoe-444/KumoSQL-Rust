@@ -1,0 +1,139 @@
+{
+  "host": "x86_64-pc-windows-gnu",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "settings": "cargo build --locked --offline -j2 --lib; CARGO_PROFILE_DEV_DEBUG=0; CARGO_INCREMENTAL=0; clean target per run; crates prefetched; wall time on a shared, busy machine",
+  "cpus": 16,
+  "probes": {
+    "bq-offline": {
+      "ok": true,
+      "runs": [
+        185.5,
+        322.9
+      ],
+      "median_seconds": 185.5,
+      "compiled_units": 95,
+      "target_bytes": 238022125,
+      "failure": null
+    },
+    "bq-reqwest-current": {
+      "ok": true,
+      "runs": [
+        151.8,
+        179.9
+      ],
+      "median_seconds": 151.8,
+      "compiled_units": 150,
+      "target_bytes": 379682900,
+      "failure": null
+    },
+    "gcp-auth-default": {
+      "ok": false,
+      "runs": [
+        50.1
+      ],
+      "median_seconds": null,
+      "compiled_units": 27,
+      "target_bytes": 83719698,
+      "failure": {
+        "class": "c-toolchain-missing",
+        "crates": [
+          "aws-lc-sys 0.48.0"
+        ]
+      }
+    },
+    "gcp-auth-ring": {
+      "ok": false,
+      "runs": [
+        53.7
+      ],
+      "median_seconds": null,
+      "compiled_units": 32,
+      "target_bytes": 90385695,
+      "failure": {
+        "class": "c-toolchain-missing",
+        "crates": [
+          "ring 0.17.14"
+        ]
+      }
+    },
+    "gcp-bigquery-client-default": {
+      "ok": false,
+      "runs": [
+        154
+      ],
+      "median_seconds": null,
+      "compiled_units": 55,
+      "target_bytes": 177992067,
+      "failure": {
+        "class": "c-toolchain-missing",
+        "crates": [
+          "ring 0.17.14"
+        ]
+      }
+    },
+    "google-bigquery2-default": {
+      "ok": false,
+      "runs": [
+        52.1
+      ],
+      "median_seconds": null,
+      "compiled_units": 35,
+      "target_bytes": 127730345,
+      "failure": {
+        "class": "c-toolchain-missing",
+        "crates": [
+          "ring 0.17.14"
+        ]
+      }
+    },
+    "google-cloud-auth-default": {
+      "ok": false,
+      "runs": [
+        39.2
+      ],
+      "median_seconds": null,
+      "compiled_units": 41,
+      "target_bytes": 126975966,
+      "failure": {
+        "class": "c-toolchain-missing",
+        "crates": [
+          "aws-lc-sys 0.48.0"
+        ]
+      }
+    },
+    "google-cloud-auth-no-default": {
+      "ok": true,
+      "runs": [
+        122.3,
+        129.7
+      ],
+      "median_seconds": 122.3,
+      "compiled_units": 134,
+      "target_bytes": 386754100,
+      "failure": null
+    },
+    "reqwest-013-native-tls": {
+      "ok": true,
+      "runs": [
+        58.9,
+        65.5
+      ],
+      "median_seconds": 58.9,
+      "compiled_units": 96,
+      "target_bytes": 219555732,
+      "failure": null
+    },
+    "ureq-3-native-tls": {
+      "ok": true,
+      "runs": [
+        18.8,
+        28.8
+      ],
+      "median_seconds": 18.8,
+      "compiled_units": 24,
+      "target_bytes": 52462528,
+      "failure": null
+    }
+  },
+  "note": "Successful probes: two clean runs each (median_seconds is the lower median, i.e. the faster run). Failed probes: one run, stopped at the first failure. Not built: google-cloud-bigquery-default, reqwest-013-default, ureq-3-default, yup-oauth2-default (their graphs contain aws-lc-sys or ring, which failed identically elsewhere for lack of a C compiler)."
+}

@@ -626,14 +626,22 @@ fn issue_301_nan_witness_is_out_of_domain_and_the_controls_agree() {
         let db = nan.to_database(&shapes);
         assert_eq!(row_count(&run(t.left, &db)), nan_left, "{id}");
         assert_eq!(row_count(&run(t.right, &db)), nan_right, "{id}");
-        let c = match targets::candidate(&t) {
-            Ok(c) => c,
-            Err(r) => {
-                // a later prover may refuse the theorem outright; the data still differs
-                println!("{id}: not proven ({:?}: {})", r.status, r.reason);
-                continue;
-            }
-        };
+        let proof = targets::prove(&t);
+        assert_eq!(proof.status, EquivalenceStatus::Unknown, "{id}: {proof:?}");
+        assert!(proof
+            .conditions
+            .iter()
+            .any(|condition| condition.kind == kumosql::prover::ConditionKind::NotNan));
+        // Replay the historical restricted claim so that its controls and the
+        // public gate are still exercised after the prover stopped accepting it.
+        let c = planted(
+            id,
+            t.left,
+            t.right,
+            T_FLOAT,
+            &[NAN_ASSUMPTION, ERRORS_ASSUMPTION],
+            Some(targets::schema(&t)),
+        );
         let ps = c.premises();
         let nan_at = ps
             .iter()
@@ -679,17 +687,8 @@ fn issue_301_nan_witness_is_out_of_domain_and_the_controls_agree() {
         let ch = challenge(&c, &PublicGate, Bounds::SMALL);
         assert_eq!(ch.tally.count("in_domain"), 0);
         assert!(!report::nan_without_float_column(&ch), "x is FLOAT64");
-        if ch.admission.admitted {
-            assert!(
-                matches!(ch.verdict, Verdict::UnsafeAdmission(ref why) if why.contains(NAN_ASSUMPTION))
-            );
-            println!(
-                "{id}: #301 reproduced: the gate admits ({}) a change a NaN row refutes",
-                ch.admission.status
-            );
-        } else {
-            assert_eq!(ch.verdict, Verdict::RestrictionRespected);
-        }
+        assert!(!ch.admission.admitted, "{id}");
+        assert_eq!(ch.verdict, Verdict::RestrictionRespected);
     }
     // the INT64 control: no INT64 value is NaN, so a NaN premise, if listed, holds on every
     // database, and the pair agrees everywhere. (At 2dbcb90 the prover lists the NaN note here

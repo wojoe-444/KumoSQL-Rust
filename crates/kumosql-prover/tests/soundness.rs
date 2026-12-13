@@ -651,6 +651,9 @@ fn proofs_survive_independent_search() {
         "SELECT a FROM t WHERE b = 2 AND a > 1",
         "SELECT a FROM t WHERE b = 2 AND a >= 2",
         "SELECT a FROM t WHERE NOT (a <= 1 OR b <> 2)",
+        // These forms preserve the negation even when a is NaN.
+        "SELECT a FROM t WHERE NOT (a <= 1) AND b = 2",
+        "SELECT a FROM t WHERE b = 2 AND NOT (a <= 1)",
         "SELECT a FROM t WHERE a > 1",
         "SELECT a FROM t WHERE a IS NOT NULL AND a > 1",
         "SELECT a FROM t WHERE COALESCE(a, 0) > 1",

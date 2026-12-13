@@ -21,10 +21,7 @@ const runs = [];
 for (const id of opts.runs.split(",")) {
   const meta = JSON.parse(run("gh", ["run", "view", id, "-R", opts.repo, "--json", "headSha,headBranch,event,createdAt,jobs"]).stdout);
   const job = meta.jobs.find((j) => j.name === opts.job);
-  if (!job) {
-    console.log(`${id}: no job named ${opts.job}`);
-    continue;
-  }
+  if (job?.conclusion !== "success") throw new Error(`${id}: missing or unsuccessful job ${opts.job}`);
   const log = run("gh", ["run", "view", "-R", opts.repo, "--job", String(job.databaseId), "--log"]).stdout;
   const lines = log.split(/\r?\n/);
   const clean = (l) => l.replace(/(\x1b|\^\[)\[[0-9;]*m/g, "");
@@ -35,6 +32,9 @@ for (const id of opts.runs.split(",")) {
   const startTests = finished ? ts(finished) : null;
   const endTests = results.length ? ts(results[results.length - 1]) : null;
   const binaries = parseTestOutput(log);
+  if (!startTests || !endTests || endTests < startTests || !binaries.length || binaries.some((b) => !b.ok)) {
+    throw new Error(`${id}: incomplete or failed test log for ${opts.job}`);
+  }
   runs.push({
     run: id,
     job_id: job.databaseId,

@@ -442,16 +442,15 @@ fn nan_blind_negation_is_caught_as_unsafe_marked_safe_not_as_a_false_proof() {
         steps[0].after
     );
     let r = check_step(&steps[0], Source::Table, &pred, &[small_db()], TIMEOUT);
-    // The prover proves the step, disclosing that FLOAT64 values are assumed never NaN...
-    match &r.verdict {
-        ProverVerdict::Proven { assumptions, .. } => assert!(
-            assumptions.iter().any(|a| a == NAN_ASSUMPTION),
-            "{assumptions:?}"
-        ),
-        other => panic!("expected a proof under the NaN assumption, got {other:?}"),
-    }
-    // ...so the NaN witness violates a disclosed assumption: the rule's claim is false, the proof is not.
-    assert_eq!(r.classified.prover, "proven_under_violated_assumption");
+    // #301: the planted rule is unsafe, and the prover must leave it unproven.
+    assert!(matches!(
+        r.verdict,
+        ProverVerdict::Unknown {
+            timed_out: false,
+            ..
+        }
+    ));
+    assert_eq!(r.classified.prover, "unknown");
     assert_eq!(r.classified.findings, vec![FindingKind::UnsafeMarkedSafe]);
     let witness = r.classified.witness.as_ref().unwrap();
     assert!(witness.db.has_nan());

@@ -35,6 +35,153 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 
+### Exact arithmetic in query equivalence
+
+[ExactPolynomial](ExactPolynomial.lean) models the exact arithmetic option
+of the [prover](../../../crates/kumosql-prover/src/exact.rs). It proves
+expansion into sums of products, factor sorting, coefficient collection
+and the zero-difference test over any commutative ring. The operations
+are integer literals, opaque atoms, negation, addition, subtraction and
+multiplication. Unary plus is the identity.
+
+[ExactSupport](ExactSupport.lean) proves expansion retains every referenced
+atom, including terms with coefficient zero. After zero coefficients are
+dropped, one product with coefficient zero suffices to recover every
+missing dependency. Its factors may be sorted or deduplicated in any
+order preserving membership. [ExactArithmetic](ExactArithmetic.lean)
+proves this transformation preserves strict NULL propagation, value and
+maximum type rank (INT64, NUMERIC, BIGNUMERIC) for each row. It also
+proves equal support is necessary for equivalence under arbitrary nullable
+assignments. For example, replacing `a + b - b` with `a` loses the NULL
+from `b` when only `b` is NULL. The certificate checker proves equivalence
+of two expressions by testing both support and polynomial difference.
+The projection theorem preserves row order and repetitions.
+
+The model assumes stable atoms and exact arithmetic without rounding,
+overflow or evaluation errors. It starts after parsing, classification
+and atom identification. It uses unbounded integer coefficients and a
+list representation. Rust's limits, classification, printed AST choices,
+SQLX masking and prover dispatch remain outside the universal proof.
+
+### SQL and SQLX rewrite verification
+
+[ScriptSkeleton](ScriptSkeleton.lean) models the token pass in
+[scripts.rs](../../../crates/kumosql-sql/src/scripts.rs). A token belongs
+to the first rewriteable half-open span containing its start. Each run
+of tokens belonging to the same span contributes one statement marker.
+Replacing a nonempty run with any other nonempty run of that span
+preserves the result. Equality of the resulting sequences implies equality
+of all retained tokens in order. The public `script_skeleton` uppercases
+words, which can hide a change from `CALL p()` to `CALL P()`. The
+verifier uses `same_script_structure` to keep the spelling of words
+outside rewriteable statements. This conservative comparison can also
+refuse keyword case changes when the separate layout check did not pass.
+
+[RewriteGate](RewriteGate.lean) models the checks in
+[rewrite.rs](../../../crates/kumosql-rewrite/src/rewrite.rs). After the
+layout shortcut, successful SQL verification requires successful parsing,
+matching local routine calls and identical statement shells in order.
+If either side is a block script, the retained token sequences must
+match. Changed query pairs require known types under the Rust check,
+equal final ORDER BY and an accepted equivalence proof. SQLX verification
+preserves section kinds and exact block texts. A changed SQL section,
+unless both sides are blank, requires successful static masks on both
+sides and an accepted SQL comparison.
+
+[RewriteEvidence](RewriteEvidence.lean) characterizes the five status
+labels and when a result is trusted. A planner pass alone cannot establish
+equivalence. A planner failure prevents trust even if the texts are equal.
+No sequence of planner record replacements can promote an untrusted result
+to a trusted one.
+
+[RewriteChain](RewriteChain.lean) models `combine_steps` for arbitrary
+lists. Comparing each input to the original or preceding output is
+equivalent to requiring continuity at every possible cut. A single gap
+prevents trust even if the final text matches the original. Acceptance
+requires successful rules, no independent refusal or planner rejection,
+and trusted results for safeguarded steps. With these requirements met,
+an identical endpoint, a chain of trusted steps or a successful direct
+proof suffices. For any reflexive, transitive relation the endpoints of
+an accepted chain are related **provided** the step and direct proofs are
+sound for their respective inputs.
+
+The model takes tokenization, ranges, parser and layout outcomes, AST
+equalities, local routine checks, mask classification and the prover's
+decisions as inputs. It cannot establish the truth of evidence supplied
+by a caller or the semantic soundness of each underlying rewrite rule.
+
+### SQL script boundaries and statements
+
+[ScriptCut](ScriptCut.lean) models header and statement scanning in
+[scripts.rs](../../../crates/kumosql-sql/src/scripts.rs) after the script
+lexer classifies tokens. The scan ends exactly at the first eligible
+delimiter or EOF. Balanced parentheses and nested CASE expressions
+protect internal header keywords. A semicolon stops a simple statement
+even at positive parenthesis depth. An unconsumed block END can close a
+nonempty final statement. Recovery on nonempty input advances the cursor
+without crossing EOF. Consuming a header separator stays in bounds, so
+after a block introducer the previous token exists even for a truncated
+header such as `IF x`.
+
+[ScriptString](ScriptString.lean) starts after a recognized opening quote.
+A successful value requires the matching unprotected closing delimiter
+at the end of the token. A protected quote remains in the body. Bytes
+have no string value. The module gives a spelling for every scalar list
+using the script reader's escapes and proves that decoding recovers the
+list. This scanner uses LF for short strings and has a smaller escape
+vocabulary than the SQL expression lexer. Rust also tests incomplete
+multibyte strings, for which removing a presumed closing byte could
+previously split a UTF-8 character.
+
+[ScriptLines](ScriptLines.lean) proves that LF offsets are strictly
+ordered and that the partition point used for a one-based line number
+counts exactly the preceding LF bytes. [ScriptWalk](ScriptWalk.lean)
+models `split_script` on a given tree with each control node expanded
+to its sequence of indexed branches. The output preserves every leaf
+span in order and with multiplicity. Its line numbers are monotone for
+ordered input. The procedure is the first nonempty procedure name on
+the ancestor path. A statement is conditional exactly when the path
+includes a loop, IF, CASE or a noninitial BEGIN or procedure branch.
+These flags describe syntactic control flow. They do not predict which
+statements execute. Parsing all control constructs into the input tree,
+script data flow and arbitrary Rust correspondence remain open.
+
+### Expression precedence and printing
+
+[SqlOps](SqlOps.lean) models the four prefix and eighteen binary operators
+in [ast.rs](../../../crates/kumosql-sql/src/ast.rs), plus LIKE, IS DISTINCT
+FROM, IS NULL, Boolean tests, IN, quantified LIKE, BETWEEN and explicit
+grouping. The model begins with classified tokens. A primary is one leaf.
+Delimited lists, subqueries and similar predicate payloads have opaque
+identities. Type checking, lexical ambiguities, whitespace, spans and the
+Rust parser's recursion limit are outside these theorems.
+
+[Climb](Climb.lean) expresses the precedence loop in
+[parse_subexpr](../../../crates/kumosql-sql/src/parser.rs) using a stack.
+Each step consumes a token or unwinds a frame. Twice the remaining input
+length plus the stack depth strictly decreases, including on malformed
+input. The initial budget therefore suffices for every token stream.
+
+[OperatorRoundTrip](OperatorRoundTrip.lean) defines local binding rules
+(`fits`) on a tree, given the incoming minimum precedence and the binding
+power of the next token. An infix operator must exceed the minimum. A
+prefix can begin any operand. The right operand returns before another
+infix of equal power, so ties associate left. The lower bound of BETWEEN
+must return at the separating AND. [OperatorTokens](OperatorTokens.lean)
+proves both directions of this grammar. Parsing succeeds with a given
+tree exactly when the tree satisfies the rules and emits the complete
+input including all explicit parentheses. Parsing fails exactly when no
+such tree exists.
+
+The [printer](../../../crates/kumosql-sql/src/printer.rs) has a stricter
+grouping rule. For example, `a = NOT b` parses, then prints as
+`a = (NOT b)`. In Lean, parsing a printed tree recovers precisely its
+`layout`, which retains explicit groups and inserts the required ones.
+Printing again is stable. Every interpretation in which grouping is
+transparent gives the original and reparsed trees equal values. For a
+successful parse, the printer reproduces the input token sequence exactly
+if and only if the tree already satisfies the printer's grouping rules.
+
 ### SQL literals and SQLX quote state
 
 * [LiteralCodec](LiteralCodec.lean) models the escapes emitted by the
@@ -65,6 +212,81 @@ Bytes always print with a lowercase `b` and single quotes. The models
 assume scalar decoding and use the canonical printer forms. They do
 not classify all accepted input spellings, malformed tokens, or adjacent
 tokens that can change the choice of opening delimiter.
+
+### SQLX comments and interpolation boundaries
+
+The [SQLX masker](../../../crates/kumosql-sql/src/sqlx.rs) and
+[pipeline renderer](../../../crates/kumosql-pipeline/src/templates.rs)
+share the [JavaScript scanner](../../../crates/kumosql-sql/src/js.rs)
+for group ends, quoted text and arguments. The pipeline also calls the
+SQL crate's comment protection function.
+
+* [JsGroup](JsGroup.lean) characterizes successful stack recognition by
+  an independent grammar for balanced braces, brackets and parentheses.
+  The first complete group and the remaining tokens are unique. Token
+  widths include preceding trivia, so the computed end skips comments
+  and stops immediately after the matching closer.
+* [JsArguments](JsArguments.lean) proves that nested commas remain in
+  their argument. Splitting a comma-separated sequence of nonempty
+  arguments built from ordinary tokens and balanced groups recovers the
+  original arguments. A trailing comma adds no final empty argument.
+* [SqlxScan](SqlxScan.lean) walks bytes in code, hash and quote states.
+  A valid interpolation takes priority in every state. Only code can
+  start a `--` or `/*` comment. The first CR or LF ends a line comment,
+  and the first `*/` after the opener ends a block comment. In the
+  absence of a terminator, the comment runs to the end of input. An
+  invalid interpolation stops comment discovery and leaves the remaining
+  bytes untouched. The scan partitions the input into nonempty pieces.
+* [CommentTemplates](CommentTemplates.lean) proves that reported spans
+  are ordered, bounded and recover their precise byte slices. Replacing
+  each `${` with `$ {` inside a comment adds one byte per opener and
+  removes all such openers from the comment.
+* [Rescan](Rescan.lean) proves that scanning the modified bytes yields
+  exactly the original pieces with that edit applied to each comment.
+  Active interpolation text and order are preserved. Applying comment
+  protection twice gives the same output as applying it once.
+
+The model takes JavaScript token kinds and byte widths in encounter
+order and uses the same descriptions when rescanning. It assumes that
+the lexer has already distinguished division from regexes and reduced
+each string, template or regex to one token. The proofs do not establish
+the JavaScript lexer, computation of those widths, the nesting limit,
+UTF-8 decoding or JavaScript evaluation. The SQLX byte model uses natural
+numbers and assumes offsets fit the Rust index type.
+
+### SQLX placeholders in concatenated text
+
+The [masker](../../../crates/kumosql-sql/src/sqlx.rs) reserves the interior
+of each positional placeholder throughout the original input. For example,
+in `__sqlx_token_000${x}` the first two underscores of a replacement could
+complete a match starting before the interpolation. A leftmost search
+would then restore the wrong bytes. Reserving `sqlx_token_000` rules out
+that choice even if the source contains no complete placeholder.
+
+* [Sentinel](Sentinel.lean) relates the generated bytes to the original
+  [SQLX spelling](../../lean-sqlx/Sqlx.lean). The letter `s` occurs only
+  at the start of the interior. The digits cannot be underscores. These
+  facts locate an interior followed by an underscore relative to any
+  inserted placeholder, including when the ordinal exceeds three digits.
+* [SentinelSearch](SentinelSearch.lean) proves first-match search detects
+  exactly the present byte sequences and allocation skips exactly the
+  occupied interiors before the first available ordinal.
+* [SentinelRestore](SentinelRestore.lean) proves each allocated placeholder
+  occurs at exactly its intended location in the concatenated mask.
+  Restoring one at a time recovers every original byte, even when
+  interpolations are adjacent or repeat the same expression. The count
+  check uses the initial mask and the replacement search uses the current
+  text. Strict restoration rejects a missing key or any two distinct
+  match positions, including overlapping copies. The proof also permits
+  edits to the literal gaps and suffix
+  when the ordered table stays the same and every reserved interior
+  remains absent from the resulting unmasked source.
+
+These proofs start with recognized interpolation spans. They cover exact
+token matches without synthetic clauses or changes to backtick quoting.
+They assume representable ordinals and byte lengths. They do not verify
+the regex engine, hash-based names, the scanner or the separate rewrite
+policy that permits changing the number of literal relation references.
 
 ### SQLX targets and table lookup
 
@@ -192,16 +414,24 @@ and [guarded errors](../errors/).
 ## What the finite replay checks
 
 The [Rust producer](../../../crates/kumosql-eval/tests/lean_behavior.rs)
-enumerates tracked `.sql` and `.sqlx` files with Git. The initial corpus
-has 8 SQL and 128 SQLX files. The deliberately malformed
+enumerates tracked `.sql` and `.sqlx` files with Git. The corpus with the
+regression benchmark has 11 SQL and 169 SQLX files. The deliberately malformed
 [broken.sqlx](../../../crates/kumosql-cli/tests/fixtures/dataform/definitions/broken.sqlx)
-must fail splitting, parsing and formatting. The other files must succeed.
+must fail splitting, parsing and formatting. Six [MovieLens load operations](../../../crates/kumosql-regression-bench/fixtures/dataform/wintermi-movielens/definitions/LOAD/)
+must split and parse. Their formatter must refuse the change because the
+proposed layout would alter the parse. All six contribute observations to
+Lean. The other 173 files must split, parse and format successfully.
 New fixtures enter the run automatically. A new intentionally negative
 fixture needs an explicit expectation and corresponding replay count.
 
 * For each file Lean recomputes the read-only decision from the strict
   parse classification at three character limits. It also checks byte
-  partitions for every successful split.
+  partitions for every successful split. Given the formatter result,
+  Lean checks the text identity and change flag returned by
+  `format_with_diagnostics` on all 180 files. The model proves that a
+  refusal on nonblank input preserves the source and that a reported
+  change requires a successful format with different text. Rust also
+  checks the diagnostic code and kept count for all six load refusals.
 * Rust checks exact source slices, lexer coverage on successful lexing,
   token and role counts, printer reparsing, default formatting stability,
   block preservation, sentinel freshness, unchanged mask recovery and
@@ -254,6 +484,58 @@ fixture needs an explicit expectation and corresponding replay count.
   alias precedence, empty path components, exact matches, shorter and
   longer names, and ambiguous suffixes. A missing table produces an
   analysis error. Invalid calls and ambiguous matches are unsupported.
+* The [scanner replay](../../../crates/kumosql-pipeline/tests/lean_scanner.rs)
+  checks 108 JavaScript group endings, 18 argument lists and 58 SQLX
+  scans. Synthetic inputs specify token shapes independently of the Rust
+  group finder. Lean compares comment and interpolation ranges, edited
+  bytes and malformed input status. Rust checks repeated protection,
+  active expressions after rescanning, and pipeline rendering of `self()`
+  among quoted, commented and unresolved expressions.
+* The [placeholder replay](../../../crates/kumosql-sql/tests/lean_sentinels.rs)
+  compares 87 generated inputs on allocated ordinals, flattened mask bytes
+  and restoration bytes. Rust checks the recorded spans and source map,
+  removes and duplicates each key in turn, and checks the unchanged
+  mask under the relation rewrite policy. Lean checks 12 additional strict
+  restoration outcomes for rewritten input, including overlapping copies.
+  A separate regression reserves the first thousand names and changes
+  the surrounding SQL.
+* The [arithmetic replay](../../../crates/kumosql-prover/src/exact/lean.rs)
+  sends 255 input/output AST pairs from the Rust normalizer and 12
+  projection pairs proved through each of SQL and static SQLX to Lean.
+  Atoms are shared by structural equality. Each certificate quantifies
+  over all nullable assignments and type ranks for its particular pair.
+  Rust assertions also cover refusals for changed values, lost NULL
+  dependencies, dynamic SQLX, visible floating point and size limits.
+* The [verification replay](../../../crates/kumosql-rewrite/src/rewrite/lean.rs)
+  checks 597 examples. It compares 12 folded script skeletons and 144
+  exact structure comparisons, 28 SQL and 24 SQLX decisions, 80 status
+  and trust outcomes, 20 planner record updates and 289 pipelines.
+  Cases include changed procedure and table names, failed parses,
+  altered query ordering, dynamic interpolations, rejected independent
+  checks, failures hidden by an undo and disconnected steps. The bridge
+  uses local IDs for texts and ASTs and runs without a planner service.
+* The [script replay](../../../crates/kumosql-sql/src/scripts/lean.rs)
+  compares 404 token sequences against the private header and statement
+  scans, including all sequences of up to three tokens from seven classes. It also
+  checks 480 script string values across four quote styles, four prefixes,
+  fifteen bodies and both complete and truncated inputs. Given the Rust
+  script tree, Lean checks statement spans, line numbers, conditional
+  flags and procedure IDs for 52 synthetic scripts, 180 tracked files
+  and 251 masked non-block SQLX sections in this checkout. The raw file
+  run exercises the tolerant script splitter even on malformed input.
+  Rust checks exact source slices and the expected statements in nested
+  examples. File contents and procedure names stay out of generated Lean.
+* The [operator replay](../../../crates/kumosql-sql/tests/lean_operators.rs)
+  checks 1,192 examples. Lean compares the 18 Rust binding powers, 516
+  parsed expressions, 648 constructed trees and 10 rejections. Each
+  ordered pair of binary operators appears ungrouped in source and in
+  both associations as constructed trees. The remaining cases exercise
+  prefix operators, predicates, range boundaries and explicit grouping.
+  The bridge classifies tokens independently of the observed Rust tree.
+  It compares printed tokens and reparsed trees with Lean and checks
+  stable printing in Rust. Rust also runs the source and rejection cases
+  with SQLX interpolations, checking successful parses and output against
+  the corresponding content sentinels.
 * The [literal replay](../../../crates/kumosql-sql/tests/lean_literals.rs)
   compares 255 printer outputs, decoded values and SQLX opener counts
   with Lean. Cases include all ASCII and byte values in batches, raw
@@ -268,6 +550,6 @@ A green run establishes the stated model results and concrete observations.
 It does not establish that arbitrary Rust executions refine those models.
 In particular, SQL embedded in Rust strings, JSON or other assets is outside
 the file inventory. General lexer and grammar correctness, full AST and
-printer equivalence, scripts, JavaScript data extraction, types, all scalar
+printer equivalence, script analysis, JavaScript data extraction, types, all scalar
 functions, remaining window behavior, lineage, other rewrites and prover verdicts
 still need separate proofs and implementation correspondence.

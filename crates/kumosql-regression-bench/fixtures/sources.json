@@ -1,0 +1,198 @@
+{
+ "about": "Provenance of every vendored file: upstream repository, pinned commit, licence, how the files were selected and adapted, and each file's SHA-256. tests/manifest.rs checks the hashes and that no unlisted file is present.",
+ "fetched": "2026-12-12",
+ "sources": [
+  {
+   "id": "dataform-stackoverflow",
+   "family": "dataform",
+   "repo": "https://github.com/dataform-co/dataform-example-project-bigquery",
+   "commit": "94e6d7445b1c5b3de3d00e610e76da957cc7af74",
+   "licence": "MIT",
+   "licence_file": "LICENSE",
+   "upstream_root": "",
+   "dir": "dataform/dataform-stackoverflow",
+   "selection": "The whole project except README and package files: LICENSE, workflow_settings.yaml and definitions/. The commit is the archived bq-real-corpora pin.",
+   "adaptations": [],
+   "files": {
+    "LICENSE": "f0dbb713e07b4299e9ea941c0460269b8df67df2f27a77d2ae66d88d12ca3880",
+    "definitions/reporting/posts_combined.sqlx": "2e8a4d5de631263ece09eb1c8cfac583b3784e945d8670b7a87e9eadf1c68126",
+    "definitions/reporting/user_stats.sqlx": "0fd54e300c2c0c5ff7ab4d4598b627e6ec82450abd3e658b6728eb697bcd7c0d",
+    "definitions/sources/badges.sqlx": "e4dd611c60a30569da995e6cf70942ad347bf01e446383cd29f1a7c52a7d81af",
+    "definitions/sources/posts_answers.sqlx": "a003514ebf441fb942e2588787e1b55e8f999b106bf9c9e3dc4654dcda302440",
+    "definitions/sources/posts_questions.sqlx": "aea1d593aeed05e3786e0c581792555a9707d62f9fdf84e05a68f7e7d9553132",
+    "definitions/sources/users.sqlx": "96b2d7ccc0836038db53b7c8c39ce7a4ba2ff71e81b4863170c0791783266a0f",
+    "definitions/staging/stg_badges.sqlx": "a8aa4f43150705db7e210560e2a71afad65b88ef3f04584e0e89cf60b06a5b5a",
+    "definitions/staging/stg_posts_answers.sqlx": "4984bb4f13b1180a237e4246d66c6369869180f2c7d618c2d2d7cc884d43db04",
+    "definitions/staging/stg_posts_questions.sqlx": "c0f028fc9c0eb4de46b7256cc70e11f44d346365d119d2adb48f2587b6650768",
+    "definitions/staging/stg_users.sqlx": "de78f0d0e89e0752c044e4ad069f8d95790bfe31997bc74fd7f8d8eb24113f82",
+    "workflow_settings.yaml": "b03e89e568bef79bfcd8de0637f8c42ace49af8b56ec7385f1571fba3e70ad80"
+   },
+   "local_files": {},
+   "renamed_from": {}
+  },
+  {
+   "id": "terashim-ga4",
+   "family": "dataform",
+   "repo": "https://github.com/terashim/dataform-google-analytics-4-example",
+   "commit": "71492738606c8626035a4913bc7d53bd84a0d5c4",
+   "licence": "MIT",
+   "licence_file": "LICENSE",
+   "upstream_root": "",
+   "dir": "dataform/terashim-ga4",
+   "selection": "LICENSE, dataform.json, includes/ and definitions/ (README, environments.json and npm files left out). The commit is the archived bq-real-corpora pin.",
+   "adaptations": [],
+   "files": {
+    "LICENSE": "2adb4c9f50516366003ef70f50bb816e277498ce8a70dab4f2cfcc9a29da8817",
+    "dataform.json": "83b44d39f1d7371fcab2f6bc3d7ad4698f19f081e099e8d00648ca97d72c8deb",
+    "definitions/mart/dm__google_analytics_daily_traffic.sqlx": "a0add5e5e4b2a99aa822e9d9d7b27cfa7e2244295fc91e261a9d0057bee04538",
+    "definitions/source/events_wildcard.sqlx": "fa2262d338e60bc7b914bb41be0c44e2c2e3772f79aea03ab8808d9ef9076708",
+    "definitions/stage/stg__google_analytics_events.sqlx": "006afc5b6f889dd17bb331ec8351b388e0c73b9f6c0a9a72ec04d26e62dfd701",
+    "definitions/warehouse/dwh__google_analytics_pageview_events.sqlx": "189b93cf8f9229be8ca91c8a65e65402f474e9f3639f94ee3d7d5163db1f568e",
+    "includes/constants.js": "336f75061a506dc0b5b0a437b9811aeeb72c73eb505268c5aee13543e76f6f6c"
+   },
+   "local_files": {},
+   "renamed_from": {}
+  },
+  {
+   "id": "wintermi-movielens",
+   "family": "dataform",
+   "repo": "https://github.com/wintermi/movielens-dataform",
+   "commit": "2b94a9d46e6376d542c8764a3c9a518e0564fada",
+   "licence": "Apache-2.0",
+   "licence_file": "LICENSE",
+   "upstream_root": "",
+   "dir": "dataform/wintermi-movielens",
+   "selection": "LICENSE, workflow_settings.yaml and definitions/ (README, scripts/ and data/ left out). The smallest of the four archived wintermi projects; the commit is the archived pin.",
+   "adaptations": [],
+   "files": {
+    "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "definitions/LOAD/stg_genome_scores.sqlx": "0b4fa9dd8d4496bb279ef79222750f05bb192854cea15c78deb0d8a500398b8b",
+    "definitions/LOAD/stg_genome_tags.sqlx": "89a1da04cbda2839cb004c59907dc3e7a05acb7ab6abfff5ae98b9512275c669",
+    "definitions/LOAD/stg_links.sqlx": "555c94c556780b169d32812394d8f2b31e78820699de4f972c1d26ac9cc01074",
+    "definitions/LOAD/stg_movies.sqlx": "2ea17918a1cce7bb1f2b1c239bada4376ad510c9c74b262619fcb8fc17bbedb4",
+    "definitions/LOAD/stg_user_ratings.sqlx": "5d8b93e66a2879774bf6616e3bd77817fd40bb38dd0ce899c868d12134783090",
+    "definitions/LOAD/stg_user_tags.sqlx": "059c3b1642ea3ee7c03d6aefddf1f7ba311712a8144f1677fe211e54fb2862f5",
+    "definitions/LOAD_ASSERTIONS/stg_genome_scores_uniqueKey.sqlx": "c3c6a5466d76e18e6245ab7724bbc302e517696fc985de679f15b4a01aa1e2f9",
+    "definitions/LOAD_ASSERTIONS/stg_genome_tags_uniqueKey.sqlx": "a10c609dd3e4424705cca49eb37474c738e693d25f4e7bd69f43529a8ed31377",
+    "definitions/LOAD_ASSERTIONS/stg_links_uniqueKey.sqlx": "2af7a55aad79ce0bd4dca3bad959383af4e0abc429a31ad0e9216ccde752a0c4",
+    "definitions/LOAD_ASSERTIONS/stg_movies_uniqueKey.sqlx": "4f1490ae17d98cb1bdc76773102dcc4fc7f34a33d654c0ad30d486752540ce12",
+    "definitions/LOAD_ASSERTIONS/stg_user_ratings_uniqueKey.sqlx": "9661589f538a643e88e08053a89cf02a7b64f710ff193453917357b9097bb342",
+    "definitions/LOAD_ASSERTIONS/stg_user_tags_uniqueKey.sqlx": "37bab7505b0ce85bb0eadd254ba60b654b8de2aa908c0a740369870323e72876",
+    "definitions/TRANSFORM/movies.sqlx": "1a4f2aa67d2f229f293dffee1323a1173962e1a514d262c43b4014549c705c4c",
+    "definitions/TRANSFORM/user_tags.sqlx": "9b047487a01983be650be064aa2812a2afb6107b00c2ca58edd5516ddd5cc584",
+    "workflow_settings.yaml": "758170c3ea44277c1130ad714e64e9c2e24a86ba4ace01e9b5b6f78eb7ea3e22"
+   },
+   "local_files": {},
+   "renamed_from": {}
+  },
+  {
+   "id": "basedosdados",
+   "family": "bigquery_sql",
+   "repo": "https://github.com/basedosdados/sdk",
+   "commit": "df859a6e71e2fad8b9dc7c4d050985342f72e25c",
+   "licence": "MIT",
+   "licence_file": "LICENSE",
+   "upstream_root": "bases",
+   "dir": "bigquery-sql/basedosdados",
+   "selection": "The first three bases/*/*/publish.sql files by path at the archived pin (537 exist). Each starts with a header comment of more than 600 characters, the archived loader bug 1.",
+   "adaptations": [
+    "Renamed after their folders (<dataset>_<table>.sql), as the archived copy did; contents unchanged."
+   ],
+   "renamed_from": {
+    "br_abrinq_oca_municipio_primeira_infancia.sql": "bases/br_abrinq_oca/municipio_primeira_infancia/publish.sql",
+    "br_ana_atlas_esgotos_municipio.sql": "bases/br_ana_atlas_esgotos/municipio/publish.sql",
+    "br_ana_reservatorios_sin.sql": "bases/br_ana_reservatorios/sin/publish.sql"
+   },
+   "files": {
+    "LICENSE": "715559dcd9329050fa52f8a445ccbe8322662e0aab4f9ae514ca94cc58f6299a",
+    "br_abrinq_oca_municipio_primeira_infancia.sql": "0534022ee2a98a029926a428c060118e9c44b2eb3af29ba7d4a5eedf31c241a2",
+    "br_ana_atlas_esgotos_municipio.sql": "7d9fdbacf38184a40df22b0b7fa16552de74e58355e937c7eb822a6e39adb365",
+    "br_ana_reservatorios_sin.sql": "8f88e6f76d870c2c0ce584a968bac02d23e3229af8d7ef7b607a1acdf06ce0f6"
+   },
+   "local_files": {}
+  },
+  {
+   "id": "sqlite-slt",
+   "family": "engine",
+   "repo": "https://github.com/gregrahn/sqllogictest",
+   "commit": "c93ac416f05635ff5cc490009add936d9753d01d",
+   "licence": "Public domain dedication with a choice of GPL, BSD, MIT or CC0 (COPYRIGHT.md); used under MIT/CC0",
+   "licence_file": "COPYRIGHT.md",
+   "upstream_root": "test",
+   "dir": "engine/sqlite-slt",
+   "selection": "test/select1.test, whole and unmodified (1,000 queries over one 30-row table), with the repository's COPYRIGHT.md. The offline sample runs every 10th query; an extended run takes every query or other files from a local checkout. The mirror is the one the archived engine-suites eval used.",
+   "adaptations": [],
+   "files": {
+    "COPYRIGHT.md": "ff72613ed2ee289ae0d8a9d6ba02f8df624ff8dabea04a4d1fa7bb26828ca5c9",
+    "select1.test": "e93b83d64d06f78aee0e690455b6c604e86ad9a339f77d927a782cefb6b0e1d5"
+   },
+   "local_files": {},
+   "renamed_from": {}
+  },
+  {
+   "id": "bq-edge",
+   "family": "bq_edge",
+   "repo": "https://github.com/walterogozaly/KumoSQL",
+   "commit": "6ab36e9ae414f5a9bdc67a2a4be4c9569ddd3b29",
+   "licence": "MIT (original Rust benchmark fixtures only). The referenced archive has no licence file and its case objects are not included.",
+   "licence_file": null,
+   "upstream_root": "tests/fixtures/bq_edge",
+   "dir": "behavior/bq-edge",
+   "selection": "56 independently written GoogleSQL probes. The upstream pin identifies the historical suite and input format for optional --edge replay. SHA-256 of the archived tests/fixtures/bq_edge/cases.json at the pin is b9a5f3ff88c46b0fcdc008654817cac3128fd3d4c886ffd0398c848c67b21fc9.",
+   "adaptations": [
+    "The typed tables preserve the input values needed by the archived schema. The SQL and expected results are new. No archived SQL, setup DDL or held-out file is vendored."
+   ],
+   "local_files": {},
+   "files": {
+    "cases.sample.json": "13f0b30ceecbf8ab1a0995ff03ec12a2dca6a7ea04e430505c665036371fcac2",
+    "tables.json": "c57069dc02af8a988dad09b8f5aca7d10112e380b3ea1314110c5b216110230a"
+   },
+   "renamed_from": {}
+  },
+  {
+   "id": "bigquery-utils-udfs",
+   "family": "bq_udf",
+   "repo": "https://github.com/GoogleCloudPlatform/bigquery-utils",
+   "commit": "d5bde4fb0d2dbfa0477f1f2a6d87edda65bb7907",
+   "licence": "Apache-2.0",
+   "licence_file": "LICENSE",
+   "upstream_root": "udfs/community",
+   "dir": "behavior/bigquery-utils-udfs",
+   "selection": "udfs/community/test_cases.js whole (renamed test_cases.js) and 13 UDF files chosen by hand to cover unit conversion, rounding, bit operators, date parts, INTERVAL, STRUCT parameters, a UDF that calls another (day_occurrence_of_month calls week_of_month), ERROR(), BIGNUMERIC, and one JavaScript UDF (jaccard) that is excluded. The commit is the archived UDF eval's pin.",
+   "adaptations": [
+    "The harness inlines each SQL UDF body with the test inputs at run time (see src/udf.rs); the files are unchanged."
+   ],
+   "renamed_from": {
+    "test_cases.js": "udfs/community/test_cases.js"
+   },
+   "files": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "test_cases.js": "bd12d2037df3c504a9532463c1a21589d2314902a8a0bcc7f209356876aaad2b",
+    "udfs/cw_round_half_even.sqlx": "78983d5a15bdf3d86299e394b949285e79db2326e960cc52370614e63624d822",
+    "udfs/day_occurrence_of_month.sqlx": "cac041c2dd2e9fa08c1749d67e8bc2b2e6e8fd27bf508efe896fcf1ea2d26ef4",
+    "udfs/getbit.sqlx": "03f659cb6ea436ebd5f88056343e356558299a1f8c066e8d2022276f6b131cfc",
+    "udfs/int.sqlx": "d3ff3a13801a09eb5dfff6ea59fc6788f5bd2d4111eb9ee13a66435ef7c6fbde",
+    "udfs/interval_seconds.sqlx": "a518963e8b965015484aa333c86390445dad6ce9b508c98865556ba7671f36f1",
+    "udfs/jaccard.sqlx": "e71fbab4e5f21a51b9daa0106af0869d321e75e8901ba91340a3e2626107c8f9",
+    "udfs/knots_to_mph.sqlx": "85d0be9546d59d45087112b8b96cfda27bd78287cf3f3a076127590839d8b1ac",
+    "udfs/linear_interpolate.sqlx": "92c2aedc58d63fa0ebbdd12a0948d09de6138659f97576e248395ec41bcc564a",
+    "udfs/meters_to_miles.sqlx": "1683f81ceed64202aa392786a50d2b945eca898196bd0c3f5bca70025842e5db",
+    "udfs/percentage_change.sqlx": "d51355a6cc767d3643f8fb9923972919244b8e404edbf25d3f344cef8d12ac27",
+    "udfs/percentage_difference.sqlx": "a511a30bf19c301ad3cf223938b7f99ebf5cf1b9a0901b13134d0b94ae540b19",
+    "udfs/sure_nonnull.sqlx": "ea86ea2028ad822a5898d44bc5bfe2691b045b721166318f71d78e80e3c3347d",
+    "udfs/week_of_month.sqlx": "6bc92d1d0f2bb70cd2e41380b70f011c5b99373205820d871d0273e11e100256"
+   },
+   "local_files": {}
+  }
+ ],
+ "left_out": {
+  "snowplow-web, wintermi-imdb, wintermi-bqe, wintermi-fashion, dataform-bqml, marketing-jumpstart, bqutils-views, bqutils-datavault": "Archived real-project corpora not in the offline sample, to keep it small. Run them as extended inputs from a local checkout at the archived pins (--dataform NAME=DIR, --sql NAME=DIR).",
+  "security-analytics": "Already vendored as crates/kumosql-mcp/tests/fixtures/dataform-logs and exercised by the MCP agent-floor bench; not duplicated.",
+  "DuckDB SQLLogicTest, SQLGlot fixtures": "Mostly DuckDB-only syntax or need DuckDB to run setup; the in-memory evaluator runs GoogleSQL only. Extended runs can pass DuckDB .test files with --slt, and setup statements that are not CREATE TABLE / INSERT VALUES are reported as excluded.",
+  "SQLGlot TPC-H/TPC-DS queries and data": "TPC licence terms; not copied.",
+  "GoogleSQL compliance queries": "Owned by crates/kumosql-googlesql-fixtures (#304); not duplicated here.",
+  "bq_edge heldout.json": "Kept for final measurement in the archive; not copied.",
+  "dbt projects (ga4-bigquery-starter, bigquery-dbt-user-dimension, dbt-ga4)": "Jinja SQL, which KumoSQL does not render (archived decision).",
+  "block-bqml-k-means, google_cloud_focus, atomfashion_bq": "No licence that allows copying (archived decision)."
+ }
+}

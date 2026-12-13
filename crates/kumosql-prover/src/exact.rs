@@ -28,6 +28,9 @@ use std::collections::{BTreeMap, HashMap};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
 
+#[cfg(test)]
+mod lean;
+
 /// The assumption every proof under `--exact-arithmetic` carries (Python's wording).
 pub const EXACT_ARITHMETIC_ASSUMPTION: &str =
     "+, - and * are exact (no FLOAT64 rounding or INT64 overflow)";

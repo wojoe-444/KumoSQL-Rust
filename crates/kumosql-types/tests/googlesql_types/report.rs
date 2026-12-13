@@ -287,6 +287,8 @@ pub fn hidden_key(id: &str) -> String {
 pub fn heldout_json(run: &Run, variants: &BTreeMap<&'static str, Counts>) -> Json {
     let summary = summarize(run);
     let mut out = header(run);
+    // The first Rust baseline predates the SQL exposure documented in #311.
+    out["rust_split_exposure"] = json!("tuned-on-test");
     let cases: BTreeMap<String, String> = run
         .cases
         .iter()

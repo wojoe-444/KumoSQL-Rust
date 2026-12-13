@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "id": "sqlglot-9403-month-interval-order",
+  "family": "calendar",
+  "split": "development",
+  "expected": "different",
+  "weakest_mode": "sql",
+  "mode_verdicts": {"sql": "different", "schema": "different", "project": "different", "contracts": "different"},
+  "left_sql": "SELECT order_id, DATE_ADD(order_date, INTERVAL 2 MONTH) AS due FROM shop.orders",
+  "right_sql": "SELECT order_id, DATE_ADD(DATE_ADD(order_date, INTERVAL 1 MONTH), INTERVAL 1 MONTH) AS due FROM shop.orders",
+  "schema": {"shop.orders": {"order_id": "INT64", "order_date": "DATE"}},
+  "witness": {
+    "tables": {"shop.orders": [
+      {"order_id": 1, "order_date": "2024-01-31"},
+      {"order_id": 2, "order_date": "2024-01-15"}
+    ]},
+    "left_bag": [[1, "2024-03-31"], [2, "2024-03-15"]],
+    "right_bag": [[1, "2024-03-29"], [2, "2024-03-15"]]
+  },
+  "provenance": {
+    "source": "independent",
+    "note": "Written for KumoSQL-Rust on the synthetic shop schema from the description of an upstream fix. No upstream text is copied.",
+    "technique": "month addition clamps to the month end, so adding two months is not adding one month twice"
+  },
+  "review": {
+    "expected_derived_by": "hand, from the BigQuery DATE_ADD rule for MONTH at the end of a month, before running any engine",
+    "cross_check": "kumosql-eval (independent of the prover); the prover's bounded evaluator declines the INTERVAL literal",
+    "independent_reviewer": null
+  },
+  "x_upstream": {
+    "upstream": "sqlglot",
+    "repository": "https://github.com/tobymao/sqlglot",
+    "license": "MIT",
+    "status": "independent",
+    "attribution": "Behaviour reported in tobymao/sqlglot#9403 and fixed by tobymao/sqlglot#9421 (SQLGlot, MIT). Only the idea is used.",
+    "issue": "https://github.com/tobymao/sqlglot/issues/9403",
+    "fix": "https://github.com/tobymao/sqlglot/pull/9421",
+    "fix_commit": "85dcfab5b2af3b101d55f09c72bd7ede3f6895b9",
+    "versions": {"affected": "30.36.0", "fixed": "30.37.0"},
+    "dialect": "Reported with DuckDB date + (interval + interval). BigQuery spells the date-valued form with DATE_ADD; the operator form date + (INTERVAL 1 MONTH + INTERVAL 1 MONTH) is a DATETIME and is kept in sqlglot.rs.",
+    "classification": "upstream_defect",
+    "preconditions": "A date whose day of month does not exist one month later (January 31 in a leap year).",
+    "expected_observation": "2024-01-31 plus two months is 2024-03-31. Plus one month it is 2024-02-29, and plus one more 2024-03-29. A mid-month date gives the same answer on both sides. SQLGlot 30.35.0 regrouped date + (i + i) as (date + i) + i; 30.40.0 keeps the parentheses.",
+    "evidence": "Upstream simplify.sql cases executed on DuckDB with the fix; tests/upstream_intake/sqlglot_compare.py prints both versions; BigQuery documents that DATE_ADD with MONTH returns the last day of the month when the day does not exist. The witness is re-evaluated here by kumosql-eval and the bounded evaluator.",
+    "owner_suite": "upstream_intake (crates/kumosql/tests/upstream_intake); calendar family of the four-mode scoring",
+    "related": [],
+    "observed_at": "1b2ac90",
+    "observed": {"sql": "unknown", "schema": "unknown", "project": "unknown", "contracts": "unsupported"}
+  },
+  "notes": "MONTH arithmetic is not associative at the end of a month: each step clamps to the last day of the target month. Day arithmetic is associative, which sqlglot.rs keeps as the control."
+}

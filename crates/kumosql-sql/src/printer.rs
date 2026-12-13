@@ -1,9 +1,9 @@
 //! Deterministic SQL printer for the syntax tree.
 //!
 //! [`to_sql`] and [`query_to_sql`] print clause per line with two-space indentation;
-//! [`to_sql_compact`] and [`expr_to_sql`] print on one line. Parsing printed SQL gives back an
-//! equal tree: parentheses are added only where precedence needs them, and every parenthesis the
-//! source had is kept as an [`Expr::Nested`].
+//! [`to_sql_compact`] and [`expr_to_sql`] print on one line. The printer retains explicit
+//! [`Expr::Nested`] nodes and adds parentheses according to operand precedence. For example,
+//! `a = NOT b` prints as `a = (NOT b)`, so reparsing introduces a grouping node on the right.
 
 use crate::ast::*;
 use crate::token::{escape_identifier, escape_string, is_reserved_keyword, QuoteStyle};

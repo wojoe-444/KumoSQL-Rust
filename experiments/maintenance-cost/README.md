@@ -12,7 +12,7 @@ Measurement support for [the maintenance-cost audit](../../docs/maintenance-cost
 - `evaluator-probe/`: a standalone Cargo project (its own `[workspace]` and lock file, derived from the root `Cargo.lock`) that runs the same edge-case queries through `kumosql-eval` and `kumosql_prover::eval`.
 - `results/`: the recorded outputs quoted by the audit.
 
-The scripts use Node.js 18.15 or later and its standard library only.
+The scripts use Node.js 18.15 or later and its standard library only. Run them in a checkout of the revision you want to measure. To reproduce the original audit, use the source tree at `1b2ac90` with this experiment directory added. Use `--to 1b2ac90` for the two historical churn measurements even if the checkout is newer.
 
 ## Run
 
@@ -46,11 +46,11 @@ node experiments/maintenance-cost/summarize.mjs
 
 - Every cargo call is `--locked --offline`. Fetch the crates once with `cargo fetch --locked` if the local Cargo cache lacks them; that step uses the network.
 - `measure-builds.mjs` builds only into `--target-dir`. It writes a marker file there, refuses to empty a non-empty directory without the marker, and empties the directory (keeping the marker) before each clean build. It writes cargo logs to `--log-dir` (default: `maintenance-cost-logs` beside the target) and the summary to `--out`. The summary names those folders `<target-dir>` and `<log-dir>`, so it carries no home path or user name.
-- It checks free space before every cargo call (reserve plus 2 GiB) and every 5 seconds during one, and stops cargo if free space falls below the reserve. It samples the busy share of all CPUs, other processes included, so a loaded host is visible in the results.
+- It checks free space before every timed Cargo call (reserve plus 2 GiB) and every 5 seconds during one. It requests termination below the reserve. Concurrent processes can still consume disk space between checks. Failed commands stop the run before the affected step enters the timing summary. Use a fresh output filename for each run. The CPU sample includes other processes on the host.
 - It sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` (as CI does) and points `KUMOSQL_HOME` and `KUMOSQL_CACHE_DIR` at `kumosql-home` and `kumosql-cache` beside the target, so tests cannot write to your own KumoSQL folders.
 - The `incremental` step changes the modification time of five source files. Their contents do not change.
 - `measure-churn.mjs` and `measure-deps.mjs` read the repository and the Cargo cache and write only `--out`.
 - The evaluator probe uses in-memory tables and writes only `--json`. Its build output goes to `experiments/maintenance-cost/evaluator-probe/target` unless `CARGO_TARGET_DIR` is set.
 - `measure-ci-tests.mjs` is the only script that uses the network: it reads run metadata and job logs from GitHub with your existing `gh` sign-in and writes only `--out`.
 
-None of the scripts sends data anywhere, handles credentials itself or contacts BigQuery.
+Only the CI reader requests remote data. It sends the repository and run or job identifiers to GitHub through `gh`. No script sends SQL, reads credentials directly or contacts BigQuery.

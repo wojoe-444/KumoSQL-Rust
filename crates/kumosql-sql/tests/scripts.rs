@@ -18,6 +18,51 @@ fn write_of<'a>(analysis: &'a ScriptAnalysis, table: &str) -> &'a ScriptWrite {
 }
 
 #[test]
+fn script_values_require_a_complete_literal() {
+    for text in [
+        "'é",
+        "r\"🦀",
+        "'''🙂",
+        "'''λ中",
+        "\"x",
+        "'trailing\\'",
+        "r'x\\'",
+        "'x\n",
+    ] {
+        let tokens = lex(text);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].kind, TokKind::String);
+        assert_eq!(string_value(&tokens[0].text), None);
+    }
+    assert_eq!(string_value("'a' 'b'"), None);
+    assert_eq!(string_value("'λ'").as_deref(), Some("λ"));
+    assert_eq!(string_value("'''🙂\n'''").as_deref(), Some("🙂\n"));
+}
+
+#[test]
+fn truncated_headers_stop_at_eof() {
+    for text in [
+        "IF x",
+        "IF x THEN SELECT 1; ELSEIF y",
+        "WHILE (ready)",
+        "FOR r IN (SELECT 1)",
+        "CASE x WHEN y",
+        "BEGIN SELECT 1; EXCEPTION WHEN ERROR",
+        "CREATE PROCEDURE p() BEGIN EXCEPTION WHEN ERROR",
+        "REPEAT SELECT 1; UNTIL x",
+    ] {
+        let tree = script_tree(text);
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].end, text.len());
+        let parts = split_script(text);
+        assert_eq!(parts.len(), usize::from(text.contains("SELECT 1;")));
+        if let Some(stmt) = parts.first() {
+            assert_eq!(stmt.text, "SELECT 1");
+        }
+    }
+}
+
+#[test]
 fn splits_without_breaking_strings_comments_or_blocks() {
     let text = "SELECT ';' AS a, \"x;y\", `p;q`, r'''a;b''' -- c;d\nFROM t; /* e;f */\n\
                 BEGIN\n  SELECT CASE WHEN x THEN 1 END;\n  IF a THEN SELECT 2; ELSE SELECT 3; END IF;\nEND;\n\

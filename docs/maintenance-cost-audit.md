@@ -1,6 +1,6 @@
 # Maintenance cost by crate and duplicated evaluator semantics
 
-Audit for issue #316. It extends the prover test costs of #95 and the rule inventory of #94 ([prover rule audit](prover-rule-audit.md)) to the whole workspace. It measures, then decides. It changes no production code, test, CI job, dependency or shared index. The measurement code is in [`experiments/maintenance-cost`](../experiments/maintenance-cost/README.md).
+This audit for #316 extends the prover test costs of #95 and the [prover rule audit](prover-rule-audit.md) in #94 to the whole workspace. The [measurement tools](../experiments/maintenance-cost/README.md) run separately from production builds.
 
 Statements marked **measured** come from the commands in [section 8](#8-reproduction). Statements marked **by inspection** come from reading the source at the pinned revision and were not executed. **Probe** results come from the [evaluator probe](#43-evaluator-probe) and were not run against BigQuery.
 
@@ -51,7 +51,7 @@ Host target only, normal and build edges (dev edges added for `workspace-dev`).
 Findings:
 
 - **D-1.** The `mcp` feature adds no third-party crate. It costs compile time only (section 2.2).
-- **D-2.** The `bigquery` feature adds 44 third-party crates (reqwest, hyper, TLS). Because it changes features of crates shared with the offline graph, enabling it also rebuilds every first-party crate that depends on `kumosql-bq` (section 2.2).
+- **D-2.** The `bigquery` feature adds 44 third-party crates and enables `kumosql-bq/reqwest-transport`. Comparing `cargo tree -p kumosql -e normal,build --prefix none -f '{p} {f}'` with and without `--features bigquery` also shows changed features for shared dependencies including `once_cell`, `smallvec` and `windows-sys`. Both the transport feature and dependency changes can trigger recompilation.
 - **D-3.** The duplicates are harmless today and come from pinned major versions: `dirs` 5 pulls `windows-sys` 0.48, `rand` 0.8 (and `rsa` 0.9 through `rand_core` 0.6) pulls `getrandom` 0.2, `hyper-util` pulls `base64` 0.23. Moving `dirs` to 6 would remove one.
 - **D-4.** `kumosql-bq` without its transport still brings 56 third-party crates that `kumosql-sql` and `kumosql-core` do not: RSA signing (`rsa`, `pkcs1`, `pkcs8`, `der`, `num-bigint-dig`), URL parsing (`url`, `idna`, the ICU tables), `uuid` and `rand`. Every crate that depends on `kumosql-bq` inherits them: `kumosql-types`, `-pipeline`, `-analysis`, `-refactor`, `-rewrite` and `-assets` (by inspection of `cargo tree`). `kumosql-types` uses only `Field` and `TablePartitioning` from it; `kumosql-pipeline` uses the catalog data types (by inspection). Measured with `cargo tree --prune`: without `kumosql-bq`, `kumosql-types` would need 53 third-party crates instead of 105 and `kumosql-pipeline` 100 instead of 116 (it uses `url` itself). Leaving out only `rsa` (the RS256 service-account signer) would take the default consumer from 129 to 115.
 
@@ -109,8 +109,8 @@ Slowest binaries (median seconds over 7 runs, min-max): `kumosql-facts::join_sou
 Findings:
 
 - **B-1.** The default consumer's first build is dominated by its own crates: 319 of 599 unit seconds are first-party, led by `kumosql-analysis` and `kumosql-refactor`.
-- **B-2.** Toggling `bigquery` costs about twice a clean default build on this host, because reqwest changes features of crates shared with the offline graph and every crate above `kumosql-bq` is rebuilt (D-2).
-- **B-3.** Warm test time is concentrated, not spread: four soundness and round-trip binaries (`join_soundness`, `ternary_partition`, `propagation_soundness`, `check_mining_roundtrip`) take about 79 s of the median 145 s. The prover's own tests take 9.5 s across 34 binaries, under the 15 s target of #95.
+- **B-2.** The single `bigquery` build took roughly twice as long as the clean default build. The timing report lists 11 first-party crates built again, including `kumosql-bq` and its consumers. The measurements do not isolate the cost of feature changes from other activity on the shared host.
+- **B-3.** Four soundness and round-trip binaries (`join_soundness`, `ternary_partition`, `propagation_soundness`, `check_mining_roundtrip`) have individual median times totaling about 79 s. The median sum of libtest times per job is 145 s. The prover's own tests take 9.5 s across 34 binaries, under the 15 s target of #95.
 
 ## 3. Churn
 
@@ -225,10 +225,12 @@ Against the documented results: the general evaluator matches all 37 expectation
 ### 4.4 Findings
 
 - **E-1 (probe, confirmed).** The bounded evaluator's `Value::group_key` rounds FLOAT64 to 12 significant digits. `DISTINCT`, `GROUP BY`, `COUNT(DISTINCT)`, `INTERSECT`, `EXCEPT` and the bag comparison of counterexample search (`row_key`, `same_bag`, `bag_difference`) therefore treat distinct doubles as equal. Effect by inspection: inside one query it can produce wrong rows; between two queries it can only hide a difference. A hidden difference makes the search miss a refutation, which leaves a pair `Unknown` or, in the conditional-proof soundness guard, lets a candidate condition pass a check it should fail. Closed-query proofs are not affected: their whitelist admits no FLOAT64 literal. Reach is limited: the search draws FLOAT64 values from 0, 0.5, 1, -1.5, 2.5, the queries' own float and integer literals (at most 14 values), and `synthetic.rs` from a fixed pool of seven (by inspection of `search.rs:float_domain` and `synthetic.rs:FLOATS`). Close values arise from literals that differ beyond 12 digits or from arithmetic in the query. How often that happens on the benchmarks was not measured.
-- **E-2 (probe, confirmed).** The bounded evaluator keeps NUMERIC at `rust_decimal` precision instead of BigQuery's scale 9, and cannot hold NUMERIC values with 29 integer digits. AVG and division of NUMERIC therefore differ from BigQuery.
+- **E-2 (probe).** The bounded evaluator keeps more than nine fractional digits in the NUMERIC average probe. Its `rust_decimal` representation cannot cover the full NUMERIC range. The two evaluators also disagree on the input literal `NUMERIC '0.0000000001'`. The probes establish a disagreement. Confirm the expected literal and arithmetic behavior independently before changing either implementation.
 - **E-3 (probe, confirmed).** `CAST(x AS INT64)` from FLOAT64 is out of range from 9.2e18 in the bounded evaluator instead of 2^63. An error on either side removes a database from the counterexample search, so this can only hide differences.
 - **E-4 (by inspection).** The bounded evaluator turns every non-finite FLOAT64 result into an error and refuses every comparison touching NaN. That is conservative for search (a database where either side errors is not a counterexample) but means the search never explores NaN or infinity, which the proof challenge does (#303, `nan_not_lt_vs_ge`).
 - **E-5 (by inspection).** The two evaluators share only `kumosql-sql` and `kumosql-core`. In the window they changed independently (0 shared units).
+
+Follow-ups cover [FLOAT64 grouping and bag comparison](https://github.com/wojoe-444/KumoSQL-Rust/issues/366), [NUMERIC scale and range](https://github.com/wojoe-444/KumoSQL-Rust/issues/367) and [INT64 cast boundaries](https://github.com/wojoe-444/KumoSQL-Rust/issues/368). The probe found evaluator disagreements. It did not demonstrate an incorrect public equivalence verdict.
 
 ### 4.5 Which checks can catch which bug
 
@@ -291,13 +293,13 @@ Each decision keeps independent checks independent (#303, #306). None is irrever
 
 | Rank | Decision | Target | Expected saving | Correctness risk | Validation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **Investigate, then fix in place** | E-1 to E-3 in the bounded evaluator: exact FLOAT64 keys (NaNs together, zeros together), NUMERIC scale 9 and the 2^63 cast bound | No size saving. Removes the confirmed divergences | Low: changes only make the evaluator agree with BigQuery. Exact keys could turn some currently hidden differences into reported counterexamples | Probe disagreements drop to zero on these rows; prover soundness, canary, four-mode floors and proof challenge unchanged or explained |
+| 1 | **Investigate, then fix in place** | E-1 to E-3 in the bounded evaluator: exact FLOAT64 keys (NaNs together, zeros together), NUMERIC scale 9 and the 2^63 cast bound | No size saving. Removes the confirmed divergences | Changing keys can alter candidate witnesses and conditional proof checks. Validate each new witness independently | Probe disagreements drop to zero on these rows; prover soundness, canary, four-mode floors and proof challenge unchanged or explained |
 | 2 | **Keep independent** | The two evaluators | None. Merging would save about 2,400 lines | High if merged: the proof challenge (#303) and conformance run (#306) only work because `kumosql-eval` shares no rule or evaluator with the prover. A merged evaluator would let one mistake pass both | Keep `kumosql-eval` out of the prover's normal dependencies (it is a dev-dependency today). Add a cross-evaluator differential run to the prover's own tests, so `soundness.rs` no longer checks the search with itself |
 | 3 | **Share narrowly** | Data-only types from `kumosql-bq` (`Field`, `TablePartitioning`, catalog metadata) into a light crate or module, or put RS256 signing and URL building behind a `kumosql-bq` feature | `kumosql-types` 105 to 53 third-party crates, `kumosql-pipeline` 116 to 100; the default consumer 129 to 115 if RS256 signing moves behind a feature | Low: moves types, no logic. Billing and read-only safeguards stay in `kumosql-bq` | `cargo tree` counts before and after; `cargo test --workspace --all-features`; `node docs/check-release.mjs` for the published API |
 | 4 | **Investigate** | The four slow soundness and round-trip binaries (B-3), `join_soundness` first (3 tests, 43.5 s) | Up to about 40 s of the 145 s median test time per CI run if the trials split into more `#[test]` functions that libtest runs in parallel; nothing is removed | Low if the trial count, seeds and assertions stay the same. Moving trials to opt-in runs would weaken pull request checks, which #95 asks to preserve | Same trial count and seeds before and after; CI test wall time on several runs |
 | 5 | **Keep, then generate** | Python signatures and stubs mirroring the CLI | About 7 of 8 Python-touching units would need no hand edit | Low: behavior already runs through `kumosql_cli`. A generator must keep names and docstrings stable | Python tests in `wheels.yml`; compare generated stubs with the current `_native.pyi` |
 | 6 | **Keep** | `kumosql-mcp` as a separate crate behind the facade's `mcp` feature | None: the feature adds no third-party crate and little compile time | Low | n/a |
-| 7 | **Investigate** | `bigquery` feature rebuilds the whole first-party graph when toggled (D-2) | Avoid a near-full rebuild when a developer switches features | Low | Check which shared crate's features reqwest changes (`cargo tree -e features`) |
+| 7 | **Investigate** | `bigquery` feature led to 11 first-party recompilations (D-2) | Avoid a near-full rebuild when a developer switches features | Low | Measure how much of the rebuild remains with a separate transport adapter |
 | 8 | **Delegate (optional)** | Duplicate major versions (`dirs` 5 to 6) | One duplicate fewer | Low | `cargo tree -d` |
 | 9 | **Keep** | Prover churn (C-1) | None directly. It reflects active research, not duplication | n/a | Track untested source-only units in review |
 
@@ -305,7 +307,7 @@ Out of scope by design: telemetry, a mandatory service, and any consolidation th
 
 ## 8. Reproduction
 
-All commands run from the repository root at `1b2ac90`. See the [measurement README](../experiments/maintenance-cost/README.md) for options and local side effects.
+The original measurements used a checkout of `1b2ac90` with the experiment directory added. Run these commands from that checkout's repository root. See the [measurement README](../experiments/maintenance-cost/README.md) for options and local side effects.
 
 ```sh
 # Dependencies (no compilation; needs the crates in the local Cargo cache)
@@ -313,8 +315,8 @@ node experiments/maintenance-cost/measure-deps.mjs --out experiments/maintenance
 cargo tree --locked --offline -p kumosql-types -e normal,build --prune kumosql-bq   # D-4
 
 # Churn
-node experiments/maintenance-cost/measure-churn.mjs --from dc8b51f --out experiments/maintenance-cost/results/churn-since-0.2.0.json
-node experiments/maintenance-cost/measure-churn.mjs --out experiments/maintenance-cost/results/churn-full.json
+node experiments/maintenance-cost/measure-churn.mjs --from dc8b51f --to 1b2ac90 --out experiments/maintenance-cost/results/churn-since-0.2.0.json
+node experiments/maintenance-cost/measure-churn.mjs --to 1b2ac90 --out experiments/maintenance-cost/results/churn-full.json
 
 # Builds and warm tests (dedicated disposable directory; keeps 8 GiB free)
 node experiments/maintenance-cost/measure-builds.mjs --target-dir DIR --out builds-consumer.json \

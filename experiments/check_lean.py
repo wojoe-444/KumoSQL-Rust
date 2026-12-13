@@ -61,6 +61,7 @@ def observations(tmp):
     examples = [line.partition("LEAN ")[2] for line in lines if "LEAN example :" in line]
     counts = {
         "Front.allow": 3 * files,
+        "Front.report": files,
         "Front.partition": files - 1,  # one deliberately malformed SQLX file
         "Bags.combine": 64,
         "Aggregates.sum64": 32,
@@ -79,6 +80,7 @@ def observations(tmp):
     src.write_text(imports + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean verified {len(examples)} observations from Rust")
+    return files
 
 
 def predicates(tmp):
@@ -133,6 +135,26 @@ def targets(tmp):
     print(f"Lean checked {len(examples)} SQLX targets and lookup outcomes")
 
 
+def operators(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
+    # Binary powers, each binary pair parsed and built in both associations,
+    # prefix/binary and prefix pairs, predicates, grouping and rejected inputs.
+    expected = 18 + 3 * 18**2 + 2 * 18 * 4 + 4**2 + 2 * 12 + 8 + 10
+    if len(examples) != expected or len(set(examples)) != expected:
+        sys.exit("Incomplete operator replay")
+    for i in range(0, len(examples), 200):
+        src = tmp / f"OperatorReplay{i}.lean"
+        src.write_text("import OperatorTokens\nopen Climb SqlOps\n"
+                       + "\n".join(examples[i:i + 200]) + "\n", encoding="utf-8")
+        compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} operator precedence, parsing and printing examples")
+
+
 def literals(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
@@ -150,6 +172,152 @@ def literals(tmp):
     src.write_text("import LiteralReader\nopen Quoted\n" + "\n".join(examples) + "\n", encoding="utf-8")
     compile_module(src, tmp, [tmp])
     print(f"Lean checked {len(examples)} literal spellings, decoded values and SQLX opener counts")
+
+
+def sentinels(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
+    # Three ordinals, three choices on either side, three positions and six controls.
+    if len(examples) != 3**4 + 6 or len(set(examples)) != len(examples):
+        sys.exit("Incomplete SQLX sentinel replay")
+    rewrites = re.findall(r"REWRITTEN (example : undo .+)", result.stdout)
+    if len(rewrites) != 12 or len(set(rewrites)) != 12:
+        sys.exit("Incomplete SQLX rewrite replay")
+    src = tmp / "SentinelReplay.lean"
+    src.write_text("import SentinelRestore\nopen Sentinel\n" + "\n".join(examples + rewrites) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
+
+
+def arithmetic(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "exact::lean::replay_exact", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = []
+    for tag, expected in {"POLY": 9**2 * 3 + 12, "SQLPOLY": 12, "XPOLY": 12}.items():
+        rows = re.findall(rf"\b{tag} (example : Equivalent .+)", result.stdout)
+        if len(rows) != expected:
+            sys.exit(f"Incomplete exact arithmetic replay for {tag}")
+        examples.extend(rows)
+    src = tmp / "ArithmeticReplay.lean"
+    src.write_text(
+        "import ExactArithmetic\nopen ExactPoly\n" + "\n".join(examples) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean proved {len(examples)} exact arithmetic equivalences")
+
+
+def verification(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--lib",
+         "rewrite::lean::replay_verification", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    # Include every pair of script structures, both directions for SQL and
+    # SQLX, all planner labels, and six variants of each link in eight chains.
+    counts = {
+        "FOLD": 12, "STRUCT": 12**2, "SQLCHECK": 14 * 2, "XCHECK": 12 * 2,
+        "STATUS": 4 * 2 * 2 * 5, "ATTACH": 5 * 4, "CHAIN": 1 + 8 * 6**2,
+    }
+    examples = []
+    for tag, expected in counts.items():
+        rows = re.findall(rf"\b{tag} (example : .+)", result.stdout)
+        if len(rows) != expected:
+            sys.exit(f"Incomplete rewrite verification replay for {tag}")
+        examples.extend(rows)
+    src = tmp / "VerificationReplay.lean"
+    src.write_text(
+        "import RewriteGate\nimport RewriteChain\nopen RewriteEvidence RewriteChain\n"
+        "def facts (pairs : List (Nat × Nat)) (x y : Nat) := pairs.contains (x,y)\n"
+        "def result (same success independent proof : Bool) (p : Plan) :=\n"
+        "  let s := verify same success independent proof p\n"
+        "  (s, trusted s)\n"
+        "def pipeline (steps : List Step) (direct : Bool) :=\n"
+        "  let s := combine 0 steps direct\n"
+        "  (finish 0 steps, s, steps.all Step.success && trusted s)\n"
+        + "\n".join(examples) + "\n", encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQL and SQLX rewrite verification examples")
+
+
+def scripts(tmp, files):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
+         "scripts::lean::replay_scripts", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    cuts = re.findall(r"CUT (example : inspect .+)", result.stdout)
+    # All strings of at most three classified tokens, then four nested cases.
+    if len(cuts) != sum(7**n for n in range(4)) + 4 or len(set(cuts)) != len(cuts):
+        sys.exit("Incomplete script delimiter replay")
+    src = tmp / "CutReplay.lean"
+    src.write_text(
+        "import ScriptCut\nopen ScriptCut\n"
+        "def inspect (xs : List Token) :=\n"
+        "  ((scan .header zero xs, through .header xs),\n"
+        "   (scan .untilEnd zero xs, through .untilEnd xs), simple false xs, simple true xs)\n"
+        + "\n".join(cuts) + "\n", encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    values = re.findall(r"VALUE (example : ScriptString.value .+)", result.stdout)
+    # Four styles, four prefixes, fifteen bodies, with and without a closer.
+    if len(values) != 4 * 4 * 15 * 2 or len(set(values)) != len(values):
+        sys.exit("Incomplete script string replay")
+    src = tmp / "ScriptStringReplay.lean"
+    src.write_text("import ScriptString\n" + "\n".join(values) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    synthetic, tracked, masked = [
+        re.findall(rf"\b{tag} (example : ScriptWalk.split .+)", result.stdout)
+        for tag in ("TREE", "FILETREE", "MASKTREE")
+    ]
+    # Eight node kinds in five contexts, twelve edge cases, the same tracked
+    # files as the fixture replay and every non-block section of valid SQLX.
+    if len(synthetic) != 8 * 5 + 12 or len(tracked) != files:
+        sys.exit("Incomplete script traversal replay")
+    if not masked or re.findall(r"SCRIPT_SECTIONS (\d+)", result.stdout) != [str(len(masked))]:
+        sys.exit("Incomplete masked SQLX script replay")
+    src = tmp / "ScriptReplay.lean"
+    src.write_text("import ScriptWalk\n" + "\n".join(synthetic + tracked + masked) + "\n",
+                   encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(cuts)} script boundaries, {len(values)} script string values, "
+          f"{len(synthetic)} synthetic scripts, "
+          f"{len(tracked)} files and {len(masked)} masked SQLX sections")
+
+
+def scanner(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+         "--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
+    scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
+    # Three choices of outer, inner and closing delimiters with four atoms.
+    if len(groups) != 3**3 * 4 or len(set(groups)) != len(groups):
+        sys.exit("Incomplete JavaScript group replay")
+    if len(scans) != 9 * 5 + 6 + 4 + 3 or len(set(scans)) != len(scans):
+        sys.exit("Incomplete SQLX scanner replay")
+    arguments = re.findall(r"ARGUMENT (example : JsArguments.split .+)", result.stdout)
+    if len(arguments) != 18 or len(set(arguments)) != 18:
+        sys.exit("Incomplete JavaScript argument replay")
+    src = tmp / "ScannerReplay.lean"
+    src.write_text("import CommentTemplates\nimport JsArguments\nopen CommentTemplates JsGroup\n"
+                   + "\n".join(groups + scans + arguments) + "\n", encoding="utf-8")
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(groups)} JS groups, {len(arguments)} argument lists and {len(scans)} SQLX scans")
 
 
 def check(tmp):
@@ -171,11 +339,17 @@ def check(tmp):
     other.mkdir()
     build(special, other, [other, tmp])
     print(f"Checked {len(sources)} source files and generated Darwin.lean")
-    observations(tmp)
+    files = observations(tmp)
+    scripts(tmp, files)
+    verification(tmp)
+    arithmetic(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
+    operators(tmp)
     literals(tmp)
+    sentinels(tmp)
+    scanner(tmp)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,16 @@
+# Development experiment for #315. Not a workspace member and not published.
+# The empty [workspace] table keeps it out of the root workspace, so root builds,
+# tests, CI and releases never compile it.
+[workspace]
+
+[package]
+name = "rule-research"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Bounded checks of rewrite identities sampled from Calcite, SQLSolver and VeriEQL, with BigQuery caveats."
+
+# The model in src/ has no dependencies. Only the replay test reads KumoSQL.
+[dev-dependencies]
+kumosql-eval = { path = "../../crates/kumosql-eval" }
+kumosql-prover = { path = "../../crates/kumosql-prover" }
