@@ -21,7 +21,7 @@
 //!   partitioning, definition conflicts, an in-memory asset index).
 //! * [`tools`]: the questions (`describe_table`, `trace_column`, `impact`, `find_existing`,
 //!   `find_tables`, `compare_queries`, `check_query`, `profile_table`, `list_tables`,
-//!   `clean_query`, `rewrite_query`, `format_query`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the
+//!   `clean_query`, `rewrite_query`, `format_query`, `convert_to_sqlx`, `project_checks`, `join_profile`, `rows_filtered`, `deployed_status`, the
 //!   asset-index questions `writers`, `readers`, `freshness`, `owner`, `where_defined` and
 //!   `references`, `check_malloy`, and `crosswalk_lookup`, `rules_list`, `reconcile_summary`).
 //! * [`resources`]: the saved data profiles.

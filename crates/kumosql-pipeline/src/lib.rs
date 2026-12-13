@@ -78,6 +78,7 @@ pub mod sqlutil;
 pub mod sqlx_config;
 pub mod table_profile;
 pub mod templates;
+pub mod to_sqlx;
 pub mod transforms;
 pub mod types;
 pub mod view_definitions;

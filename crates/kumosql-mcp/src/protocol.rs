@@ -25,7 +25,7 @@ pub const NOT_FOUND: i64 = -32002;
 
 /// The `initialize` instructions: what each tool answers, and that answers quote data.
 pub const INSTRUCTIONS: &str = concat!(
-    "Check, compare, clean, rewrite or format inline SQL and Dataform SQLX without loading a project. Other questions use the loaded project. One small answer per call (about 2 KB). ",
+    "Check, compare, clean, rewrite or format inline SQL and Dataform SQLX, or convert SQL to SQLX, without loading a project. Other questions use the loaded project. One small answer per call (about 2 KB). ",
     "describe_table: what is this table (grain, rows kept, columns, who reads it, facts such as never-NULL columns). ",
     "trace_column: where a column's values come from and which rows reach it, hop by hop (expression, grain, the scheduled job and step, where it stops). ",
     "impact: what breaks if a column or table changes. ",
@@ -37,6 +37,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "list_tables: what is in the project, with filters (tables nothing reads, reading two or more models, deepest, by folder or tag). ",
     "clean_query: tidy a query with the verified rewrites and get a small diff (each change proven; nothing is written). ",
     "rewrite_query: apply selected verified rules to a draft. format_query: change SQL layout and preserve SQLX blocks. ",
+    "convert_to_sqlx: turn a SQL workbook or job script into Dataform SQLX files, returned in the answer (nothing is written). ",
     "project_checks: what is wrong with the repository itself, without the warehouse (declared and built, disabled but read, declared twice, filters that cannot prune, re-aggregated ratios, one column name defined differently in several models). ",
     "join_profile: cardinality, match rates and null keys. Paired left_rows and right_rows run in memory. BigQuery needs project for a dry run and run=true for execution. ",
     "rows_filtered: where rows are dropped on the way to a column, and with a predicate which conditions remove the rows you expect. ",
@@ -247,7 +248,11 @@ impl Server {
         } else {
             let accepts_draft = matches!(
                 tool.name,
-                "check_query" | "compare_queries" | "rewrite_query" | "format_query"
+                "check_query"
+                    | "compare_queries"
+                    | "rewrite_query"
+                    | "format_query"
+                    | "convert_to_sqlx"
             ) || (tool.name == "clean_query"
                 && params["arguments"].get("table").is_none());
             match self.session.before_tool(accepts_draft) {

@@ -1,4 +1,4 @@
-# Source translation for rewrite authorization, containment and SQLX
+# Source translation for rewrite authorization, containment, SQLX and read-only validation
 
 ## Result
 
@@ -57,6 +57,24 @@ Two additional checks run **only in Lean**.
 
 The checks use supplied registry rows, decompositions and catalog data. They do not derive complete registries or parse original SQLX. Rust still determines active spans, sentinel construction, scope, physical reads, dynamic expressions, schema contents and external table identity. The projection assumes canonical map iteration, nonempty keys, compatible string replacement and ordinary clone and lookup semantics. The modeled collision example is synthetic. Reachability from a real schema is open.
 
+## Read-only validation
+
+The [extractor](src/admission/readonly.rs) produces [RustReadonly](../sql-foundations/behavior/RustReadonly.lean) for two separate local decisions. Both start with the supplied character count, limit and blankness. Both reject a failed parse or tokenization. Their inputs and guarantees differ.
+
+### Strict AST path
+
+[ReadonlyAst](../sql-foundations/behavior/ReadonlyAst.lean) connects [the SQL validator](../../crates/kumosql-sql/src/validation.rs) to the front-end contract. It replaces the whole-statement Boolean with an explicit root, recursive query shape and visitor trace. The shape check holds for every modeled combination of SELECT, FROM, parentheses, set branches and CTEs. The two detectors run the same predicate over the same walk. An accepted input has one query and every reported statement event is a query.
+
+The [field extractor](src/admission/readonly/graph.rs) starts at the payload of `Statement::Query`. It follows fields of reachable structs and every enum variant, including tuples and elements of `Vec`, `Box` and `Option`. It treats `Statement` as a terminal so a newly reachable edge appears in the projection. Lean proves that no field path of any length reaches this terminal. The argument is independent of visitor coverage. It assumes that Rust resolves the extracted names and containers as modeled. Unrecognized reachable field types stop extraction.
+
+This does not establish how SQL text maps to the AST, whether the visitor trace is complete, which functions a query can invoke or whether every execution is free of effects.
+
+### BigQuery token path
+
+[ReadonlyLex](../sql-foundations/behavior/ReadonlyLex.lean) checks [the token gate](../../crates/kumosql-bq/src/sql_validation.rs) over arbitrary token streams. The statement must start with SELECT or WITH after zero or more opening parentheses. Only semicolons can follow the first delimiter. At every position an unquoted word outside a dotted path must avoid the five forbidden spellings and the two FOR locking clauses. The theorem checks the extracted list against a separate policy and expresses adjacency through arbitrary decompositions of the statement.
+
+Token kinds and boundaries, comment and quote handling, ASCII case conversion and the server's SQL semantics remain assumptions. This gate alone cannot establish syntax or balance parentheses. The later dry-run statement type, cost controls and transport are outside this projection.
+
 ## Reproduce
 
 ```sh
@@ -69,6 +87,7 @@ The first command regenerates all projections in memory and compares them with t
 - Seven admission mutations restore the old note exception, use infallibility to exclude NaN, reverse fact consumption, authorize an external premise, record a refusal as reliance, invert the output-name check or accept planner-only evidence.
 - Eight containment mutations reverse mode or witness transfer, allow identity discharge, overstate the observation, invert positional authorization, skip the pipe guard, take the wrong side of EXCEPT or flatten the wrong union.
 - Five SQLX mutations weaken dynamic-source or name matching, allow blocks in static queries, overwrite caller entries or omit quoted replacement.
+- Eight validation mutations add a nested statement field, disable a detector, change the inclusive size boundary, combine the detectors incorrectly, accept another statement, remove MERGE, broaden the path exception or omit FOR SHARE.
 
 Each modified module must compile and then break its designated theorem in the unchanged proof file. Replacing the entire premise check with a vector clear must fail at extraction. The tests leave production Rust untouched.
 
