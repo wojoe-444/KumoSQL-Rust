@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `workflow_configs::scheduled_models` no longer lists disabled actions, and `resolve_schedules` applies each schedule's release compilation overrides and reports unresolved cases. See [production schedules](docs/pipeline-analysis.md#production-schedules).
+- `Model::policy_tags` keeps the BigQuery policy tags declared on columns and nested fields, and `diff_pipelines` reports tag-only changes. See [policy tags](docs/pipeline-analysis.md#policy-tags).
+- Rust struct literals of `pipeline::Model`, `TableDiff` and `ReleaseConfig` need the new fields; use `..Default::default()` where available.
+
 ## 0.3.2
 
 - The [offline CLI](docs/cli.md) now supports formatting, verified rewrites, proof and containment decisions, lineage, asset inspection, project comparisons, local MCP tools and contract checks.
