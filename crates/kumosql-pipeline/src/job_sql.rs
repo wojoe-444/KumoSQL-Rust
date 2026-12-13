@@ -23,8 +23,9 @@
 //!   order (a child job with children of its own, such as a nested `CALL`, gives its children).
 //!
 //! A step's own SQL is the statement that writes the table plus what it needs from earlier in the
-//! script (the temporary tables it reads, `DECLARE` / `SET`, procedure definitions, statements
-//! that cannot be read), with lines kept; unqualified table names take the job's project and
+//! script (the temporary tables it reads, `DECLARE` / `SET`, procedure definitions, the scalar
+//! functions it calls, statements that cannot be read), with lines kept; a called SQL function is
+//! traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
 //! dataset first, so an old bare name never resolves to a new model.
 //!
 //! Gaps: `job_writer_ambiguous` (more than one loaded writer), `job_writer_missing` (a declaration
@@ -1611,6 +1612,27 @@ fn blank(text: &str) -> String {
         .collect()
 }
 
+/// Whether a statement in `keep` calls a scalar function `leaf` defines (by its last name part).
+fn called_by_kept(leaf: &Leaf, parsed: &Script, keep: &BTreeSet<usize>) -> bool {
+    let names: Vec<String> = kumosql_sql::udf::function_definitions(&leaf.text)
+        .iter()
+        .map(|d| d.name.base_name())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.iter().any(|name| {
+        let Ok(call) =
+            regex::Regex::new(&format!(r"(?i)(?:^|[^\w$]){}`?\s*\(", regex::escape(name)))
+        else {
+            return false;
+        };
+        parsed
+            .leaves
+            .iter()
+            .filter(|l| l.number != leaf.number && keep.contains(&l.number))
+            .any(|l| call.is_match(&l.text))
+    })
+}
+
 /// The script with every statement the step does not need blanked out (lines kept), and its table
 /// names qualified.
 fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
@@ -1640,6 +1662,16 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf) -> String {
             {
                 keep.insert(leaf.number);
                 needed.extend(leaf.temp_reads.iter().cloned());
+                changed = true;
+            }
+        }
+        // Scalar function definitions a kept statement calls, so its lineage can model them.
+        for leaf in &before {
+            if !keep.contains(&leaf.number)
+                && leaf.kind == "create_function"
+                && called_by_kept(leaf, parsed, &keep)
+            {
+                keep.insert(leaf.number);
                 changed = true;
             }
         }

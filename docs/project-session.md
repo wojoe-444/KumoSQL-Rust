@@ -68,7 +68,7 @@ A full rebuild analyses every model and gives its reason (`RebuildReason`):
 | --- | --- |
 | `NoCache` | The first build, or the first after `clear_cache()`. |
 | `SharedContextChanged` | The schema, declared sources, defaults or another project-wide input changed. |
-| `ProceduresOrTableFunctions` | A model defines or calls a stored procedure or table function. These resolve across the whole project, so the project is analysed as one part. |
+| `ProceduresOrTableFunctions` | A model defines or calls a stored procedure or table function, or defines a persistent SQL function (`CREATE FUNCTION ds.f`). These resolve across the whole project, so the project is analysed as one part. |
 | `IncrementalDisabled` | The session was created with `SessionOptions { incremental: false, .. }`. |
 
 ### Agreement with a clean rebuild

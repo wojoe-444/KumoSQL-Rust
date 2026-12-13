@@ -530,6 +530,41 @@ fn procedures_force_an_explained_full_rebuild() {
 }
 
 #[test]
+fn persistent_sql_functions_force_a_full_rebuild_that_models_their_calls() {
+    let mut s = branching_session();
+    s.snapshot();
+    s.add(
+        "ops.udfs",
+        "CREATE OR REPLACE FUNCTION util.cents(x NUMERIC) AS (CAST(ROUND(x * 100) AS INT64))",
+    )
+    .unwrap();
+    s.add(
+        "mart.cents",
+        "SELECT order_id, util.cents(amount) AS amount_cents FROM stg.orders",
+    )
+    .unwrap();
+    let report = s.snapshot().build_report().clone();
+    assert_eq!(report.parts, 1);
+    assert_eq!(
+        report.mode,
+        BuildMode::Full {
+            reason: RebuildReason::ProceduresOrTableFunctions
+        }
+    );
+    let hop = s
+        .snapshot()
+        .pipeline()
+        .trace_column(&ColumnRef::new("mart.cents", "amount_cents"))
+        .hops[0]
+        .clone();
+    assert_eq!(
+        hop.expression.as_deref(),
+        Some("CAST(ROUND(CAST(amount AS NUMERIC) * 100) AS INT64)")
+    );
+    assert_parity(&mut s, "persistent function");
+}
+
+#[test]
 fn incremental_off_always_rebuilds_and_agrees() {
     let mut s = ProjectSession::with_options(SessionOptions {
         incremental: false,

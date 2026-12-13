@@ -22,6 +22,7 @@ use kumosql_sql::scripts::{
     analyse_script_with, collect_procedures, collect_table_functions, column_words, Disposition,
     Procedure, ScriptAnalysis, TableFunction,
 };
+use kumosql_sql::udf::{inline_query, UdfExpansion, UdfRegistry};
 use regex::Regex;
 
 use crate::lineage::{
@@ -71,6 +72,9 @@ pub(crate) struct Analysis {
     pub queries: BTreeMap<String, Query>,
     /// Each model's unresolved column references.
     pub unresolved: BTreeMap<String, BTreeSet<String>>,
+    /// Models whose lineage query calls a registered scalar SQL function: what was modeled and
+    /// what was left as written (see [`crate::udf_model`]).
+    pub udfs: BTreeMap<String, UdfExpansion>,
 }
 
 impl Analysis {
@@ -198,6 +202,14 @@ impl Catalog for SchemaCatalog<'_> {
 pub(crate) fn query_of_text(text: &str) -> Option<Query> {
     let sa = analyse_script_with(text, &IndexMap::new(), &IndexMap::new());
     prepare(&sa).map(|p| p.query)
+}
+
+/// `prepared` with the calls of `udfs` in its query modeled (see [`kumosql_sql::udf`]).
+fn modeled(mut prepared: Prepared, udfs: &UdfRegistry, expansion: &mut UdfExpansion) -> Prepared {
+    if !udfs.is_empty() {
+        expansion.merge(inline_query(&mut prepared.query, udfs));
+    }
+    prepared
 }
 
 fn prepare(analysis: &ScriptAnalysis) -> Option<Prepared> {
@@ -477,6 +489,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             skipped,
             queries,
             unresolved,
+            udfs,
         } = part.as_ref();
         union(&mut out.upstream, upstream);
         out.parsed.extend(parsed.iter().cloned());
@@ -520,6 +533,8 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
         out.queries
             .extend(queries.iter().map(|(k, v)| (k.clone(), v.clone())));
         union(&mut out.unresolved, unresolved);
+        out.udfs
+            .extend(udfs.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     out.order = topological_order(&out.upstream, &mut Vec::new());
     out.diagnostics
@@ -744,6 +759,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         collect_procedures(texts.iter().copied().filter(|t| procedure_word.is_match(t)));
     let functions: IndexMap<String, TableFunction> =
         collect_table_functions(texts.iter().copied().filter(|t| function_word.is_match(t)));
+    let project_udfs = crate::udf_model::project_registry(pipeline, &texts);
 
     let resolve_or_spelled =
         |t: &TableName| pipeline.resolve(&t.dotted()).unwrap_or_else(|| t.dotted());
@@ -768,6 +784,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
 
     for (key, model) in &pipeline.models {
         let has_manual = manual_by_key.contains_key(key);
+        let udfs = crate::udf_model::model_registry(&project_udfs, model);
+        let mut udf_expansion = UdfExpansion::default();
         let mut parents: BTreeSet<String> = model
             .dependencies
             .iter()
@@ -798,7 +816,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         Some(resolved) if &resolved == key => prepared = Some(found),
                         Some(resolved) => writes_into.entry(resolved).or_default().push(Unit {
                             writer: key.clone(),
-                            prepared: found,
+                            prepared: modeled(found, &udfs, &mut udf_expansion),
                         }),
                         None => {}
                     }
@@ -1045,7 +1063,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             // SQLX incremental operations are side scripts even without a query variant.
             if index == incremental_index && !model.incremental_sql.is_empty() && model.is_query() {
                 if let Some(p) = prepare(&extra) {
-                    incremental_prepared.insert(key.clone(), p);
+                    incremental_prepared.insert(key.clone(), modeled(p, &udfs, &mut udf_expansion));
                 }
             }
         }
@@ -1065,7 +1083,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
             if model.is_query() {
                 if let Some(p) = prepare(&extra) {
-                    incremental_prepared.insert(key.clone(), p);
+                    incremental_prepared.insert(key.clone(), modeled(p, &udfs, &mut udf_expansion));
                 }
             }
         }
@@ -1109,8 +1127,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
         }
         if let Some(p) = prepared {
+            // `model_query` keeps the query as written; lineage reads the modeled one.
             a.queries.insert(key.clone(), p.query.clone());
-            prepared_by_key.insert(key.clone(), p);
+            prepared_by_key.insert(key.clone(), modeled(p, &udfs, &mut udf_expansion));
+        }
+        if !udf_expansion.is_empty() {
+            a.diagnostics
+                .extend(crate::udf_model::gap_diagnostics(key, &udf_expansion));
+            a.udfs.insert(key.clone(), udf_expansion);
         }
         a.upstream.insert(key.clone(), parents);
     }

@@ -28,8 +28,9 @@
 //! and whatever else shares its part (its upstream models too), while unrelated parts are reused.
 //! A **full rebuild** analyses every model and is reported with its reason ([`RebuildReason`]):
 //! the first build, a change of the project-wide context (for example a schema change), a
-//! project with stored procedures or table functions (they are resolved across the whole project,
-//! so the project is one part), or a session created with incremental reuse turned off.
+//! project with stored procedures, table functions or persistent SQL functions (they are resolved
+//! across the whole project, so the project is one part), or a session created with incremental
+//! reuse turned off.
 //!
 //! Analysis diagnostics of a snapshot are sorted by model, code and message, because parts are
 //! analysed separately; their content is the same as a clean rebuild's. A part whose column
@@ -188,8 +189,9 @@ pub enum RebuildReason {
     NoCache,
     /// The session was created with `incremental: false`.
     IncrementalDisabled,
-    /// A model defines or calls a stored procedure or table function; those are resolved across
-    /// the whole project, so the project cannot be split.
+    /// A model defines or calls a stored procedure or table function, or defines a persistent
+    /// scalar function (`CREATE FUNCTION ds.f`); those are resolved across the whole project, so
+    /// the project cannot be split.
     ProceduresOrTableFunctions,
     /// Something every part depends on changed: the source schema, declared sources, project
     /// defaults, variables, column documentation or tracing limits.
@@ -202,7 +204,7 @@ impl fmt::Display for RebuildReason {
             RebuildReason::NoCache => "no cached analysis",
             RebuildReason::IncrementalDisabled => "incremental reuse is turned off",
             RebuildReason::ProceduresOrTableFunctions => {
-                "the project defines or calls stored procedures or table functions"
+                "the project defines or calls stored procedures, table functions or persistent SQL functions"
             }
             RebuildReason::SharedContextChanged => {
                 "the schema, sources, defaults or other project-wide input changed"
@@ -902,7 +904,11 @@ fn partition(pipeline: &Pipeline) -> (Vec<Vec<String>>, Option<RebuildReason>) {
         return (Vec::new(), None);
     }
     let procedure_word = Regex::new(r"(?i)\bprocedure\b").expect("valid regex");
-    let function_word = Regex::new(r"(?i)\btable\s+function\b").expect("valid regex");
+    // Table functions, and persistent scalar functions (any model's calls may resolve to them).
+    let function_word = Regex::new(
+        r"(?i)\btable\s+function\b|\bcreate\s+(?:or\s+replace\s+)?(?:aggregate\s+)?function\b",
+    )
+    .expect("valid regex");
     let whole = pipeline.models.values().any(|m| {
         std::iter::once(&m.sql)
             .chain(m.scripts())
